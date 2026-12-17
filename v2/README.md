@@ -152,7 +152,7 @@ recalculate or **Fit to view** to adjust zoom only. Scroll horizontally to pan a
 switch beside Ledger to cycle through System, Light and Dark.
 
 At overview scale cards emphasize titles and status. Zoom in to edit rows
-or connect ports. Links detour around cards when a clear path is available.
+or connect ports. Links follow smooth curves behind intervening cards.
 Open a task and choose **Focus on related tasks** to see its parent, direct
 children, prerequisites and dependents within the active filter. **Back to
 graph** restores the prior viewport. Focus never rearranges saved positions.

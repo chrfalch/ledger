@@ -9,7 +9,6 @@ import { prerequisite, promoteRow, update, uuid } from './api';
 import { expandedHeight, layout, width } from './layout';
 import { stageHeadings } from './headings';
 import { accommodate, boundary, frames } from './groups';
-import { route } from './route';
 import { Icon } from './icons';
 
 type Entry = SpaceView['entries'][number];
@@ -143,11 +142,9 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
 
 const nodeTypes = { card: Card };
 
-function Curve({ data, sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition, markerEnd, interactionWidth }: EdgeProps) {
+function Curve({ sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition, markerEnd, interactionWidth }: EdgeProps) {
   const [path] = getBezierPath({ sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition });
-  const routed = route(path, { x: sourceX, y: sourceY, side: sourcePosition },
-    { x: targetX, y: targetY, side: targetPosition }, data?.obstacles as Parameters<typeof route>[3] ?? []);
-  return <BaseEdge path={routed} markerEnd={markerEnd} interactionWidth={interactionWidth} />;
+  return <BaseEdge path={path} markerEnd={markerEnd} interactionWidth={interactionWidth} />;
 }
 
 const edgeTypes = { dependency: Curve, parent: Curve };
@@ -349,14 +346,6 @@ export function Canvas({ related, clearRelated, board, entries, filter, focusId,
     }
   }
 
-
-  // At each nesting level the frame itself shields its descendants.
-  const obstacles = nodes.map(n => ({ id: n.id, ...n.position, width: n.width!, height: n.height! }));
-  for (const edge of edges) {
-    const scope = owner.get(edge.source);
-    edge.data = { ...edge.data, obstacles: obstacles.filter(n =>
-      n.id !== edge.source && n.id !== edge.target && (focus || owner.get(n.id) === scope)) };
-  }
 
   if (!nodes.length) return <div className="empty" role="status">
     {filter.length ? 'No visible cards match the selected states.' : 'No states selected.'} Clear the filter to see all cards.
