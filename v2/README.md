@@ -154,7 +154,7 @@ The canvas also shifts overlapping rows for display without writing the
 adjusted positions back on load. Choose **Auto layout** again to regroup. The grid width depends on the available area
 and card sizes. Positions save together across devices. Cards stay draggable.
 Zooming or resizing never rearranges the board. Choose **Auto layout** again to
-recalculate or **Fit to view** to adjust zoom only. Scroll in either direction to pan. Hold Ctrl and scroll up or down to zoom at the pointer. Use the theme
+recalculate or **Fit to view** to adjust zoom only. Scroll in either direction to pan. Hold Ctrl or Command (⌘) and scroll up or down to zoom at the pointer. Use the theme
 switch beside Ledger to cycle through System, Light and Dark.
 
 Copy the address bar URL to share the current space, camera (pan and zoom),

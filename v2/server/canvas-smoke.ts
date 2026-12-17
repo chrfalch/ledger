@@ -285,10 +285,27 @@ try {
         return Math.abs(rect.x - x + 50) < 2 && Math.abs(rect.y - y + 50) < 2;
       }, [left, top]);
       assert.equal(await zoom.innerText(), initialZoom);
-      await page.keyboard.down('Control');
-      await page.mouse.wheel(0, 10);
-      await page.keyboard.up('Control');
-      await page.waitForFunction(z => document.querySelector('.zoom output')!.textContent !== z, initialZoom);
+      for (const key of ['Control', 'Meta']) {
+        const beforeZoom = parseInt(await zoom.innerText());
+        const beforeRect = (await card.boundingBox())!;
+        await page.keyboard.down(key);
+        await page.mouse.wheel(0, key === 'Control' ? 10 : 100);
+        await page.keyboard.up(key);
+        await page.waitForFunction(z => parseInt(document.querySelector('.zoom output')!.textContent!) < z, beforeZoom);
+        const afterRect = (await card.boundingBox())!;
+        const scale = afterRect.width / beforeRect.width;
+        for (const axis of ['x', 'y'] as const) {
+          const pointer = box[axis] + 10;
+          assert.ok(Math.abs(afterRect[axis] - pointer - (beforeRect[axis] - pointer) * scale) < 1);
+        }
+        if (key === 'Meta') {
+          // Restore the zoom used by the layout breakpoint checks below.
+          await page.keyboard.down(key);
+          await page.mouse.wheel(0, -100);
+          await page.keyboard.up(key);
+          await page.waitForFunction(z => parseInt(document.querySelector('.zoom output')!.textContent!) === z, beforeZoom);
+        }
+      }
       const screen = page.viewportSize()!;
       for (const size of [{ width: 360, height: 640 }, screen]) {
         await page.setViewportSize(size);

@@ -231,8 +231,8 @@ function Zoom({ recordCamera, restored, readFromTop, temporary, related, clearRe
     const flow = controls.current?.closest<HTMLElement>('.react-flow');
     if (!flow) return;
     const pan = (event: WheelEvent) => {
-      // React Flow handles Ctrl-wheel zoom at the pointer.
-      if (event.ctrlKey && event.deltaY) return;
+      // React Flow handles Ctrl/Command-wheel zoom at the pointer.
+      if ((event.ctrlKey || event.metaKey) && event.deltaY) return;
       const rows = event.target instanceof Element ? event.target.closest('.nowheel') : null;
       if (rows && rows.scrollHeight > rows.clientHeight && Math.abs(event.deltaY) > Math.abs(event.deltaX)) return;
       const unit = (size: number) => event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? size : 1;
