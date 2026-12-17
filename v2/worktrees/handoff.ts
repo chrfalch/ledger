@@ -3,6 +3,7 @@ import { lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs'
 import { isAbsolute, resolve } from 'node:path'
 import { hostname } from 'node:os'
 import { git, inspect, locate, publish, withExistingWorktree, withWorktree, type Task } from './worker.js'
+import { ensureLocalWorktreeExclude, hasTrackedWorkspace } from './prepare.js'
 
 type Target = { machine: string; repo: string; owner: string }
 type Transfer = { id: string; sha: string; branch: string; source: string; target: Target; digest: string }
@@ -52,6 +53,9 @@ export function receiveTransfer(ticket: Transfer, bundle: string, expected: Task
   git(repo, 'init', '-q', '-b', 'main', '--object-format=' + (sha.length === 64 ? 'sha256' : 'sha1'))
   git(repo, 'bundle', 'verify', realpathSync(bundle))
   git(repo, 'bundle', 'unbundle', realpathSync(bundle))
+  if (git(repo, 'rev-parse', '--verify', sha + '^{commit}') !== sha) throw Error('Unexpected transfer state')
+  if (hasTrackedWorkspace(repo, sha)) throw Error('Tracked workspace path at pin')
   git(repo, 'checkout', '--detach', sha)
+  ensureLocalWorktreeExclude(repo, sha)
   return withWorktree(expected, s => s)
 }

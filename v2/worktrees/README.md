@@ -6,7 +6,11 @@ and full commit SHA. None of those values grants authority.
 
 - `prepareLocalClone` accepts an explicitly approved local source and a
   fresh destination. It fetches the pinned revision without configuring
-  remotes. Remote credentials and automated installation remain outside E5.
+  remotes. Both fresh clones and bundle transfers reserve
+  `/.ledger-worktrees/` in the destination’s local Git exclude file.
+  Existing checkouts must already ignore that directory. A tracked path
+  or an overriding ignore rule blocks setup. The source stays unchanged.
+  Remote credentials and automated installation remain outside E5.
 - `withWorktree` creates or resumes an ignored `.ledger-worktrees/<id>`
   checkout. `withExistingWorktree` never creates one. Keep all cooperating
   writes inside the callback. After committing, call `advancePin` with the
