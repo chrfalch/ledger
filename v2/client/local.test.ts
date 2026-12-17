@@ -3,6 +3,7 @@ import { execFile, execFileSync } from 'node:child_process';
 import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
 import { promisify } from 'node:util';
 import { PlanningStore } from '../core/planning.js';
@@ -438,4 +439,53 @@ test('bundled plan.mjs stays compatible with existing plan wrapper across arbitr
   const directSpaces = runLocal([dbPath, 'spaces']);
   assert.ok('data' in directSpaces && Array.isArray(directSpaces.data));
   assert.equal(directSpaces.data.length, 5);
+});
+
+test('tree failures roll back earlier commands and receipts, then retry and replay cleanly', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'ledger-tree-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, 'planning.sqlite');
+  const store = PlanningStore.create(path);
+  t.after(() => store.close());
+  seedMultiSpace(store);
+  const db = new DatabaseSync(path);
+  t.after(() => db.close());
+  const count = () => db.prepare('SELECT count(*) AS n FROM events').get()!.n;
+  const initial = count();
+  const spec = { operation: 'new-tree', root: { id: 'new-root', title: 'Root', rows: [{ title: 'Note' }] } };
+  db.exec("CREATE TRIGGER fault BEFORE INSERT ON events WHEN NEW.rowId IS NOT NULL BEGIN SELECT RAISE(ABORT,'fault'); END");
+  assert.throws(() => createTree(store, 'alpha-space', spec), /fault/);
+  assert.equal(count(), initial);
+  assert.equal(store.get('new-root'), undefined);
+  assert.equal(store.getPlacement('alpha-space', 'new-root'), undefined);
+  db.exec('DROP TRIGGER fault');
+  const created = createTree(store, 'alpha-space', spec);
+  const afterCreate = count();
+  assert.deepEqual(createTree(store, 'alpha-space', spec), created);
+  const update = { operation: 'update', rootId: 'new-root', rootRevision: 1, operations: [
+    { action: 'rename', id: 'new-root', revision: 1, title: 'Changed' },
+    { action: 'rename', id: 'task-cli', revision: 1, title: 'Changed CLI', operation: 'sp-alpha' },
+  ] };
+  assert.throws(() => updateTree(store, 'alpha-space', update), /reused/);
+  assert.equal(count(), afterCreate);
+  assert.equal(store.get('new-root')?.revision, 1);
+  update.operations[1].operation = 'fresh';
+  // Attempt a competing write reservation immediately after the guard read.
+  const view = store.view.bind(store);
+  const guardRead = t.mock.method(store, 'view', (id: string) => {
+    const result = view(id);
+    assert.throws(() => db.exec('BEGIN IMMEDIATE'), /locked|busy/i);
+    return result;
+  }, { times: 1 });
+  const updated = updateTree(store, 'alpha-space', update);
+  assert.ok(guardRead.mock.callCount() > 0);
+  assert.deepEqual(updateTree(store, 'alpha-space', update), updated);
+  assert.equal(count(), Number(afterCreate) + 2);
+
+  db.exec('BEGIN IMMEDIATE');
+  const start = performance.now();
+  assert.throws(() => createTree(store, 'alpha-space', spec), /locked|busy/i);
+  assert.ok(performance.now() - start < 3000);
+  db.exec('ROLLBACK');
+  assert.deepEqual(updateTree(store, 'alpha-space', update), updated);
 });

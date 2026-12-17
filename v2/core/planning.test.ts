@@ -949,3 +949,29 @@ test('local progress survives restart, scoped to one space without changing plan
   assert.equal(store.view('other')!.entries[0].updates, undefined);
   assert.deepEqual(store.history(item.id), [item]);
 });
+
+test('view keeps space metadata in one snapshot across a concurrent WAL commit', t => {
+  const path = file(t);
+  const reader = PlanningStore.create(path);
+  t.after(() => reader.close());
+  const db = new DatabaseSync(path);
+  db.exec('PRAGMA journal_mode=WAL');
+  db.close();
+  const writer = PlanningStore.open(path);
+  t.after(() => writer.close());
+  const before = writer.apply({ action: 'create-space', operation: 'start', spaceId: 's',
+    title: 'Initial', repositories: ['org/first'] });
+  const prepare = DatabaseSync.prototype.prepare;
+  let committed = false;
+  t.mock.method(DatabaseSync.prototype, 'prepare', function (this: DatabaseSync, sql: string) {
+    if (!committed && sql.includes('AS repos')) {
+      committed = true;
+      writer.apply({ action: 'rename-space', operation: 'change', spaceId: 's', revision: 1,
+        title: 'Changed', repositories: ['org/second'] });
+    }
+    return prepare.call(this, sql);
+  });
+  assert.deepEqual(reader.view('s')?.space, before);
+  assert.ok(committed);
+  assert.deepEqual(reader.view('s')?.space, { id: 's', revision: 2, title: 'Changed', repositories: ['org/second'] });
+});

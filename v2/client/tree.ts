@@ -959,6 +959,10 @@ function compileTreeNode(
 }
 
 export function createTree(store: PlanningStore, spaceRef: string, rawInput: unknown, canvasUrl?: string) {
+  return store.writeBatch(() => createTreeInTransaction(store, spaceRef, rawInput, canvasUrl));
+}
+
+function createTreeInTransaction(store: PlanningStore, spaceRef: string, rawInput: unknown, canvasUrl?: string) {
   const base = normalizeCanvasUrl(canvasUrl);
   const input = assertObject(rawInput, 'create-tree');
   assertNoExtraKeys(input, ['operation', 'spaceId', 'spaceRevision', 'root', 'parentId', 'parentRevision', 'rows', 'children'], 'create-tree');
@@ -1076,6 +1080,10 @@ export type UpdateTreeInput = {
 };
 
 export function updateTree(store: PlanningStore, spaceRef: string, rawInput: unknown, canvasUrl?: string) {
+  return store.writeBatch(() => updateTreeInTransaction(store, spaceRef, rawInput, canvasUrl));
+}
+
+function updateTreeInTransaction(store: PlanningStore, spaceRef: string, rawInput: unknown, canvasUrl?: string) {
   const base = normalizeCanvasUrl(canvasUrl);
   const input = assertObject(rawInput, 'update-tree');
   assertNoExtraKeys(input, ['operation', 'spaceId', 'spaceRevision', 'rootId', 'rootRevision', 'operations'], 'update-tree');

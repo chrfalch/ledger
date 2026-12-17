@@ -252,6 +252,7 @@ const descriptionColumn = `(SELECT json_extract(e.result, '$.description') FROM 
   ORDER BY e.revision DESC LIMIT 1) AS description`;
 
 const fixtureVersion = 4;
+const busyTimeout = 'PRAGMA busy_timeout = 500';
 
 // Synthetic planning fixtures only. No binding to the installed Ledger home.
 export class PlanningStore {
@@ -265,6 +266,7 @@ export class PlanningStore {
   static open(file: string) {
     const probe = new DatabaseSync(file, { readOnly: true });
     try {
+      probe.exec(busyTimeout);
       PlanningStore.#verify(probe);
     } finally {
       probe.close();
@@ -283,6 +285,7 @@ export class PlanningStore {
   private constructor(file: string, create: boolean) {
     this.#db = new DatabaseSync(file);
     try {
+      this.#db.exec(busyTimeout);
       if (!create) {
         PlanningStore.#verify(this.#db);
         return;
@@ -349,16 +352,39 @@ export class PlanningStore {
     }
   }
 
+  #inTransaction = false;
+
+  // Reserve the writer before checking guards. Keep the original command
+  // receipts so retries (including previously committed prefixes) still replay.
+  writeBatch<T>(execute: () => T extends PromiseLike<unknown> ? never : T): T {
+    return this.#transaction(() => {
+      const result = execute();
+      if (typeof (result as PromiseLike<unknown> | null)?.then === 'function') {
+        throw Error('Expected a synchronous batch');
+      }
+      return result;
+    });
+  }
+
   #transaction<T>(execute: () => T, mode: 'read' | 'write' = 'write'): T {
-    this.#db.exec(mode === 'read' ? 'BEGIN' : 'BEGIN IMMEDIATE');
+    const nested = this.#inTransaction;
+    if (nested && mode === 'read') return execute();
+    // A nested command can write multiple rows before failing. Preserve its
+    // atomicity even if the batch callback catches the error.
+    this.#db.exec(nested ? 'SAVEPOINT command' : mode === 'read' ? 'BEGIN' : 'BEGIN IMMEDIATE');
+    this.#inTransaction = true;
     try {
       const result = execute();
-      this.#db.exec('COMMIT');
+      this.#db.exec(nested ? 'RELEASE command' : 'COMMIT');
       return result;
     } catch (error) {
-      try { this.#db.exec('ROLLBACK'); } catch { // SQLite may already have rolled back.
+      try {
+        this.#db.exec(nested ? 'ROLLBACK TO command; RELEASE command' : 'ROLLBACK');
+      } catch { // SQLite may already have rolled back.
       }
       throw error;
+    } finally {
+      this.#inTransaction = nested;
     }
   }
 
@@ -678,13 +704,17 @@ export class PlanningStore {
   }
 
   listSpaces(): Space[] {
-    return this.#db.prepare('SELECT id, title, revision FROM spaces ORDER BY id').all()
-      .map(row => ({ ...row, ...this.#repositories(row.id as string) }) as Space);
+    return this.#transaction(() => this.#db.prepare('SELECT id, title, revision FROM spaces ORDER BY id').all()
+      .map(row => ({ ...row, ...this.#repositories(row.id as string) }) as Space), 'read');
   }
 
   report(input: Report) { return this.#transaction(() => report(this.#db, input)); }
 
   view(spaceId: string): SpaceView | undefined {
+    return this.#transaction(() => this.#view(spaceId), 'read');
+  }
+
+  #view(spaceId: string): SpaceView | undefined {
     const rows = this.#db.prepare(`
       SELECT s.id AS spaceId, s.title AS spaceTitle, s.revision AS spaceRevision,
              i.id AS itemId, i.kind, i.title, i.revision AS itemRevision,
