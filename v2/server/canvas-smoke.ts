@@ -11,7 +11,8 @@ import { startFixtureServer } from './server.js';
 
 const browser = await chromium.launch();
 try {
-  const page = await browser.newPage();
+  const context = await browser.newContext();
+  const page = await context.newPage();
   page.setDefaultTimeout(5000);
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
@@ -374,6 +375,12 @@ try {
       const toggle = button('Activity');
       const activity = page.getByRole('complementary', { name: 'Space activity' });
       const rows = activity.locator('li');
+      const checkpoint = (space: string) => page.evaluate(id =>
+        localStorage.getItem('ledger.v2.activity-checkpoint.' + id), space);
+      const mark = button('Mark as checked');
+      const reset = button('Reset checkpoint');
+      const boundary = activity.getByRole('separator', { name: 'Checked up to here' });
+      const badges = rows.getByText('New', { exact: true });
       const task = store.get('keyboard')!.title;
       const events = store.activity('canvas')!.entries;
       assert.ok(events.length > 12);
@@ -386,10 +393,39 @@ try {
       assert.match(await activity.innerText(), /Promoted subtask to child task/);
       assert.match(await activity.innerText(), /Edited subtask\s+Test on a smaller screen · Done/);
       assert.doesNotMatch(await activity.innerText(), /shared-layout|Compare placement|https?:/);
+      assert.equal(await checkpoint('canvas'), null);
+      assert.equal(await badges.count(), 0);
+      // A second tab saves a newer checkpoint while this drawer is still open.
+      const other = await context.newPage();
+      await other.goto(page.url());
+      const saveElsewhere = (sequence: number) => other.evaluate(value =>
+        localStorage.setItem('ledger.v2.activity-checkpoint.canvas', String(value)), sequence);
+      await saveElsewhere(events[0].sequence + 1);
+      await mark.press('Enter');
+      await activity.getByText('A newer checkpoint is already saved.').waitFor();
+      assert.equal(await checkpoint('canvas'), String(events[0].sequence + 1));
+      assert.ok(await reset.evaluate(el => el === document.activeElement));
+      await reset.press('Enter');
+      assert.ok(await mark.evaluate(el => el === document.activeElement));
+      await page.keyboard.press('Escape');
+
+      // The exact saved event is only on the second page.
+      await saveElsewhere(events[12].sequence);
+      await other.close();
+      await toggle.press('Enter');
+      await button('Load older').waitFor();
+      assert.equal(await boundary.count(), 0);
+      assert.equal(await badges.count(), 12);
       await button('Load older').press('Enter');
       await rows.nth(12).locator('button:focus').waitFor();
+      await rows.nth(12).getByRole('separator').waitFor();
+      assert.equal(await checkpoint('canvas'), String(events[12].sequence));
+      await mark.press('Enter');
+      await boundary.waitFor();
+      assert.equal(await checkpoint('canvas'), String(events[0].sequence));
+      assert.equal(await badges.count(), 0);
       assert.equal(await rows.count(), events.length);
-      assert.equal(new URL(activityRequests[1]).searchParams.get('before'), String(events[11].sequence));
+      assert.equal(new URL(activityRequests[2]).searchParams.get('before'), String(events[11].sequence));
       assert.equal(await button('Load older').count(), 0);
       await page.keyboard.press('Escape');
       await activity.waitFor({ state: 'detached' });
@@ -403,11 +439,16 @@ try {
       await button('Load older').click();
       await activity.getByText(/space has changed/).waitFor();
       assert.equal(await rows.count(), 0);
+      assert.ok(!await mark.count() || await mark.isDisabled());
+      assert.equal(await checkpoint('canvas'), String(events[0].sequence));
       await button('Refresh canvas').click();
       await card.getByTitle('Unfold').waitFor();
       await toggle.click();
       await rows.first().waitFor();
       assert.doesNotMatch(await activity.innerText(), /Promoted subtask to child task|Added prerequisite\s+Test on a smaller screen/);
+      assert.equal(await badges.count(), 0);
+      await reset.waitFor();
+      assert.equal(await boundary.count(), 0);
       await button('v2 release planning').click();
       await activity.waitFor({ state: 'detached' });
       await card.getByTitle('Remove bookmark').waitFor();
@@ -416,6 +457,10 @@ try {
       await page.emulateMedia({ colorScheme: 'dark' });
       await toggle.press('Enter');
       await activity.getByText('Promoted idea to task').waitFor();
+      assert.equal(await checkpoint('release'), null);
+      const releaseSequence = store.activity('release')!.entries[0].sequence;
+      await mark.press('Enter');
+      assert.equal(await checkpoint('release'), String(releaseSequence));
       assert.doesNotMatch(await activity.innerText(), /keyboard navigation|Check persistence|prerequisite/);
       assert.ok(await activity.evaluate(el => el.scrollWidth <= el.clientWidth &&
         el.getBoundingClientRect().right <= innerWidth && el.getBoundingClientRect().bottom <= innerHeight));
@@ -445,6 +490,27 @@ try {
       await rows.first().getByText('Promoted subtask to child task').waitFor();
       assert.equal(await rows.filter({ hasText: 'Promoted subtask to child task' }).count(), 1);
       assert.match(await rows.first().innerText(), /Run CI/);
+      const newer = store.activity('release')!.entries.filter(event => event.sequence > releaseSequence);
+      assert.ok(newer.length > 0);
+      assert.equal(await badges.count(), newer.length);
+      await rows.nth(newer.length).getByRole('separator').waitFor();
+      assert.equal(await checkpoint('release'), String(releaseSequence));
+      await page.evaluate(() => {
+        const remove = Storage.prototype.removeItem;
+        Storage.prototype.removeItem = () => {
+          Storage.prototype.removeItem = remove;
+          throw new DOMException('Blocked', 'SecurityError');
+        };
+      });
+      await reset.press('Enter');
+      await activity.getByText('Could not reset checkpoint in this browser.').waitFor();
+      assert.equal(await checkpoint('release'), String(releaseSequence));
+      assert.equal(await badges.count(), newer.length);
+      await reset.press('Enter');
+      assert.equal(await boundary.count(), 0);
+      assert.equal(await badges.count(), 0);
+      assert.equal(await checkpoint('release'), null);
+      assert.equal(await checkpoint('canvas'), String(events[0].sequence));
     });
     await run(async store => {
       await ready();

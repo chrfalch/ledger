@@ -187,8 +187,11 @@ try {
   await button('Add an idea or task').waitFor();
   await button('Activity').press('Enter');
   await page.getByText('Could not load activity.').waitFor();
+  const mark = button('Mark as checked');
+  assert.ok(!await mark.count() || await mark.isDisabled());
   await button('Retry').press('Enter');
   await page.getByText('No recorded changes for the visible cards.').waitFor();
+  assert.ok(!await mark.count() || await mark.isDisabled());
   await expectPollingPaused();
   await page.keyboard.press('Escape');
   await page.getByRole('complementary').waitFor({ state: 'detached' });
@@ -303,11 +306,19 @@ try {
   await dialog.getByRole('heading', { name: 'Retry safely' }).waitFor();
   await button('Close').click();
 
+  // Simulate browser storage restrictions until the next reload.
+  await page.evaluate(() => void Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    get() { throw new DOMException('Blocked', 'SecurityError'); },
+  }));
   await button('Activity').click();
   const activity = page.getByRole('complementary', { name: 'Space activity' });
   await activity.getByText('Promoted subtask to child task').waitFor();
   assert.doesNotMatch(await activity.innerText(), /example\.invalid|https?:/);
   assert.equal(await activity.getByRole('link').count(), 0);
+  await mark.press('Enter');
+  await activity.getByText('Could not save checkpoint in this browser.').waitFor();
+  assert.equal(await button('Reset checkpoint').count(), 0);
   await button('Close activity').click();
 
   await page.setViewportSize({ width: 1280, height: 780 });
