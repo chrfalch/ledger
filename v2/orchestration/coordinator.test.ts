@@ -1,3 +1,5 @@
+import { extractUsageRecord, HubMeterStore } from '../meter/index.js';
+import { withBudget } from './budget.js';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -142,4 +144,62 @@ test('a stale parent policy cannot be overridden by a ready worker', t => {
   policyRevision = 'r2';
   assert.equal(coordinator.next('one', inspect), null);
   assert.equal(journal.status('first', 'operator').state, 'queued');
+});
+
+test('meter gaps defer admission and block pickup across a parent restart', t => {
+  const { journal, restart } = fixture(t);
+  const meter = HubMeterStore.memory();
+  t.after(() => meter.close());
+  const check = withBudget(inspect, meter, (id, rev) => id === 'work' && rev === 'r1'
+    ? { tokens: { enforcement: 'hard', providerEnforceable: true, limitTokens: 100 } } : {});
+  const gap = () => meter.recordOfflineGap({ installation: 'one', taskId: 'work', pendingRecords: 1,
+    reason: 'upload pending', observedAt: Date.now() });
+  gap();
+  const queue = new Coordinator(journal, check);
+  const [work, other] = queue.submit([job('work', 'one', 5), job('other')]);
+  assert.equal(work.state, 'registered');
+  assert.match(work.detail!, /offline-gap/);
+  assert.equal(other.state, 'queued');
+  meter.clearOfflineGap('one', 'work');
+  queue.resolve('other', 'one', 'unused', 'Confirmed no pickup');
+  assert.equal(journal.status('work', 'operator').state, 'queued');
+  gap();
+  const resumed = new Coordinator(restart(), check);
+  assert.equal(resumed.next('one', inspect), null);
+  meter.clearOfflineGap('one', 'work');
+  assert.equal(resumed.next('one', inspect)?.start.task, 'work');
+});
+
+test('budget preflight distinguishes unsupported caps, advisory limits and expired time', t => {
+  const { journal } = fixture(t);
+  const meter = HubMeterStore.memory();
+  t.after(() => meter.close());
+  const check = withBudget(inspect, meter, id => {
+    if (id === 'missing') return undefined;
+    if (id === 'elapsed') return { time: { clockBasis: 'utc-wall-ms', firstExecutionAt: Date.now() - 5000, limitMs: 1000 } };
+    return { tokens: { enforcement: id === 'hard' ? 'hard' : 'advisory', providerEnforceable: false, limitTokens: 10 } };
+  });
+  const queue = new Coordinator(journal, check);
+  const ops = queue.submit(['missing', 'elapsed', 'hard', 'soft'].map(id => job(id)));
+  assert.deepEqual(ops.map(o => o.state), ['registered', 'registered', 'refused', 'queued']);
+  assert.match(ops[1].detail!, /time-box-expired/);
+  assert.equal(queue.next('one', inspect)?.start.task, 'soft');
+});
+
+test('a child consuming the remaining tree budget prevents an already reserved pickup', t => {
+  const { journal } = fixture(t);
+  const meter = HubMeterStore.memory();
+  t.after(() => meter.close());
+  const queue = new Coordinator(journal, withBudget(inspect, meter, () => ({
+    tokens: { enforcement: 'hard', providerEnforceable: true, limitTokens: 100 },
+  })));
+  assert.equal(queue.submit([job('root')])[0].state, 'queued');
+  meter.ingest({ batchId: 'final', installation: 'one', events: [], usage: [extractUsageRecord({
+    provider: 'anthropic', model: 'claude-opus-5-5', transcriptId: 'transcript', messageId: 'message',
+    observedAt: Date.now(), usage: { input_tokens: 90, output_tokens: 10 },
+    attribution: { taskId: 'child', parentTaskId: 'root', installation: 'one', runId: 'run',
+      attemptId: 'attempt', sessionId: 'session', workflowVersion: 'v1' },
+  })] });
+  assert.equal(queue.next('one', inspect), null);
+  assert.equal(journal.status('root', 'operator').state, 'queued');
 });

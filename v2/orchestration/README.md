@@ -86,3 +86,18 @@ The gateway expires after 15 minutes. Its bearer can claim and request
 review for one assignment. This trusted trial uses one coordinator capacity
 pool. Machine labels do not attest remote identity or prove results.
 T3 dispatch and evidence inspection remain parent responsibilities.
+
+### Budget checks in the rehearsal
+
+Pass `withBudget(inspect, meter, terms)` as the coordinator's hub inspection.
+The caller restores the same trusted terms by operation and policy revision
+on restart. An empty policy opts out. Missing terms defer admission. The
+adapter reads tree usage again before pickup, including newly uploaded child
+usage. Supply a UTC deadline basis for shared time boxes. The hub cannot
+interpret another process's monotonic clock.
+
+Call `refresh()` after usage or capacity changes. A blocked pickup retains
+its reservation until recovery, confirmed non-use or the job deadline.
+This fixture checks observed consumption at admission and pickup. It cannot
+reserve future spend across concurrent jobs, interrupt a running worker or
+prove that a provider enforces a requested hard cap.
