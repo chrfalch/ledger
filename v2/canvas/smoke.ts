@@ -646,6 +646,12 @@ try {
 
   // Phone viewport (390x844, both themes): folded & unfolded cards fit cleanly with no overflow.
   await page.setViewportSize({ width: 390, height: 844 });
+  const mainHeight = () => page.locator('main').evaluate(el => el.clientHeight);
+  const expandedHeight = await mainHeight();
+  await button('Close sidebar').click();
+  assert.ok(await mainHeight() > expandedHeight);
+  await button('Open sidebar').click();
+  assert.equal(await mainHeight(), expandedHeight);
   await filter.click();
   const popup = await picker.boundingBox();
   assert.ok(popup && popup.x >= 0 && popup.x + popup.width <= 390 && popup.y + popup.height <= 844);

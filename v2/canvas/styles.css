@@ -590,3 +590,6 @@ main { --dependency: light-dark(#a04409, #fbbf77); }
   content: ''; flex: 1; height: .08em;
   background: color-mix(in srgb, var(--area) 35%, var(--border));
 }
+
+.app[data-collapsed="true"] { grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
+.app nav[hidden] { display: none; }

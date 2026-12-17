@@ -584,6 +584,16 @@ try {
       await frame.getByRole('checkbox', { name: 'inline' }).waitFor();
       assert.equal(await titleSize(), originalSize);
       const headingSize = await frame.locator('.stage-heading').evaluate(el => parseFloat(getComputedStyle(el).fontSize));
+      const mainWidth = () => page.locator('main').evaluate(el => el.clientWidth);
+      const originalWidth = await mainWidth();
+      await button('Close sidebar').click();
+      assert.ok(await mainWidth() > originalWidth);
+      assert.equal(await button('Open sidebar').getAttribute('aria-expanded'), 'false');
+      await page.reload();
+      await ready();
+      await button('Open sidebar').click();
+      assert.equal(await mainWidth(), originalWidth);
+      assert.deepEqual(positions(), after);
       const link = new URL('/#nested?task=second', page.url()).href;
       await page.goto(link);
       const linkedTitle = page.getByLabel('Title', { exact: true });

@@ -70,6 +70,15 @@ function StatePicker({ value, change, disabled }: {
 }
 
 function App() {
+  const [collapsed, setCollapsed] = useState(() => {
+    try { return localStorage.getItem('ledger.v2.sidebar') === 'closed'; }
+    catch { return false; }
+  });
+  const sidebarLabel = collapsed ? 'Open sidebar' : 'Close sidebar';
+  useEffect(() => {
+    try { localStorage.setItem('ledger.v2.sidebar', collapsed ? 'closed' : 'open'); }
+    catch { /* The toggle still works when device storage is unavailable. */ }
+  }, [collapsed]);
   const [{ spaces, view, viewTag }, setData] = useState<Awaited<ReturnType<typeof load>>>({
     spaces: [], view: undefined, viewTag: undefined,
   });
@@ -240,8 +249,8 @@ function App() {
   </div> : hidden && <p role="status">{hidden}</p>;
 
   return (
-    <div className="app" aria-busy={busy}>
-      <nav aria-label="Planning">
+    <div className="app" data-collapsed={collapsed} aria-busy={busy}>
+      <nav aria-label="Planning" id="planning-sidebar" hidden={collapsed}>
         <div className="brand">
           <svg width="25" height="25" viewBox="0 0 28 28" aria-hidden="true">
             <rect width="28" height="28" rx="7" fill="#4f46e5" />
@@ -279,6 +288,10 @@ function App() {
       </nav>
       <main>
         <header>
+          <button aria-label={sidebarLabel} title={sidebarLabel} aria-controls="planning-sidebar"
+            aria-expanded={!collapsed} onClick={() => setCollapsed(value => !value)}>
+            <Icon name="sidebar" />
+          </button>
           <h1>{space?.title ?? 'Planning canvas'}</h1>
           {space && <>
             <button aria-label="Rename space" title="Rename space" disabled={disabled} onClick={() => setPanel({ type: 'rename-space' })}><Icon name="edit" /></button>
