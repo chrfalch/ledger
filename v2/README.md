@@ -135,6 +135,9 @@ The canvas compares horizontal and vertical drawings against the usable
 graph area, leaving room for zoom controls. Long chains can wrap at layer
 boundaries, reversing direction at each turn to keep neighbours close.
 A straight layout wins when wrapping would barely improve the fit.
+Filtering automatically arranges only matching visible cards. Auto layout
+can refit this temporary view after resizing. Clearing the filter restores
+the original placements without writing any layout changes.
 Root cards and frames form vertical sections in this order — Verified, Working,
 Review, Planned, Blocked, Ideas. Checklist counts do not set the stage.
 Parents with 2–30 visible children group them inside a collapsible frame.

@@ -385,7 +385,11 @@ try {
   await edge.waitFor({ state: 'attached' });
   assert.equal(await page.locator('.card').count(), 3);
   assert.equal(await edge.count(), 1);
-  assert.ok(await button('Auto layout').isDisabled());
+  await page.waitForFunction(() => document.querySelector('.arrange:enabled'));
+  await page.locator('.stage-heading').filter({ hasText: /planned/i }).waitFor();
+  await button('Auto layout').click();
+  await page.waitForFunction(() => document.querySelector('.arrange:enabled'));
+  assert.equal(commands.length, beforeFilter);
   await selectOnly('blocked');
   await page.getByRole('status').filter({ hasText: 'No visible cards match' }).waitFor();
   assert.equal(await page.locator('.card').count(), 0);

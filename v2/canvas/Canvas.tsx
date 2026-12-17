@@ -166,9 +166,9 @@ function anchors(from: CardNode, to: CardNode) {
     : { sourceHandle: 'up', targetHandle: 'below' };
 }
 
-function Zoom({ related, clearRelated, arrange, undo, busy, failed, refit }: {
+function Zoom({ temporary, related, clearRelated, arrange, undo, busy, failed, refit }: {
   related?: string; clearRelated: () => void;
-  arrange: () => void; undo?: () => void; busy: boolean; failed: boolean; refit: number;
+  temporary: boolean; arrange: () => void; undo?: () => void; busy: boolean; failed: boolean; refit: number;
 }) {
   const { zoom } = useViewport();
   const { zoomIn, zoomOut, fitView, getViewport, setViewport } = useReactFlow();
@@ -176,7 +176,7 @@ function Zoom({ related, clearRelated, arrange, undo, busy, failed, refit }: {
   useEffect(() => {
     const flow = controls.current?.closest<HTMLElement>('.react-flow');
     // Scale independently of the card text, bounded by the gap on saved layouts.
-    flow?.style.setProperty('--stage-size', Math.max(12, 14 / zoom) + 'px');
+    flow?.style.setProperty('--stage-size', Math.max(11, 11 / zoom) + 'px');
   }, [zoom]);
   const previous = useRef<ReturnType<typeof getViewport> | null>(null);
   useEffect(() => {
@@ -219,7 +219,7 @@ function Zoom({ related, clearRelated, arrange, undo, busy, failed, refit }: {
       <button aria-label="Zoom in" title="Zoom in" onClick={() => zoomIn()}><Icon name="add" /></button>
       {related ? <button className="arrange" onClick={clearRelated}>Back to graph</button> :
       <button className="arrange"  disabled={busy || fitted !== refit} onClick={arrange}
-        title="Arrange visible cards to fit this window and save their positions">
+        title={temporary ? 'Fit matching cards without saving positions' : 'Arrange visible cards to fit this window and save their positions'}>
         {failed ? 'Retry layout' : 'Auto layout'}
       </button>}
       {!related && undo && <button aria-label="Undo layout" title="Undo layout" disabled={busy || fitted !== refit} onClick={undo}>↶</button>}
@@ -240,7 +240,7 @@ export function Canvas({ related, clearRelated, board, entries, filter, focusId,
   const [hover, setHover] = useState<{ id: string; x: number; y: number }>();
   const [drag, setDrag] = useState<{ id: string; position: Position }>();
   const [compact] = useState(() => matchMedia('(max-width: 680px)').matches);
-  const cards = useMemo(() => accommodate(layout(entries, compact), compact), [entries, compact]);
+  const allCards = useMemo(() => accommodate(layout(entries, compact), compact), [entries, compact]);
   const active = useRef(false);
   useEffect(() => {
     active.current = true;
@@ -289,12 +289,41 @@ export function Canvas({ related, clearRelated, board, entries, filter, focusId,
     }
   }
   const titles = useMemo(() => new Map(entries.map(({ item }) => [item.id, item.title])), [entries]);
-  // Keep the complete layout so filtering never repositions siblings or loses children.
   const filtered = filter.length !== cardStates.length;
   const focus = related ? entries.find(e => e.item.id === related) : undefined;
+  // Filter after resolving folds. A matching child can stand alone without its parent.
+  const subset = useMemo(() => filtered && !focus
+    ? allCards.filter(({ entry }) => filter.includes(cardState(entry))) : allCards,
+    [allCards, filter, filtered, focus]);
+  const [retry, setRetry] = useState(0);
+  const [preview, setPreview] = useState<{ key: string; points?: Map<string, Position> }>();
+  // Ignore polling updates that do not affect geometry, preserving manual zoom and pan.
+  const key = filtered && !focus && subset.length ? JSON.stringify([retry, filter, subset.map(({ entry: e, height }) =>
+    [e.item.id, e.item.parentId, e.dependencyIds, cardState(e), height, e.rows?.map(r => r.childId)])]) : '';
+  useEffect(() => {
+    if (!key || !board.current) {
+      setPreview(undefined);
+      return;
+    }
+    const { clientWidth, clientHeight } = board.current;
+    const { x, top, bottom } = autoFit.padding;
+    let cancelled = false;
+    void import('./layered').then(({ arrangeTree }) =>
+      arrangeTree(subset, Math.max(1, clientWidth - 2 * x), Math.max(1, clientHeight - top - bottom))
+    ).then(points => {
+      if (!cancelled) setPreview({ key, points });
+    }).catch(() => {
+      if (!cancelled) setPreview({ key });
+    });
+    return () => { cancelled = true; };
+  }, [key, board]);
+  const points = preview?.key === key ? preview.points : undefined;
+  const cards = useMemo(() => points ? subset.map(c => ({
+    ...c, position: points.get(c.entry.item.id) ?? c.position,
+  })) : subset, [subset, points]);
   const { boxes, owner } = useMemo(() => frames(cards), [cards]);
   const matches = useMemo(() => {
-    if (!focus) return filtered ? cards.filter(({ entry }) => filter.includes(cardState(entry))) : cards;
+    if (!focus) return cards;
     // Temporarily expand direct relatives, including children of a folded card.
     // Keep real placements for edits such as bookmarking while focused.
     const included = new Set([focus.item.parentId, ...focus.dependencyIds ?? []]);
@@ -305,8 +334,8 @@ export function Canvas({ related, clearRelated, board, entries, filter, focusId,
       entry, height: expandedHeight(entry),
       position: { x: i % cols * 320, y: Math.floor(i / cols) * 350 },
     }));
-  }, [cards, entries, filter, filtered, focus, related, compact]);
-  const headings = filtered || focus ? new Map<string, StageHeading>() : stageHeadings(cards, boxes, owner);
+  }, [cards, entries, filter, focus, related, compact]);
+  const headings = focus ? new Map<string, StageHeading>() : stageHeadings(cards, boxes, owner);
   function shifted(id: string, position: Position, move = drag) {
     if (!move) return position;
     while (id !== move.id && owner.has(id)) id = owner.get(id)!;
@@ -359,9 +388,9 @@ export function Canvas({ related, clearRelated, board, entries, filter, focusId,
   // Start at a readable scale on phones. Fit to view still shows every card.
   const nearby = nodes.filter(({ position }) =>
     Math.abs(position.x - cards[0].position.x) < 40 && Math.abs(position.y - cards[0].position.y) <= 340);
-  const initial = compact && !filtered ? { ...fit, nodes: focusId ? [{ id: focusId }] : nearby, minZoom: 0.9 } : fit;
+  const initial = compact && !filtered ? { ...fit, nodes: focusId ? [{ id: focusId }] : nearby, minZoom: 0.9 } : filtered ? autoFit : fit;
   return (
-    <ReactFlow<CardNode> key={filter.join(',')} nodes={nodes} edges={edges} nodeTypes={nodeTypes} fitView fitViewOptions={initial}
+    <ReactFlow<CardNode> key={points ? key : filter.join(',')} nodes={nodes} edges={edges} nodeTypes={nodeTypes} fitView fitViewOptions={initial}
       onInit={flow => {
         jump.current = id => {
           const node = flow.getNode(id);
@@ -425,8 +454,10 @@ export function Canvas({ related, clearRelated, board, entries, filter, focusId,
         </div>
       )}
       <Background gap={20} size={1} color="var(--dots)" />
-      <Zoom related={focus?.item.id} clearRelated={clearRelated} arrange={arrange} refit={refit} busy={filtered || pending || actions.busy} failed={failed}
-        undo={canUndo && undo ? async () => {
+      <Zoom related={focus?.item.id} clearRelated={clearRelated} arrange={filtered ? () => setRetry(n => n + 1) : arrange}
+        refit={filtered ? 0 : refit} busy={!!key && preview?.key !== key || pending || actions.busy}
+        failed={filtered ? preview?.key === key && !points : failed} temporary={filtered}
+        undo={!filtered && canUndo && undo ? async () => {
           if (!await actions.save([undo])) return;
           setUndo(undefined);
           setRefit(n => n + 1);
