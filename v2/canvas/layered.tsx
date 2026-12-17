@@ -153,13 +153,27 @@ function stageRows(vertices: Vertex[], drawing: Map<string, Position>, w: number
   const bands = stages.map((_, i) => vertices.filter(v => v.band === i)).filter(b => b.length);
   // Retain ELK's viewport-dependent orientation when its original drawing
   // already separates the stages in order.
+  const stageGap = 160;
   let bottom = -Infinity;
   if (bands.every(band => {
     const top = Math.min(...band.map(v => drawing.get(v.id)!.y));
     if (top < bottom + 32) return false;
     bottom = Math.max(...band.map(v => drawing.get(v.id)!.y + v.height));
     return true;
-  })) return drawing;
+  })) {
+    // Keep the orientation of an already ordered drawing, adding room
+    // for the heading without moving cards within a section.
+    const right = Math.max(...vertices.map(v => drawing.get(v.id)!.x + (v.width ?? width)));
+    const scale = Math.min(w / right, h / bottom);
+    const gap = Math.min(stageGap, roundUp(36 / scale));
+    let next = -Infinity;
+    for (const band of bands) {
+      const shift = Math.max(0, next - Math.min(...band.map(v => drawing.get(v.id)!.y)));
+      for (const v of band) drawing.get(v.id)!.y += shift;
+      next = Math.max(...band.map(v => drawing.get(v.id)!.y + roundUp(v.height))) + gap;
+    }
+    return drawing;
+  }
   for (const band of bands) band.sort((a, b) => {
     const p = drawing.get(a.id)!, q = drawing.get(b.id)!;
     return p.y - q.y || p.x - q.x;
@@ -183,9 +197,9 @@ function stageRows(vertices: Vertex[], drawing: Map<string, Position>, w: number
         right = Math.max(right, x - 56);
         height = Math.max(height, roundUp(v.height));
       }
-      y += height + 100;
+      y += height + stageGap;
     }
-    const scale = Math.min(w / right, h / (y - 100));
+    const scale = Math.min(w / right, h / (y - stageGap));
     if (scale > best) { best = scale; result = points; }
     if (limit === max) return result;
   }

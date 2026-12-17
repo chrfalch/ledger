@@ -574,7 +574,18 @@ main { --dependency: light-dark(#a04409, #fbbf77); }
 .card.nest .card-actions { top: 12px; }
 .card.nest .subtasks { background: var(--surface); }
 .stage-heading {
-  position: absolute; left: 0; bottom: calc(100% + 8px); pointer-events: none;
-  font-size: 13px; font-weight: 650; letter-spacing: .09em; text-transform: uppercase;
+  position: absolute; left: -1px; bottom: calc(100% + .55em); pointer-events: none;
+  display: flex; align-items: center; gap: .65em;
+  line-height: 1.25; font-weight: 700; letter-spacing: .075em; text-transform: uppercase;
   color: var(--area); white-space: nowrap;
+}
+.stage-heading span {
+  display: grid; place-items: center;
+  min-width: 1.6em; height: 1.6em; padding: 0 .4em; border-radius: 1em;
+  font-size: .8em; font-variant-numeric: tabular-nums; letter-spacing: normal;
+  background: color-mix(in srgb, var(--area) 15%, var(--bg));
+}
+.stage-heading::after {
+  content: ''; flex: 1; height: .08em;
+  background: color-mix(in srgb, var(--area) 35%, var(--border));
 }

@@ -7,7 +7,7 @@ import type { Position, SpaceView } from '../core/planning.js';
 import type { FixtureCommand } from '../server/commands.js';
 import { prerequisite, promoteRow, update, uuid } from './api';
 import { expandedHeight, layout, width } from './layout';
-import { stageHeadings } from './headings';
+import { stageHeadings, type StageHeading } from './headings';
 import { accommodate, boundary, frames } from './groups';
 import { Icon } from './icons';
 
@@ -19,7 +19,7 @@ type Actions = {
   editRow: (id: string, rowId?: string) => void;
   save: (commands: FixtureCommand[]) => Promise<boolean>;
 };
-type CardNode = Node<Entry & Actions & { titles: Map<string, string>; group?: number; heading?: string; focused?: boolean }, 'card'>;
+type CardNode = Node<Entry & Actions & { titles: Map<string, string>; group?: number; heading?: StageHeading; focused?: boolean }, 'card'>;
 
 export const cardStates = ['idea', 'planned', 'working', 'review', 'blocked', 'verified'] as const;
 type CardState = typeof cardStates[number];
@@ -94,7 +94,10 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
   const showNeeds = needs > 0 && (!folded || (!latest && rows.length === 0));
   return (
     <article className={`card${data.group ? ' nest' : ''} state-${state} ${item.kind}${folded ? ' folded' : ''}`} data-state={state} aria-label={cardLabel}>
-      {data.heading && <div className="stage-heading">{data.heading}</div>}
+      {data.heading && <div className="stage-heading" role="heading" aria-level={3}
+        style={{ width: data.heading.span, fontSize: `min(var(--stage-size, 16px), ${data.heading.clearance / 2.35}px)` }}>
+        {data.heading.label} <span>{data.heading.count}</span>
+      </div>}
       <Handle id="up" type="source" position={Side.Top} isConnectable={false} />
       <Handle id="below" type="target" position={Side.Bottom} isConnectable={false} />
       <Handle id="left" type="source" position={Side.Left} isConnectable={false} />
@@ -172,6 +175,8 @@ function Zoom({ related, clearRelated, arrange, undo, busy, failed, refit }: {
   const controls = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const flow = controls.current?.closest<HTMLElement>('.react-flow');
+    // Scale independently of the card text, bounded by the gap on saved layouts.
+    flow?.style.setProperty('--stage-size', Math.max(12, 14 / zoom) + 'px');
     if (flow) flow.dataset.overview = zoom < 0.30 ? 'tiny' : zoom < 0.52 ? 'compact' : 'detail';
   }, [zoom]);
   const previous = useRef<ReturnType<typeof getViewport> | null>(null);
@@ -302,7 +307,7 @@ export function Canvas({ related, clearRelated, board, entries, filter, focusId,
       position: { x: i % cols * 320, y: Math.floor(i / cols) * 350 },
     }));
   }, [cards, entries, filter, filtered, focus, related, compact]);
-  const headings = filtered || focus ? new Map<string, string>() : stageHeadings(cards, boxes, owner);
+  const headings = filtered || focus ? new Map<string, StageHeading>() : stageHeadings(cards, boxes, owner);
   function shifted(id: string, position: Position, move = drag) {
     if (!move) return position;
     while (id !== move.id && owner.has(id)) id = owner.get(id)!;

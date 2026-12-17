@@ -17,7 +17,6 @@
   & .card.nest strong { -webkit-line-clamp: 1; }
   & .card.folded .chips { display: none; }
   & .card.folded { box-shadow: inset 6px 0 var(--area); }
-  & .stage-heading { font-size: 21px; line-height: 1; }
 }
 
 .react-flow[data-overview="tiny"] {

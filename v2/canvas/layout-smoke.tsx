@@ -49,11 +49,14 @@ for (const [w, h] of [[1400, 700], [360, 700]]) {
   const placed = tree.map(c => ({ ...c, position: positions.get(c.entry.item.id)! }));
   const { boxes, owner } = frames(placed);
   assert.equal(boxes.size, 2);
-  assert.deepEqual([...stageHeadings(placed, boxes, owner).values()], ['Verified · 1', 'Working · 1', 'Planned · 3']);
+  const labels = () => [...stageHeadings(placed, boxes, owner).values()].map(h => h.label + ' · ' + h.count);
+  assert.deepEqual(labels(), ['Verified · 1', 'Working · 1', 'Planned · 3']);
   assert.ok(placed[7].position.y + placed[7].height + 32 <= placed[0].position.y);
+  const headings = [...stageHeadings(placed, boxes, owner).values()];
+  assert.ok(headings.every(h => h.clearance >= 160 && h.span >= 264));
   // A manual move into another band must suppress both misleading labels.
   placed[7].position.y = placed[6].position.y;
-  assert.deepEqual([...stageHeadings(placed, boxes, owner).values()], ['Planned · 3']);
+  assert.deepEqual(labels(), ['Planned · 3']);
 }
 
 import { accommodate } from './groups';
