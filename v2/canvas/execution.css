@@ -13,3 +13,8 @@
 .execution-machine { background: var(--muted-bg); padding: 8px; border-radius: 6px; }
 .execution-machine code { display: block; }
 .execution code { white-space: normal; overflow-wrap: anywhere; }
+.execution-filter { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; margin-top: 10px; }
+.execution-filter select { font-size: 12px; padding: 4px 8px; border-radius: 6px; border-color: var(--border-strong); background: var(--surface); cursor: pointer; }
+.execution-count { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.execution-empty { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; margin-top: 10px; font-size: 12px; color: var(--muted); }
+.execution-empty button { min-width: 0; }

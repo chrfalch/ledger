@@ -146,6 +146,8 @@ try {
       await page.getByRole('dialog').waitFor();
       assert.ok(await button('Close').evaluate(el => el === document.activeElement));
       await page.getByText('Execution · Approved · 0 events').click();
+      const sourceFilter = page.getByRole('combobox', { name: 'Execution source' });
+      await sourceFilter.selectOption('worker');
       await writeFile(timeline, JSON.stringify({ run: '12121212-1234-5678-9012-121212121212',
         context: { parentName: 'Mini 1', workerName: 'Mini 2', provider: 'codex', model: 'astra',
           parent: '12121212-1234-5678-9012-121212121212', worker: '34343434-1234-5678-9012-121212121212',
@@ -154,6 +156,14 @@ try {
           { sequence: 2, at: Date.now(), source: 'worker', action: 'progress', state: 'claimed',
             reason: 'private text', publicNote: 'Checked layouts' }] }));
       await page.getByText('Checked layouts').waitFor();
+      assert.equal(await sourceFilter.inputValue(), 'worker');
+      assert.equal(await page.locator('.execution li').count(), 1);
+      await page.getByText('Execution · Claimed · 2 events').waitFor();
+      await sourceFilter.selectOption('parent');
+      assert.equal(await page.locator('.execution li').count(), 0);
+      await button('Show all').click();
+      assert.equal(await sourceFilter.inputValue(), 'all');
+      assert.equal(await page.locator('.execution li').count(), 2);
       assert.doesNotMatch(await page.locator('.execution').innerText(), /private text/);
       await button('Mini 2 · astra').click();
       await page.locator('.execution-machine').getByText('34343434-1234-5678-9012-121212121212').waitFor();
