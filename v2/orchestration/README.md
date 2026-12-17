@@ -61,3 +61,28 @@ uncertain pickup. A stale report revision requires manual reconciliation.
 
 Exit code 2 prints committed assignment states with pending canvas reports.
 Resolve conflicts before retrying sync. No background process retries reports.
+
+## Two-machine trial
+
+Keep the same coordinator directory on the first host. For one assignment
+generate a fresh 32-byte random token as lowercase hex and deliver it in
+private files on the two hosts. Never put the token in a prompt or URL.
+Start the following on the coordinator, substituting the assigned label.
+
+```sh
+node --import tsx v2/orchestration/gateway-cli.ts "$plan" "$run" M5-2 "$token_file"
+```
+
+Forward the printed port through an authenticated SSH connection to the
+worker host with a loopback-only reverse forward. Copy the standalone
+[client](remote.mjs) there and verify its digest. On that host run
+`node remote.mjs "$token_file" "$forwarded_port" claim` once. Proceed
+only on 204. Run the approved work, return evidence separately, then
+use the same command with `review`. On any error stop and have the parent
+inspect the journal with sync. The parent verifies locally. Close the
+forward and gateway and remove both token files after the trial.
+
+The gateway expires after 15 minutes. Its bearer can claim and request
+review for one assignment. This trusted trial uses one coordinator capacity
+pool. Machine labels do not attest remote identity or prove results.
+T3 dispatch and evidence inspection remain parent responsibilities.
