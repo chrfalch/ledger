@@ -74,7 +74,17 @@ function App() {
     try { return localStorage.getItem('ledger.v2.sidebar') === 'closed'; }
     catch { return false; }
   });
+  const sidebarButton = useRef<HTMLButtonElement>(null);
   const sidebarLabel = collapsed ? 'Open sidebar' : 'Close sidebar';
+  const sidebarToggle = (
+    <button ref={sidebarButton} aria-label={sidebarLabel} title={sidebarLabel} aria-controls="planning-sidebar"
+      aria-expanded={!collapsed} onClick={() => {
+        setCollapsed(value => !value);
+        requestAnimationFrame(() => sidebarButton.current?.focus({ preventScroll: true }));
+      }}>
+      <Icon name="sidebar" />
+    </button>
+  );
   useEffect(() => {
     try { localStorage.setItem('ledger.v2.sidebar', collapsed ? 'closed' : 'open'); }
     catch { /* The toggle still works when device storage is unavailable. */ }
@@ -258,6 +268,7 @@ function App() {
           </svg>
           Ledger
           <ThemeSwitch />
+          {!collapsed && sidebarToggle}
         </div>
         <section>
           <div className="section-title">
@@ -288,10 +299,7 @@ function App() {
       </nav>
       <main>
         <header>
-          <button aria-label={sidebarLabel} title={sidebarLabel} aria-controls="planning-sidebar"
-            aria-expanded={!collapsed} onClick={() => setCollapsed(value => !value)}>
-            <Icon name="sidebar" />
-          </button>
+          {collapsed && sidebarToggle}
           <h1>{space?.title ?? 'Planning canvas'}</h1>
           {space && <>
             <button aria-label="Rename space" title="Rename space" disabled={disabled} onClick={() => setPanel({ type: 'rename-space' })}><Icon name="edit" /></button>

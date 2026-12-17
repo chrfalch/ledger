@@ -586,7 +586,8 @@ try {
       const headingSize = await frame.locator('.stage-heading').evaluate(el => parseFloat(getComputedStyle(el).fontSize));
       const mainWidth = () => page.locator('main').evaluate(el => el.clientWidth);
       const originalWidth = await mainWidth();
-      await button('Close sidebar').click();
+      await page.locator('#planning-sidebar .theme-switch + button[aria-label="Close sidebar"]').click();
+      await page.locator('main header button[aria-label="Open sidebar"]').waitFor();
       assert.ok(await mainWidth() > originalWidth);
       assert.equal(await button('Open sidebar').getAttribute('aria-expanded'), 'false');
       await page.reload();
