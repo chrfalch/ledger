@@ -345,7 +345,7 @@ function App() {
         <section className="bookmarks">
           <h2>Bookmarks</h2>
           {bookmarks.map(({ item }) => <button key={item.id} className={`nav-row ${item.kind}`} disabled={disabled}
-            onClick={() => visit(item.id)}><Icon name={item.kind} /><span>{item.title}</span></button>)}
+            onClick={() => visit(item.id)}><Icon name="bookmark" /><span>{item.title}</span></button>)}
           {!bookmarks.length && <p>Bookmark a card to find it here.</p>}
           <select aria-label="Bookmarks" value="" disabled={disabled || !bookmarks.length}
             onChange={event => visit(event.target.value)}>

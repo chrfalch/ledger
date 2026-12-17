@@ -203,7 +203,8 @@ header {
 .card .content:active { cursor: grabbing; }
 .card-actions { display: flex; position: absolute; top: 6px; right: 6px; }
 .card-actions svg { color: currentColor; }
-.card-actions button[aria-pressed=true] svg { color: var(--area); fill: currentColor; }
+.card-actions button[aria-pressed=true] svg { color: var(--area); }
+.card-actions button[aria-pressed=true] svg, .bookmarks .nav-row svg { fill: currentColor; }
 .card :is(.card-actions button, .subtasks button):hover:enabled,
 .card .row a:hover {
   background: color-mix(in srgb, var(--text) 7%, transparent);

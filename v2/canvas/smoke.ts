@@ -114,6 +114,10 @@ try {
   await card.waitFor();
   await card.getByTitle('Bookmark').click();
   await card.getByTitle('Remove bookmark').waitFor();
+  const sidebarBookmark = page.locator('.bookmarks .nav-row svg').first();
+  assert.equal(await sidebarBookmark.locator('path').getAttribute('d'),
+    await card.getByTitle('Remove bookmark').locator('path').getAttribute('d'));
+  assert.equal(await sidebarBookmark.evaluate(el => getComputedStyle(el).fill === getComputedStyle(el).color), true);
   const percent = page.locator('output');
   const initial = await percent.textContent();
   await button('Zoom out').click();
