@@ -130,6 +130,8 @@ try {
       assert.equal(await card.getByText(title).count(), 1);
       assert.equal(await page.getByText('Check persistence', { exact: true }).count(), 0);
       await card.locator('.content').click();
+      await page.getByRole('dialog').waitFor();
+      assert.ok(await button('Close').evaluate(el => el === document.activeElement));
       await page.getByText('Execution · Approved · 0 events').click();
       await writeFile(timeline, JSON.stringify({ run: '12121212-1234-5678-9012-121212121212',
         context: { parentName: 'Mini 1', workerName: 'Mini 2', provider: 'codex', model: 'astra',

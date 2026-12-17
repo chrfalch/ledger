@@ -177,9 +177,9 @@ export function Sheet({ panel, view, entry, close, disabled, save, notice, visit
   useEffect(() => {
     const element = dialog.current!;
     element.showModal();
-    element.querySelector('input')?.focus();
+    if (panel.type !== 'details') element.querySelector('input')?.focus();
     return () => element.close();
-  }, []);
+  }, [panel.type]);
 
   function submit() {
     const name = title.trim();
