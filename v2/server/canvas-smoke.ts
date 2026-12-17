@@ -1,7 +1,7 @@
 // Run the built app over HTTP against a disposable database with no API mocks.
 import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { run as plan } from '../client/cli.js';
@@ -170,6 +170,17 @@ try {
       assert.equal(await page.locator('.execution a').getAttribute('href'),
         't3-thread://v2/34343434-1234-5678-9012-121212121212/mcp:launch:' + 'a'.repeat(64));
       await page.getByText('Worker checks confirmed').waitFor();
+      await sourceFilter.selectOption('handoffs');
+      await page.getByText('No handoffs or decisions yet.').waitFor();
+      const run = JSON.parse(await readFile(timeline, 'utf8'));
+      run.events.push(
+        { sequence: 3, at: Date.now(), source: 'worker', action: 'deliver', state: 'review', commit: 'c'.repeat(40) },
+        { sequence: 4, at: Date.now(), source: 'parent', action: 'decide', state: 'accepted', publicNote: 'Verified combined tests' },
+      );
+      await writeFile(timeline, JSON.stringify(run));
+      await page.getByText('Verified combined tests').waitFor();
+      await page.getByText('cccccccc', { exact: true }).waitFor();
+      assert.equal(await page.locator('.execution li').count(), 2);
       await historyRegion.getByText('r2').waitFor();
       await historyRegion.getByText('Verify independent layouts for shared items').waitFor();
       assert.deepEqual(await historyRegion.locator('li .rev').allTextContents(), ['r2', 'r1']);

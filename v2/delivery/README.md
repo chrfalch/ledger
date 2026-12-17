@@ -54,3 +54,11 @@ No operator intervention was requested between dispatch and draft creation.
 Manual source transfer and board reporting were still required. The run
 did not exercise automatic publication, independent worker attestation or
 a matched v1 comparison.
+
+## Preparing a T3 draft handoff
+
+The combined test passes the actual Git refs, diff and successful test
+output digest to `prepareDraftHandoff` before simulating publication.
+It requires current branch and destination names even when both commit IDs
+still match. A successful payload carries `publish: false`. The receiving
+parent must still verify authority and recheck the refs before acting.

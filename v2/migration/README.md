@@ -35,3 +35,17 @@ not grant execution rights or restore live claims. The fixture has no
 workers, uses a local backup and an in-process expected view, and simulates
 the outstanding-effect count. It does not establish off-host recovery,
 writer exclusion, arbitrary reverse conversion or cutover readiness.
+
+## Two-machine planning recovery
+
+Run `LEDGER_TRIAL_MINI2=1 node --import tsx --test v2/migration/offhost.test.ts`
+on the trusted fixture host with the verified SSH alias `mini2`. Without the
+flag only the in-memory transport runs. The remote receives two AES-GCM
+packets in a fresh private temporary directory and returns SHA-256 checksums.
+The first packet holds a planning snapshot and the second binds one newer
+create operation to that snapshot. After deleting the original database the
+trial retrieves both, replays twice and compares the entire space view.
+
+The controller retains key material and expected hashes in memory. This
+tests database loss only. SSH checksums do not prove power-loss durability.
+The trial does not supply key escrow, continuous replication or failover.

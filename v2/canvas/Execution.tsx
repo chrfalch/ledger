@@ -6,7 +6,8 @@ import { threadUrl } from '../../web/src/threadlink';
 import './execution.css';
 
 const SOURCES = [
-  { value: 'all', label: 'All sources' },
+  { value: 'all', label: 'All events' },
+  { value: 'handoffs', label: 'Handoffs and decisions' },
   { value: 'parent', label: 'Parent' },
   { value: 'worker', label: 'Worker' },
   { value: 'operator', label: 'Operator' },
@@ -45,7 +46,9 @@ export function Execution({ spaceId, itemId, parent, visit }: {
   if (failed) return <small>Execution history unavailable. Retrying…</small>;
   if (!timeline) return null;
   const { events, context } = timeline;
-  const visible = filterExecution(events, source);
+  const visible = source === 'handoffs'
+    ? events.filter(event => ['record-dispatch', 'deliver', 'blocked', 'decide', 'revoke'].includes(event.action))
+    : filterExecution(events, source);
   const selectedSource = SOURCES.find(option => option.value === source) ?? SOURCES[0];
   const link = context?.thread && threadUrl({ thread: context.thread, environment: context.worker });
   const actor = (sequence: number, role: 'parent' | 'worker') => context ?
@@ -109,7 +112,7 @@ export function Execution({ spaceId, itemId, parent, visit }: {
       </li>;
     })}</ol> : <div className="execution-empty">
       <p role="status">
-        {source === 'all' ? 'No execution events yet.' : `No ${selectedSource.label.toLowerCase()} events in this run.`}
+        {source === 'all' ? 'No execution events yet.' : source === 'handoffs' ? 'No handoffs or decisions yet.' : `No ${selectedSource.label.toLowerCase()} events in this run.`}
       </p>
       {source !== 'all' && <button type="button" onClick={() => { setSource('all'); setMachine(undefined); }}>Show all</button>}
     </div>}

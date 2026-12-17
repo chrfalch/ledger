@@ -8,6 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { DraftTrial, type DraftRequest } from './draft.js';
 import { EvidenceStore } from './evidence.js';
+import { prepareDraftHandoff } from './prepare.js';
 import { LandingJournal } from './landing.js';
 
 test('two child landings, retained combined review and one draft across two lost replies', t => {
@@ -77,7 +78,16 @@ test('pending', () => assert.deepEqual(feature.pending(tasks), tasks.slice(1)));
     revoked: false, allowDraft: true,
   }), r => git('rev-parse', baseRef) === r.base && landing.recover(run).head === r.head &&
     files.read('reviewer', 'review', revision, r.manifest).diff === git('diff', r.base, r.head));
-  draft.grant(request);
+  const result = prepareDraftHandoff({
+    request, evidence: { store: files, reader: 'reviewer', upload: 'review', revision },
+    pinned: { destination: baseRef.slice('refs/heads/'.length), branch: ref.slice('refs/heads/'.length),
+      base: git('rev-parse', baseRef), head: git('rev-parse', ref), diff: git('diff', baseRef, ref) },
+    tests: { status: 'passed', command: 'node --test --test-reporter=tap feature.test.mjs',
+      base, head, passed: 2, failed: 0, exitCode: 0, outputSha256: createHash('sha256').update(payload.tests).digest('hex') },
+  });
+  if (!result.ok) assert.fail(JSON.stringify(result.blockers));
+  assert.equal(result.handoff.publish, false);
+  draft.grant(result.handoff.request);
   assert.throws(() => draft.publish(request, 'after-create'), /Lost forge reply/);
   files.close();
   rmSync(repo, { recursive: true });

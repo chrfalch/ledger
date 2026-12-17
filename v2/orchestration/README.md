@@ -112,3 +112,12 @@ once. The verdict remains unknown. This comparison covers the selected
 scripts only. V1 attached evidence while v2 recorded review markers.
 Verify durable review evidence and observe real agent turns and operator
 interventions before treating the difference as a workflow improvement.
+
+The question-flow tests exercise a trusted local coordinator with a
+companion SQLite question log. An unanswered question blocks completion
+and dependent pickup across restart. Recording an answer in this fixture
+does not prove a T3 session consumed it. Use synthetic answers only.
+
+The remote-pickup tests in `../integration` connect placement, transactional
+subscription reservation and target verification. Only simulated pickup
+is permitted. The live adapter remains unverified.
