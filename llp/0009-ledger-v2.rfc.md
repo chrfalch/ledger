@@ -1319,7 +1319,14 @@ while evaluating the next stage.
    and an applied answer. Test parent runs, questions, moves, quick
    work and retirement against the acceptance matrix. Rehearse migration
    and restore before enabling production writes.
-6. **Cut over an entire isolated store.** Use the current global store
+6. **Cut over an entire isolated store.** For the personal installation,
+   an agent coordinates a one-time move when the operator requests it.
+   Reuse deterministic inventory, verification and restore tools. Keep a
+   durable record of each step so a replacement agent can resume from
+   verified evidence. No scheduled migration service or ongoing dual
+   writes are planned. The operator resolves ambiguous records and
+   authorises switching writers after reviewing the evidence.
+   Use the current global store
    boundary. Include all repos, aliases, task states, archives, dependency
    links, outstanding decisions and fleet settings. Never split a store by
    task, parent or repository. Reject cross-store links. Run pilots on

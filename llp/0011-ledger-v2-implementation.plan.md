@@ -163,6 +163,27 @@ migration rehearsals (M1). No implementation may substitute an agent's
 assertion for a protected decision. No merge to main follows
 automatically from finishing this list.
 
+### One-time migration and everyday use
+
+Defer M1 until the operator wants to move the live store. Continue
+everyday canvas and trusted agent workflows on the separate v2 store.
+Keep the disposable rehearsals and the outcome comparison available.
+A successful fixture run alone never authorises a live move.
+
+For the one-time job, the coordinating agent records each step in a
+private migration manifest outside the stores being replaced.
+
+1. Inventory all writers and preserve each replica before synchronising.
+   Record frozen revisions, file digests and unresolved differences.
+2. Stage the reconciled data separately. Ask the operator to settle
+   conflicts. Compare task identities, relationships, outcomes, aliases,
+   evidence and required workflows against the frozen source.
+3. Verify restore and reverse export including a post-import write in
+   isolation. Present remaining gaps and rollback evidence to the operator.
+4. Follow LLP 0009 steps 6–8 for the switch. Stop on changed inputs or
+   missing evidence. After interruption, verify the last recorded result
+   before resuming. Leave v1 authoritative until the approved switch.
+
 ### Joining the R2 experiments
 
 Develop R2a–c in parallel with synthetic inputs. Keep the parent blocked
