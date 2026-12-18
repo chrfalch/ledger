@@ -855,6 +855,20 @@ try {
       assert.deepEqual(positions(), after);
       assert.ok(headingSize > parseFloat(originalSize) && headingSize <= 24, 'Distant headings get a bounded boost');
       assert.deepEqual(positions(), after);
+      await button('Fit to view').click();
+      await page.waitForTimeout(500);
+      const removeCard = (itemId: string) => store.apply({ action: 'remove-placement', spaceId, itemId,
+        revision: store.getPlacement(spaceId, itemId)!.revision, operation: 'remove-' + itemId });
+      removeCard('second');
+      const fading = page.locator('.removal-fade[inert] .card');
+      await fading.waitFor({ state: 'attached' });
+      assert.equal(await fading.locator('[id]').count(), 0);
+      await fading.waitFor({ state: 'detached' });
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      removeCard('first');
+      await page.locator('[data-id="first"]').waitFor({ state: 'detached' });
+      assert.equal(await fading.count(), 0);
+      await page.emulateMedia({ reducedMotion: 'no-preference' });
     });
     await run(async store => {
       const spaceId = 'vertical';

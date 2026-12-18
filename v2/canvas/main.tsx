@@ -5,6 +5,7 @@ import { createRoot } from 'react-dom/client';
 import type { FixtureCommand } from '../server/commands.js';
 import { load, Rejected, send } from './api';
 import { ThemeSwitch } from '../../web/src/theme.tsx';
+import { RemovalFade } from './RemovalFade';
 import { Activity } from './Activity';
 import { Search } from './Search';
 import { visibleTaskIds } from '../core/visibility.js';
@@ -398,6 +399,7 @@ function App() {
               requestAnimationFrame(() => document.getElementById('card-' + id)?.focus({ preventScroll: true }));
             }} />}
           <div className="board" ref={board} inert={drawerOpen}>
+            {space && <RemovalFade key={space.id} entries={entries} />}
             {entries.length ? <Canvas camera={restored.camera} recordCamera={recordCamera} cue={cue} related={related} clearRelated={() => setRelated(undefined)} filter={filter} board={board} key={space!.id + ':' + focusId + ':' + restored.epoch} entries={entries} focusId={focusId} jump={jump}
               setGesturing={setGesturing}
               busy={disabled} open={open} save={save} visit={visit}

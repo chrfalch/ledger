@@ -445,7 +445,8 @@ main { --dependency: light-dark(#a04409, #fbbf77); }
   color: var(--accent);
   background: color-mix(in srgb, var(--accent) 10%, var(--surface));
 }
-.board { height: 100%; }
+.board { height: 100%; position: relative; }
+.removal-fade { position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: 1; }
 .board[inert] { opacity: 0.55; }
 .drawer {
   position: absolute;
