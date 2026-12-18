@@ -8,6 +8,31 @@
 **Updated:** 2026-12-18
 **Related:** LLP 0001, LLP 0002, LLP 0004, LLP 0005, LLP 0006, LLP 0008, LLP 0009, LLP 0011
 
+## What comes first
+
+I can open any agent and ask where we left off. Give me the short version
+and a link to the task. If I ask a question, answer it. When I say to take
+the lead, keep independent work moving within the agreed scope. If another
+agent owns the tree, pass my instruction along and show me whether it was
+received and acted on. Let me choose a successor if that owner disappears.
+
+The [development roadmap](0011-ledger-v2-implementation.plan.md#development-roadmap)
+orders the work by the benefit to the operator.
+
+1. **A · Everyday Ledger.** Resume work, coordinate across repositories and
+   keep small fixes cheap. Any capable agent can use the same protocol.
+2. **B · Follow-up and waiting.** Ask what needs me across projects, see
+   what changed on a PR and release resources safely while waiting.
+3. **C · Metering and workflow improvement.** See what the work cost and
+   teach the agent a better procedure. Review a suggestion before using it.
+4. **D · Distributed execution.** Qualify scheduling, subscription allocation,
+   recovery and delivery independently before trusting them with real work.
+
+The canvas supports all four. Agents include direct task links in progress
+updates. Other people's additions and removals leave my view in place.
+Only an explicit request to focus should move my camera to another card.
+I can rearrange the graph when I choose. Rich media and Kanban can wait.
+
 ## A day with Ledger
 
 This opening example assumes an authorised orchestrator remains active

@@ -65,6 +65,34 @@ proves neither remote access, caller isolation nor off-host recovery.
 Only the hub opens the production database. Never share its file with a
 CLI, mount it remotely or authorise execution from a lab record.
 
+### How the everyday tools cooperate
+
+A normal conversation has no startup query. On task intent return a small
+index with counts, freshness, task links and available detail reads. A recap
+is read-only. Explicit delegation lets the owner pursue the agreed goal,
+including independent branches, within the current permissions. A second
+agent records an instruction for the owner and reports its outcome. Never
+treat a missing owner as implicit authority to take over.
+
+Offer Quick Work for a self-contained change. After agreement skip task
+registration and context lookup. Keep repository rules, isolated checkout,
+build locations and cleanup consent in force. Ask before expanding into a
+task tree. A standalone PR can still be followed.
+
+When asked to place new work, Ledger can recommend an eligible host using
+fresh capacity, provider availability, repository, tool and disk evidence.
+Explain exclusions and unknowns. Honour explicit machine and model choices
+or report why they cannot be satisfied. The agent uses its own harness to
+create a thread. A recommendation neither reserves an account nor launches
+work. The later scheduler must independently revalidate and reserve capacity.
+
+The operator inbox combines questions, instructions, PR observations and
+ready work across authorised projects. Give each observation a stable
+identity and a replayable cursor. Separate seen, acknowledged, decided and
+applied states. Reconnecting may reveal a gap. Show it until reconciled.
+A check-in may surface a suggested action but cannot send a reply or approve
+a change. Background observation needs no agent turn or active checkout.
+
 ### Task working memory
 
 Compose one working record from authoritative SQLite facts. The existing
@@ -1300,6 +1328,17 @@ offline CLIs and loaded hooks. Removing Git write access alone cannot
 prevent a legacy local launch.
 
 ## Workflows, resource limits and measurement
+
+Keep conversational procedures scoped to the operator, repository and role.
+An Expo colleague review, SDK duty and a React Native codeowner review may
+have different next steps. On request propose a short reusable procedure
+from prior outcomes. Offer OK and Cancel or accept an explicit text answer.
+Show what the choice authorises. Repetition does not imply permission.
+A grant to re-review an update need not include posting the reply. Bind any
+required posting approval to its exact content and current target. Preserve
+separate review, publication and merge checks. Record accepted changes as
+inspectable, reversible versions for future runs. Keep raw conversations and
+credentials outside shared workflow definitions.
 
 Pin the effective workflow version, role configuration and task-level
 limits at admission. Keep personal defaults outside core code. Recheck
