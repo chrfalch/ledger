@@ -73,7 +73,7 @@ function Subtasks({ rows = [], placement, item, busy, editRow, visit, save, titl
   );
 }
 
-function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
+function Card({ positionAbsoluteX, data, id, height, width: cardWidth }: NodeProps<CardNode>) {
   const refreshHandles = useUpdateNodeInternals();
   useEffect(() => { refreshHandles(id); }, [refreshHandles, id, height, cardWidth, data.item.kind, data.group]);
   const { item, placement, open, save, busy, rows = [] } = data;
@@ -105,8 +105,8 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
   return (
     <article className={`card${data.group ? ' nest' : ''} state-${state} ${item.kind}${folded ? ' folded' : ''}`} data-state={state} aria-label={cardLabel}>
       {data.heading && <div className="stage-heading" role="heading" aria-level={3}
-        style={{ left: data.heading.offset - 1, width: data.heading.span, '--band-height': data.heading.height + 'px', fontSize: `min(var(--stage-size, 14px), ${data.heading.clearance / 2.35}px)` } as React.CSSProperties}>
-        {data.heading.label} <span>{data.heading.count}</span>
+        style={{ left: data.heading.offset - 1, width: data.heading.span, '--band-height': data.heading.height + 'px', '--band-x': positionAbsoluteX + data.heading.offset - 1 + 'px', fontSize: `min(var(--stage-size, 14px), ${data.heading.clearance / 2.35}px)` } as React.CSSProperties}>
+        {data.heading.label}
       </div>}
       <Handle id="up" type="source" position={Side.Top} isConnectable={false} />
       <Handle id="below" type="target" position={Side.Bottom} isConnectable={false} />
@@ -192,8 +192,17 @@ function Zoom({ recordCamera, restored, readFromTop, temporary, related, clearRe
   useEffect(() => {
     const flow = controls.current?.closest<HTMLElement>('.react-flow');
     // Boost distant headings, capped at 1.6 times the card title size.
-    flow?.style.setProperty('--stage-size', Math.min(24, Math.max(14, 7 / zoom)) + 'px');
-  }, [zoom]);
+    if (!flow) return;
+    flow.style.setProperty('--stage-size', Math.min(24, Math.max(14, 7 / zoom)) + 'px');
+    const measure = () => {
+      flow.style.setProperty('--stage-view-left', (16 - x) / zoom + 'px');
+      flow.style.setProperty('--stage-view-right', (flow.clientWidth - 16 - x) / zoom + 'px');
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(flow);
+    return () => observer.disconnect();
+  }, [x, zoom]);
   const previous = useRef<ReturnType<typeof getViewport> | null>(null);
   const initialRelated = useRef(restored ? related : undefined);
   useEffect(() => {

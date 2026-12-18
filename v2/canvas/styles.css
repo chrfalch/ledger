@@ -572,7 +572,10 @@ main { --dependency: light-dark(#a04409, #fbbf77); }
 .edge-tip small { color: var(--muted); margin-top: 4px; }
 
 .focus-root .card { outline: 4px solid var(--area); outline-offset: 5px; }
-.card.nest { background: color-mix(in srgb, var(--area) 4%, color-mix(in srgb, var(--bg) 88%, transparent)); box-shadow: none; }
+.card.nest {
+  background: color-mix(in srgb, color-mix(in srgb, var(--area), var(--wash)) 20%, var(--bg));
+  box-shadow: none;
+}
 .card.nest .content, .card.nest .content:hover:enabled {
   height: 58px; background: var(--wash); border-radius: 10px 10px 0 0;
   flex-direction: row; align-items: center; padding: 0 111px 0 14px; gap: 12px;
@@ -582,22 +585,17 @@ main { --dependency: light-dark(#a04409, #fbbf77); }
 .card.nest .card-actions { top: 12px; }
 .card.nest .subtasks { background: var(--surface); }
 .stage-heading {
-  position: absolute; left: -1px; bottom: calc(100% + .55em); pointer-events: none;
-  display: flex; align-items: center; gap: .65em;
+  position: absolute; left: -1px; bottom: calc(100% + 22px); pointer-events: none;
   line-height: 1.25; font-weight: 700; letter-spacing: .075em; text-transform: uppercase;
   color: var(--area); white-space: nowrap;
 }
-.stage-heading span {
-  display: grid; place-items: center;
-  min-width: 1.6em; height: 1.6em; padding: 0 .4em; border-radius: 1em;
-  font-size: .8em; font-variant-numeric: tabular-nums; letter-spacing: normal;
-  background: color-mix(in srgb, var(--area) 15%, var(--bg));
-}
 .stage-heading::after {
-  content: ''; position: absolute; inset: -.45em -14px auto;
-  height: calc(100% + 1em + var(--band-height) + 14px);
+  content: ''; position: absolute; top: -15px;
+  left: min(-22px, calc(var(--stage-view-left, var(--band-x)) - var(--band-x)));
+  right: min(-22px, calc(var(--band-x) + 100% - var(--stage-view-right, var(--band-x))));
+  height: calc(100% + var(--band-height) + 59px);
   border: 1.5px solid color-mix(in srgb, var(--area) 65%, var(--border-strong)); border-radius: 12px;
-  background: transparent; pointer-events: none;
+  opacity: .55; pointer-events: none;
 }
 
 .app[data-collapsed="true"] { grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
