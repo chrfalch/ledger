@@ -96,7 +96,14 @@ function App() {
         preferences.current = saved === undefined || !nextSpace ? null : { space: nextSpace, value };
         setFilter(cardStates.filter(s => value.states.includes(s)));
         setRelated(snapshot.view?.entries.find(e => e.item.id === value.related)?.item.id);
-        if (!linked && value.panel) setPanel({ type: value.panel });
+        // Only resume on entry. Following history back to the bare current
+        // space dismisses the sheet. A specific link always wins, even if stale.
+        if (linked === undefined) {
+          if (value.panel) setPanel({ type: value.panel });
+          else if (value.selected && snapshot.view?.entries.some(e => e.item.id === value.selected)) {
+            open(value.selected);
+          }
+        }
         setFocusId(focus);
         setRestored(prev => ({ epoch: prev.epoch + 1, camera: value.camera }));
       } else if (focus && !route) {
@@ -139,11 +146,11 @@ function App() {
     if (!active || active.space !== space?.id) return;
     const old = active.value;
     const changedGraph = old.related !== related || old.states.join() !== filter.join();
-    if (!changedGraph && old.panel === drawer) return;
-    active.value = { collapsed: old.collapsed, states: [...filter], related, panel: drawer,
+    if (!changedGraph && old.panel === drawer && old.selected === detailId) return;
+    active.value = { collapsed: old.collapsed, states: [...filter], related, selected: detailId, panel: drawer,
       camera: old.related !== related ? undefined : old.camera };
     savePreferences(active.space, active.value);
-  }, [space?.id, filter, related, drawer]);
+  }, [space?.id, filter, related, drawer, detailId]);
 
   useEffect(() => {
     function navigate() {

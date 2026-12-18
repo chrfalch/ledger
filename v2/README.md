@@ -162,7 +162,9 @@ leaves the graph in place. On narrow screens, More options holds the theme switc
 Refresh, Machines and Activity.
 
 Share a space with `#SPACE` or a task with `#SPACE?task=ITEM`. Back and
-Forward navigate spaces and task sheets. The canvas ignores legacy view
+Forward navigate spaces and task sheets. Returning to a space restores its
+last open task or idea if still placed there. Explicit task links take
+precedence. Closing the sheet clears the remembered selection. The canvas ignores legacy view
 parameters. Pan, zoom, state filters, related-task focus and the
 active Activity or Machines drawer are stored in SQLite per space and
 browser. The browser holds a random viewer key in local storage. This key

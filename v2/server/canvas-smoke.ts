@@ -946,6 +946,29 @@ try {
       await linkedTitle.waitFor();
       await page.goForward();
       await linkedTitle.waitFor({ state: 'detached' });
+      // A space switch keeps each selection. A bare return restores the sheet
+      // without centering the card, while a direct link takes precedence.
+      const switchSpace = async (hash: string) => {
+        await page.goto(new URL('/#' + hash, link).href);
+        await page.getByRole('button', { name: hash === 'canvas' ? 'Space: Canvas workshop' : 'Space: Nested tasks' }).waitFor();
+        await ready();
+      };
+      await page.goto(link);
+      await linkedTitle.waitFor();
+      const rememberedCamera = await camera();
+      await switchSpace('canvas');
+      await linkedTitle.waitFor({ state: 'detached' });
+      await switchSpace('nested');
+      await page.waitForURL(url => url.hash === '#nested?task=second');
+      await page.waitForFunction(value => document.querySelector<HTMLElement>('.react-flow__viewport')?.style.transform === value, rememberedCamera);
+      assert.equal(await linkedTitle.inputValue(), 'second');
+      await switchSpace('canvas');
+      await switchSpace('nested?task=first');
+      assert.equal(await linkedTitle.inputValue(), 'first');
+      await button('Close').click();
+      await switchSpace('canvas');
+      await switchSpace('nested');
+      assert.equal(await linkedTitle.count(), 0);
       await page.goto(new URL('/#nested?task=missing', link).href);
       await page.getByText('This task is unavailable in the linked space.').waitFor();
       assert.deepEqual(positions(), after);
@@ -964,6 +987,13 @@ try {
       removeCard('first');
       await page.locator('[data-id="first"]').waitFor({ state: 'detached' });
       assert.equal(await fading.count(), 0);
+      await page.goto(new URL('/#nested?task=group', link).href);
+      await linkedTitle.waitFor();
+      await switchSpace('canvas');
+      removeCard('group');
+      await switchSpace('nested');
+      assert.equal(await linkedTitle.count(), 0);
+      assert.equal(new URL(page.url()).hash, '#nested');
       await page.emulateMedia({ reducedMotion: 'no-preference' });
     });
     await run(async store => {

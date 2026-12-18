@@ -29,8 +29,13 @@ test('view settings survive reopen without leaking across spaces, viewers or pla
     assert.equal((await get('canvas', 'bad')).status, 400);
     assert.equal((await save(prefs, '0')).status, 403);
     assert.equal((await save(prefs)).status, 200);
+    const selection = { states: ['working'], collapsed: false, selected: 'shared-layout' };
+    assert.equal((await save(selection)).status, 200);
+    assert.deepEqual(await (await get('canvas')).json(), selection);
+    assert.equal((await save({ ...selection, selected: '../' })).status, 400);
+    assert.equal((await save(prefs)).status, 200);
     for (const patch of [{ camera: { ...prefs.camera, zoom: -1 } }, { states: ['unknown'] },
-      { states: ['idea', 'idea'] }, { panel: 'details' }, { placement: {} }, { related: '../' }]) {
+      { states: ['idea', 'idea'] }, { panel: 'details' }, { selected: 'shared-layout' }, { placement: {} }, { related: '../' }]) {
       assert.equal((await save({ ...prefs, ...patch })).status, 400);
     }
     assert.deepEqual(await (await get('canvas')).json(), prefs);

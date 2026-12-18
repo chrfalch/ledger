@@ -5,17 +5,19 @@ export type Preferences = {
   states: string[];
   collapsed: boolean;
   related?: string;
+  selected?: string;
   panel?: 'machines' | 'activity';
 };
 
 export function validPreferences(value: unknown): value is Preferences {
   if (!value || typeof value !== 'object' || Array.isArray(value) ||
-      Object.keys(value).some(key => !['camera', 'states', 'collapsed', 'related', 'panel'].includes(key))) return false;
-  const { camera, states, collapsed, related, panel } = value as Preferences;
+      Object.keys(value).some(key => !['camera', 'states', 'collapsed', 'related', 'selected', 'panel'].includes(key))) return false;
+  const { camera, states, collapsed, related, selected, panel } = value as Preferences;
   const known = ['idea', 'planned', 'working', 'review', 'blocked', 'deferred', 'verified'];
   return typeof collapsed === 'boolean' && Array.isArray(states) && states.every(s => known.includes(s))
     && new Set(states).size === states.length
     && (related === undefined || (typeof related === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(related)))
+    && (selected === undefined || (panel === undefined && typeof selected === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(selected)))
     && (panel === undefined || panel === 'machines' || panel === 'activity')
     && (camera === undefined || (camera !== null && typeof camera === 'object' && Object.keys(camera).length === 3
       && [camera.x, camera.y, camera.zoom].every(Number.isFinite)
