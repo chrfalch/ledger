@@ -377,10 +377,18 @@ export function Canvas({ camera, recordCamera, cue, related, clearRelated, board
   const titles = useMemo(() => new Map(entries.map(({ item }) => [item.id, item.title])), [entries]);
   const filtered = filter.length !== cardStates.length;
   const focus = related ? entries.find(e => e.item.id === related) : undefined;
+  const { marked } = useChanges();
+  // A folded card carries its descendants’ badges. Expanded parents should
+  // not bypass the state filter merely because a child has an update.
+  const passesState = useMemo(() => (entry: Entry) => {
+    if (filter.includes(cardState(entry))) return true;
+    const affected = marked.get(entry.item.id);
+    return !!affected && (affected.includes(entry.item.id) || (!focus && entry.placement.folded));
+  }, [filter, marked, focus]);
   // Filter after resolving folds. A matching child can stand alone without its parent.
   const subset = useMemo(() => filtered && !focus
-    ? allCards.filter(({ entry }) => filter.includes(cardState(entry))) : allCards,
-    [allCards, filter, filtered, focus]);
+    ? allCards.filter(({ entry }) => passesState(entry)) : allCards,
+    [allCards, passesState, filtered, focus]);
   const filterKey = filter.join(',');
   const [previewRequest, setPreviewRequest] = useState<{ id: number; filterKey: string; worldWidth: number }>();
   const [preview, setPreview] = useState<{ key: string; points?: Map<string, Position> }>();
@@ -418,14 +426,14 @@ export function Canvas({ camera, recordCamera, cue, related, clearRelated, board
     // Temporarily expand direct relatives, including children of a folded card.
     // Keep real placements for edits such as bookmarking while focused.
     const included = new Set([focus.item.parentId, ...focus.dependencyIds ?? []]);
-    const neighbors = entries.filter(e => e !== focus && filter.includes(cardState(e)) &&
+    const neighbors = entries.filter(e => e !== focus && passesState(e) &&
       (included.has(e.item.id) || e.item.parentId === related || e.dependencyIds?.includes(focus.item.id)));
     const cols = compact ? 1 : Math.min(5, Math.ceil(Math.sqrt(neighbors.length + 1)));
     return [focus, ...neighbors].map((entry, i) => ({
       entry, height: expandedHeight(entry),
       position: { x: i % cols * 320, y: Math.floor(i / cols) * 350 },
     }));
-  }, [cards, entries, filter, focus, related, compact]);
+  }, [cards, entries, passesState, focus, related, compact]);
   const relatedCards = useAnchors(neighborsView, focus?.item.id ?? '', true);
   const matches = focus ? relatedCards : cards;
   usePlacementMotion(entries, board, localMove, !!drag || filtered || !!focus || actions.busy);

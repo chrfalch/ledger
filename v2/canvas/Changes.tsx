@@ -1,4 +1,4 @@
-import { createContext, useId, useLayoutEffect, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useMemo, useId, useLayoutEffect, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Detail, Receipt } from '../server/changes.js';
 import type { SpaceView } from '../core/planning.js';
 import { createPortal } from 'react-dom';
@@ -59,17 +59,20 @@ export function ChangeProvider({ view, children }: { view?: SpaceView; children:
     if (!result.ok || !(await result.json())?.seen) throw Error();
     refresh(n => n + 1);
   }
-  const marked = new Map<string, string[]>();
-  const entries = new Map(view?.entries.map(e => [e.item.id,e]));
-  for (const { task } of spaces.find(g => g.space === view?.space.id)?.items ?? []) {
-    let current: string | undefined = task;
-    while (current && entries.has(current)) {
-      const ids = marked.get(current) ?? [];
-      ids.push(task);
-      marked.set(current, ids);
-      current = entries.get(current)?.item.parentId;
+  const marked = useMemo(() => {
+    const marked = new Map<string, string[]>();
+    const entries = new Map(view?.entries.map(e => [e.item.id,e]));
+    for (const { task } of spaces.find(g => g.space === view?.space.id)?.items ?? []) {
+      let current: string | undefined = task;
+      while (current && entries.has(current)) {
+        const ids = marked.get(current) ?? [];
+        ids.push(task);
+        marked.set(current, ids);
+        current = entries.get(current)?.item.parentId;
+      }
     }
-  }
+    return marked;
+  }, [spaces, view]);
   return <Context.Provider value={{ references, spaces, marked, failed, clear }}>{children}</Context.Provider>;
 }
 

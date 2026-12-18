@@ -74,6 +74,11 @@ try {
   assert.deepEqual(await page.locator('.space-option .change-dot').allTextContents(), ['', '']);
   assert.equal(await page.locator('.space-option[aria-current=true]').getAttribute('aria-description'), 'Unseen changes');
   await page.keyboard.press('Escape');
+  const filter = page.getByRole('button', { name: /^Task state:/ });
+  await filter.click();
+  await page.getByRole('button', { name: 'Select none' }).click();
+  await page.keyboard.press('Escape');
+  await page.locator('#card-inbox').waitFor({ state: 'detached' });
   await page.locator('#card-keyboard').click();
   await page.getByText(/Build ready/).waitFor();
   await page.locator('.whats-new').getByText('Awaiting answer').waitFor();
@@ -81,12 +86,19 @@ try {
   await page.waitForResponse(r => r.url().endsWith('/changes/seen') && r.ok()).catch(() => {
     assert.equal(pending(file).unread, 1);
   });
+  await page.locator('#card-keyboard').waitFor({ state: 'detached' });
+  assert.equal(await page.locator('.card').count(), 1);
+  await page.locator('#card-shared-layout').waitFor({ state: 'attached' });
   await page.locator('.update-history summary').click();
   await page.getByLabel('Update history filter').selectOption('questions');
   await page.locator('.update-history').getByText('Which branch?').waitFor();
   await page.getByLabel('Update history filter').selectOption('pr');
   await page.locator('.update-history').getByText('Changes requested').waitFor();
   assert.equal(pending(file).questions, 2);
+  await page.keyboard.press('Escape');
+  await filter.click();
+  assert.equal(await page.locator('.state-option input:checked').count(), 0);
+  await page.getByRole('button', { name: 'Select all' }).click();
   await page.keyboard.press('Escape');
   await page.setViewportSize({ width: 375, height: 730 });
   await menu.click();
