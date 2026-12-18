@@ -38,7 +38,7 @@ export function DescriptionEditor({ item, disabled, save }: {
     next.acceptanceCriteria !== current.acceptanceCriteria || next.links.join('\n') !== current.links;
   if (draft && draft.revision !== item.revision && !dirty) setDraft(undefined);
   const stale = dirty && draft && draft.revision !== item.revision;
-  return <fieldset className="description-editor" disabled={disabled}>
+  return <fieldset className="description-editor" data-unsaved-description={dirty} disabled={disabled}>
     <legend>Description</legend>
     <p>Shared across spaces · revision {item.revision}</p>
     {fields.map(([key, label, rows]) => <label key={key}>{label}
@@ -55,9 +55,11 @@ export function DescriptionEditor({ item, disabled, save }: {
         Keep draft for revision {item.revision}
       </button>
     </div>}
-    <button type="button" className="primary" disabled={!dirty || !!stale || !next}
-      onClick={() => next && save([{ action: 'set-description', operation: uuid(), id: item.id,
-        revision: item.revision, description: next }])}>Save description</button>
-    {dirty && <button type="button" className="secondary" onClick={() => setDraft(undefined)}>Discard draft</button>}
+    <div className="description-actions">
+      <button type="button" className="secondary" disabled={!dirty} onClick={() => setDraft(undefined)}>Cancel</button>
+      <button type="button" className="primary" aria-label="Save description" disabled={!dirty || !!stale || !next}
+        onClick={() => next && save([{ action: 'set-description', operation: uuid(), id: item.id,
+          revision: item.revision, description: next }])}>Save</button>
+    </div>
   </fieldset>;
 }

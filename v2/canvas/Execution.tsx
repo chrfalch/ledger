@@ -16,8 +16,8 @@ const SOURCES = [
 
 type SourceFilter = (typeof SOURCES)[number]['value'];
 
-export function Execution({ spaceId, itemId, parent, visit }: {
-  spaceId: string; itemId: string; parent?: { id: string; title: string }; visit: (id: string) => void;
+export function Execution({ spaceId, itemId, parent }: {
+  spaceId: string; itemId: string; parent?: { id: string; title: string };
 }) {
   const [source, setSource] = useState<SourceFilter>('all');
   const [machine, setMachine] = useState<{ sequence: number; role: 'parent' | 'worker' }>();
@@ -61,7 +61,6 @@ export function Execution({ spaceId, itemId, parent, visit }: {
     <summary>Execution · {state[0].toUpperCase() + state.slice(1)} · {events.length} {events.length === 1 ? 'event' : 'events'}</summary>
     <small>Run {timeline.run.slice(0, 8)} · Local time</small>
     <div className="execution-links">
-      {parent && <button type="button" onClick={() => visit(parent.id)}>Parent · {parent.title}</button>}
       {link && <a href={link}>Open worker in T3 ↗</a>}
     </div>
     <details className="execution-ids">

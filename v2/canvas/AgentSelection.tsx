@@ -132,15 +132,15 @@ export function SelectForAgent({ id }: { id: string }) {
   const selected = itemIds.includes(id);
   const full = !selected && itemIds.length >= limit;
   const label = itemIds.length > 1 ? 'Remove from agent selection' : 'Clear agent selection';
-  return <div className="copy-reference">
-    <button type="button" className="secondary" disabled={pending || full}
+  return <>
+    <button type="button" disabled={pending || full} data-selected={selected || undefined}
+      title={full ? 'Selection full. Remove a task to select another.' :
+        itemIds.length + ' of ' + limit + ' selected. Shift-click to toggle. Selection does not start work or grant access.'}
       onClick={() => select(selected ? itemIds.filter(task => task !== id) : [...itemIds, id])}>
-      {selected ? label : 'Select for agent'}
+      <Icon name="agent" />{selected ? label : 'Select for agent'}
     </button>
-    <p role="status">{message ?? (full
-      ? 'Selection full. Remove a task to select another.'
-      : itemIds.length + ' of ' + limit + ' selected in this space. Shift-click a task to toggle it. Selection does not start work or grant access.')}</p>
-  </div>;
+    <span role="status" className="toolbar-status">{message}</span>
+  </>;
 }
 
 export function AgentBadge({ entries }: Pick<SpaceView, 'entries'>) {

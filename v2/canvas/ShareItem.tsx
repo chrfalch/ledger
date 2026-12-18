@@ -4,6 +4,7 @@ import type { FixtureCommand } from '../server/commands.js';
 import { loadPlacements, shareItem, type SpacePlacement } from './api';
 import './share.css';
 
+// Mounted while the sheet toolbar's Share action is open. Placements load on mount.
 export function ShareItem({ spaces, source, itemId, disabled, save }: {
   spaces: Space[];
   source: string;
@@ -11,7 +12,6 @@ export function ShareItem({ spaces, source, itemId, disabled, save }: {
   disabled: boolean;
   save: (commands: FixtureCommand[]) => void;
 }) {
-  const [expanded, setExpanded] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [targets, setTargets] = useState<Map<string, SpacePlacement>>();
   const [failed, setFailed] = useState(false);
@@ -21,7 +21,6 @@ export function ShareItem({ spaces, source, itemId, disabled, save }: {
   useEffect(() => {
     setTargets(undefined);
     setFailed(false);
-    if (!expanded) return;
     const controller = new AbortController();
     const { signal } = controller;
     loadPlacements(source, itemId, signal).then(rows => {
@@ -30,11 +29,11 @@ export function ShareItem({ spaces, source, itemId, disabled, save }: {
       if (!signal.aborted) setFailed(true);
     });
     return () => controller.abort();
-  }, [source, itemId, spaces, expanded, attempt]);
+  }, [source, itemId, spaces, attempt]);
 
   const destinations = spaces.filter(space => space.id !== source);
-  return <details className="share-item" onToggle={event => setExpanded(event.currentTarget.open)}>
-    <summary>Share across spaces</summary>
+  return <section className="share-item" aria-labelledby="share-heading">
+    <h4 id="share-heading">Share across spaces</h4>
     <p>Edits appear in every space. Each space keeps its own layout and bookmarks.</p>
     {!destinations.length ? <p>Create another space to share this item.</p> :
       failed ? <p role="alert">Could not load placements.
@@ -51,5 +50,5 @@ export function ShareItem({ spaces, source, itemId, disabled, save }: {
               onClick={() => save([shareItem(itemId, target)])}>Share</button>}
         </li>;
       })}</ul>}
-  </details>;
+  </section>;
 }

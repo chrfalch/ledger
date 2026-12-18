@@ -1,4 +1,4 @@
-import { PullLink } from './Changes';
+import { PullLink, WhatsNew } from './Changes';
 import { SelectForAgent } from './AgentSelection';
 import { Usage } from './Usage';
 import { DescriptionEditor } from './Description';
@@ -11,35 +11,33 @@ import { visibleTaskIds } from '../core/visibility.js';
 import { loadHistory, newItem, prerequisite, uuid, type ItemHistoryEntry } from './api';
 import { PlacementPreview } from './PlacementPreview';
 import { Icon } from './icons';
+import { cardState } from './Canvas';
+import { displayStage } from '../core/parent-progress.js';
 
-export type Panel = { type: 'add' | 'create-space' | 'rename-space' }
+export type Panel = { type: 'add'; kind?: Item['kind'] }
+  | { type: 'create-space' | 'rename-space' }
   | { type: 'details'; id: string }
   | { type: 'row'; id: string; rowId?: string };
 type Entry = SpaceView['entries'][number];
 
-function CopyForT3({ spaceId, item }: { spaceId: string; item: Item }) {
-  const [status, setStatus] = useState<'copied' | 'manual'>();
-  const reference = [
+// The reference grants nothing by itself. A status is only shown for the revision it was copied from.
+function useCopyForT3(spaceId: string | undefined, item: Item | undefined) {
+  const [result, setResult] = useState<{ reference: string; status: 'copied' | 'manual' }>();
+  const reference = spaceId && item ? [
     `Space ID: ${spaceId}`, `Item ID: ${item.id}`,
     `Title: ${JSON.stringify(item.title)}`, `Item revision: ${item.revision}`,
-  ].join('\n');
+  ].join('\n') : '';
 
   async function copy() {
     try {
       await navigator.clipboard.writeText(reference);
-      setStatus('copied');
+      setResult({ reference, status: 'copied' });
     } catch {
-      setStatus('manual');
+      setResult({ reference, status: 'manual' });
     }
   }
 
-  return <div className="copy-reference">
-    <button type="button" className="secondary" onClick={copy}>Copy for T3</button>
-    <p role="status">{status === 'copied' ? 'Reference copied.' : status === 'manual' ?
-      'Clipboard unavailable. Copy the reference below.' : 'Copies a reference only. Grants no permission to edit.'}</p>
-    {status === 'manual' && <textarea aria-label="T3 reference" readOnly rows={5} value={reference}
-      autoFocus onFocus={event => event.target.select()} />}
-  </div>;
+  return { reference, copy, status: result?.reference === reference ? result.status : undefined };
 }
 
 function Prerequisites({ entry, entries, disabled, save }: {
@@ -150,14 +148,16 @@ function History({ spaceId, itemId, revision }: { spaceId: string; itemId: strin
   );
 }
 
-export function Sheet({ panel, view, entry, close, disabled, save, notice, visit, showRelated }: {
+export function Sheet({ panel, view, entry, close, disabled, save, notice, share, visit, showRelated, explicit }: {
+  explicit: boolean;
+  share?: ReactNode;
   showRelated: (id: string) => void;
   panel: Panel;
   view?: SpaceView;
   entry?: Entry;
   close: () => void;
   disabled: boolean;
-  save: (commands: FixtureCommand[]) => void;
+  save: (commands: FixtureCommand[]) => Promise<boolean>;
   notice: ReactNode;
   visit: (id: string) => void;
 }) {
@@ -166,7 +166,7 @@ export function Sheet({ panel, view, entry, close, disabled, save, notice, visit
   const space = view?.space;
   const editingRow = panel.type === 'row';
   const row = editingRow ? entry?.rows?.find(r => r.rowId === panel.rowId) : undefined;
-  const parent = item?.parentId && view?.entries.find(e => e.item.id === item.parentId)?.item;
+  const parentEntry = item?.parentId ? view?.entries.find(e => e.item.id === item.parentId) : undefined;
   const initialTitle = editingRow ? row?.title : panel.type === 'rename-space' ? space!.title : item?.title;
   // On conflict, keep edited fields and pick up fresh values for untouched ones.
   const [note, setNote] = useState('');
@@ -177,8 +177,31 @@ export function Sheet({ panel, view, entry, close, disabled, save, notice, visit
   const [draftLink, setLink] = useState<string>();
   const title = draftTitle ?? initialTitle ?? '';
   const link = draftLink ?? row?.link ?? '';
-  const [kind, setKind] = useState<Item['kind']>('idea');
+  const [kind, setKind] = useState<Item['kind']>(panel.type === 'add' ? panel.kind ?? 'idea' : 'idea');
   const [confirm, setConfirm] = useState(false);
+  // The details sheet names itself after its item; the smaller form panels keep a generic heading.
+  const details = panel.type === 'details' && !!item;
+  const editTitleButton = useRef<HTMLButtonElement>(null);
+  function endTitleEdit() {
+    setTitle(undefined);
+    requestAnimationFrame(() => editTitleButton.current?.focus());
+  }
+  async function saveTitle() {
+    if (!item || disabled || !title.trim() || title.trim() === item.title) return;
+    const saved = await save([{ action: 'rename', operation: uuid(), id: item.id,
+      revision: item.revision, title: title.trim() }]);
+    if (saved) endTitleEdit();
+  }
+  function canLeaveTask() {
+    const unsaved = details && (title.trim() !== initialTitle || dialog.current?.querySelector('[data-unsaved-description="true"]'));
+    return !unsaved || window.confirm('Discard unsaved changes and leave this task? Cancel to keep editing or save.');
+  }
+  function requestClose() {
+    if (canLeaveTask()) close();
+  }
+  const [sharing, setSharing] = useState(false);
+  const copyForT3 = useCopyForT3(space?.id, item);
+  const stage = details ? displayStage(entry!) : undefined;
   const heading = {
     row: row ? 'Edit subtask' : 'Add subtask',
     add: 'Add item', 'create-space': 'New space', 'rename-space': 'Rename space', details: 'Item details',
@@ -217,41 +240,74 @@ export function Sheet({ panel, view, entry, close, disabled, save, notice, visit
   }
 
   return (
-    <dialog ref={dialog} aria-labelledby="heading" onCancel={event => { event.preventDefault(); close(); }}
-      onClick={event => { if (event.target === dialog.current) close(); }}>
+    <dialog ref={dialog} aria-labelledby="heading" className={details ? 'item-sheet details-sheet' : 'item-sheet'}
+      onCancel={event => { event.preventDefault(); requestClose(); }}
+      onClick={event => { if (event.target === dialog.current) requestClose(); }}>
       <div className="sheet">
         <header>
-          <h2 id="heading">{heading}</h2>
-          <button aria-label="Close" title="Close" onClick={close}><Icon name="close" /></button>
+          {details ? <div className={'sheet-heading ' + item!.kind}>
+            <span className="kind"><Icon name={item!.kind} />{item!.kind}</span>
+            <div className="task-title-row">
+              <h2 id="heading" className={draftTitle !== undefined ? 'sr-only' : undefined}>{item!.title}</h2>
+              {draftTitle === undefined ? <button type="button" ref={editTitleButton} aria-label="Edit title"
+                title="Edit title" disabled={disabled} onClick={() => setTitle(item!.title)}><Icon name="edit" /></button> :
+                <form className="inline-title-form" onSubmit={event => { event.preventDefault(); void saveTitle(); }}>
+                  <input aria-label="Title" required autoFocus onFocus={event => event.target.select()}
+                    value={title} disabled={disabled} onChange={event => setTitle(event.target.value)} />
+                  <button type="button" disabled={disabled} onClick={endTitleEdit}>Cancel</button>
+                  <button className="primary" aria-label="Save name" disabled={disabled || !title.trim() || title.trim() === item!.title}>Save</button>
+                  <small>Saved title: {item!.title} · Renames in every space</small>
+                </form>}
+            </div>
+          </div> : <h2 id="heading">{heading}</h2>}
+          <button aria-label="Close" title="Close" onClick={requestClose}><Icon name="close" /></button>
         </header>
+        {details && space && <>
+          <div className={'sheet-toolbar state-' + cardState(entry!)} role="group"
+            aria-label={item!.kind === 'task' ? 'Task actions' : 'Idea actions'}>
+            {stage ? <span className={'chip report ' + stage} title={'State · ' + stage}>
+              <span className="chip-text">{stage}</span>
+            </span> : item!.kind === 'task' && <span className="chip kind" title="State · Planned">Planned</span>}
+            {item!.kind === 'task' && <SelectForAgent id={item!.id} />}
+            {share && <button type="button" aria-label="Share across spaces" title="Share across spaces"
+              aria-expanded={sharing} aria-controls="share-panel" onClick={() => setSharing(open => !open)}>
+              <Icon name="share" />Share
+            </button>}
+            {item!.kind === 'task' && <button type="button" aria-label="Focus on related tasks"
+              title="Focus on related tasks" disabled={disabled} onClick={() => { if (canLeaveTask()) showRelated(item!.id); }}>
+              <Icon name="branch" />Focus
+            </button>}
+            <button type="button" title="Copies a reference only. Grants no permission to edit."
+              onClick={copyForT3.copy}><Icon name="copy" />Copy for T3</button>
+            {parentEntry && <button type="button" className={'parent-action state-' + cardState(parentEntry)} disabled={disabled}
+              title={'Parent · ' + parentEntry.item.title + ' · ' + (displayStage(parentEntry) ?? 'Planned')}
+              onClick={() => { if (canLeaveTask()) visit(parentEntry.item.id); }}>
+              <Icon name="branch" /><span>Parent · {parentEntry.item.title}</span>
+            </button>}
+            {item!.kind === 'idea' && <button type="button" className="secondary" disabled={disabled || title !== item!.title}
+              onClick={() => save([{ action: 'promote', operation: uuid(), id: item!.id, revision: item!.revision }])}>
+              <Icon name="promote" />Promote to task
+            </button>}
+            <span role="status" className="toolbar-status">{copyForT3.status === 'copied' ? 'Reference copied.' :
+              copyForT3.status === 'manual' ? 'Clipboard unavailable. Copy the reference below.' : ''}</span>
+          </div>
+          {copyForT3.status === 'manual' && <div className="sheet-panel">
+            <textarea aria-label="T3 reference" readOnly rows={5} value={copyForT3.reference}
+              autoFocus onFocus={event => event.target.select()} />
+          </div>}
+          {sharing && share && <div id="share-panel" className="sheet-panel">{share}</div>}
+        </>}
+        <div className="sheet-body">
         {notice}
-        {item && <div className={item.kind}>
+        {details && item?.kind === 'task' && space && <WhatsNew key={space.id + ':' + item.id}
+          space={space.id} task={item.id} automatic={explicit} entries={view!.entries}
+          visit={id => { if (canLeaveTask()) visit(id); }} />}
+        {item && !details && <div className={item.kind}>
           <span className="kind"><Icon name={item.kind} />{item.kind}</span>
           <h3>{row?.title ?? item.title}</h3>
           {row && <p>{item.title}{row.link && <> · <PullLink url={row.link} fallback={row.link} /></>}</p>}
-          {!editingRow && item.kind === 'task' && <button className="secondary" disabled={disabled}
-            onClick={() => showRelated(item.id)}><Icon name="branch" />Focus on related tasks</button>}
-          {!editingRow && parent && <button className="parent" disabled={disabled} onClick={() => visit(parent.id)}>
-            <Icon name="branch" />Parent · {parent.title}
-          </button>}
         </div>}
-        {panel.type === 'details' && space && item?.kind === 'task' && <>
-          <Execution key={JSON.stringify([space.id, item.id])} spaceId={space.id} itemId={item.id}
-            parent={parent || undefined} visit={visit} />
-          <Worktree key={JSON.stringify(['worktree', space.id, item.id])} spaceId={space.id} itemId={item.id} />
-          <Usage key={JSON.stringify(['usage', space.id, item.id])} spaceId={space.id} itemId={item.id} />
-        </>}
-        {!row && entry?.updates && <section className="reports" aria-label="Progress reports">
-          <h4>Progress reports</h4>
-          {entry.updates.map(update => <div key={update.revision}>
-            <span className={'chip report ' + update.stage}>
-              <span className="chip-text">{update.stage} · {update.agent}</span>
-            </span>
-            <time dateTime={new Date(update.at).toISOString()}>{new Date(update.at).toLocaleString()}</time>
-            <p>{update.note}</p>
-          </div>)}
-        </section>}
-        <form onSubmit={event => { event.preventDefault(); submit(); }}>
+        {!details && <form onSubmit={event => { event.preventDefault(); submit(); }}>
           <fieldset disabled={disabled}>
             {panel.type === 'add' && <div className="kinds">
               {(['idea', 'task'] as const).map(value =>
@@ -280,20 +336,35 @@ export function Sheet({ panel, view, entry, close, disabled, save, notice, visit
               {editingRow ? (row ? 'Save subtask' : 'Add subtask') :
                 item || panel.type === 'rename-space' ? 'Save name' : panel.type === 'add' ? `Add ${kind}` : 'Create space'}
             </button>
-            {item?.kind === 'idea' &&
-              <button type="button" className="secondary" disabled={title !== item.title}
-                onClick={() => save([{ action: 'promote', operation: uuid(), id: item.id, revision: item.revision }])}>
-                <Icon name="promote" />Promote to task
-              </button>}
           </fieldset>
-        </form>
+        </form>}
         {!editingRow && item && placement && space && <>
           {(item.kind === 'idea' || visibleTaskIds(view!.entries).has(item.id)) &&
             <DescriptionEditor key={item.id} item={item} disabled={disabled} save={save} />}
-          <CopyForT3 key={item.revision} spaceId={space.id} item={item} />
-          {item.kind === 'task' && <SelectForAgent id={item.id} />}
-          {item.kind === 'task' && <PlacementPreview entry={entry!} disabled={disabled} save={save} />}
-          {item.kind === 'task' && <Prerequisites entry={entry!} entries={view!.entries} disabled={disabled} save={save} />}
+          {(item.kind === 'task' || !!entry?.updates?.length) && <section className="task-section" aria-label="Status">
+            <h3>Status</h3>
+        {entry?.updates?.length ? <section className="reports" aria-label="Progress reports">
+          <h4>Progress reports</h4>
+          {entry.updates.map(update => <div key={update.revision}>
+            <span className={'chip report ' + update.stage}>
+              <span className="chip-text">{update.stage} · {update.agent}</span>
+            </span>
+            <time dateTime={new Date(update.at).toISOString()}>{new Date(update.at).toLocaleString()}</time>
+            <p>{update.note}</p>
+          </div>)}
+        </section> : null}
+            {item.kind === 'task' && <Prerequisites entry={entry!} entries={view!.entries} disabled={disabled} save={save} />}
+          </section>}
+          {item.kind === 'task' && <section className="task-section" aria-label="Run">
+            <h3>Run</h3>
+          <Execution key={JSON.stringify([space.id, item.id])} spaceId={space.id} itemId={item.id}
+            parent={parentEntry?.item} />
+          <Worktree key={JSON.stringify(['worktree', space.id, item.id])} spaceId={space.id} itemId={item.id} />
+          <Usage key={JSON.stringify(['usage', space.id, item.id])} spaceId={space.id} itemId={item.id} />
+            <PlacementPreview entry={entry!} disabled={disabled} save={save} />
+          </section>}
+          <section className="task-section" aria-label="Record">
+            <h3>Record</h3>
           <dl>
             {item.completed !== undefined && <><dt>Progress</dt><dd>{item.completed ? 'Completed' : 'Open'}</dd></>}
             {item.link && <><dt>Link</dt><dd><PullLink url={item.link} fallback={<a href={item.link} rel="noreferrer" target="_blank">{item.link}</a>} /></dd></>}
@@ -304,6 +375,7 @@ export function Sheet({ panel, view, entry, close, disabled, save, notice, visit
               `${Math.round(placement.position.x)}, ${Math.round(placement.position.y)}` : 'Automatic'}</dd>
           </dl>
           <History spaceId={space.id} itemId={item.id} revision={item.revision} />
+          </section>
           <div className="remove">
             {confirm && <p>Remove this card from {space.title}? The item stays in Ledger and in any other spaces.</p>}
             <button className="danger" disabled={disabled} onClick={() => confirm ?
@@ -312,6 +384,7 @@ export function Sheet({ panel, view, entry, close, disabled, save, notice, visit
             {confirm && <button onClick={() => setConfirm(false)}>Cancel</button>}
           </div>
         </>}
+        </div>
       </div>
     </dialog>
   );

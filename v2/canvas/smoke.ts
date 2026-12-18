@@ -171,6 +171,7 @@ try {
   await historyRegion.getByRole('button', { name: 'Retry' }).click();
   await historyRegion.getByText('Created as idea').waitFor();
   await historyRegion.getByText('Explore a compact sidebar').waitFor();
+  await button('Edit title').click();
   await page.getByLabel('Title', { exact: true }).fill('My change');
   store.apply({ action: 'rename', id: 'navigation', operation: 'remote', title: 'Newer title', revision: 1 });
   // Details still poll coordinator notes, while the draft retains its original revision.
@@ -178,12 +179,12 @@ try {
   assert.equal(await page.getByLabel('Title', { exact: true }).inputValue(), 'My change');
   await button('Save name').click();
   await page.getByText(/Stale revision/).waitFor();
-  assert.equal(await page.locator('dialog h3').textContent(), 'Newer title');
+  assert.equal(await page.locator('dialog h2').textContent(), 'Newer title');
   assert.equal(await page.locator('input').inputValue(), 'My change');
   await historyRegion.getByText('r2').waitFor();
   await historyRegion.getByText('Newer title').waitFor();
   await button('Save name').click();
-  await card.getByText('My change').click();
+  await page.getByRole('dialog').getByRole('heading', { name: 'My change', exact: true }).waitFor();
   await historyRegion.getByText('r3').waitFor();
   await historyRegion.getByText('My change').waitFor();
   await button('Promote to task').click();
@@ -210,7 +211,7 @@ try {
   assert.ok(await button('Activity').evaluate(el => el === document.activeElement));
   assert.equal(store.view('design')!.entries.find(e => e.item.id === 'navigation')!.item.title, 'My change');
   await button('Add item').click();
-  await button('task').click();
+  await button('Create task').click();
   await page.getByLabel('Title', { exact: true }).fill('Retry safely');
   const creationIndex = commands.length;
   dropCreation = true;

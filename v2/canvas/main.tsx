@@ -1,4 +1,4 @@
-import { ChangeProvider, WhatsNew } from './Changes';
+import { ChangeProvider } from './Changes';
 import { AgentSelection, AgentBadge } from './AgentSelection';
 import { loadPreferences, readRoute, savePreferences } from './navigation';
 import type { Viewport } from '@xyflow/react';
@@ -234,7 +234,7 @@ function App() {
       }
       const keepDetails = panel?.type === 'details' && ('taskId' in first ||
         first.action === 'set-requirements' || first.action === 'set-description' ||
-        first.action === 'add-placement') ? panel.id : undefined;
+        first.action === 'add-placement' || first.action === 'rename') ? panel.id : undefined;
       if (!keepDetails) setPanel(undefined);
       await refresh(id, first.action === 'create-and-place' ? first.id : 'childId' in first ? first.childId : undefined, keepDetails);
       return true;
@@ -305,7 +305,7 @@ function App() {
           onRefresh={() => refresh(space?.id)}
           onToggleMachines={() => setPanel(machinesOpen ? undefined : { type: 'machines' })}
           onToggleActivity={() => setPanel(activityOpen ? undefined : { type: 'activity' })}
-          onAddItem={() => setPanel({ type: 'add' })}
+          onAddItem={kind => setPanel({ type: 'add', kind })}
         />
         {(!panel || drawerOpen) && notice}
         <div className="surface" onClick={event => {
@@ -338,12 +338,9 @@ function App() {
         </div>
       </main>
       {panel && !drawerOpen && <Sheet key={selected?.item.id} panel={panel} view={view} entry={selected} disabled={disabled}
-        notice={<>{notice}
-          {panel.type === 'details' && selected?.item.kind === 'task' && space &&
-            <WhatsNew key={space.id + ':' + panel.id} space={space.id} task={panel.id} automatic={explicit} entries={entries} visit={visit} />}
-          {panel.type === 'details' && space && <ShareItem spaces={spaces} source={space.id}
-            itemId={panel.id} disabled={disabled} save={save} />}
-        </>} visit={visit} showRelated={id => {
+        notice={notice} explicit={explicit}
+        share={panel.type === 'details' && space ? <ShareItem spaces={spaces} source={space.id}
+          itemId={panel.id} disabled={disabled} save={save} /> : undefined} visit={visit} showRelated={id => {
           setPanel(undefined);
           setRelated(id);
         }} close={() => { if (!busy) setPanel(undefined); }} save={save} />}

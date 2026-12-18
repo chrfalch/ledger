@@ -6,7 +6,7 @@
   gap: 8px;
   height: 48px;
   min-height: 48px;
-  padding: 0 10px;
+  padding: 0 var(--toolbar-inline-padding);
   background: var(--surface);
   border-bottom: 1px solid var(--border);
   position: relative;
@@ -80,7 +80,7 @@
   flex: 0 1 auto;
   min-width: 0;
   max-width: 100%;
-  padding: 0 8px;
+  padding: 0 var(--space-chooser-inset);
   gap: 4px;
   color: var(--text);
   font-weight: 650;
@@ -103,7 +103,8 @@
 }
 
 .space-trigger[aria-expanded="true"] .space-caret,
-.state-trigger[aria-expanded="true"] .state-caret {
+.state-trigger[aria-expanded="true"] .state-caret,
+.topbar-add[aria-expanded="true"] .add-caret {
   transform: rotate(180deg);
 }
 
@@ -184,6 +185,8 @@
   height: 32px;
   padding: 0;
 }
+
+.topbar-add .add-caret { width: 12px; height: 12px; flex: none; transition: transform 120ms ease; }
 
 button.primary.topbar-add {
   min-height: 32px;
@@ -490,7 +493,6 @@ dialog.topbar-sheet::backdrop {
   .topbar {
     height: 48px;
     min-height: 48px;
-    padding: 0 4px;
     gap: 2px;
   }
 
@@ -510,7 +512,6 @@ dialog.topbar-sheet::backdrop {
 
   .space-trigger {
     min-width: 44px;
-    padding: 0 6px;
     font-size: 14px;
   }
 
@@ -581,3 +582,6 @@ dialog.topbar-sheet::backdrop {
     font-size: 14px;
   }
 }
+
+/* Keep the count column aligned when the current space changes. */
+.space-option:not([aria-current="true"]) .overlay-check { visibility: hidden; }

@@ -1,5 +1,7 @@
 :root {
   color-scheme: light dark;
+  --toolbar-inline-padding: 14px;
+  --space-chooser-inset: 8px;
   --border-strong: light-dark(#b9bec8, #454b57);
   --bg: light-dark(#f5f6f8, #0e1014);
   --dots: light-dark(#d3d7e0, #30343e);
@@ -124,20 +126,20 @@ h1, .card code, .folded strong { white-space: nowrap; text-overflow: ellipsis; o
   border-radius: 12px;
   box-shadow: var(--shadow);
 }
-.card.state-idea { --area: var(--violet); }
-.card.state-planned { --area: var(--teal); }
-.card.state-working { --area: var(--working); }
+:is(.card, .parent-action).state-idea { --area: var(--violet); }
+:is(.card, .parent-action).state-planned { --area: var(--teal); }
+:is(.card, .parent-action).state-working { --area: var(--working); }
+:is(.card, .parent-action).state-review { --area: var(--amber); }
 .card.state-review {
-  --area: var(--amber);
   --wash: light-dark(color-mix(in srgb, var(--attention) 22%, var(--surface)), color-mix(in srgb, var(--attention) 24%, var(--surface)));
 }
+:is(.card, .parent-action).state-blocked { --area: var(--red); }
 .card.state-blocked {
-  --area: var(--red);
   --wash: var(--surface);
   border-style: dashed;
 }
+:is(.card, .parent-action).state-deferred { --area: var(--grey); }
 .card.state-deferred {
-  --area: var(--grey);
   --wash: var(--surface-muted);
   box-shadow: none;
 }
@@ -153,8 +155,8 @@ h1, .card code, .folded strong { white-space: nowrap; text-overflow: ellipsis; o
   width: 7px;
   height: 8px;
 }
+:is(.card, .parent-action).state-verified { --area: var(--green); }
 .card.state-verified {
-  --area: var(--green);
   --wash: var(--surface-muted);
   border-color: color-mix(in srgb, var(--area) 22%, var(--border-strong));
   box-shadow: none;
@@ -314,7 +316,108 @@ dd { text-align: right; overflow-wrap: anywhere; }
   .zoom { left: 12px; bottom: 12px; max-width: calc(100% - 24px); }
   input { font-size: 16px; }
   dialog { margin: auto 0 0; width: 100%; height: auto; max-height: 92dvh; border-radius: 18px 18px 0 0; }
-  .sheet { padding-bottom: max(24px, env(safe-area-inset-bottom)); gap: 16px; }
+}
+
+/* Item sheets: the header stays put and only .sheet-body scrolls. */
+dialog.item-sheet { overflow: hidden; }
+dialog.item-sheet[open] { display: flex; flex-direction: column; }
+.item-sheet .sheet { flex: 1; min-height: 0; padding: 0; gap: 0; }
+.item-sheet .sheet header { flex: none; margin: 0; }
+.sheet-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  padding: 24px;
+}
+.sheet-body > * { flex-shrink: 0; }
+.sheet-heading { display: grid; gap: 3px; min-width: 0; padding: 11px 0; }
+.sheet-heading h2 {
+  font-size: 18px;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+.sheet-heading { flex: 1; }
+.task-title-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.inline-title-form { display: flex; flex-wrap: wrap; gap: 8px; width: 100%; }
+.inline-title-form input { flex: 1 1 12rem; min-width: 0; }
+.inline-title-form small { flex-basis: 100%; }
+.task-section { display: grid; gap: 14px; padding: 16px 0 0; border-top: 1px solid var(--border); }
+.task-section > h3 { margin: 0; font-size: 15px; }
+.sheet header > button { flex: none; }
+.details-sheet .sheet header > button:focus-visible {
+  outline: none;
+  color: var(--accent);
+  background: var(--muted-bg);
+}
+
+
+/* Task details cover the graph while leaving the Ledger toolbar visible. */
+dialog.details-sheet {
+  inset: 48px 0 0;
+  margin: 0;
+  width: 100%;
+  height: calc(100dvh - 48px);
+  max-height: none;
+  border-radius: 0;
+  border-top: 1px solid var(--border);
+  box-shadow: none;
+}
+dialog.details-sheet::backdrop { background: transparent; }
+.details-sheet { --task-content-inset: calc(var(--toolbar-inline-padding) + var(--space-chooser-inset)); }
+.details-sheet .sheet header { padding-inline: var(--task-content-inset) var(--toolbar-inline-padding); }
+.details-sheet .sheet-body { padding-inline: var(--task-content-inset); }
+
+/* Task-wide actions sit under the title and stay put while the body scrolls. */
+.details-sheet .sheet header { border-bottom: 0; min-height: 0; }
+.sheet-toolbar {
+  --area: var(--teal);
+  --pill-bg: var(--area);
+  --pill-fg: var(--on-area);
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 4px;
+  padding: 0 var(--toolbar-inline-padding) 8px var(--task-content-inset);
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+.sheet-toolbar.state-idea { --area: var(--violet); }
+.sheet-toolbar .chip { margin: 0 8px 0 0; font-size: 11px; }
+.sheet-toolbar button { padding: 0 9px; color: var(--text); }
+.sheet-toolbar button svg { color: var(--muted); }
+.sheet-toolbar .parent-action { min-width: 0; max-width: 100%; color: var(--area); }
+.sheet-toolbar .parent-action svg { flex: none; color: currentColor; }
+.sheet-toolbar .parent-action span { overflow: hidden; text-overflow: ellipsis; }
+
+.sheet-toolbar > button:first-child { margin-left: -9px; }
+.sheet-toolbar button:is([aria-expanded=true], [data-selected]),
+.sheet-toolbar button:is([aria-expanded=true], [data-selected]) svg { color: var(--accent); }
+.sheet-toolbar button:is([aria-expanded=true], [data-selected]) { background: color-mix(in srgb, var(--accent) 11%, transparent); }
+.sheet-toolbar button:disabled { opacity: 0.55; }
+.toolbar-status { padding: 0 6px; color: var(--muted); font-size: 12px; }
+.toolbar-status:empty { display: none; }
+.sheet-panel {
+  flex: none;
+  display: grid;
+  max-height: min(45dvh, 340px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 14px var(--task-content-inset);
+  background: var(--surface-muted);
+  border-bottom: 1px solid var(--border);
+}
+
+@media (max-width: 680px) {
+  .sheet-toolbar button { min-height: 40px; }
+  .sheet-toolbar .chip { font-size: 12px; }
+  :root { --toolbar-inline-padding: 8px; --space-chooser-inset: 6px; }
+  .sheet-body { gap: 16px; padding: 16px 16px max(24px, env(safe-area-inset-bottom)); }
+  .sheet-heading h2 { font-size: 17px; }
 }
 
 .surface .react-flow { --xy-edge-stroke: var(--accent); --xy-edge-stroke-width: 2; }

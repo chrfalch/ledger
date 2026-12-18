@@ -80,8 +80,11 @@ try {
   try {
     await run(async store => {
       await card.locator('.content').click();
+      await button('Edit title').click();
       await page.getByLabel('Title', { exact: true }).fill(title);
       await button('Save name').click();
+      await page.getByRole('dialog').getByRole('heading', { name: title, exact: true }).waitFor();
+      await button('Close').click();
       await card.getByText(title).waitFor();
       await card.getByText('Add subtask').click();
       const dialog = page.getByRole('dialog');
@@ -113,12 +116,12 @@ try {
       await query.fill('smaller screen');
       await query.press('Enter');
       await page.getByText('Inside a folded branch.').waitFor();
-      assert.equal(await page.getByLabel('Title', { exact: true }).inputValue(), rowTitle);
+      assert.equal(await page.locator('.details-sheet #heading').textContent(), rowTitle);
       await button('Close').click();
       await card.getByTitle('Unfold').waitFor();
       assert.equal(actions.length, beforeSearch);
       await button('Add item').click();
-      await button('task').click();
+      await button('Create task').click();
       await page.getByLabel('Title', { exact: true }).fill('Check persistence');
       await button('Add task').click();
       await page.getByText('Check persistence', { exact: true }).waitFor();
@@ -147,7 +150,7 @@ try {
       assert.equal(await page.getByText('Check persistence', { exact: true }).count(), 0);
       await card.locator('.content').click();
       await page.getByRole('dialog').waitFor();
-      assert.ok(await button('Close').evaluate(el => el === document.activeElement));
+      assert.ok(await button('Edit title').evaluate(el => el === document.activeElement));
       await page.getByText('Execution · Approved · 0 events').click();
       const sourceFilter = page.getByRole('combobox', { name: 'Execution source' });
       await sourceFilter.selectOption('worker');
@@ -187,6 +190,7 @@ try {
       await historyRegion.getByText('r2').waitFor();
       await historyRegion.getByText('Verify independent layouts for shared items').waitFor();
       assert.deepEqual(await historyRegion.locator('li .rev').allTextContents(), ['r2', 'r1']);
+      await button('Edit title').click();
       const draft = page.getByLabel('Title', { exact: true });
       await draft.fill('Unsubmitted draft');
       const reference = `Space ID: release\nItem ID: shared-layout\nTitle: "${title}"\nItem revision: 2`;
@@ -198,6 +202,7 @@ try {
       await button('Copy for T3').click();
       assert.equal(await page.getByLabel('T3 reference').inputValue(), reference);
       assert.equal(await draft.inputValue(), 'Unsubmitted draft');
+      page.once('dialog', dialog => dialog.accept());
       await button('Close').click();
       const handoff = page.locator('[data-id="handoff"]');
       await handoff.locator('.content').click();
@@ -605,12 +610,14 @@ try {
       await card.locator('.report').filter({ hasText: 'Working' }).waitFor();
       await card.locator('.content').press('Enter');
       await page.getByRole('region', { name: 'Progress reports' }).getByText('Testing overlap').waitFor();
+      await button('Edit title').click();
       const draft = page.getByLabel('Title', { exact: true });
       await draft.fill('Draft in progress');
       store.report({ itemId: 'shared-layout', spaceId: 'canvas', revision: 1,
         agent: 'Neon', stage: 'Review', note: 'Ready for review' });
       await page.getByText('Ready for review', { exact: true }).waitFor();
       assert.equal(await draft.inputValue(), 'Draft in progress');
+      page.once('dialog', dialog => dialog.accept());
       await button('Close').click();
     });
     await page.clock.install();
@@ -939,12 +946,12 @@ try {
       await second.waitFor();
       const link = new URL('/#nested?task=second', page.url()).href;
       await page.goto(link);
-      const linkedTitle = page.getByLabel('Title', { exact: true });
+      const linkedTitle = page.locator('.details-sheet #heading');
       await linkedTitle.waitFor();
-      assert.equal(await linkedTitle.inputValue(), 'second');
+      assert.equal(await linkedTitle.textContent(), 'second');
       await page.reload();
       await linkedTitle.waitFor();
-      assert.equal(await linkedTitle.inputValue(), 'second');
+      assert.equal(await linkedTitle.textContent(), 'second');
       await button('Close').click();
       await page.waitForURL(url => url.hash === '#nested');
       await page.goBack();
@@ -966,10 +973,10 @@ try {
       await switchSpace('nested');
       await page.waitForURL(url => url.hash === '#nested?task=second');
       await page.waitForFunction(value => document.querySelector<HTMLElement>('.react-flow__viewport')?.style.transform === value, rememberedCamera);
-      assert.equal(await linkedTitle.inputValue(), 'second');
+      assert.equal(await linkedTitle.textContent(), 'second');
       await switchSpace('canvas');
       await switchSpace('nested?task=first');
-      assert.equal(await linkedTitle.inputValue(), 'first');
+      assert.equal(await linkedTitle.textContent(), 'first');
       await button('Close').click();
       await switchSpace('canvas');
       await switchSpace('nested');

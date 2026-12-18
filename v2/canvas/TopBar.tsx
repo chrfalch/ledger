@@ -1,14 +1,14 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { nextChoice, type ThemeChoice } from '../../web/src/theme.ts';
 import { useTheme } from '../../web/src/theme.tsx';
-import type { Space, SpaceView } from '../core/planning.js';
+import type { Item, Space, SpaceView } from '../core/planning.js';
 import { cardStates, type StateFilter } from './Canvas';
 import { Icon } from './icons';
 import { Search } from './Search';
 import { SpaceUpdates, useChanges } from './Changes';
 import './topbar.css';
 
-type Menu = 'spaces' | 'bookmarks' | 'state' | 'overflow';
+type Menu = 'spaces' | 'bookmarks' | 'state' | 'overflow' | 'add';
 
 type TopBarProps = {
   spaces: Space[];
@@ -37,7 +37,7 @@ type TopBarProps = {
   onRefresh: () => void;
   onToggleMachines: () => void;
   onToggleActivity: () => void;
-  onAddItem: () => void;
+  onAddItem: (kind: Item['kind']) => void;
 };
 
 const stateTitle = (state: string) => state[0].toUpperCase() + state.slice(1);
@@ -345,6 +345,7 @@ export function TopBar({
   const [openMenu, setOpenMenu] = useState<Menu | null>(null);
   const changes = useChanges();
   const totalChanged = new Set(changes.spaces.flatMap(g => g.items.map(i => i.task))).size;
+  const addTrigger = useRef<HTMLButtonElement>(null);
   const spaceTrigger = useRef<HTMLButtonElement>(null);
   const bookmarksTrigger = useRef<HTMLButtonElement>(null);
   const stateTrigger = useRef<HTMLButtonElement>(null);
@@ -380,6 +381,7 @@ export function TopBar({
 
   function triggerFor(menu: Menu) {
     switch (menu) {
+      case 'add': return addTrigger;
       case 'spaces': return spaceTrigger;
       case 'bookmarks': return bookmarksTrigger;
       case 'state': return stateTrigger;
@@ -518,14 +520,18 @@ export function TopBar({
         {space && (
           <button
             type="button"
+            ref={addTrigger}
             className="primary topbar-add"
             aria-label="Add item"
             title="Add item"
             disabled={disabled}
-            onClick={onAddItem}
+            aria-haspopup="dialog"
+            aria-expanded={openMenu === 'add'}
+            onClick={() => toggle('add')}
           >
             <Icon name="add" />
             <span className="topbar-add-label">Add item</span>
+            <CaretIcon className="add-caret" />
           </button>
         )}
 
@@ -580,7 +586,7 @@ export function TopBar({
                     <Icon name="space" />
                     <span className="overlay-item-label">{item.title}</span>
                     {count && <span className="change-dot">{count}<span className="sr-only">{count === 1 ? ' changed task' : ' changed tasks'}</span></span>}
-                    {current && <CheckIcon className="overlay-check" />}
+                    <CheckIcon className="overlay-check" />
                   </button>
                 );
               })}
@@ -695,6 +701,20 @@ export function TopBar({
               ))}
             </div>
           </fieldset>
+        </TopBarOverlay>
+      )}
+
+      {openMenu === 'add' && (
+        <TopBarOverlay title="Add item" align="end" phone={phone}
+          triggerRef={addTrigger} onClose={restore => closeMenu('add', restore)}>
+          <div className="overlay-list">
+            {(['task', 'idea'] as const).map(kind => (
+              <button key={kind} type="button" className="overlay-item" disabled={disabled}
+                onClick={() => { closeMenu('add', false); onAddItem(kind); }}>
+                <Icon name={kind} /><span className="overlay-item-label">Create {kind}</span>
+              </button>
+            ))}
+          </div>
         </TopBarOverlay>
       )}
 

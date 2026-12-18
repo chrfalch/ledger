@@ -65,6 +65,13 @@ try {
   assert.equal(pending(file).unread, 3);
   assert.equal(await page.locator('.sheet').count(), 0);
   await menu.click();
+  const checkAlignment = async () => {
+    const positions = await page.locator('.space-option .change-dot').evaluateAll(dots =>
+      dots.map(dot => dot.getBoundingClientRect().right));
+    assert.equal(positions.length, 2);
+    assert.ok(Math.abs(positions[0] - positions[1]) < 1, 'Reserve the current-space checkmark column');
+  };
+  await checkAlignment();
   const count = page.locator('.space-option[aria-current=true] .change-dot');
   await count.getByText('changed tasks').waitFor();
   assert.equal(await count.innerText().then(x => parseInt(x)), 2);
@@ -80,6 +87,7 @@ try {
   await page.keyboard.press('Escape');
   await page.setViewportSize({ width: 375, height: 730 });
   await menu.click();
+  await checkAlignment();
   await page.locator('.space-option[aria-current=true] .change-dot').filter({ hasText: /^1/ }).waitFor();
   const cleared = page.waitForResponse(r => r.url().endsWith('/changes/seen') && r.ok());
   await page.getByRole('button', { name: 'Mark all as seen in this space' }).click();
@@ -119,6 +127,14 @@ try {
   await tip.getByRole('button', { name: 'Open task' }).click();
   await page.locator('.changed-children').getByText(/ios ready/).waitFor();
   assert.equal(pending(file).unread, 2);
+  await page.getByRole('button', { name: 'Edit title' }).click();
+  const title = page.getByLabel('Title', { exact: true });
+  await title.fill('Keep this draft');
+  page.once('dialog', dialog => dialog.dismiss());
+  await page.locator('.changed-children button').filter({ hasText: 'ios ready' }).click();
+  assert.equal(await title.inputValue(), 'Keep this draft');
+  assert.equal(pending(file).unread, 2);
+  await page.locator('.inline-title-form').getByText('Cancel').click();
   const readChild = page.waitForResponse(r => r.url().endsWith('/changes/seen') && r.ok());
   await page.locator('.changed-children button').filter({ hasText: 'ios ready' }).click();
   await readChild;
