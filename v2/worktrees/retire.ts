@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { unlinkSync } from 'node:fs'
-import { git, locate, withExistingWorktree, type Task } from './worker.js'
+import { git, locate, publish, withExistingWorktree, type Task } from './worker.js'
 
 // Local rehearsal only. The operator boundary must supply verified consent.
 // Keep the Git branch even after retiring the checkout.
@@ -30,7 +30,8 @@ export function retireCheckout(task: Task, verifyApproval: (digest: string) => b
         git(before.path, 'symbolic-ref', 'HEAD') !== 'refs/heads/' + before.branch)
       throw Error('Checkout changed')
     git(before.repo, 'worktree', 'remove', before.path)
-    unlinkSync(loc.file)
+    if (task.layout === 'v1') publish(loc, {identity: loc.identity, preparing: true, retained: true})
+    else unlinkSync(loc.file)
     return before
   })
 }

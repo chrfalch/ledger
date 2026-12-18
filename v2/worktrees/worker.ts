@@ -4,8 +4,8 @@ import { lstatSync, mkdirSync, readFileSync, realpathSync, readdirSync, renameSy
 import { hostname } from 'node:os'
 import { join } from 'node:path'
 
-export type Task = { repo: string; id: string; owner: string; sha: string }
-const folder = '.ledger-worktrees'
+export type Task = { repo: string; id: string; owner: string; sha: string; layout?: 'v1' }
+export const operatorFolder = '.claude/worktrees'
 function check(ok: unknown, reason: string): asserts ok {
   if (!ok) throw new Error(reason)
 }
@@ -25,7 +25,8 @@ function directory(path: string, create: boolean) {
   }
   check(stat(path)?.isDirectory(), 'missing or unsafe directory ' + path)
 }
-export function locate({repo, id, owner, sha}: Task, create: boolean) {
+export function locate({repo, id, owner, sha, layout}: Task, create: boolean) {
+  const folder = layout === 'v1' ? operatorFolder : '.ledger-worktrees'
   check(/^[a-z0-9][a-z0-9_-]{0,95}$/i.test(id) && owner.trim(), 'invalid task or owner')
   check(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(sha), 'full lowercase SHA required')
   repo = realpathSync(repo)
@@ -36,6 +37,7 @@ export function locate({repo, id, owner, sha}: Task, create: boolean) {
   check(!git(repo, 'ls-files', '--', folder), 'tracked workspace')
   git(repo, 'check-ignore', '-q', '--', folder + '/')
   const root = join(repo, folder)
+  if (layout === 'v1') directory(join(repo, '.claude'), create)
   directory(root, create)
   const state = join(root, '.state')
   directory(state, create)
@@ -44,7 +46,7 @@ export function locate({repo, id, owner, sha}: Task, create: boolean) {
   const spelling = id
   id = id.toLowerCase()
   const identity = { ...(spelling === id ? {} : { spelling }), path: join(root, id), machine: hostname(), owner, branch: 'ledger/' + id, sha }
-  return { repo, identity, file: join(state, id + '.json'), lock: join(state, id + '.lock') }
+  return { repo, folder, identity, file: join(state, id + '.json'), lock: join(state, id + '.lock') }
 }
 type Location = ReturnType<typeof locate>
 export function inspect(loc: Location) { return verify(loc, readRecord(loc), loc.identity.sha) }
@@ -54,7 +56,7 @@ function readRecord({file, identity}: Location) {
   const record = JSON.parse(readFileSync(file, 'utf8'))
   check(!record.transferredTo, 'checkout transferred to another writer')
   check(JSON.stringify(record.identity) === JSON.stringify(identity), 'owner, machine or task drift')
-  return record as {identity: Location['identity']; gitDir?: string; preparing?: boolean; transferredTo?: unknown}
+  return record as {identity: Location['identity']; gitDir?: string; preparing?: boolean; retained?: boolean; transferredTo?: unknown}
 }
 
 function verify({repo, identity}: Location, record: ReturnType<typeof readRecord>, expectedHead: string) {
@@ -145,12 +147,17 @@ function prepare(loc: Location) {
   if (!stat(file)) {
     check(!stat(path), 'unmanaged checkout')
     check(!git(repo, 'for-each-ref', '--format=%(refname)', 'refs/heads/' + branch), 'existing branch')
-    check(!git(repo, 'ls-tree', sha, '--', folder), 'workspace tracked at pin')
+    check(!git(repo, 'ls-tree', sha, '--', loc.folder), 'workspace tracked at pin')
     publish(loc, {identity, preparing: true})
   }
   const record = readRecord(loc)
   if (!record.preparing) return
-  if (!stat(path)) git(repo, 'worktree', 'add', '--no-track', '-b', branch, path, sha)
+  if (!stat(path)) {
+    if (record.retained) {
+      check(git(repo, 'rev-parse', '--verify', 'refs/heads/' + branch) === sha, 'retained branch moved')
+      git(repo, 'worktree', 'add', path, branch)
+    } else git(repo, 'worktree', 'add', '--no-track', '-b', branch, path, sha)
+  }
   // Resume only a complete clean Git checkout. Never reset or remove a
   // partially created checkout, an existing branch, or a user's local edits.
   directory(path, false)

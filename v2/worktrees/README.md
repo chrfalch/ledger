@@ -1,3 +1,67 @@
+# Local worktrees for implementation and Quick Work
+
+Run from the Ledger source tree against trusted local projects. This CLI is
+opt-in during the transition. V1 remains installed. Do not run its cleanup
+tools on these paths while the v2 worker owns them. Existing v1 checkouts
+are never adopted. The main repo must ignore `.claude/worktrees/` (a local
+`/.claude/worktrees/` rule in Git's info/exclude suffices).
+
+```sh
+repo=/absolute/path/to/main-checkout
+sha=$(git -C "$repo" rev-parse HEAD)
+worktree() { node --import tsx v2/worktrees/main.ts quick "$repo" fix-one owner-name "$sha" "$@"; }
+worktree open
+worktree build ios xcode MyApp 'platform=iOS Simulator,name=iPhone 17' Debug
+worktree build android gradle :app:assembleDebug
+worktree status
+```
+
+Use `task` instead of `quick` for tracked implementation. The two modes
+use the same ownership and writer checks. Quick prefixes the slug with
+`quick-` and requires no task tree. Open creates or resumes
+`.claude/worktrees/<slug>` on `ledger/<slug>`. Edit only that checkout.
+After a commit run `worktree advance NEW_FULL_SHA` with the old pin, then
+set sha to the new value. Keep owner and slug stable.
+
+## Build settings
+
+`build PROJECT TOOL [ARGS...]` resolves PROJECT inside the checkout. Use
+`.` for its root. The launcher sets the working directory and temporary
+directory for child processes. It reuses an unchanged directory per recipe
+and project. Xcode follows v1's `.claude/worktrees/.build/<slug>/<key>`
+in the main checkout. Other recipes prefer the checkout's ignored
+`.build/<key>`, falling back to the same per-slug area as Xcode.
+
+| Tool and arguments | Settings |
+| --- | --- |
+| xcode SCHEME [DESTINATION] [CONFIGURATION] | -derivedDataPath |
+| swiftpm [debug or release] | --scratch-path |
+| gradle [TASK] | ./gradlew, --project-cache-dir, init script for layout.buildDirectory, --no-daemon |
+| cmake [TARGET] | -S and -B, then --build |
+| tsc | --outDir, --incremental and --tsBuildInfoFile |
+
+Build logs precede the final JSON line. These are launch settings for
+trusted projects. They cannot contain arbitrary scripts, IDE builds,
+toolchain caches, project overrides or detached processes. Global caches
+remain shared. Ignored dependencies and incidental metadata outside the
+managed output are preserved. Verify a project's actual outputs before
+relying on cleanup. Only cooperating commands honor the writer lock.
+
+## Reclaiming disk
+
+Stop all writers. Status checks receipts and reports logical bytes,
+including failed builds. Ask the operator to confirm the exact output and
+size before `worktree clean NAME APPROVAL`. These values come from status.
+Every rebuild invalidates previous consent. Unexpected changes, missing
+receipts or interruptions require inspection. Never force removal.
+
+Separately run `worktree preview` and ask before `worktree retire DIGEST`.
+Retirement checks the exact branch tip on origin, preserves the local
+branch and rejects dirty, ignored or unknown files. Use open to restore
+the checkout at its retained pin. Digests bind a reviewed plan to the
+command. The trusted caller must obtain actual consent. No unattended
+pruning, system-wide hooks or background jobs are installed.
+
 # E5 · Trusted worktree trials
 
 Use only on trusted repositories under an operator-controlled local account.
