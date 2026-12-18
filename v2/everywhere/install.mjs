@@ -5,7 +5,7 @@ import { chmodSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSyn
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 
-const version = '0.7.1';
+const version = '0.8.0';
 const legacy = ['install.mjs', 'client.mjs', 'skill/SKILL.md'];
 const files = [...legacy, 'spaces.mjs'];
 const root = join(realpathSync(homedir()), '.local/share/ledger-everywhere');
@@ -50,11 +50,12 @@ function install(args) {
   const rollback = args.length === 1 && args[0] === '--rollback';
   const planning = args.length === 5 && args[4] === '--planning';
   const canvasControl = args.length === 5 && args[4] === '--canvas-control';
-  if (planning || canvasControl) args = args.slice(0, 4);
+  const allSpaces = args.length === 5 && args[4] === '--all-spaces-planning';
+  if (planning || canvasControl || allSpaces) args = args.slice(0, 4);
   if (!rollback && (args.length !== 4 || args[0] !== '--url' || args[2] !== '--space')) {
-    throw Error('Usage: node install.mjs --url https://HOST.TAILNET.ts.net:8444 --space ID [--canvas-control | --planning] | --rollback');
+    throw Error('Usage: node install.mjs --url https://HOST.TAILNET.ts.net:8444 --space ID [--canvas-control | --planning | --all-spaces-planning] | --rollback');
   }
-  const settings = rollback ? null : { ...config(args[1], args[3]), planning, canvasControl };
+  const settings = rollback ? null : { ...config(args[1], args[3]), planning, canvasControl, allSpaces };
   const hashes = Object.fromEntries(files.map(name => [name, hash(join(import.meta.dirname, name))]));
   mkdirSync(root, { recursive: true, mode: 0o700 });
   const lock = join(root, 'install.lock');
@@ -75,7 +76,7 @@ function install(args) {
       return { active: true, version: previous.version, release: old.previous };
     }
     if (old && old.origin === settings.origin && old.space === settings.space && !!old.planning === planning &&
-        !!old.canvasControl === canvasControl &&
+        !!old.canvasControl === canvasControl && !!old.allSpaces === allSpaces &&
         files.every(name => old.hashes[name] === hashes[name])) return { version, unchanged: true, release: prior };
     const path = mkdtempSync(join(root, 'release-'));
     const created = [];
@@ -107,7 +108,8 @@ async function main(args) {
   if (release.version !== version || readlinkSync(current) !== import.meta.dirname) throw Error('Inactive or mismatched version');
   checkLinks(true);
   const { origin, hashes, space } = release;
-  const profile = release.planning === true ? 'selected-planning' : release.canvasControl === true ? 'canvas-control' : 'read-only';
+  const profile = release.allSpaces === true ? 'all-spaces-planning' :
+    release.planning === true ? 'selected-planning' : release.canvasControl === true ? 'canvas-control' : 'read-only';
   const status = { version, origin, space, hashes, profile, links: links.map(([path]) => path) };
   if (args.length === 1 && args[0] === 'doctor') return status;
   const { dispatch } = await import('./client.mjs');

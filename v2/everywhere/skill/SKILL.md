@@ -28,7 +28,7 @@ scan for another tab, broadcast, or retry a remembered number without its
 identity. Changing a selection never wakes an agent. A number grants no new
 permissions. Confirm the current space before acting on selected tasks.
 
-With `canvas-control` or `selected-planning`, only on explicit request, use `open SPACE`,
+With `canvas-control`, `selected-planning` or `all-spaces-planning`, only on explicit request, use `open SPACE`,
 `focus ID`, `highlight ID`, `select ID...` (replace) or `deselect`. Verify
 the new space with `status` before another action. Read-only clients can
 remember an address and inspect its selection.
@@ -65,8 +65,35 @@ report the error without trying other identities, hosts or databases.
 
 ## Requested planning changes
 
-Check `doctor` for the profile and `selected` for the exact target. A question
-or a suggestion alone never requests an edit. With `selected-planning`, run
+Check `doctor` for the installed profile on request. A question or a
+suggestion alone never requests an edit.
+
+### All spaces
+
+With `all-spaces-planning`, use `planning-check` to verify the current
+grant without editing. For an explicitly named space or task, prefix
+commands with `--space ID`. Use `list`, `link ID` and `plan-tree [ID]` for
+IDs, links and exact revision guards. No active browser is required.
+Use `apply -`, `create-tree -`, `update-tree -` or `report -` with one JSON
+object on stdin. Example inputs follow. Replace examples with real IDs,
+fresh operation IDs and observed revisions.
+
+- `apply` accepts a planning command such as
+  `{"action":"create-space","operation":"op1","spaceId":"test","title":"Test"}`
+  or `{"action":"rename","operation":"op2","id":"task","revision":1,"title":"New title"}`.
+- `create-tree` accepts `{"operation":"op3","spaceRevision":1,"root":{"title":"Release","children":[{"title":"Test"}]}}`.
+- `update-tree` accepts `{"operation":"op4","rootId":"task","rootRevision":1,"operations":[{"action":"rename","id":"task","revision":1,"title":"New title"}]}`.
+- `report` accepts `{"itemId":"task","revision":0,"agent":"Codex","stage":"Working","note":"Starting checks"}`.
+  Use the latest report revision, zero only for the first report.
+
+Retry an uncertain write only with identical input. On conflict, read again
+and reconcile. Link the result. Never use a direct command to bypass stale
+selection or approval. No execution, delegation or merge rights follow.
+
+### Selected edits
+
+For a request about the selection, use `selected` for the exact target.
+With either planning profile, run
 `prepare child ID 'Task title'`, `prepare row ID 'Checklist text'` or
 `prepare rename ID 'New title'`. Check the returned ID, title and revisions.
 For an explicit, unambiguous edit request, run `submit DRAFT_ID` directly.
@@ -89,7 +116,7 @@ live PR status from a stored observation or mark updates seen by reading.
 
 ## Selected task trees
 
-Use `tree ID` before editing. A separately enabled tree grant permits
+Use `tree ID` before editing. The full profile or a separately enabled tree grant permits
 `prepare create-tree SELECTED_ID -` with JSON stdin such as
 `{"children":[{"title":"Implement","ref":"code"},{"title":"Test","dependsOn":["code"]}]}`.
 For existing descendants use `prepare update-tree SELECTED_ID -` with

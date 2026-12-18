@@ -31,7 +31,7 @@ test('clean install, local diagnosis, repeat, switch, rollback and deactivate wi
     assert.match(readFileSync(skill, 'utf8'), /name: ledger-everywhere/);
     assert.equal(existsSync(join(home, dir, 'settings.json')), false);
   }
-  assert.throws(() => run(cli, 'apply'), /Expected recap/);
+  assert.throws(() => run(cli, 'apply'), /Requires all-spaces/);
   assert.notEqual(install('other').release, first.release);
   assert.equal(run(cli, 'doctor').space, 'other');
   assert.equal(run(installer, '--rollback').release, first.release);
@@ -80,4 +80,16 @@ test('canvas-only upgrade enables targeting without signed edits and rolls back'
   run(installer, '--rollback');
   assert.equal(run(cli, 'doctor').profile, 'read-only');
   assert.throws(() => run(cli, 'focus', 't'), /Read-only/);
+});
+
+test('all-space planning is explicit and rollback restores the prior profile', t => {
+  const { cli, run, installer } = fixture(t);
+  const setup = (flag: string) => run(installer, '--url', 'https://canvas.example.ts.net:8444', '--space', 'pilot', flag);
+  setup('--planning');
+  assert.throws(() => run(cli, 'planning-check'), /Requires all-spaces/);
+  setup('--all-spaces-planning');
+  assert.equal(run(cli, 'doctor').profile, 'all-spaces-planning');
+  assert.equal(setup('--all-spaces-planning').unchanged, true);
+  run(installer, '--rollback');
+  assert.equal(run(cli, 'doctor').profile, 'selected-planning');
 });

@@ -142,7 +142,27 @@ test('trusted planning installation prepares locally, signs one selected change 
   store.canvases.sync('a'.repeat(32), 's', { itemIds: [], revision: 1 });
   await assert.rejects(call('submit', rename.draft), /Stale/);
   assert.equal(store.get('t')?.title, 'Task');
+  const direct = (...args: string[]) => dispatch(url, 's', args, root, 'all-spaces-planning', {});
+  await assert.rejects(direct('planning-check'), /403/);
+  writeFileSync(grantFile, JSON.stringify({ [id]: { access: 'all-spaces', expiresAt: Date.now() + 60000,
+    publicKey: publicKey.export({ type: 'spki', format: 'pem' }) } }));
+  assert.equal((await direct('planning-check')).access, 'all-spaces');
+  await direct('apply', JSON.stringify({ action: 'create-space', operation: 'newspace', spaceId: 'another', title: 'Another' }));
+  const otherSpace = (...args: string[]) => direct('--space', 'another', ...args);
+  const input = JSON.stringify({ operation: 'root-op', root: { title: 'Fresh', children: [{ title: 'Nested' }] } });
+  const created = await otherSpace('create-tree', input);
+  await otherSpace('create-tree', input);
+  assert.equal((await otherSpace('list')).length, 2);
+  const itemId = created.tree.id;
+  const operations = [{ action: 'rename', id: itemId, revision: store.get(itemId)!.revision, title: 'Renamed' }];
+  await otherSpace('update-tree', JSON.stringify({ operation: 'edit-op', operations }));
+  assert.equal(store.get(itemId)?.title, 'Renamed');
+  await assert.rejects(otherSpace('update-tree', JSON.stringify({ operation: 'stale-op', operations })), /409/);
+  assert.equal(await otherSpace('report', JSON.stringify({ itemId, revision: 0, stage: 'Review', agent: 'Test', note: 'Ready' })), 1);
+  assert.equal((await otherSpace('plan-tree', itemId)).root.title, 'Renamed');
+  assert.equal(store.get('t')?.title, 'Task');
   writeFileSync(grantFile, '{}');
+  await assert.rejects(direct('planning-check'), /403/);
   await assert.rejects(call('submit', draft.draft), /403/);
 });
 

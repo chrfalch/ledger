@@ -140,3 +140,23 @@ test('signed trees roll back when a later step escapes the subtree or cannot run
   assert.equal(await submit({ ...scope, action: 'create-tree', input: { parentId: 'o', rows: [{ title: 'x' }] } }), 400);
   assert.equal(await submit({ ...scope, action: 'create-tree', input: { rows: [{ title: 'x' }] } }), 200);
 });
+
+test('direct planning requires an unambiguous full grant and fresh signed planning verbs', async t => {
+  const { allow, post, signature, store } = await fixture(t);
+  const check = { action: 'workspace', spaceId: 's', verb: 'check', expiresAt: Date.now() + 60000 };
+  const send = (command: object) => post({ command }, { 'x-ledger-signature': signature(command) });
+  allow({ tree: true });
+  assert.equal(await send(check), 403);
+  allow({ access: 'all-spaces' });
+  assert.equal(await send(check), 403);
+  allow({ access: 'all-spaces', spaceId: undefined });
+  assert.equal(await send(check), 200);
+  for (const patch of [{ verb: 'launch' }, { verb: 'select' }, { spaceId: 'other' }, { extra: true },
+    { expiresAt: Date.now() - 1 }, { expiresAt: Date.now() + 180000 }])
+    assert.equal(await send({ ...check, ...patch }), 403);
+  const before = store.view('s');
+  assert.equal(await send({ ...check, verb: 'apply', argument: '{"action":"launch"}' }), 400);
+  assert.deepEqual(store.view('s'), before);
+  allow({ access: 'all-spaces', spaceId: undefined, expiresAt: Date.now() - 1 });
+  assert.equal(await send(check), 403);
+});

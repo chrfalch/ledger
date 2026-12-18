@@ -109,9 +109,20 @@ export async function dispatch(origin, defaultSpace, args, root, profile, env = 
     try { renameSync(temp, file); } finally { rmSync(temp, { force: true }); }
     return { ...canvas, reference: pin(canvas) };
   }
-  if (controls.includes(action) && !['canvas-control', 'selected-planning'].includes(profile))
+  const full = profile === 'all-spaces-planning';
+  if (['apply', 'create-tree', 'update-tree', 'report', 'planning-check', 'list', 'link', 'plan-tree'].includes(action)) {
+    if (!full) throw Error('Requires all-spaces planning');
+    if (explicit) throw Error('Use --space SPACE for direct planning, or prepare and submit for a selected task');
+    const json = ['apply', 'create-tree', 'update-tree', 'report'].includes(action);
+    if (args.length !== ((json || action === 'link') ? 2 : action === 'plan-tree' && target ? 2 : 1))
+      throw Error('Expected a planning command and its exact arguments');
+    const verb = action === 'planning-check' ? 'check' : action === 'plan-tree' ? 'tree' : action;
+    const argument = json && target === '-' ? readFileSync(0, 'utf8') : target;
+    return signedWorkspace(origin, resolved.space, verb, argument, root);
+  }
+  if (controls.includes(action) && !full && !['canvas-control', 'selected-planning'].includes(profile))
     throw Error('Read-only installation');
-  if (['prepare', 'submit'].includes(action) && profile !== 'selected-planning')
+  if (['prepare', 'submit'].includes(action) && !full && profile !== 'selected-planning')
     throw Error(profile === 'canvas-control' ? 'Canvas control does not grant planning edits' : 'Read-only installation');
   let canvas;
   if (explicit || scoped.includes(action) || controls.includes(action)) {
@@ -298,16 +309,8 @@ export async function run(origin, space, args, canvas) {
 // must retry the same operation, never regenerate it from the latest revision.
 export async function planning(origin, space, args, root, canvas) {
   if (!canvas || canvas.spaceId !== space) throw Error('Missing or mismatched canvas');
-  const { createPrivateKey, createPublicKey, sign } = await import('node:crypto');
   const { readdirSync, unlinkSync } = await import('node:fs');
-  const hash = bytes => createHash('sha256').update(bytes).digest('hex');
-  const keyFile = join(root, 'planning-key.pem');
-  const info = lstatSync(keyFile);
-  if (!info.isFile() || (info.mode & 0o077) !== 0 || info.uid !== process.getuid())
-    throw Error('Expected a private planning key');
-  const key = createPrivateKey(readFileSync(keyFile));
-  if (key.asymmetricKeyType !== 'ed25519') throw Error('Expected Ed25519');
-  const keyId = hash(createPublicKey(key).export({ type: 'spki', format: 'der' }));
+  const { keyId, signature } = await signer(root);
   const dir = join(root, 'drafts');
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   if (!lstatSync(dir).isDirectory()) throw Error('Invalid draft directory');
@@ -336,7 +339,7 @@ export async function planning(origin, space, args, root, canvas) {
     response = await fetch(origin + '/api/spaces/' + space + '/proposals', {
       method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10000),
       headers: { origin, 'content-type': 'application/json', 'x-ledger-fixture': '1',
-        'x-ledger-key': keyId, 'x-ledger-signature': sign(null, Buffer.from(body), key).toString('base64') },
+        'x-ledger-key': keyId, 'x-ledger-signature': signature(body) },
       body: JSON.stringify({ command }),
     });
     const receipt = response.ok ? await response.json() : null;
@@ -350,4 +353,30 @@ export async function planning(origin, space, args, root, canvas) {
   if (response?.status === 409) throw Error('Stale or conflicting draft. Check the task before preparing another edit.');
   if (response && response.status >= 400 && response.status < 500) throw Error('Planning request refused (HTTP ' + response.status + ')');
   throw Error('Unconfirmed. Retry only submit ' + id);
+}
+
+const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+
+async function signer(root) {
+  const { createPrivateKey, createPublicKey, sign } = await import('node:crypto');
+  const keyFile = join(root, 'planning-key.pem');
+  const info = lstatSync(keyFile);
+  if (!info.isFile() || (info.mode & 0o077) !== 0 || info.uid !== process.getuid())
+    throw Error('Expected a private planning key');
+  const key = createPrivateKey(readFileSync(keyFile));
+  if (key.asymmetricKeyType !== 'ed25519') throw Error('Expected Ed25519');
+  const keyId = hash(createPublicKey(key).export({ type: 'spki', format: 'der' }));
+  return { keyId, signature: body => sign(null, Buffer.from(body), key).toString('base64') };
+}
+
+async function signedWorkspace(origin, spaceId, verb, argument, root) {
+  const { keyId, signature } = await signer(root);
+  const command = { action: 'workspace', spaceId, verb, argument, expiresAt: Date.now() + 60_000 };
+  const payload = JSON.stringify(['ledger-planning-v1', origin, command]);
+  const body = JSON.stringify({ command });
+  if (Buffer.byteLength(body) > 16384) throw Error('Planning request exceeds 16 KiB');
+  return get(origin + '/api/spaces/' + spaceId + '/proposals', {
+    method: 'POST', headers: { origin, 'content-type': 'application/json', 'x-ledger-fixture': '1',
+      'x-ledger-key': keyId, 'x-ledger-signature': signature(payload) }, body,
+  });
 }

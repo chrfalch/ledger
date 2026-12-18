@@ -3,19 +3,27 @@ import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs
 import type { IncomingMessage } from 'node:http';
 import type { Proposal, TreeProposal } from '../core/proposal.js';
 
+type WorkspaceRequest = {
+  action: 'workspace';
+  spaceId: string;
+  verb: 'apply' | 'create-tree' | 'update-tree' | 'report' | 'list' | 'tree' | 'link' | 'check';
+  argument?: string;
+  expiresAt: number;
+};
+
 // Load inside the planning transaction, including on retries. The host can
 // replace the file atomically to revoke an installation without a restart.
 export function signedProposal(file: string | undefined, request: IncomingMessage, origin: string,
-  spaceId: string, envelope: unknown): Proposal | TreeProposal | undefined {
+  spaceId: string, envelope: unknown): Proposal | TreeProposal | WorkspaceRequest | undefined {
   const keys = request.headersDistinct['x-ledger-key'];
   const signatures = request.headersDistinct['x-ledger-signature'];
   if (!file || keys?.length !== 1 || !/^[a-f0-9]{64}$/.test(keys[0]) ||
       signatures?.length !== 1 || !/^[A-Za-z0-9+/]{86}==$/.test(signatures[0])) return;
   const signature = Buffer.from(signatures[0], 'base64');
   if (signature.toString('base64') !== signatures[0]) return;
-  const command = (envelope as { command?: Proposal | TreeProposal })?.command;
+  const command = (envelope as { command?: Proposal | TreeProposal | WorkspaceRequest })?.command;
   const tree = command?.action === 'create-tree' || command?.action === 'update-tree';
-  if (!command || (!tree && command.action !== 'apply-proposal') || command.spaceId !== spaceId ||
+  if (!command || (!tree && command.action !== 'apply-proposal' && command.action !== 'workspace') || command.spaceId !== spaceId ||
       Object.keys(envelope as object).length !== 1) return;
   try {
     const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -27,7 +35,16 @@ export function signedProposal(file: string | undefined, request: IncomingMessag
     } finally {
       closeSync(fd);
     }
-    if (grant?.spaceId !== spaceId || (tree && grant.tree !== true) || !Number.isSafeInteger(grant.expiresAt) ||
+    const full = grant?.access === 'all-spaces' && grant.spaceId === undefined;
+    if (!full && (command.action === 'workspace' || grant?.spaceId !== spaceId || (tree && grant.tree !== true))) return;
+    if (command.action === 'workspace') {
+      const now = Date.now();
+      if (!['apply', 'create-tree', 'update-tree', 'report', 'list', 'tree', 'link', 'check'].includes(command.verb) ||
+          (command.argument !== undefined && typeof command.argument !== 'string') ||
+          Object.keys(command).length !== (command.argument === undefined ? 4 : 5) ||
+          !Number.isSafeInteger(command.expiresAt) || command.expiresAt <= now || command.expiresAt > now + 120_000) return;
+    }
+    if (!Number.isSafeInteger(grant.expiresAt) ||
         grant.expiresAt <= Date.now() || typeof grant.publicKey !== 'string' ||
         !grant.publicKey.startsWith('-----BEGIN PUBLIC KEY-----')) return;
     const key = createPublicKey(grant.publicKey);

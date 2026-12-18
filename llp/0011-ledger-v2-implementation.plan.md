@@ -48,7 +48,14 @@ supports A through D. Use the [release instructions](../v2/everywhere/README.md)
 - EW.9 adds a separately granted signed batch for a selected subtree.
   Validate resolved targets and both endpoints of dependencies, preserve
   revision guards and retry the same receipt after a lost reply. Keep new
-  independent roots and cross-space placement changes on the trusted host.
+  independent roots and cross-space placement changes on the trusted host
+  during the single-space pilot.
+- After the pilot, all four trusted machines have the same planning rights
+  across current and future spaces. Remote commands reuse the host planner
+  with a separate revocable installation key per machine. A named task or
+  space can be edited without an open browser. Requests about a selection
+  still require a numbered canvas. Keep execution, delegation and merging
+  separate. Test stale revisions, key revocation and independent root creation.
 
 - [Canvas addressing](https://mac-mini-m5-pro-1.tail0e98ab.ts.net:8444/#ledger-v2?task=item-2d791f50c4f8e36fcd1e0b5c5fc3318c)
   isolates two tabs on the same space. Verify reload, duplication, mobile

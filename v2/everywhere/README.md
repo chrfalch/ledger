@@ -1,4 +1,4 @@
-# Ledger Everywhere 0.7.1
+# Ledger Everywhere 0.8.0
 
 The pilot gives agents an on-demand canvas reader and a short skill.
 M5 Pro 1 keeps the database. No checkout, secret, background service,
@@ -10,8 +10,8 @@ Use Node 22+ on a trusted operator account with Tailscale access to the
 canvas. From this directory, package the release with
 
 ```sh
-COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.7.1.tgz install.mjs client.mjs spaces.mjs skill/SKILL.md README.md PILOT.md
-shasum -a 256 ledger-everywhere-0.7.1.tgz
+COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.8.0.tgz install.mjs client.mjs spaces.mjs skill/SKILL.md README.md PILOT.md
+shasum -a 256 ledger-everywhere-0.8.0.tgz
 ```
 
 Transfer the archive privately. Compare its SHA-256 with the approved
@@ -77,6 +77,22 @@ An incomplete view cannot establish permission to proceed. Keep canonical
 continuation, Quick Work, build and execution skills
 outside this pilot.
 
+## Planning across all spaces
+
+Install with `--all-spaces-planning` on each approved machine. Use a separate
+private key per installation as described below. The host grant for each
+verified fingerprint contains `"access":"all-spaces"`, `publicKey` and
+`expiresAt`. Omit `spaceId`. Never infer full access from a missing scope.
+Revocation takes effect on the next request. Use `planning-check` to test
+the signature and current grant without changing the board.
+
+The remote CLI uses the host planner for `apply`, `report`, `create-tree`
+and `update-tree` in any existing or future space. Direct requests use a
+60-second signature and the planner's operation IDs and revisions. Use
+`plan-tree` for full planning inspection. Follow the [skill](skill/SKILL.md)
+for explicit targets. Selection-based requests still use the numbered tab
+and draft checks. Neither route permits execution or merging.
+
 ## Selected planning pilot
 
 On a trusted installation, generate an Ed25519 key once and keep the PKCS8
@@ -138,10 +154,10 @@ Run `ledger-v2 spaces` to discover IDs. For example,
 Exact IDs take precedence over unique full titles. An unknown or ambiguous
 name fails without changing the default. Use `tree ID` for a scoped view.
 
-Existing grants require an explicit `"tree": true` field to apply tree
+Single-space grants require an explicit `"tree": true` field to apply tree
 batches in the granted space. Follow the [skill examples](skill/SKILL.md).
 The signed JSON envelope is limited to 16 KiB. A selected, placed task
 anchors each transaction. Both endpoints of a dependency must be inside
 the subtree. Retries return the stored created IDs for the same signed input
 while the grant, selection and draft remain valid. Independent new roots and
-cross-space placement changes remain local planning operations.
+cross-space placement changes require the direct planning route.

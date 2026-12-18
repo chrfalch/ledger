@@ -1,3 +1,4 @@
+import { workspace } from '../client/workspace.js';
 import { applySignedTree } from './signed-tree.js';
 import { signedProposal } from './planning-grant.js';
 import { historyPage, type Journal } from '../follow/recent.js';
@@ -348,6 +349,11 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       result = proposals ? store.writeBatch(() => {
         const proposal = signedProposal(grantFile, request, origin, proposals[1], command);
         if (!proposal) throw new RequestError(403, 'Invalid planning grant or signature');
+        if (proposal.action === 'workspace') {
+          if (!store.listSpaces().some(space => space.id === proposal.spaceId)) throw new RequestError(404, 'Unknown space');
+          if (proposal.verb === 'check') return { access: 'all-spaces', spaceId: proposal.spaceId };
+          return workspace(store, proposal.spaceId, proposal.verb, proposal.argument, { canvasUrl: origin });
+        }
         return proposal.action === 'apply-proposal' ? store.applyProposal(proposal) : applySignedTree(store, proposal);
       }) : applyFixtureCommand(store, command);
     } catch (error) {
