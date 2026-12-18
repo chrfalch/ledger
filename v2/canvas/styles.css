@@ -15,7 +15,11 @@
   --danger: light-dark(#b91c1c, #fca5a5);
   --teal: light-dark(#0f766e, #2dd4bf);
   --violet: light-dark(#9333ea, #c084fc);
-  --working: light-dark(#4f46e5, #a5b4fc);
+  /* Traffic-light state anchors: green goes, amber asks for a look, red stops. Grey waits; done is a quiet tick, never green. */
+  --planned: light-dark(#4b5563, #c0c6d0);
+  --working: light-dark(#15803d, #4ade80);
+  --deferred: light-dark(#6b7280, #8f96a3);
+  --done: light-dark(#4b5563, #b4bac4);
   --red: light-dark(#b91c1c, #f87171);
   --amber: light-dark(#a16207, #fbbf24);
   --attention: light-dark(#f59e0b, #fbbf24);
@@ -113,9 +117,9 @@ h1, .card code, .folded strong { white-space: nowrap; text-overflow: ellipsis; o
 .zoom button:last-child { margin-left: 6px; position: relative; }
 .zoom button:last-child::before { content: ''; position: absolute; left: -4px; height: 20px; border-left: 1px solid var(--border); }
 
-/* Reuse the v1 task board state vocabulary: washed while moving or open, strongest when awaiting review, dashed unwashed RED when blocked, sunk when verified. */
+/* State vocabulary: grey when planned, green while moving, amber and strongest when awaiting review, dashed unwashed RED when blocked, dotted and sunk when deferred, neutral and sunk with a tick when verified. */
 .card {
-  --area: var(--teal);
+  --area: var(--planned);
   --wash: light-dark(color-mix(in srgb, var(--area) 11%, var(--surface)), color-mix(in srgb, var(--area) 17%, var(--surface)));
   --pill-bg: var(--area);
   --pill-fg: var(--on-area);
@@ -127,7 +131,7 @@ h1, .card code, .folded strong { white-space: nowrap; text-overflow: ellipsis; o
   box-shadow: var(--shadow);
 }
 :is(.card, .parent-action).state-idea { --area: var(--violet); }
-:is(.card, .parent-action).state-planned { --area: var(--teal); }
+:is(.card, .parent-action).state-planned { --area: var(--planned); }
 :is(.card, .parent-action).state-working { --area: var(--working); }
 :is(.card, .parent-action).state-review { --area: var(--amber); }
 .card.state-review {
@@ -138,9 +142,10 @@ h1, .card code, .folded strong { white-space: nowrap; text-overflow: ellipsis; o
   --wash: var(--surface);
   border-style: dashed;
 }
-:is(.card, .parent-action).state-deferred { --area: var(--grey); }
+:is(.card, .parent-action).state-deferred { --area: var(--deferred); }
 .card.state-deferred {
   --wash: var(--surface-muted);
+  border-style: dotted;
   box-shadow: none;
 }
 .chip.report.Deferred {
@@ -155,10 +160,10 @@ h1, .card code, .folded strong { white-space: nowrap; text-overflow: ellipsis; o
   width: 7px;
   height: 8px;
 }
-:is(.card, .parent-action).state-verified { --area: var(--green); }
+:is(.card, .parent-action).state-verified { --area: var(--done); }
 .card.state-verified {
   --wash: var(--surface-muted);
-  border-color: color-mix(in srgb, var(--area) 22%, var(--border-strong));
+  border-color: var(--border-strong);
   box-shadow: none;
 }
 .card:hover, .card:focus-within { border-color: var(--area); }
@@ -225,10 +230,10 @@ h1, .card code, .folded strong { white-space: nowrap; text-overflow: ellipsis; o
 }
 .chip.report.Blocked::before { background: linear-gradient(currentColor 0 0) center / 6px 1.5px no-repeat; }
 .chip.report.Verified {
-  --area: var(--green);
+  --area: var(--done);
   --pill-bg: var(--surface-muted);
-  --pill-fg: color-mix(in srgb, var(--area) 60%, var(--text));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--area) 40%, var(--border-strong));
+  --pill-fg: var(--area);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
 }
 .chip.report.Verified::before {
   width: 5px;
@@ -247,6 +252,7 @@ h1, .card code, .folded strong { white-space: nowrap; text-overflow: ellipsis; o
 .card.folded { --card-title-size: 13px; }
 .card strong { font-size: var(--card-title-size); line-height: 1.35; font-weight: 650; letter-spacing: -0.01em; }
 .card.state-verified strong { color: var(--grey); }
+.card.state-deferred strong { color: var(--muted); }
 .card:not(.folded) strong {
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -374,7 +380,7 @@ dialog.details-sheet::backdrop { background: transparent; }
 /* Task-wide actions sit under the title and stay put while the body scrolls. */
 .details-sheet .sheet header { border-bottom: 0; min-height: 0; }
 .sheet-toolbar {
-  --area: var(--teal);
+  --area: var(--planned);
   --pill-bg: var(--area);
   --pill-fg: var(--on-area);
   flex: none;

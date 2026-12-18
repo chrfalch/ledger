@@ -632,7 +632,7 @@ try {
         };
       }
       return { surface, cards };
-    }, ['st-idea', 'st-open', 'st-checked', 'st-working', 'st-review', 'st-blocked', 'st-verified']);
+    }, ['st-idea', 'st-open', 'st-checked', 'st-working', 'st-review', 'st-blocked', 'st-deferred', 'st-verified']);
     const enrich = (id: string) => ({
       ...raw.cards[id],
       chips: raw.cards[id].chips.map(c => ({ ...c, contrast: contrastRatio(c.fg, c.bg) })),
@@ -645,6 +645,7 @@ try {
       working: enrich('st-working'),
       review: enrich('st-review'),
       blocked: enrich('st-blocked'),
+      deferred: enrich('st-deferred'),
       verified: enrich('st-verified'),
     };
   }
@@ -663,10 +664,19 @@ try {
     const blockedChip = v.blocked.chips.find(c => c.cls.includes('Blocked'))!;
     assert.ok(blockedChip.fg[0] > blockedChip.fg[1] + 50 && blockedChip.fg[0] > blockedChip.fg[2] + 50,
       `${theme}: blocked chip text must be red, got ${blockedChip.fg}`);
-    // Working is periwinkle/indigo (blue-dominant) and solid, distinct from checked planned task.
+    // Traffic light: Working is green (go) and solid, Review amber (caution), Blocked red (stop).
     assert.equal(v.working.borderStyle, 'solid', `${theme}: working border must be solid`);
-    assert.ok(v.working.border[2] > v.working.border[0] + 20 && v.working.border[2] > v.working.border[1] + 20,
-      `${theme}: working border must be periwinkle/indigo, got ${v.working.border}`);
+    assert.ok(v.working.border[1] > v.working.border[0] + 30 && v.working.border[1] > v.working.border[2] + 30,
+      `${theme}: working border must be green, got ${v.working.border}`);
+    assert.ok(v.review.border[0] > v.review.border[2] + 40 && v.review.border[1] > v.review.border[2] + 20 && v.review.border[0] > v.review.border[1],
+      `${theme}: review border must be amber, got ${v.review.border}`);
+    // Planned and Verified are neutral grey, so neither reads as go; Deferred is dotted.
+    const spread = (rgb: number[]) => Math.max(...rgb) - Math.min(...rgb);
+    assert.ok(spread(v.open.border) < 30, `${theme}: planned border must be grey, got ${v.open.border}`);
+    assert.ok(spread(v.verified.border) < 30, `${theme}: verified border must be grey, got ${v.verified.border}`);
+    const verifiedChip = v.verified.chips.find(c => c.cls.includes('Verified'))!;
+    assert.ok(spread(verifiedChip.fg) < 30, `${theme}: verified chip must be grey, got ${verifiedChip.fg}`);
+    assert.equal(v.deferred.borderStyle, 'dotted', `${theme}: deferred border must be dotted`);
     assert.deepEqual(v.checked.bg, v.open.bg, `${theme}: 2/2 checked task keeps planned surface`);
     assert.deepEqual(v.checked.border, v.open.border, `${theme}: 2/2 checked task keeps planned border`);
     assert.notDeepEqual(v.working.bg, v.checked.bg, `${theme}: working card distinct from checked task`);
@@ -685,7 +695,7 @@ try {
     }
   }
 
-  // Fold blocked & working cards: preserve live badge, red/periwinkle state, 52px geometry, no overlap.
+  // Fold blocked & working cards: preserve live badge, red/green state, 52px geometry, no overlap.
   await node('st-blocked').getByRole('button', { name: 'Fold', exact: true }).click();
   await ready();
   await node('st-working').getByRole('button', { name: 'Fold', exact: true }).click();
