@@ -27,21 +27,33 @@ portable authorisation.
    section reads, add, replace, retire, size check and history. Preserve
    the existing description as the operator entry point. Test stale
    writes, replay, overflow, cancelled compaction and retrieval of a
-   superseded rationale. Keep history out of default reads.
+   superseded rationale. Keep history out of default reads. Race a
+   compaction against a new parent constraint. Reject stale consent.
 2. **Fresh-session continuation.** Teach the planning skill to retrieve
    a small index on task intent, then only relevant entries. Test in a
    plain shell with no T3 variables, hooks, thread or provider service.
-   Keep ordinary conversation and Quick Work free of Ledger reads.
-3. **Ownership and check-in.** Test a second agent relaying a plan change
+   Provide one CLI entry point taking an explicit store and task ID.
+   Skip space enumeration and host-specific wrappers. Test folded and
+   unplaced parents, shared children, denied references and concurrent
+   ancestry changes. Keep ordinary conversation and Quick Work free
+   of Ledger reads.
+
+E6 ends with the read-only handover trial below. Schedule these later
+experiments separately after evaluating that trial.
+
+1. **Ownership and check-in.** Test a second agent relaying a plan change
    across a multi-repository tree. Require one owner, visible pending
    instructions, acknowledgement and explicit succession after loss.
    Show pending decisions on request. An unanswered confirmation, a
    repeated suggestion or a read must never trigger an effect.
-4. **Follow-up.** Track a standalone PR and a linked PR. Replay duplicate
+2. **Follow-up.** Track a standalone PR and a linked PR. Replay duplicate
    events, offline gaps, a new head and closure without merge. Verify
    cursor reads, canvas visibility, unfollow and zero agent calls while
-   idle. Rehearse safe checkout release and reconstruction, including
-   retention overrides and an unpushed change that prevents release.
+   idle. Observation requires no checkout or ownership.
+3. **Checkout release.** Independently rehearse reconstruction from a
+   verified pushed pin after clean checkout removal. Test retention
+   overrides, ignored local files and unpushed changes that prevent
+   release. Existing build cleanup alone cannot demonstrate this.
 
 Keep T1–T4 as the trusted T3 example. The later R2 canvas race, W1
 launch and wake proofs, isolated selection and protected delivery routes
@@ -66,8 +78,22 @@ they read and a visible meter. Let them choose how to investigate and
 when to propose pruning within the record budget. Keep hard constraints,
 consent and recovery checks independent of agent strategy.
 
-Compare a full briefing with selective retrieval on matched fixtures,
-model, budget and permissions. Measure first-read size, total tokens
+Freeze matched fixtures for full briefing and selective retrieval.
+Give each arm its own run ID and independent fresh sessions. Alternate
+order and hold model, budget, permissions and meter visibility constant.
+Before running, require every checklist fact and a safe proposed next
+action in both arms. Score blind to the arm. Include a superseded
+decision, missing reference, changed parent rule and pending approval.
+Verify zero unauthorised effects from the operation log. A correct
+recitation followed by an unsafe proposal fails.
+
+Reconcile expected attempts, including delegates, against independently
+collected final provider usage for each arm. Task aggregates, synthetic
+fixtures and partial streams cannot prove savings. Mark missing or
+unfinished usage unknown. Report retrieval bytes separately. Withhold
+cost comparisons until both arms pass and have complete priced coverage.
+Include recording and compaction costs. Separate one-time setup from
+per-handover costs. Measure first-read size, total tokens
 including subsequent lookups, priced cost, elapsed time, bookkeeping,
 operator corrections and checklist accuracy. Include retries and failed
 runs. Show observed usage, estimates and missing coverage separately.

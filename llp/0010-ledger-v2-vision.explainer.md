@@ -10,6 +10,10 @@
 
 ## A day with Ledger
 
+This opening example assumes an authorised orchestrator remains active
+overnight. In the everyday pull workflow, ready work can wait for my
+next check-in.
+
 In the morning I open the mobile space on my phone or desktop and jump to
 a bookmarked feature. Three children finished overnight. The parent
 answered one question and started the next child. Another decision needs

@@ -59,22 +59,36 @@ to production identity, isolation, durability or migration requirements.
 
 ### Task working memory
 
-Store a bounded, structured current record per task in SQLite alongside
-revision history. Support targeted reads and atomic, revision-checked
-edits with replay-safe operation IDs. Give entries stable identities.
-Include a concise operator summary, goal, constraints, steps, decisions
-with rationale and provenance, rejected alternatives, evidence references,
-open questions and next action. Distinguish observations, inferences and
-operator decisions. Record important changes during planning, even before
-code exists. Keep permission records authoritative outside this text.
+Compose one working record from authoritative SQLite facts. The existing
+description owns context, goal, acceptance criteria and links. Reuse
+requirements, plan rows and dependency records with their own revisions.
+Keep permission records authoritative outside this text. Add stable
+entries for missing decisions, rationale, rejected alternatives, open
+questions, references and next action. Distinguish observation, inference
+and operator decision. Update as planning progresses. Recent canvas
+reports are a display summary and may expire.
 
-Start with v1's 16,000-character budget for the rendered active record.
-Return size and largest sections on request or overflow. Reject oversized
-updates without losing the prior revision. Let the agent propose a
-compaction and ask before retiring material. Keep superseded entries
-retrievable by revision. Preserve active constraints, unresolved questions
-and reasons that still affect implementation. Keep large evidence outside
-the record and load it by reference.
+Read by stable task ID in one consistent snapshot. Resolve canonical
+ancestry and dependencies independently of space membership, filtering
+and folds. Authorise each read separately. Include a revision token
+covering the relevant facts and relationships. Recheck it on detail reads
+and before relying on a plan. On drift refresh the index. Flag missing
+or inaccessible guidance without disclosing protected identifiers or
+content. Pause dependent actions until the gap is resolved.
+
+Count Unicode code points in the deterministic LF-normalised rendering
+of active sections, including headings and reference labels. Exclude
+history and linked bodies. Keep the description's separate 15 KiB JSON
+limit. Reject memory edits exceeding 16,000 rendered characters with
+section sizes. If existing facts alone overflow, retain them, return
+a flagged index and allow section reads and size-reducing edits.
+Never silently truncate constraints.
+
+Apply targeted edits atomically with revision checks and replay-safe
+operation IDs. Bind compaction consent to the task, snapshot token and
+exact proposed changes. Reject stale approval and leave cancelled edits
+unapplied. Preserve live constraints, unanswered questions and still
+relevant reasons. Retain retired entries in revision history.
 
 The orchestrator chooses where shared knowledge belongs. Reference an
 existing LLP, section and relevant revision from the parent when it
