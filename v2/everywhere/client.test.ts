@@ -121,3 +121,38 @@ test('trusted planning installation prepares locally, signs one selected change 
   writeFileSync(grantFile, '{}');
   await assert.rejects(call('submit', draft.draft), /403/);
 });
+
+test('selected changes preserve unread state, include seen updates and reject selection drift', async t => {
+  const { postNotice, see, pending } = await import('../follow/work.js');
+  const dir = mkdtempSync(join(tmpdir(), 'everywhere-history-'));
+  const work = join(dir, 'work.db');
+  const store = PlanningStore.memory();
+  t.after(() => { store.close(); rmSync(dir, { recursive: true }); });
+  store.apply({ action: 'create-space', operation: 'space', spaceId: 's', title: 'Space' });
+  const ids = ['a', 'b', 'c', 'd', 'e', 'f'];
+  for (const id of ids) store.createAndPlace({ action: 'create', operation: id, id, kind: 'task', title: id }, 's', 'place-' + id);
+  const { server, url } = await startFixtureServer(store, '.', 0, undefined, undefined, undefined,
+    undefined, undefined, undefined, undefined, work);
+  t.after(() => { server.close(); });
+  const read = (...args: string[]) => run(url, 's', ['selected-changes', ...args]);
+  assert.deepEqual((await read()).tasks, []);
+  store.agentSelections('s', { revision: 0, itemIds: ids });
+  for (let i = 0; i < 4; i++) postNotice(work, { id: 'n' + i, task: 'a', space: 's', kind: 'ready', message: 'Message ' + i });
+  see(work, 4, () => true);
+  const before = pending(work);
+  const result = await read();
+  assert.deepEqual(result.remaining, ['f']);
+  assert.equal(result.tasks.length, 5);
+  assert.equal(result.tasks[0].work.events.length, 3);
+  assert.equal(result.tasks[0].work.more, true);
+  assert.equal(result.tasks[0].work.events[0].seen, true);
+  assert.equal(result.tasks[0].work.events[0].text, 'Message 3');
+  assert.deepEqual(result.tasks[0].pr.events, []);
+  assert.equal((await read('a')).tasks[0].work.events.length, 4);
+  await assert.rejects(read('other'), /not selected/);
+  assert.deepEqual(pending(work), before);
+  server.on('request', req => {
+    if (req.url?.endsWith('/updates/pr')) store.agentSelections('s', { revision: 1, itemIds: ['a'] });
+  });
+  await assert.rejects(read('a'), /Selection changed/);
+});

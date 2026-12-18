@@ -1,4 +1,4 @@
-# Ledger Everywhere 0.4.0
+# Ledger Everywhere 0.5.0
 
 The pilot gives agents an on-demand canvas reader and a short skill.
 M5 Pro 1 keeps the database. No checkout, secret, background service,
@@ -10,8 +10,8 @@ Use Node 22+ on a trusted operator account with Tailscale access to the
 canvas. From this directory, package the release with
 
 ```sh
-COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.4.0.tgz install.mjs client.mjs skill/SKILL.md README.md PILOT.md
-shasum -a 256 ledger-everywhere-0.4.0.tgz
+COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.5.0.tgz install.mjs client.mjs skill/SKILL.md README.md PILOT.md
+shasum -a 256 ledger-everywhere-0.5.0.tgz
 ```
 
 Transfer the archive privately. Compare its SHA-256 with the approved
@@ -98,3 +98,11 @@ on the signed planning route. Shared edits affect other views of the task.
 A key identifies an installation, not a particular conversation or human.
 Chat confirmation is a skill instruction. The existing operator canvas
 route remains available to the trusted account. This grants no execution role.
+
+## Follow up on a selection
+
+`ledger-v2 selected-changes` reads up to three recent work and three PR
+updates for each of five selected tasks. Use `selected-changes ID` for
+remaining selected tasks or up to twenty updates per source. A `more` flag
+indicates older entries in the task sheet. The command rechecks the selection,
+includes seen updates, and neither acknowledges changes nor contacts GitHub.

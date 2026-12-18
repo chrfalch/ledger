@@ -51,12 +51,12 @@ export async function run(origin, space, args) {
     && validId(taskId) && typeof title === 'string' && title && title === title.trim() && [...title].length <= 240
     && !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(title);
   if (!validId(space) || !(proposing ||
-    (args.length === 1 && ['recap', 'selected', 'activity'].includes(action)) ||
-    (args.length === 2 && ((['show', 'usage'].includes(action) && validId(arg)) ||
+    (args.length === 1 && ['recap', 'selected', 'selected-changes', 'activity'].includes(action)) ||
+    (args.length === 2 && ((['show', 'usage', 'selected-changes'].includes(action) && validId(arg)) ||
       (action === 'recap' && (arg === 'yesterday' || (/^\d{4}-\d{2}-\d{2}$/.test(arg) &&
         localDate(new Date(arg + 'T12:00:00')) === arg))) ||
       (action === 'find' && arg.trim()) || (action === 'doctor' && arg === '--online')))
-  )) throw Error('Expected recap [yesterday|YYYY-MM-DD], selected, activity, find TEXT, show ID, usage ID, propose row|child|rename ID TITLE or doctor --online');
+  )) throw Error('Expected recap [yesterday|YYYY-MM-DD], selected, selected-changes [ID], activity, find TEXT, show ID, usage ID, propose row|child|rename ID TITLE or doctor --online');
 
   const base = origin + '/api/spaces/' + space;
   const link = id => origin + '/#' + space + '?task=' + encodeURIComponent(id);
@@ -111,10 +111,36 @@ export async function run(origin, space, args) {
       [item.id, item.title].some(value => value.toLowerCase().includes(query)));
     return { ...header, total: matches.length, matches: matches.slice(0, 20).map(summary) };
   }
-  if (action === 'selected' || proposing) {
+  if (action === 'selected' || action === 'selected-changes' || proposing) {
     const selection = await get(base + '/agent-selection');
     const ids = selection?.itemIds ?? (selection?.itemId === null ? [] : [selection?.itemId]);
     check(Number.isSafeInteger(selection?.revision) && Array.isArray(ids) && ids.every(validId));
+    if (action === 'selected-changes') {
+      check(ids.length <= 50 && new Set(ids).size === ids.length);
+      if (arg && !ids.includes(arg)) throw Error('Task is not selected');
+      const tasks = [];
+      const targets = arg ? [arg] : ids;
+      // Keep the response small, with an explicit list of remaining tasks.
+      for (const id of targets.slice(0, 5)) {
+        const entry = entries.get(id);
+        if (entry?.item.kind !== 'task') throw Error('Selection changed during read. Retry selected-changes.');
+        const history = async source => {
+          const page = await get(base + '/items/' + id + '/updates/' + source);
+          check(Array.isArray(page?.items) && page.items.every(e => typeof e?.text === 'string'
+            && typeof e.seen === 'boolean' && Number.isSafeInteger(e.cursor)));
+          const limit = arg ? 20 : 3;
+          return { events: page.items.slice(0, limit), more: page.items.length > limit || page.before != null };
+        };
+        const [work, pr] = await Promise.all([history('work'), history('pr')]);
+        tasks.push({ task: id, title: entry.item.title, url: link(id), work, pr });
+      }
+      const latest = await get(base + '/agent-selection');
+      const after = latest?.itemIds ?? (latest?.itemId === null ? [] : [latest?.itemId]);
+      if (latest?.revision !== selection.revision || JSON.stringify(after) !== JSON.stringify(ids))
+        throw Error('Selection changed during read. Retry selected-changes.');
+      return { ...header, revision: selection.revision, tasks, remaining: targets.slice(5),
+        scope: 'Recorded updates including seen items, newest first per source. No live GitHub refresh.' };
+    }
     if (proposing) {
       const entry = entries.get(taskId);
       if (!ids.includes(taskId) || entry?.item.kind !== 'task') throw Error('Choose a selected task in this space');
