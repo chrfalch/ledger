@@ -4,10 +4,22 @@ import { readGitHub } from './github.js';
 import { parseReference } from './reference.js';
 import { FollowStore } from './store.js';
 
-const usage = 'Expected FILE list | changes [CURSOR] | follow REF [TASK] | check REF | unfollow REF [TASK]';
+const usage = 'Expected FILE list | unread READER | inbox READER [CURSOR] | item READER CURSOR [SPACE] | mark-read READER CURSOR | changes [CURSOR] | follow REF [TASK] | check REF | unfollow REF [TASK]';
 
 export async function run(store: FollowStore, args: string[], read = readGitHub) {
   const [action, input, task] = args;
+  if (action === 'unread' && args.length === 2) return store.unread(input);
+  if (action === 'inbox' && (args.length === 2 || (args.length === 3 && /^\d+$/.test(task))))
+    return store.inbox(input, Number(task ?? 0));
+  if (action === 'item' && (args.length === 3 || args.length === 4) && /^\d+$/.test(task)) {
+    const item = store.item(input, Number(task));
+    const space = args[3];
+    if (space === undefined) return item;
+    if (!space.trim()) throw Error(usage);
+    return { ...item, links: item.record.tasks.map(id => `#${encodeURIComponent(space)}?task=${encodeURIComponent(id)}`) };
+  }
+  if (action === 'mark-read' && args.length === 3 && /^\d+$/.test(task))
+    return store.markRead(input, Number(task));
   if (action === 'list' && args.length === 1) return store.list();
   if (action === 'changes' && args.length <= 2 && (input === undefined || /^\d+$/.test(input)))
     return store.changes(Number(input ?? 0));
@@ -41,7 +53,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     process.umask(0o077);
     db = new DatabaseSync(file);
     db.exec('PRAGMA busy_timeout=2000');
-    if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name NOT IN ('github_follows','github_changes','sqlite_sequence')").get())
+    if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name NOT IN ('github_follows','github_changes','github_reads','sqlite_sequence')").get())
       throw Error('Use a separate PR tracking database');
     console.log(JSON.stringify(await run(new FollowStore(db), args)));
   } catch (error) {

@@ -25,12 +25,21 @@ function keyOf({ repoId, number }: Key) {
 }
 function decode(body: unknown): Followed { return JSON.parse(String(body)); }
 
+// The change cursor is also the inbox identity, even for a PR linked to multiple tasks.
+const inboxSource = `FROM github_changes c
+  LEFT JOIN github_reads r ON r.reader=? AND r.cursor=c.cursor
+  WHERE c.kind IN ('observe','gap','reconnect')`;
+
 export class FollowStore {
   constructor(private readonly db: DatabaseSync) {
     db.exec(`
       CREATE TABLE IF NOT EXISTS github_follows (id TEXT PRIMARY KEY, body TEXT NOT NULL) STRICT;
       CREATE TABLE IF NOT EXISTS github_changes (
         cursor INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, body TEXT NOT NULL
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS github_reads (
+        reader TEXT NOT NULL, cursor INTEGER NOT NULL REFERENCES github_changes(cursor),
+        PRIMARY KEY(reader, cursor)
       ) STRICT;
     `);
   }
@@ -53,6 +62,41 @@ export class FollowStore {
       cursor: Number(row.cursor), kind: row.kind as Change['kind'], record: decode(row.body),
     }));
     return { cursor: events.at(-1)?.cursor ?? after, events };
+  }
+
+  unread(reader: string) {
+    if (!id(reader)) throw Error('Invalid reader');
+    const row = this.db.prepare(`SELECT count(*) AS unread ${inboxSource} AND r.cursor IS NULL`).get(reader)!;
+    return { unread: Number(row.unread) };
+  }
+
+  inbox(reader: string, after = 0, limit = 100) {
+    if (!id(reader) || !natural(after) || !natural(limit) || limit < 1 || limit > 100)
+      throw Error('Invalid inbox window');
+    const items = this.db.prepare(`SELECT c.cursor,c.kind,c.body ${inboxSource}
+      AND r.cursor IS NULL AND c.cursor>? ORDER BY c.cursor LIMIT ?`).all(reader, after, limit).map(row => {
+      const { repo, number, tasks, standalone, observation, gapAt } = decode(row.body);
+      const { url } = parseReference(repo + '#' + number);
+      return { cursor: Number(row.cursor), kind: String(row.kind), url, standalone, tasks,
+        at: gapAt ?? observation?.at };
+    });
+    return { cursor: items.at(-1)?.cursor ?? after, items };
+  }
+
+  item(reader: string, cursor: number) {
+    if (!id(reader) || !natural(cursor) || !cursor) throw Error('Invalid inbox item');
+    const row = this.db.prepare(`SELECT c.kind,c.body,r.cursor AS seen ${inboxSource} AND c.cursor=?`)
+      .get(reader, cursor);
+    if (!row) throw Error('Unknown inbox item');
+    const record = decode(row.body);
+    const { url } = parseReference(record.repo + '#' + record.number);
+    return { cursor, kind: String(row.kind), read: row.seen !== null, url, record };
+  }
+
+  markRead(reader: string, cursor: number) {
+    this.item(reader, cursor);
+    this.db.prepare('INSERT INTO github_reads VALUES (?,?) ON CONFLICT DO NOTHING').run(reader, cursor);
+    return { cursor, read: true };
   }
 
   // Serialize read/modify/write across CLI processes. A freshness update
