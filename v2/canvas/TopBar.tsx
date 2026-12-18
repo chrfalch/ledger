@@ -344,6 +344,7 @@ export function TopBar({
   const compact = useMediaQuery('(max-width: 820px)');
   const [openMenu, setOpenMenu] = useState<Menu | null>(null);
   const changes = useChanges();
+  const totalChanged = new Set(changes.spaces.flatMap(g => g.items.map(i => i.task))).size;
   const spaceTrigger = useRef<HTMLButtonElement>(null);
   const bookmarksTrigger = useRef<HTMLButtonElement>(null);
   const stateTrigger = useRef<HTMLButtonElement>(null);
@@ -409,12 +410,12 @@ export function TopBar({
             aria-haspopup="dialog"
             aria-expanded={openMenu === 'spaces'}
             aria-label={space ? `Space: ${space.title}` : 'Space: None'}
-            aria-description={changes.spaces.length ? 'Unseen task changes' : undefined}
+            aria-description={totalChanged ? totalChanged + ' changed across all spaces' : undefined}
             title={space?.title ?? 'Planning canvas'}
             onClick={() => toggle('spaces')}
           >
             <span className="space-title">{space?.title ?? 'Planning canvas'}</span>
-            {changes.spaces.length > 0 && <span className="change-dot" aria-hidden="true" />}
+            {totalChanged > 0 && <span className="change-dot" aria-hidden="true">{totalChanged}</span>}
             <CaretIcon className="space-caret" />
           </button>
         </h1>
@@ -578,7 +579,7 @@ export function TopBar({
                   >
                     <Icon name="space" />
                     <span className="overlay-item-label">{item.title}</span>
-                    {count && <span className="change-dot">{count}<span className="sr-only"> changed tasks</span></span>}
+                    {count && <span className="change-dot">{count}<span className="sr-only">{count === 1 ? ' changed task' : ' changed tasks'}</span></span>}
                     {current && <CheckIcon className="overlay-check" />}
                   </button>
                 );

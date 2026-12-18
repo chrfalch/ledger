@@ -25,7 +25,8 @@ try {
   postNotice(file,{ ...n, id: 'three', task: 'shared-layout' });
   await page.goto(url + '/#canvas');
   const menu = page.locator('.space-trigger');
-  await menu.locator('.change-dot').waitFor();
+  assert.equal(await menu.locator('.change-dot').textContent(), '2');
+  assert.equal(await page.locator('.card:has(#card-keyboard) > .change-dot').textContent(), '1');
   await menu.click();
   const count = page.locator('.space-option[aria-current=true] .change-dot');
   await count.getByText('changed tasks').waitFor();
@@ -48,6 +49,27 @@ try {
   await menu.locator('.change-dot').waitFor({ state: 'detached' });
   assert.equal(pending(file).unread, 0);
   assert.equal(pending(file).questions, 2);
+  for (const child of ['ios', 'notes']) {
+    store.apply({ action: 'create-row', operation: 'row-' + child, parentId: 'keyboard',
+      rowId: child, revision: 0, title: child });
+    store.promoteAndPlace({ action: 'promote-row', operation: 'promote-' + child,
+      parentId: 'keyboard', rowId: child, revision: 1, childId: child }, 'canvas', 'place-' + child);
+    postNotice(file, { ...n, id: 'notice-' + child, task: child, message: child + ' ready' });
+  }
+  const placement = store.getPlacement('canvas', 'keyboard')!;
+  store.apply({ action: 'update-placement', operation: 'collapse', spaceId: 'canvas',
+    itemId: 'keyboard', revision: placement.revision, folded: true, bookmarked: false, position: { x: 0, y: 0 } });
+  await page.reload();
+  const badge = page.locator('.card:has(#card-keyboard) > .change-dot');
+  assert.equal(await badge.textContent(), '2');
+  assert.ok((await badge.boundingBox())!.width >= 23);
+  await page.locator('#card-keyboard').click();
+  await page.locator('.changed-children').getByText(/ios ready/).waitFor();
+  assert.equal(pending(file).unread, 2);
+  const readChild = page.waitForResponse(r => r.url().endsWith('/changes/seen') && r.ok());
+  await page.locator('.changed-children button').filter({ hasText: 'ios ready' }).click();
+  await readChild;
+  assert.equal(pending(file).unread, 1);
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

@@ -340,7 +340,7 @@ function App() {
       {panel && !drawerOpen && <Sheet key={selected?.item.id} panel={panel} view={view} entry={selected} disabled={disabled}
         notice={<>{notice}
           {panel.type === 'details' && selected?.item.kind === 'task' && space &&
-            <WhatsNew key={space.id + ':' + panel.id} space={space.id} task={panel.id} automatic={explicit} />}
+            <WhatsNew key={space.id + ':' + panel.id} space={space.id} task={panel.id} automatic={explicit} entries={entries} visit={visit} />}
           {panel.type === 'details' && space && <ShareItem spaces={spaces} source={space.id}
             itemId={panel.id} disabled={disabled} save={save} />}
         </>} visit={visit} showRelated={id => {

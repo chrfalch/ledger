@@ -6,9 +6,9 @@ import './changes.css';
 type Group = { space: string; items: Receipt[] };
 type Snapshot = { spaces: Group[]; details: Detail[] };
 const Context = createContext<{
-  spaces: Group[]; marked: Set<string>; failed: boolean;
+  spaces: Group[]; marked: Map<string, string[]>; failed: boolean;
   clear: (group: Group) => Promise<void>;
-}>({ spaces: [], marked: new Set(), failed: false, clear: async () => {} });
+}>({ spaces: [], marked: new Map(), failed: false, clear: async () => {} });
 export const useChanges = () => useContext(Context);
 
 async function load(path: string, signal: AbortSignal): Promise<Snapshot> {
@@ -52,15 +52,15 @@ export function ChangeProvider({ view, children }: { view?: SpaceView; children:
     if (!result.ok || !(await result.json())?.seen) throw Error();
     refresh(n => n + 1);
   }
-  const marked = new Set<string>();
+  const marked = new Map<string, string[]>();
   const entries = new Map(view?.entries.map(e => [e.item.id,e]));
   for (const { task } of spaces.find(g => g.space === view?.space.id)?.items ?? []) {
-    marked.add(task);
-    let parent = entries.get(task)?.item.parentId;
-    while (parent && entries.has(parent)) {
-      const entry = entries.get(parent)!;
-      if (entry.placement.folded) marked.add(parent);
-      parent = entry.item.parentId;
+    let current: string | undefined = task;
+    while (current && entries.has(current)) {
+      const ids = marked.get(current) ?? [];
+      ids.push(task);
+      marked.set(current, ids);
+      current = entries.get(current)?.item.parentId;
     }
   }
   return <Context.Provider value={{ spaces, marked, failed, clear }}>{children}</Context.Provider>;
@@ -88,8 +88,27 @@ export function SpaceUpdates({ space, entries, visit }: {
   </div>;
 }
 
-export function WhatsNew({ space, task, automatic }: { space: string; task: string; automatic: boolean }) {
-  const { clear } = useChanges();
+function ChildPreview({ space, task }: { space: string; task: string }) {
+  const [summary, setSummary] = useState('');
+  const receipt = useChanges().spaces.find(g => g.space === space)?.items.find(i => i.task === task);
+  useEffect(() => {
+    const c = new AbortController();
+    load('/' + space + '/' + task, c.signal).then(({ details }) => {
+      if (c.signal.aborted) return;
+      const first = details[0];
+      setSummary(first ? first.label + ' · ' + first.text + (details.length > 1 ? ' (+' + (details.length - 1) + ' more)' : '') : '');
+    }).catch(() => { if (!c.signal.aborted) setSummary('Open task to retry'); });
+    return () => c.abort();
+  }, [space, task, receipt?.work, receipt?.pr]);
+  return <small>{summary}</small>;
+}
+
+export function WhatsNew({ space, task, automatic, entries, visit }: {
+  space: string; task: string; automatic: boolean;
+  entries: SpaceView['entries']; visit: (task: string) => void;
+}) {
+  const { clear, marked } = useChanges();
+  const children = marked.get(task)?.filter(id => id !== task) ?? [];
   const firstClear = useRef(clear);
   const [page, setPage] = useState<Snapshot>();
   const [failed, setFailed] = useState(false);
@@ -112,12 +131,18 @@ export function WhatsNew({ space, task, automatic }: { space: string; task: stri
     });
     return () => cancelAnimationFrame(frame);
   }, [automatic, group]);
-  if (!group && !failed) return null;
+  if (!group && !failed && !children.length) return null;
   return <section className="whats-new">
     <strong>What’s new</strong>
     {page?.details.map((entry,i) => <p key={i}>{entry.url ?
       <a href={entry.url} target="_blank" rel="noopener noreferrer">{entry.label}</a> :
       <b>{entry.label}</b>} · {entry.text}</p>)}
+    {children.length > 0 && <div className="changed-children">
+      <p>Changes in {children.length} {children.length === 1 ? 'subtask' : 'subtasks'}</p>
+      {children.map(id => <button key={id} type="button" onClick={() => visit(id)}>
+        <span>{entries.find(e => e.item.id === id)?.item.title ?? id}<ChildPreview space={space} task={id} /></span><span aria-hidden="true">→</span>
+      </button>)}
+    </div>}
     {failed && <p role="alert">Could not {group ? 'mark changes seen' : 'load changes'}.</p>}
     {group && !seen && <button type="button" onClick={() => void clear(group).then(() => {
       setSeen(true); setFailed(false);

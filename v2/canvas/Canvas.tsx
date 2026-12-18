@@ -103,14 +103,15 @@ function Card({ positionAbsoluteX, data, id, height, width: cardWidth }: NodePro
   if (needs > 0) summaryParts.push(`${needs} ${needs === 1 ? 'prerequisite' : 'prerequisites'}`);
   const agentSelected = useAgentSelected(item.id);
   if (agentSelected) summaryParts.push('Selected for agent');
-  const changed = useChanges().marked.has(item.id);
-  if (changed) summaryParts.push('Unseen changes');
+  const affected = useChanges().marked.get(item.id);
+  const changed = folded ? affected?.length : Number(affected?.includes(item.id) ?? false);
+  if (changed) summaryParts.push(changed === 1 ? '1 changed task' : changed + ' changed tasks');
   const cardLabel = summaryParts.join(' · ');
   const showProgress = !data.group && checklist.length > 0 && (!folded || (!latest && !progress));
   const showNeeds = needs > 0 && (!folded || (!latest && rows.length === 0));
   return (
     <article data-agent-selected={agentSelected || undefined} className={`card${data.group ? ' nest' : ''} state-${state} ${item.kind}${folded ? ' folded' : ''}`} data-state={state} aria-label={cardLabel}>
-      {changed && <span className="change-dot" aria-hidden="true" />}
+      {!!changed && <span className="change-dot" aria-hidden="true">{changed}</span>}
       {data.heading && <div className="stage-heading" role="heading" aria-level={3}
         style={{ left: data.heading.offset - 1, width: data.heading.span, '--band-height': data.heading.height + 'px', '--band-x': positionAbsoluteX + data.heading.offset - 1 + 'px', fontSize: `min(var(--stage-size, 14px), ${data.heading.clearance / 2.35}px)` } as React.CSSProperties}>
         {data.heading.label}
@@ -201,6 +202,7 @@ function Zoom({ recordCamera, restored, readFromTop, temporary, related, clearRe
     const flow = controls.current?.closest<HTMLElement>('.react-flow');
     // Boost distant headings, capped at 1.6 times the card title size.
     if (!flow) return;
+    flow.style.setProperty('--badge-scale', String(Math.min(5, 1 / zoom)));
     flow.style.setProperty('--stage-size', Math.min(24, Math.max(14, 7 / zoom)) + 'px');
     const measure = () => {
       flow.style.setProperty('--stage-view-left', (16 - x) / zoom + 'px');
