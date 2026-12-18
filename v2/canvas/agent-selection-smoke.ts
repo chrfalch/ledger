@@ -1,0 +1,74 @@
+// Run after building the canvas. All requests are intercepted, with no live workspace.
+import assert from 'node:assert/strict';
+import { chromium } from 'playwright';
+import { PlanningStore } from '../core/planning.js';
+
+const store = PlanningStore.memory();
+store.apply({ action: 'create-space', operation: 'space', spaceId: 's', title: 'Space' });
+for (const [id, kind] of [['idea', 'idea'], ['task', 'task'], ['other', 'task']] as const) {
+  store.createAndPlace({ action: 'create', operation: id, id, kind, title: id }, 's', 'place-' + id);
+}
+
+let current: { revision: number; itemId: string | null } = { revision: 0, itemId: null };
+const writes: unknown[] = [];
+const errors: string[] = [];
+const browser = await chromium.launch();
+try {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  page.on('pageerror', error => errors.push(error.message));
+  await page.route('**/*', route => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (path === '/api/spaces') return route.fulfill({ json: store.listSpaces() });
+    if (path === '/api/spaces/s') return route.fulfill({ json: store.view('s') });
+    if (path === '/api/spaces/s/agent-selection') {
+      if (request.method() === 'POST') {
+        const body = request.postDataJSON();
+        writes.push([request.headers()['x-ledger-fixture'], body]);
+        if (writes.length === 2) {
+          current = { revision: 3, itemId: 'other' };
+          return route.fulfill({ status: 409, json: {} });
+        }
+        current = { revision: current.revision + 1, itemId: body.itemId };
+      }
+      return route.fulfill({ json: current });
+    }
+    if (path === '/' || path.startsWith('/assets/')) {
+      return route.fulfill({ path: (process.env.CANVAS_DIST ?? 'v2/canvas/dist') + (path === '/' ? '/index.html' : path) });
+    }
+    return route.abort();
+  });
+  const url = 'https://fixture.invalid/#s?task=task';
+  await page.goto(url);
+  const dialog = page.getByRole('dialog');
+  const badge = page.locator('.agent-badge');
+  const selected = page.locator('.card[data-agent-selected]');
+  const select = dialog.getByText('Select for agent', { exact: true });
+  await select.click();
+  await selected.locator('#card-task').waitFor();
+  await badge.getByText('task', { exact: true }).waitFor();
+  current = { revision: 2, itemId: null };
+  await select.waitFor();
+  await selected.waitFor({ state: 'detached' });
+  await select.click();
+  await dialog.getByText(/Selection changed elsewhere/).waitFor();
+  await selected.locator('#card-other').waitFor();
+  assert.equal(page.url(), url);
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: /^Task state:/ }).click();
+  await page.getByRole('button', { name: 'Select none' }).click();
+  await page.keyboard.press('Escape');
+  await selected.waitFor({ state: 'detached' });
+  await badge.getByText('other', { exact: true }).waitFor();
+  await badge.getByRole('button', { name: 'Clear agent selection' }).click();
+  await badge.waitFor({ state: 'detached' });
+  assert.deepEqual(writes, [
+    ['1', { itemId: 'task', revision: 0 }],
+    ['1', { itemId: 'task', revision: 2 }],
+    ['1', { itemId: null, revision: 3 }],
+  ]);
+  assert.deepEqual(errors, []);
+} finally {
+  await browser.close();
+}

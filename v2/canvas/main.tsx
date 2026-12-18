@@ -1,3 +1,4 @@
+import { AgentSelection, AgentBadge } from './AgentSelection';
 import { loadPreferences, readRoute, savePreferences } from './navigation';
 import type { Viewport } from '@xyflow/react';
 import { useEffect, useRef, useState } from 'react';
@@ -269,6 +270,7 @@ function App() {
 
   return (
     <div onInputCapture={event => { if ((event.target as Element).closest('dialog:not(.topbar-sheet)')) dirty.current = true; }} className="app" aria-busy={busy}>
+      <AgentSelection spaceId={space?.id}>
       <main>
         <TopBar
           spaces={spaces}
@@ -313,6 +315,7 @@ function App() {
               requestAnimationFrame(() => document.getElementById('card-' + id)?.focus({ preventScroll: true }));
             }} />}
           <div className="board" ref={board} inert={drawerOpen}>
+            <AgentBadge entries={entries} />
             {space && <RemovalFade key={space.id} entries={entries} />}
             {entries.length ? <Canvas camera={restored.camera} recordCamera={recordCamera} cue={cue} related={related} clearRelated={() => setRelated(undefined)} filter={filter} board={board} key={space!.id + ':' + focusId + ':' + restored.epoch} entries={entries} focusId={focusId} jump={jump}
               setGesturing={setGesturing}
@@ -336,6 +339,7 @@ function App() {
           setPanel(undefined);
           setRelated(id);
         }} close={() => { if (!busy) setPanel(undefined); }} save={save} />}
+      </AgentSelection>
     </div>
   );
 }

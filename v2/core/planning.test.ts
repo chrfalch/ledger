@@ -1150,3 +1150,28 @@ test('reparent rejects self, ancestor and dependency cycles and rolls back on ev
   assert.equal(ok.parentId, 'a');
   assert.equal(ok.revision, 2);
 });
+
+test('agent selection is durable, revision guarded and cleared on placement removal', t => {
+  const path = file(t);
+  const first = PlanningStore.create(path);
+  for (const spaceId of ['alpha', 'beta']) {
+    first.apply({ action: 'create-space', operation: spaceId, spaceId, title: spaceId });
+  }
+  first.createAndPlace({ ...create, kind: 'task' }, 'alpha', 'place');
+  assert.equal(first.agentSelection('unknown'), undefined);
+  assert.deepEqual(first.agentSelection('alpha'), { revision: 0, itemId: null });
+  const select = { revision: 0, itemId: 'one' };
+  assert.throws(() => first.agentSelection('beta', select), /placed/);
+  assert.deepEqual(first.agentSelection('alpha', select), { revision: 1, itemId: 'one' });
+  first.close();
+  const store = PlanningStore.open(path);
+  t.after(() => store.close());
+  assert.deepEqual(store.agentSelection('alpha'), { revision: 1, itemId: 'one' });
+  assert.throws(() => store.agentSelection('alpha', select), /Stale revision/);
+  assert.deepEqual(store.agentSelection('beta'), { revision: 0, itemId: null });
+  const placement = { spaceId: 'alpha', itemId: 'one' };
+  store.apply({ ...placement, action: 'remove-placement', operation: 'remove', revision: 1 });
+  assert.throws(() => store.agentSelection('alpha', { ...select, revision: 2 }), /placed/);
+  store.apply({ ...placement, action: 'add-placement', operation: 'again', revision: 2 });
+  assert.deepEqual(store.agentSelection('alpha'), { revision: 2, itemId: null });
+});

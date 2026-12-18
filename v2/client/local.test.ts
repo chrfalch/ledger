@@ -609,3 +609,25 @@ test('update-tree atomically creates release planning parent for shared-layout a
   })) as { parentId?: string };
   assert.equal(movedAgain.parentId, 'shared-layout');
 });
+
+test('trusted CLI reads only the explicitly selected task and requires guarded updates', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'selection-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, 'fixture.db');
+  const store = PlanningStore.create(file);
+  seedMultiSpace(store);
+  store.close();
+  const run = (...args: string[]) => runLocal([file, 'alpha-space', ...args]);
+  assert.deepEqual(run('selected'), { data: { revision: 0, itemId: null, task: null } });
+  assert.throws(() => run('select', 'task-cli'), /--revision/);
+  for (const id of ['idea-notes', 'beta-root', 'Upgrade trusted CLI', 'unknown']) {
+    assert.throws(() => run('select', id, '--revision', '0'), /placed/);
+  }
+  const shown = run('show', 'task-cli');
+  assert.ok('data' in shown);
+  const selected = { data: { revision: 1, itemId: 'task-cli', task: shown.data } };
+  assert.deepEqual(run('select', 'task-cli', '--revision', '0'), selected);
+  assert.deepEqual(run('selected'), selected);
+  assert.throws(() => run('deselect', '--revision=0'), /Stale revision/);
+  assert.deepEqual(run('deselect', '--revision=1'), { data: { revision: 2, itemId: null, task: null } });
+});

@@ -31,7 +31,8 @@ const inboxSource = `FROM github_changes c
   WHERE c.kind IN ('observe','gap','reconnect')`;
 
 export class FollowStore {
-  constructor(private readonly db: DatabaseSync) {
+  constructor(private readonly db: DatabaseSync, provision = true) {
+    if (!provision) return;
     db.exec(`
       CREATE TABLE IF NOT EXISTS github_follows (id TEXT PRIMARY KEY, body TEXT NOT NULL) STRICT;
       CREATE TABLE IF NOT EXISTS github_changes (

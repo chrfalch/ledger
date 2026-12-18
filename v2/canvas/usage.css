@@ -1,0 +1,17 @@
+.sheet .usage {
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+
+.sheet .usage summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.sheet .usage h4 { margin: 12px 0 4px; font-size: 13px; }
+.sheet .usage p { margin: 3px 0; color: var(--muted); font-size: inherit; }
+.sheet .usage strong { color: var(--text); }

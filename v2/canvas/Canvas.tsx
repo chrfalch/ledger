@@ -1,3 +1,4 @@
+import { useAgentSelected } from './AgentSelection';
 import { displayStage } from '../core/parent-progress';
 import {
   Background, BaseEdge, getBezierPath, Handle, MarkerType, Position as Side, ReactFlow,
@@ -99,11 +100,13 @@ function Card({ positionAbsoluteX, data, id, height, width: cardWidth }: NodePro
   if (count) summaryParts.push(count);
   if (checklist.length) summaryParts.push(`${done} of ${checklist.length} subtasks checked`);
   if (needs > 0) summaryParts.push(`${needs} ${needs === 1 ? 'prerequisite' : 'prerequisites'}`);
+  const agentSelected = useAgentSelected(item.id);
+  if (agentSelected) summaryParts.push('Selected for agent');
   const cardLabel = summaryParts.join(' · ');
   const showProgress = !data.group && checklist.length > 0 && (!folded || (!latest && !progress));
   const showNeeds = needs > 0 && (!folded || (!latest && rows.length === 0));
   return (
-    <article className={`card${data.group ? ' nest' : ''} state-${state} ${item.kind}${folded ? ' folded' : ''}`} data-state={state} aria-label={cardLabel}>
+    <article data-agent-selected={agentSelected || undefined} className={`card${data.group ? ' nest' : ''} state-${state} ${item.kind}${folded ? ' folded' : ''}`} data-state={state} aria-label={cardLabel}>
       {data.heading && <div className="stage-heading" role="heading" aria-level={3}
         style={{ left: data.heading.offset - 1, width: data.heading.span, '--band-height': data.heading.height + 'px', '--band-x': positionAbsoluteX + data.heading.offset - 1 + 'px', fontSize: `min(var(--stage-size, 14px), ${data.heading.clearance / 2.35}px)` } as React.CSSProperties}>
         {data.heading.label}

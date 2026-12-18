@@ -212,3 +212,24 @@ Open a card and copy the browser address to share its detail sheet.
 The fragment `#SPACE?task=ITEM` uses the space and item IDs. Opening a
 link checks membership in the named space. Closing the sheet returns
 to the space URL. The link carries no credentials or permission grants.
+
+### Choose a task for an agent
+
+Open a task and choose **Select for agent**. One task per space is shared
+across viewers. Opening another card only changes your own details sheet.
+Use **Clear agent selection** to remove the shared marker. The trusted
+planning tool supports `selected`, `select ID --revision N` and
+`deselect --revision N` with `--space SPACE`. Read the current revision
+first. A selection conveys intent only and grants no execution authority.
+
+### On-demand follow-up and usage
+
+**More options → PR inbox** reads cached observations from
+`pr-inbox.sqlite` in the fixture directory. Use the [follow CLI](follow/README.md)
+with this file to follow or check PRs. Receipts use the shared single-user
+reader `operator`. Opening an entry has no GitHub side effects.
+
+Expand **Usage** on a task to read `meter-hub.sqlite` in the same directory.
+Tree totals include descendants across spaces. The HTTP view omits attempt
+and descendant identifiers. Missing data is shown explicitly. No transcript
+scanning or automatic upload is enabled.

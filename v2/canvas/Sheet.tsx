@@ -1,3 +1,5 @@
+import { SelectForAgent } from './AgentSelection';
+import { Usage } from './Usage';
 import { DescriptionEditor } from './Description';
 import { Execution } from './Execution';
 import { Worktree } from './Worktree';
@@ -236,6 +238,7 @@ export function Sheet({ panel, view, entry, close, disabled, save, notice, visit
           <Execution key={JSON.stringify([space.id, item.id])} spaceId={space.id} itemId={item.id}
             parent={parent || undefined} visit={visit} />
           <Worktree key={JSON.stringify(['worktree', space.id, item.id])} spaceId={space.id} itemId={item.id} />
+          <Usage key={JSON.stringify(['usage', space.id, item.id])} spaceId={space.id} itemId={item.id} />
         </>}
         {!row && entry?.updates && <section className="reports" aria-label="Progress reports">
           <h4>Progress reports</h4>
@@ -287,6 +290,7 @@ export function Sheet({ panel, view, entry, close, disabled, save, notice, visit
           {(item.kind === 'idea' || visibleTaskIds(view!.entries).has(item.id)) &&
             <DescriptionEditor key={item.id} item={item} disabled={disabled} save={save} />}
           <CopyForT3 key={item.revision} spaceId={space.id} item={item} />
+          {item.kind === 'task' && <SelectForAgent id={item.id} />}
           {item.kind === 'task' && <PlacementPreview entry={entry!} disabled={disabled} save={save} />}
           {item.kind === 'task' && <Prerequisites entry={entry!} entries={view!.entries} disabled={disabled} save={save} />}
           <dl>

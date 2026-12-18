@@ -1,3 +1,4 @@
+import { readInbox, markRead } from './pr-inbox.js';
 import { validPreferences } from '../core/preferences.js';
 import { readWorktree } from '../worktrees/report.js';
 import { attentionHeader } from './attention.js';
@@ -6,7 +7,8 @@ import { open, readFile, realpath } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { resolve } from 'node:path';
 import { PlanningGraphError, type ActivityQuery, type PlanningStore, type SpaceView } from '../core/planning.js';
-import { constants } from 'node:fs';
+import { readUsage } from '../meter/usage-report.js';
+import { constants, lstatSync } from 'node:fs';
 import { project } from '../lab/timeline.js';
 import { readFleet } from './fleet.js';
 import { applyFixtureCommand, type FixtureCommand } from './commands.js';
@@ -95,8 +97,32 @@ async function serveStatic(path: string, root: string, response: ServerResponse)
   response.end(data);
 }
 
+// Meter trees can span spaces. Expose totals without descendant or attempt identifiers.
+function usageCounts({ includedTaskIds, failedAttempts, unresolvedAttempts, ...summary }: ReturnType<typeof readUsage>['task']) {
+  return {
+    ...summary, includedTaskCount: includedTaskIds.length,
+    failedAttempts: failedAttempts.length, unresolvedAttempts: unresolvedAttempts.length,
+  };
+}
+
+function taskUsage(file: string | undefined, taskId: string) {
+  if (!file) return null;
+  try {
+    const stat = lstatSync(file, { throwIfNoEntry: false });
+    if (!stat) return null;
+    if (!stat.isFile()) throw Error();
+    const { task, tree, quota } = readUsage(file, taskId);
+    // Every usage record and event has a timestamp. Offline gaps can exist by themselves.
+    if (tree.elapsedMs === null && !tree.offlineGaps) return null;
+    return { taskId, quota, task: usageCounts(task), tree: usageCounts(tree) };
+  } catch {
+    throw new RequestError(503, 'Usage unavailable');
+  }
+}
+
 export async function startFixtureServer(store: PlanningStore, staticRoot: string, port = 0,
-  serve?: { host: string; login: string }, fleetFile?: string, timelines?: string, attentionFile?: string, worktrees?: string) {
+  serve?: { host: string; login: string }, fleetFile?: string, timelines?: string, attentionFile?: string, worktrees?: string,
+  meterFile?: string, inboxFile?: string) {
   if (serve && (!/^[a-z0-9.-]+\.ts\.net:[1-9][0-9]{0,4}$/.test(serve.host) || !serve.login.trim())) {
     throw Error('Expected Tailscale Serve hostname with port and login');
   }
@@ -128,11 +154,24 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
     }
     const path = request.url ?? '';
     const preferences = /^\/api\/preferences\/([a-zA-Z0-9_-]{1,128})$/.exec(path);
+    const selection = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/agent-selection$/.exec(path);
     const viewer = request.headers['x-ledger-viewer'];
     if (preferences && (typeof viewer !== 'string' || !/^[a-f0-9]{32}$/.test(viewer))) {
       throw new RequestError(400, 'Invalid viewer');
     }
     if (request.method === 'GET') {
+      if (selection) {
+        const result = store.agentSelection(selection[1]);
+        if (!result) throw new RequestError(404, 'Unknown space');
+        return json(response, 200, result);
+      }
+      const inbox = /^\/api\/pr-inbox(?:\?after=(0|[1-9][0-9]*))?$/.exec(path);
+      if (inbox) {
+        const after = Number(inbox[1] ?? 0);
+        if (!Number.isSafeInteger(after)) throw new RequestError(400, 'Invalid inbox cursor');
+        try { return json(response, 200, readInbox(inboxFile, after)); }
+        catch { throw new RequestError(503, 'PR inbox unavailable'); }
+      }
       if (preferences) {
         const value = store.preferences(preferences[1], String(viewer));
         if (value === undefined) throw new RequestError(404, 'Unknown space');
@@ -162,6 +201,15 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
           throw new RequestError(409, 'Space view changed');
         }
         return json(response, 200, page);
+      }
+      const usage = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/items\/([a-zA-Z0-9_-]{1,128})\/usage$/.exec(path);
+      if (usage) {
+        const [, spaceId, itemId] = usage;
+        const placement = store.getPlacement(spaceId, itemId);
+        if (!placement || 'removed' in placement || store.get(itemId)?.kind !== 'task') {
+          throw new RequestError(404, 'Unknown task');
+        }
+        return json(response, 200, taskUsage(meterFile, itemId));
       }
       const worktree = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/items\/([a-zA-Z0-9_-]{1,128})\/worktree$/.exec(path);
       if (worktree) {
@@ -216,7 +264,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       }
       return serveStatic(path, staticRoot, response);
     }
-    if (request.method !== 'POST' || (path !== '/api/commands' && path !== '/api/arrange' && !preferences)) throw new RequestError(404, 'Not found');
+    if (request.method !== 'POST' || (path !== '/api/commands' && path !== '/api/arrange' && path !== '/api/pr-inbox/read' && !selection && !preferences)) throw new RequestError(404, 'Not found');
     const fixture = request.headersDistinct['x-ledger-fixture'];
     if (fixture?.length !== 1 || fixture[0] !== '1') throw new RequestError(403, 'Expected fixture header');
     const contentType = request.headersDistinct['content-type'];
@@ -225,6 +273,32 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
     }
     const arrangement = path === '/api/arrange';
     const command = await readCommand(request, arrangement);
+    if (selection) {
+      if (Object.keys(command).length !== 2 || !('itemId' in command) || !('revision' in command) ||
+          typeof command.revision !== 'number' || !Number.isSafeInteger(command.revision) || command.revision < 0 ||
+          !(command.itemId === null || (typeof command.itemId === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(command.itemId))))
+        throw new RequestError(400, 'Expected itemId and selection revision');
+      let result;
+      try {
+        result = store.agentSelection(selection[1], { itemId: command.itemId, revision: command.revision });
+      } catch (error) {
+        if (!(error instanceof Error) || 'code' in error) throw error;
+        if (error.message.startsWith('Stale revision')) throw new RequestError(409, 'Stale revision');
+        throw new RequestError(400, 'Task unavailable in this space');
+      }
+      if (!result) throw new RequestError(404, 'Unknown space');
+      return json(response, 200, result);
+    }
+    if (path === '/api/pr-inbox/read') {
+      if (Object.keys(command).length !== 1 || !('cursor' in command) ||
+          typeof command.cursor !== 'number' || !Number.isSafeInteger(command.cursor) || command.cursor <= 0)
+        throw new RequestError(400, 'Expected one inbox cursor');
+      let receipt;
+      try { receipt = markRead(inboxFile, command.cursor); }
+      catch { throw new RequestError(503, 'PR inbox unavailable'); }
+      if (!receipt) throw new RequestError(404, 'Unknown inbox entry');
+      return json(response, 200, receipt);
+    }
     if (preferences) {
       if (!validPreferences(command)) throw new RequestError(400, 'Invalid view preferences');
       const result = store.preferences(preferences[1], String(viewer), command);

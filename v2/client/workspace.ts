@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { PlanningStore } from '../core/planning.js';
+import { PlanningStore, type AgentSelection } from '../core/planning.js';
 import { signal, signalSpace } from '../server/attention.js';
 import { applyFixtureCommand, type FixtureCommand } from '../server/commands.js';
 import {
@@ -35,6 +35,7 @@ export type WorkspaceOptions = {
   canvasUrl?: string;
   limit?: number;
   before?: number;
+  revision?: number;
 };
 
 export const localUsage = `Usage:
@@ -55,6 +56,9 @@ Commands (planning only — no task launches or execution):
   show ID_OR_NAME       Inspect one item by ID or unambiguous title
   tree [ID_OR_NAME]     Inspect the space forest or a task subtree with revisions and links
   link ID_OR_NAME       Print copyable task links for an item (and direct children)
+  selected              Inspect the agent selection and its revision (initially 0)
+  select ID --revision N  Select one placed task by exact ID for the agent
+  deselect --revision N   Clear the agent selection
   activity              Show recent visible activity in the target space
   create-tree JSON|-    Create a new task tree or attach rows/children under an existing task
   update-tree JSON|-    Apply revision-guarded tree edits (pre-validated, replay-safe)
@@ -146,6 +150,26 @@ export function workspace(
   }
 
   const space = resolveSpace(store, spaceRef);
+  if (action === 'selected' || action === 'select' || action === 'deselect') {
+    if (action === 'select' && !arg) throw Error('Expected an exact task ID');
+    if (action !== 'select' && arg !== undefined) throw Error(`Unexpected argument for ${action}`);
+    const inspect = (selection: AgentSelection) => {
+      if (selection.itemId === null) return { ...selection, task: null };
+      const view = store.view(space.id)!;
+      const entry = view.entries.find(e => e.item.id === selection.itemId);
+      if (!entry) throw Error('Selection changed, read selected again');
+      const link = formatTaskLink(space.id, entry.item.id, entry.item.title, canvasUrl);
+      return { ...selection, task: { ...entry, space: view.space, link } };
+    };
+    if (action === 'selected') {
+      const result = inspect(store.agentSelection(space.id)!);
+      if (result.revision !== store.agentSelection(space.id)!.revision) throw Error('Selection changed, read selected again');
+      return result;
+    }
+    const { revision } = options;
+    if (revision === undefined) throw Error('Expected --revision for agent selection');
+    return store.writeBatch(() => inspect(store.agentSelection(space.id, { revision, itemId: arg ?? null })!));
+  }
   const view = store.view(space.id)!;
   const exactEntry = (id: string) => {
     const match = view.entries.find(e => e.item.id === id);
@@ -206,7 +230,7 @@ export function workspace(
     return updateTree(store, space.id, parseJsonObject(arg, 'update-tree'), canvasUrl);
   }
   throw Error(
-    'Expected spaces, list, find, show, tree, link, activity, create-tree, update-tree, apply or report',
+    'Expected spaces, list, find, show, tree, link, selected, select, deselect, activity, create-tree, update-tree, apply or report',
   );
 }
 
@@ -247,6 +271,7 @@ export function runLocal(
   let canvasUrlFlag: string | undefined;
   let limit: number | undefined;
   let before: number | undefined;
+  let revision: number | undefined;
   const positionals: string[] = [];
   let stopFlags = false;
 
@@ -287,6 +312,12 @@ export function runLocal(
       before = parsePositiveInt(value, '--before');
       continue;
     }
+    if (!stopFlags && (token === '--revision' || token.startsWith('--revision='))) {
+      if (revision !== undefined) throw Error('Duplicate --revision option');
+      const value = token.startsWith('--revision=') ? token.slice('--revision='.length) : rest[++i];
+      revision = value === '0' ? 0 : parsePositiveInt(value, '--revision');
+      continue;
+    }
     if (!stopFlags && token.startsWith('--')) {
       throw Error(`Unknown option: ${token}`);
     }
@@ -298,6 +329,9 @@ export function runLocal(
   if (action === 'help' && args.length === 0) return { help: localUsage };
   assertNoLaunchAction(action);
 
+  if (revision !== undefined && action !== 'select' && action !== 'deselect') {
+    throw Error('--revision is only supported with select or deselect');
+  }
   if ((limit !== undefined || before !== undefined) && action !== 'activity') {
     throw Error('--limit and --before are only supported with activity');
   }
@@ -305,9 +339,9 @@ export function runLocal(
   const canvasUrl = normalizeCanvasUrl(canvasUrlFlag ?? env.LEDGER_V2_CANVAS_URL);
   const targetSpace = spaceOverride ?? defaultSpace;
 
-  const noArgActions = new Set(['spaces', 'list', 'activity']);
+  const noArgActions = new Set(['spaces', 'list', 'activity', 'selected', 'deselect']);
   const oneArgActions = new Set([
-    'find', 'show', 'link', 'apply', 'create-tree', 'update-tree', 'report', 'highlight', 'focus',
+    'find', 'show', 'link', 'apply', 'create-tree', 'update-tree', 'report', 'highlight', 'focus', 'select',
   ]);
   const jsonActions = new Set(['apply', 'create-tree', 'update-tree', 'report']);
 
@@ -325,7 +359,7 @@ export function runLocal(
   }
   if (!noArgActions.has(action) && !oneArgActions.has(action) && action !== 'tree' && action !== 'open') {
     throw Error(
-      `Unknown action "${action}". Expected spaces, list, find, show, tree, link, activity, create-tree, update-tree, apply, report, open, highlight or focus`,
+      `Unknown action "${action}". Expected spaces, list, find, show, tree, link, selected, select, deselect, activity, create-tree, update-tree, apply, report, open, highlight or focus`,
     );
   }
 
@@ -359,7 +393,7 @@ export function runLocal(
       return { data: signal(file + '.attention', view, action, entry.item.id) };
     }
     return {
-      data: workspace(store, targetSpace ?? '', action, arg, { canvasUrl, limit, before }),
+      data: workspace(store, targetSpace ?? '', action, arg, { canvasUrl, limit, before, revision }),
     };
   } finally {
     store.close();

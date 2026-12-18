@@ -523,3 +523,39 @@ main { --dependency: light-dark(#a04409, #fbbf77); }
   font-size: 13px; line-height: 1.3; white-space: pre-wrap; overflow-wrap: anywhere;
   overflow: hidden; font-weight: 400; opacity: .85;
 }
+
+.card[data-agent-selected] { box-shadow: 0 0 0 3px var(--surface), 0 0 0 6px var(--accent), var(--shadow); }
+.card[data-agent-selected]::before {
+  content: 'Agent';
+  position: absolute;
+  bottom: calc(100% - 5px);
+  left: 12px;
+  background: var(--accent);
+  color: var(--on-area);
+  border-radius: 5px;
+  font: 600 11px/17px system-ui;
+  padding: 0 6px;
+  pointer-events: none;
+}
+.agent-badge {
+  position: absolute;
+  right: 16px;
+  bottom: 20px;
+  z-index: 5;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 8px;
+  max-width: min(310px, 100% - 32px);
+  padding: 2px 2px 2px 12px;
+  background: var(--surface);
+  border: 1px solid var(--accent);
+  border-radius: 10px;
+  box-shadow: var(--shadow);
+}
+.agent-badge strong { color: var(--accent); }
+.agent-badge span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-badge small { grid-column: 1 / -1; padding: 0 6px 4px 0; }
+@media (max-width: 800px) {
+  .agent-badge { bottom: 72px; }
+}

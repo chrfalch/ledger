@@ -8,7 +8,7 @@ import type { Observation, Ref } from './store.js';
 // threads and are not part of the PR's top-level issue comments connection.
 const query = `query LedgerFollow($owner:String!, $name:String!, $number:Int!) {
   repository(owner:$owner,name:$name) {
-    id nameWithOwner
+    id databaseId nameWithOwner
     pullRequest(number:$number) {
       number state headRefOid
       commits(last:1) { nodes { commit { oid statusCheckRollup { state } } } }
@@ -53,7 +53,7 @@ function digest(value: unknown) {
 }
 
 export async function readGitHub(ref: ReturnType<typeof parseReference>, run: Runner = gh):
-  Promise<{ ref: Ref; observation: Observation }> {
+  Promise<{ ref: Ref; observation: Observation; databaseId?: number }> {
   const target = parseReference(ref.url);
   requireData(target.repo === ref.repo && target.number === ref.number && target.number <= 2147483647);
   const [owner, name] = target.repo.split('/');
@@ -85,6 +85,7 @@ export async function readGitHub(ref: ReturnType<typeof parseReference>, run: Ru
     return [n.isResolved, comments(n.comments)];
   });
   return {
+    ...(Number.isSafeInteger(repo.databaseId) && repo.databaseId > 0 ? { databaseId: repo.databaseId } : {}),
     ref: { repoId, number: target.number, repo: slug },
     observation: {
       at, head, state: pr.state.toLowerCase(), checks,

@@ -1,0 +1,54 @@
+.topbar-popover.pr-inbox {
+  width: 360px;
+  max-width: calc(100vw - 16px);
+}
+
+.pr-inbox .overlay-body {
+  padding: 10px 14px;
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.pr-inbox article {
+  padding: 10px 0;
+  border-top: 1px solid var(--border);
+}
+
+.pr-inbox .pr-summary {
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+
+.pr-inbox small, .pr-actions span {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.pr-inbox a, .pr-inbox .pr-actions button {
+  color: var(--accent);
+}
+
+.pr-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.pr-inbox .pr-actions button {
+  min-height: 36px;
+  max-width: 100%;
+  white-space: normal;
+  font-size: 12px;
+}
+
+.pr-actions button:last-child {
+  margin-left: auto;
+  border: 1px solid var(--border);
+}
+
+.topbar-sheet.pr-inbox .pr-actions button {
+  min-height: 44px;
+}

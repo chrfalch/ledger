@@ -35,6 +35,11 @@ export async function run(store: FollowStore, args: string[], read = readGitHub)
   let result;
   try {
     result = await read(ref);
+    // A connector may have established identity with GitHub's numeric REST
+    // repository ID. Accept that only on an exact match from the same query.
+    if (existing && result.databaseId && existing.repoId === String(result.databaseId)) {
+      result = { ...result, ref: { ...result.ref, repoId: existing.repoId } };
+    }
     if (result.ref.number !== ref.number || existing && result.ref.repoId !== existing.repoId)
       throw Error('Repository identity changed');
   } catch (error) {

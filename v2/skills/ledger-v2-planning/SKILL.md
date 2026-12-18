@@ -137,6 +137,20 @@ never include credentials in the URL.
 3. Ambiguous space or item matches fail with the candidate list. Clarify with
    the operator instead of guessing. For a discussion, propose changes without writing.
 
+### Agent selection
+
+Read `"$plan" --space SPACE selected` for the space's single explicit agent
+selection. It returns `{ revision, itemId, task }`. The task contains the same
+details, revisions and link as `show`. If it is null, no task is selected.
+Do not infer a selection from focus, highlights or recent activity.
+
+Only on an explicit request, use `"$plan" --space SPACE select ID --revision N`
+with the exact placed task ID or `"$plan" --space SPACE deselect --revision N`.
+Use the selection revision from `selected` (initially 0). If stale, re-read and
+confirm intent before replacing another selection. Selection persists until
+changed or the placement is removed. It never moves the camera, grants access
+or authorizes execution.
+
 ### Create task trees (`create-tree`)
 
 For a requested new tree or new subtree under an existing task, pass one JSON

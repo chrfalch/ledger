@@ -80,3 +80,17 @@ test('local inbox pages existing changes once and preserves independent read rec
   assert.equal(store.item('b', 5).read, false);
   assert.deepEqual(store.changes(), history);
 });
+
+test('connector identity requires a matching numeric repository ID', async t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  const store = new FollowStore(db);
+  const ref = { repoId: '123', repo: 'owner/example', number: 42 };
+  store.follow(ref);
+  const read = async () => ({ ref: { ...ref, repoId: 'R_opaque' }, databaseId: 123,
+    observation: { at: 1, head: 'a'.repeat(40), state: 'open' as const, checks: 'unknown', reviews: 'a', comments: 'b' } });
+  const args = ['check', 'owner/example#42'];
+  await run(store, args, read);
+  assert.equal(store.get(ref)?.observation?.state, 'open');
+  await assert.rejects(run(store, args, async () => ({ ...await read(), databaseId: 124 })), /identity/);
+});

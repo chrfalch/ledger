@@ -25,7 +25,8 @@ const directory = values['fixture-dir'] === undefined ?
 const store = openFixture(directory);
 try {
   const { server, url } = await startFixtureServer(store, fileURLToPath(new URL('../canvas/dist/', import.meta.url)), port,
-    host && login ? { host, login } : undefined, values['fleet-file'], join(directory, 'timelines'), join(directory, 'planning.sqlite.attention'), join(directory, 'worktrees'));
+    host && login ? { host, login } : undefined, values['fleet-file'], join(directory, 'timelines'), join(directory, 'planning.sqlite.attention'),
+    join(directory, 'worktrees'), join(directory, 'meter-hub.sqlite'), join(directory, 'pr-inbox.sqlite'));
   console.log(`Fixture server listening at ${url}\nFixture directory: ${directory}`);
   const stop = () => { server.close(() => store.close()); };
   process.once('SIGINT', stop);

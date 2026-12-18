@@ -38,6 +38,7 @@ type SpaceEntry = {
   dependencyIds?: string[];
   dependencyRevisions?: Record<string, number>;
 };
+export type AgentSelection = { revision: number; itemId: string | null };
 export type SpaceView = { space: Space; entries: SpaceEntry[] };
 
 export type ActivityEntry = { sequence: number; itemId: string; revision: number } & (
@@ -874,6 +875,42 @@ export class PlanningStore {
       if (active.length) entry.dependencyIds = active;
     }
     return view;
+  }
+
+  agentSelection(spaceId: string, update?: AgentSelection): AgentSelection | undefined {
+    return this.#transaction(() => {
+      if (!this.#db.prepare('SELECT 1 FROM spaces WHERE id=?').get(spaceId)) return undefined;
+      const exists = this.#db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='agentSelections'").get();
+      const row = exists && this.#db.prepare('SELECT revision, itemId FROM agentSelections WHERE spaceId=?').get(spaceId);
+      const revision = (row?.revision as number | undefined) ?? 0;
+      if (update === undefined) return { revision, itemId: (row?.itemId as string | null) ?? null };
+      if (update.revision !== revision) throw Error('Stale revision for agent selection');
+      const { itemId } = update;
+      if (itemId !== null && (typeof itemId !== 'string' || !this.#db.prepare(`
+        SELECT 1 FROM placements p JOIN items i ON i.id=p.itemId
+        WHERE p.spaceId=? AND p.itemId=? AND p.removed=0 AND i.kind='task'
+      `).get(spaceId, itemId))) throw Error('Expected a task placed in this space');
+
+      // Install on first write. The trigger also handles removals from older clients.
+      if (!exists) this.#db.exec(`
+        CREATE TABLE agentSelections (
+          spaceId TEXT PRIMARY KEY REFERENCES spaces(id),
+          revision INTEGER NOT NULL,
+          itemId TEXT,
+          FOREIGN KEY (spaceId, itemId) REFERENCES placements(spaceId, itemId)
+        ) STRICT;
+        CREATE TRIGGER clearAgentSelection AFTER UPDATE OF removed ON placements
+        WHEN NEW.removed=1 BEGIN
+          UPDATE agentSelections SET revision=revision+1, itemId=NULL
+          WHERE spaceId=NEW.spaceId AND itemId=NEW.itemId;
+        END;
+      `);
+      this.#db.prepare(`
+        INSERT INTO agentSelections (spaceId, revision, itemId) VALUES (?,?,?)
+        ON CONFLICT(spaceId) DO UPDATE SET revision=excluded.revision, itemId=excluded.itemId
+      `).run(spaceId, revision + 1, itemId);
+      return { revision: revision + 1, itemId };
+    }, update === undefined ? 'read' : 'write');
   }
 
   // Removed placements retain their last revision so re-adds can reject stale writes.

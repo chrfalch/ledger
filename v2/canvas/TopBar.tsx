@@ -5,9 +5,10 @@ import type { Space, SpaceView } from '../core/planning.js';
 import { cardStates, type StateFilter } from './Canvas';
 import { Icon } from './icons';
 import { Search } from './Search';
+import { PrInbox, usePrInbox } from './PrInbox';
 import './topbar.css';
 
-type Menu = 'spaces' | 'bookmarks' | 'state' | 'overflow';
+type Menu = 'spaces' | 'bookmarks' | 'state' | 'overflow' | 'inbox';
 
 type TopBarProps = {
   spaces: Space[];
@@ -342,6 +343,7 @@ export function TopBar({
   const phone = useMediaQuery('(max-width: 680px)');
   const compact = useMediaQuery('(max-width: 820px)');
   const [openMenu, setOpenMenu] = useState<Menu | null>(null);
+  const inbox = usePrInbox(openMenu === 'inbox');
   const spaceTrigger = useRef<HTMLButtonElement>(null);
   const bookmarksTrigger = useRef<HTMLButtonElement>(null);
   const stateTrigger = useRef<HTMLButtonElement>(null);
@@ -380,6 +382,7 @@ export function TopBar({
       case 'spaces': return spaceTrigger;
       case 'bookmarks': return bookmarksTrigger;
       case 'state': return stateTrigger;
+      case 'inbox':
       case 'overflow': return overflowButton;
     }
   }
@@ -529,11 +532,11 @@ export function TopBar({
           type="button"
           className="topbar-btn overflow-trigger"
           aria-haspopup="dialog"
-          aria-expanded={openMenu === 'overflow'}
+          aria-expanded={openMenu === 'overflow' || openMenu === 'inbox'}
           aria-label="More options"
           title="More options"
           data-active={compact && drawerOpen ? 'true' : undefined}
-          onClick={() => toggle('overflow')}
+          onClick={() => openMenu === 'inbox' ? closeMenu('inbox', true) : toggle('overflow')}
         >
           <MoreIcon />
           {compact && drawerOpen && <span className="filter-dot" aria-hidden="true" />}
@@ -687,6 +690,23 @@ export function TopBar({
         </TopBarOverlay>
       )}
 
+      {openMenu === 'inbox' && (
+        <TopBarOverlay
+          title="PR inbox"
+          subtitle="Cached updates · Loaded on demand"
+          className="pr-inbox"
+          align="end"
+          phone={phone}
+          triggerRef={overflowButton}
+          onClose={restore => closeMenu('inbox', restore)}
+        >
+          <PrInbox inbox={inbox} entries={entries} disabled={disabled} onVisit={id => {
+            closeMenu('inbox', false);
+            onVisit(id);
+          }} />
+        </TopBarOverlay>
+      )}
+
       {openMenu === 'overflow' && (
         <TopBarOverlay
           title="More options"
@@ -748,6 +768,10 @@ export function TopBar({
               <div className="overlay-divider" role="separator" />
             </>
           )}
+          <button type="button" className="overlay-item" aria-haspopup="dialog" onClick={() => toggle('inbox')}>
+            <Icon name="branch" />
+            <span className="overlay-item-label">PR inbox</span>
+          </button>
           <div className="fixture-notice" role="note">
             <span className="fixture-badge">v2</span>
             <span>Synthetic fixture</span>
