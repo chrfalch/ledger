@@ -71,3 +71,37 @@ test('CLI refuses missing files and worker journals', t => {
   LocalMeterJournal.open(file, 'worker').close();
   assert.equal(run(file).status, 1);
 });
+
+test('unknown providers and unmatched workflow attempts cannot establish complete coverage', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'usage-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'hub.sqlite');
+  const hub = HubMeterStore.open(file);
+  const attribution = { installation: 'worker', taskId: 'root', runId: 'r', attemptId: 'a', sessionId: 's', workflowVersion: 'v1' };
+  const message = { attribution, provider: 'anthropic', transcriptId: 'tx', messageId: 'm', observedAt: 10,
+    model: 'claude-opus-5-5', usage: { input_tokens: 7, output_tokens: 3 } };
+  const unknown = extractUsageRecord({ ...message, provider: 'other' });
+  assert.equal(unknown.usageStatus, 'missing');
+  assert.equal(unknown.costStatus, 'missing-usage');
+  for (const provider of ['google', 'openai']) {
+    assert.equal(extractUsageRecord({ ...message, provider, usage: { unrelated: 42 } }).usageStatus, 'missing');
+  }
+  try {
+    hub.ingest({ installation: 'worker', batchId: 'one', usage: [unknown], events: [] });
+    const unsupported = hub.report('root');
+    assert.equal(unsupported.coverage.status, 'unavailable');
+    assert.ok(unsupported.coverage.labels.includes('unsupported-provider'));
+    assert.equal(unsupported.observed.totalTokens, 0);
+    hub.ingest({ installation: 'worker', batchId: 'two', usage: [extractUsageRecord(message)],
+      events: [normalizeSourceEvent({ ...attribution, sourceEventId: 'ev', kind: 'attempt',
+        workflowVersion: 'v2', attemptStatus: 'completed', at: 11 })] });
+  } finally { hub.close(); }
+  const result = run(file);
+  assert.equal(result.status, 0, result.stderr);
+  const { task } = JSON.parse(result.stdout);
+  assert.equal(task.observed.totalTokens, 10);
+  assert.equal(task.missingUsageCount, 1);
+  assert.equal(task.costCoverage, 'partial');
+  assert.ok(task.labels.includes('unsupported-provider'));
+  assert.ok(task.labels.includes('unmetered-attempt'));
+});

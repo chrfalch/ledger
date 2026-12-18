@@ -152,8 +152,12 @@ export function usageDedupKey(
   ]);
 }
 
+export function supportedProvider(provider: string): boolean {
+  return provider === 'anthropic' || provider === 'openai' || provider === 'google';
+}
+
 function normalizeUsage(provider: string, raw: Record<string, unknown> | Usage | null | undefined): Usage | null {
-  if (raw === undefined || raw === null) return null;
+  if (!supportedProvider(provider) || raw === undefined || raw === null) return null;
   if (!isRecord(raw)) throw new Error('Invalid usage payload');
   if (Object.keys(raw).length === 0) return null;
 
@@ -169,7 +173,8 @@ function normalizeUsage(provider: string, raw: Record<string, unknown> | Usage |
   }
 
   // Google / Gemini shape.
-  if (provider === 'google' || 'promptTokenCount' in raw || 'candidatesTokenCount' in raw) {
+  if (provider === 'google') {
+    if (!('promptTokenCount' in raw || 'candidatesTokenCount' in raw)) return null;
     const cached = tokenCount(raw.cachedContentTokenCount, 'cachedContentTokenCount');
     const promptTotal = tokenCount(raw.promptTokenCount, 'promptTokenCount');
     const input = Math.max(0, promptTotal - cached);
@@ -179,14 +184,9 @@ function normalizeUsage(provider: string, raw: Record<string, unknown> | Usage |
   }
 
   // OpenAI / Codex shape (responses API or chat completions API).
-  if (
-    provider === 'openai' ||
-    'prompt_tokens' in raw ||
-    'completion_tokens' in raw ||
-    'cached_input_tokens' in raw ||
-    'input_tokens_details' in raw ||
-    'prompt_tokens_details' in raw
-  ) {
+  if (provider === 'openai') {
+    if (!('input_tokens' in raw || 'output_tokens' in raw ||
+          'prompt_tokens' in raw || 'completion_tokens' in raw)) return null;
     const inputDetails = isRecord(raw.input_tokens_details) ? raw.input_tokens_details : undefined;
     const promptDetails = isRecord(raw.prompt_tokens_details) ? raw.prompt_tokens_details : undefined;
     const cached = tokenCount(

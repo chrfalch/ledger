@@ -30,6 +30,20 @@ npx tsx --test v2/meter/*.test.ts
 npm run typecheck:v2
 ```
 
+### Coverage limits
+
+The structured decoders accept `anthropic`, `openai` and `google`. Other provider
+names produce `unsupported-provider`. Reports exclude those records from
+token and cost totals, including records from older journals with guessed
+pricing. Coverage remains partial or unavailable. A supported provider with
+an unknown model price can still contribute measured tokens.
+
+Each recorded attempt needs final observed usage for its task and attempt
+ID, matching the run and workflow version when supplied. Otherwise the
+report includes `unmetered-attempt`. Legacy events lacking those fields
+permit less precise matching. The meter cannot detect an attempt omitted
+from both the event stream and usage input.
+
 ### Drain the worker journal
 
 Choose one trusted Hub destination per journal. These are alternative commands.

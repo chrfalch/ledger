@@ -9,6 +9,7 @@ import {
   requireId,
   roundUsd,
   usageDedupKey,
+  supportedProvider,
   ZERO_USAGE,
   type AttemptStatus,
   type CostStatus,
@@ -75,6 +76,7 @@ export type CoverageLabel =
   | 'unknown-price'
   | 'missing-usage'
   | 'unfinished-stream'
+  | 'unsupported-provider'
   | 'unmetered-attempt'
   | 'unuploaded-offline-gap'
   | 'failed-attempt'
@@ -987,6 +989,7 @@ export class HubMeterStore {
     let unfinished = false;
     const metered = new Set<string>();
     let unmeteredAttempt = false;
+    let unsupported = false;
     let firstExecutionAt: number | null = null;
     let lastObservedAt: number | null = null;
 
@@ -1009,6 +1012,12 @@ export class HubMeterStore {
       workflowVersions.add(rec.workflowVersion);
       noteTime(rec.observedAt);
 
+      // Older journals could have guessed a decoder from a familiar field name.
+      if (!supportedProvider(rec.provider)) {
+        unsupported = true;
+        if (rec.observationKind === 'observed') missingUsageCount++;
+        continue;
+      }
       if (rec.observationKind === 'estimated') {
         addToBucket(estimated, rec);
         continue;
@@ -1021,8 +1030,12 @@ export class HubMeterStore {
       }
 
       if (rec.isFinal) {
-        metered.add(JSON.stringify([rec.taskId, rec.runId, rec.attemptId]));
-        metered.add(JSON.stringify([rec.taskId, null, rec.attemptId])); // Legacy events omit runId.
+        // Legacy events can omit run or workflow. Honour every supplied dimension.
+        for (const run of [rec.runId, null]) {
+          for (const version of [rec.workflowVersion, null]) {
+            metered.add(JSON.stringify([rec.taskId, run, version, rec.attemptId]));
+          }
+        }
       }
       addToBucket(observed, rec);
       bump(byModel, rec.model, rec);
@@ -1072,7 +1085,7 @@ export class HubMeterStore {
           break;
         case 'attempt':
           attempts += 1;
-          if (!metered.has(JSON.stringify([event.taskId, event.runId, event.attemptId]))) unmeteredAttempt = true;
+          if (!metered.has(JSON.stringify([event.taskId, event.runId, event.workflowVersion, event.attemptId]))) unmeteredAttempt = true;
           if (event.attemptStatus === 'failed' && event.attemptId) failedAttempts.add(event.attemptId);
           if (event.attemptStatus === 'unresolved' && event.attemptId) unresolvedAttempts.add(event.attemptId);
           if (event.startedAt !== null && event.endedAt !== null) {
@@ -1098,6 +1111,7 @@ export class HubMeterStore {
 
     const labels: CoverageLabel[] = [];
     if (unpricedModels.size > 0) labels.push('unknown-price');
+    if (unsupported) labels.push('unsupported-provider');
     if (unmeteredAttempt) labels.push('unmetered-attempt');
     if (unfinished) labels.push('unfinished-stream');
     if (missingUsageCount > 0) labels.push('missing-usage');
@@ -1107,7 +1121,7 @@ export class HubMeterStore {
     if (observedSummary.messages === 0) labels.push('no-observed-usage');
 
     const hasCostGap =
-      unfinished || unmeteredAttempt || observedSummary.messages === 0 ||
+      unsupported || unfinished || unmeteredAttempt || observedSummary.messages === 0 ||
       unpricedModels.size > 0 ||
       missingUsageCount > 0 ||
       unuploadedOfflineGaps.length > 0 ||
