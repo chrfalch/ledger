@@ -9,16 +9,16 @@ main > .activity header h2 { font-size: 14px; }
 main > .activity .activity-controls { padding: 5px 14px; flex-direction: row; flex-wrap: wrap; align-items: center; }
 main > .activity .drawer-body { min-height: 80px; }
 .diagnostics {
-  color-scheme: dark; background: #10141b; color: #d7dfec; display: flex; flex-direction: column;
+  padding: 0; color-scheme: dark; background: #10141b; color: #d7dfec; display: flex; flex-direction: column;
   font: 12px/1.65 ui-monospace, SFMono-Regular, Menlo, monospace;
 }
-.log-tools { display: flex; align-items: center; gap: 8px; padding: 5px 12px; background: #1a202b; border-bottom: 1px solid #303847; }
+.log-tools { flex: none; display: flex; align-items: center; gap: 8px; padding: 5px 12px; background: #1a202b; border-bottom: 1px solid #303847; }
 .log-tools strong { color: #79e2bf; white-space: nowrap; }
 .log-tools button { background: transparent; color: #d7dfec; font: 500 12px system-ui; padding: 5px; white-space: nowrap; min-height: 30px; }
 .log-tools button:hover { background: #333c4b; }
 .log-tools input { width: min(240px, 30vw); min-width: 0; margin-left: auto; color: inherit; font: inherit; background: #10141b; border: 1px solid #404a59; padding: 3px 7px; }
-.log-lines { overflow: auto; overscroll-behavior: contain; padding: 6px 12px; }
-.log-line { display: grid; grid-template-columns: 10ch minmax(0, 1fr); white-space: nowrap; padding: 2px 0; }
+.log-lines { flex: 1; min-height: 0; overflow: auto; overflow-anchor: none; overscroll-behavior: contain; padding: 6px 12px; }
+.log-line { display: grid; grid-template-columns: 10ch minmax(0, 1fr); white-space: nowrap; align-items: center; }
 .log-message { overflow-x: auto; scrollbar-width: none; }
 .log-message .pr-reference { white-space: nowrap; max-width: none; }
 .log-message::-webkit-scrollbar { display: none; }

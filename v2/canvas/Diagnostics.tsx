@@ -1,8 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { LogLine } from '../server/changes.js';
 import { PrReference } from './ChangeVisual';
 import { Icon } from './icons';
 import './diagnostics.css';
+
+const lineHeight = 26;
+const overscan = 6;
 
 type Feed = { lines: LogLine[]; unavailable: string[] };
 
@@ -59,12 +62,37 @@ export function Diagnostics({ space, history, close, covered, inspect }: {
     void refresh();
     return () => { controller.abort(); clearTimeout(timer); };
   }, [space]);
-  useLayoutEffect(() => {
-    if (following && list.current) list.current.scrollTop = list.current.scrollHeight;
-  }, [feed, following, query]);
   const filter = query.trim().toLowerCase();
-  const rows = feed?.lines.filter(row => [row.source, row.text, row.pull?.label,
-    ...row.tasks.flatMap(t => [t.title,t.id])].join(' ').toLowerCase().includes(filter));
+  const rows = useMemo(() => !filter ? feed?.lines : feed?.lines.filter(row =>
+    [row.source, row.text, row.pull?.label, ...row.tasks.flatMap(t => [t.title, t.id])]
+      .join(' ').toLowerCase().includes(filter)), [feed, filter]);
+  const [height, setHeight] = useState(0);
+  const [first, setFirst] = useState(0);
+  const previous = useRef({ rows, filter });
+  useLayoutEffect(() => {
+    const el = list.current!;
+    const observer = new ResizeObserver(() => setHeight(el.clientHeight));
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  useLayoutEffect(() => {
+    const el = list.current!;
+    const old = previous.current;
+    if (following) el.scrollTop = el.scrollHeight;
+    else if (filter !== old.filter) el.scrollTop = 0;
+    else if (rows && old.rows && rows !== old.rows) {
+      // Keep the same entry in view when the server retires older events.
+      const index = Math.floor(el.scrollTop / lineHeight);
+      const key = old.rows[index]?.key;
+      const next = rows.findIndex(row => row.key === key);
+      if (next >= 0) el.scrollTop += (next - index) * lineHeight;
+    }
+    previous.current = { rows, filter };
+    setFirst(Math.floor(el.scrollTop / lineHeight));
+  }, [rows, filter, following, height]);
+  const count = rows?.length ?? 0;
+  const start = Math.min(count, Math.max(0, first - overscan));
+  const end = first + Math.ceil(height / lineHeight) + overscan + 1;
   return <section className="diagnostics" aria-label="Space activity log" inert={covered}
     onKeyDown={e => { if (e.key === 'Escape') close(); }}>
     <div className="log-tools">
@@ -79,26 +107,31 @@ export function Diagnostics({ space, history, close, covered, inspect }: {
     {!!feed?.unavailable.length && <div role="status">{feed.unavailable.join(', ')} unavailable · retrying…</div>}
     <div ref={list} className="log-lines" tabIndex={0} onScroll={e => {
       const el = e.currentTarget;
+      setFirst(Math.floor(el.scrollTop / lineHeight));
       if (el.scrollHeight - el.clientHeight - el.scrollTop > 12) follow(false);
     }}>
       {!failed && (!rows ? 'Loading…' : !rows.length ? filter ? 'No matching activity.' : 'No activity yet.' : null)}
-      {rows?.map(row => <div className="log-line" key={row.key} data-source={row.source}
-        onMouseEnter={event => describeOverflow(event.currentTarget)}
-        onFocus={event => describeOverflow(event.currentTarget)}>
-        <span title={row.at === undefined ? 'Journal sequence' : new Date(row.at).toLocaleString()}>
-          {row.at !== undefined ? new Date(row.at).toLocaleTimeString([], { hour12: false }) :
-            row.sequence ? '#' + row.sequence : '—'}
-        </span>
-        <div className="log-message">
-          {row.source === 'Agent' ? <span className="log-agent" role="img" aria-label="Agent"><Icon name="agent" /></span>
-            : row.pull ? <PrReference {...row.pull} /> : row.source === 'Work' && <b>Work</b>}
-          {' '}{message(row)}
-          {row.tasks.map(task => <a key={task.id} title={task.id}
-            onClick={e => {
-              if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && inspect(task.id)) e.preventDefault();
-            }} href={'#' + space + '?task=' + encodeURIComponent(task.id)}>{' '}{task.title}</a>)}
-        </div>
-      </div>)}
+      <div role="list" style={{ height: count * lineHeight, paddingTop: start * lineHeight }}>
+        {rows?.slice(start, end).map((row, i) => <div className="log-line" role="listitem"
+          aria-posinset={start + i + 1} aria-setsize={rows.length}
+          style={{ height: lineHeight }} key={row.key} data-source={row.source}
+          onMouseEnter={event => describeOverflow(event.currentTarget)}
+          onFocus={event => describeOverflow(event.currentTarget)}>
+          <span title={row.at === undefined ? 'Journal sequence' : new Date(row.at).toLocaleString()}>
+            {row.at !== undefined ? new Date(row.at).toLocaleTimeString([], { hour12: false }) :
+              row.sequence ? '#' + row.sequence : '—'}
+          </span>
+          <div className="log-message">
+            {row.source === 'Agent' ? <span className="log-agent" role="img" aria-label="Agent"><Icon name="agent" /></span>
+              : row.pull ? <PrReference {...row.pull} /> : row.source === 'Work' && <b>Work</b>}
+            {' '}{message(row)}
+            {row.tasks.map(task => <a key={task.id} title={task.id}
+              onClick={e => {
+                if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && inspect(task.id)) e.preventDefault();
+              }} href={'#' + space + '?task=' + encodeURIComponent(task.id)}>{' '}{task.title}</a>)}
+          </div>
+        </div>)}
+      </div>
     </div>
   </section>;
 }

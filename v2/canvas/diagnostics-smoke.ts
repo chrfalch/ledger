@@ -83,6 +83,40 @@ try {
   assert.match(await line.getAttribute('title') ?? '', /Build ready/);
   assert.ok((await line.getAttribute('title'))?.includes(await message.locator('a').innerText()));
   assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().bottom <= innerHeight));
+  const checkEdges = async () => assert.ok(await panel.evaluate(el => {
+    const box = el.getBoundingClientRect();
+    const bar = el.querySelector('.log-tools')!.getBoundingClientRect();
+    return bar.left === box.left && bar.right === box.right && bar.top === box.top + el.clientTop;
+  }));
+  await checkEdges();
+  await button('Close activity').click();
+  await page.setViewportSize({ width: 1280, height: 900 });
+  let offset = 0;
+  await page.route('**/api/spaces/canvas/diagnostics', route => route.fulfill({
+    json: { unavailable: [], lines: Array.from({ length: 5000 }, (_, i) => ({
+      key: String(i + offset), source: 'Agent', text: 'Event ' + (i + offset), tasks: [],
+    })) },
+  }));
+  await button('Activity').click();
+  await panel.getByText('Event 4999', { exact: true }).waitFor();
+  await checkEdges();
+  assert.ok(await panel.locator('.log-line').count() < 35);
+  const log = panel.locator('.log-lines');
+  await log.evaluate(el => { el.scrollTop = 26 * 2500; });
+  const middle = panel.getByText('Event 2500', { exact: true });
+  await middle.waitFor();
+  await button('Latest').waitFor();
+  const y = (await middle.boundingBox())!.y;
+  offset = 20;
+  await page.waitForFunction(() => document.querySelector('.log-lines')?.scrollTop === 26 * 2480);
+  assert.equal((await middle.boundingBox())!.y, y);
+  await log.evaluate(el => { el.scrollTop = 0; });
+  await panel.getByText('Event 20', { exact: true }).waitFor();
+  await button('Latest').click();
+  await panel.getByText('Event 5019', { exact: true }).waitFor();
+  await panel.getByRole('searchbox').fill('Event 1234');
+  await panel.getByText('Event 1234', { exact: true }).waitFor();
+  assert.equal(await panel.locator('.log-line').count(), 1);
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();
