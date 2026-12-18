@@ -1,0 +1,78 @@
+import assert from 'node:assert/strict';
+import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { test, type TestContext } from 'node:test';
+import { PlanningStore } from '../core/planning.js';
+import { startFixtureServer } from './server.js';
+
+async function fixture(t: TestContext) {
+  const directory = mkdtempSync(join(tmpdir(), 'signed-planning-'));
+  const file = join(directory, 'grants.json');
+  const store = PlanningStore.memory();
+  t.after(() => { store.close(); rmSync(directory, { recursive: true, force: true }); });
+  store.apply({ action: 'create-space', operation: 'space', spaceId: 's', title: 'Space' });
+  store.createAndPlace({ action: 'create', operation: 'task', id: 't', kind: 'task', title: 'Initial' }, 's', 'place');
+  store.agentSelections('s', { revision: 0, itemIds: ['t'] });
+  const { server, url } = await startFixtureServer(store, directory, 0, undefined, undefined, undefined,
+    undefined, undefined, undefined, undefined, undefined, undefined, file);
+  t.after(() => { server.close(); });
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  const id = createHash('sha256').update(publicKey.export({ type: 'spki', format: 'der' })).digest('hex');
+  const grant = { spaceId: 's', publicKey: publicKey.export({ type: 'spki', format: 'pem' }), expiresAt: Date.now() + 60000 };
+  const allow = (patch = {}) => writeFileSync(file, JSON.stringify({ [id]: { ...grant, ...patch } }));
+  const command = { action: 'apply-proposal', kind: 'child', operation: randomUUID(), taskId: 't',
+    spaceId: 's', selectionRevision: 1, placementRevision: 1, itemRevision: 1, spaceRevision: 1,
+    title: 'Child', expiresAt: Date.now() + 900000 };
+  const signature = (value = command, origin = url) =>
+    sign(null, Buffer.from(JSON.stringify(['ledger-planning-v1', origin, value])), privateKey).toString('base64');
+  async function post(body: unknown = { command }, headers = {}, route = '/api/spaces/s/proposals') {
+    const response = await fetch(url + route, { method: 'POST', headers: {
+      'content-type': 'application/json', 'x-ledger-fixture': '1', origin: url, 'x-ledger-key': id,
+      'x-ledger-signature': signature(), ...headers,
+    }, body: JSON.stringify(body) });
+    await response.text();
+    return response.status;
+  }
+  return { command, file, allow, post, store, signature };
+}
+
+test('grant activation and revocation apply immediately even to retries', async t => {
+  const { file, allow, post, store } = await fixture(t);
+  assert.equal(await post(), 403);
+  writeFileSync(file, '{');
+  assert.equal(await post(), 403);
+  allow({ expiresAt: Date.now() - 1 });
+  assert.equal(await post(), 403);
+  allow({ spaceId: 'other' });
+  assert.equal(await post(), 403);
+  allow({ publicKey: generateKeyPairSync('ed25519').publicKey.export({ type: 'spki', format: 'pem' }) });
+  assert.equal(await post(), 403);
+  assert.equal(store.view('s')?.entries.length, 1);
+  allow();
+  assert.equal(await post(), 200);
+  assert.equal(await post(), 200);
+  assert.equal(store.view('s')?.entries.length, 2);
+  writeFileSync(file, '{}');
+  assert.equal(await post(), 403);
+});
+
+test('signature binds exact edit, origin and space and permits only selected-task proposals', async t => {
+  const { command, allow, post, store, signature } = await fixture(t);
+  allow();
+  const before = store.view('s');
+  assert.equal(await post({ command: { ...command, title: 'Changed' } }), 403);
+  assert.equal(await post({ command, extra: true }), 403);
+  assert.equal(await post(undefined, { 'x-ledger-signature': signature(command, 'https://elsewhere') }), 403);
+  assert.equal(await post(undefined, { 'x-ledger-key': '' }), 403);
+  assert.equal(await post(undefined, { 'x-ledger-fixture': '0' }), 403);
+  assert.equal(await post(undefined, { origin: 'https://elsewhere' }), 403);
+  assert.equal(await post(undefined, {}, '/api/spaces/x/proposals'), 403);
+  assert.equal(await post(command, {}, '/api/commands'), 403);
+  const other = { ...command, action: 'launch' };
+  assert.equal(await post({ command: other }, { 'x-ledger-signature': signature(other) }), 403);
+  store.agentSelections('s', { revision: 1, itemIds: [] });
+  assert.equal(await post(), 409);
+  assert.deepEqual(store.view('s'), before);
+});

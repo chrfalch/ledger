@@ -34,6 +34,12 @@ supports A through D. Use the [release instructions](../v2/everywhere/README.md)
   HTTP request alone cannot qualify skill discovery or continuation.
 - EW.6 separately gates edits and execution on identity, scope,
   revocation and revision checks. Operator access grants no agent role.
+  The trusted M5 Pro 2 planning pilot may sign a rename, checklist addition
+  or child creation for an explicitly selected task in its granted space.
+  Carry out clear instructions directly. Resolve ambiguity and obtain any
+  needed confirmation in conversation. Retry the same draft after uncertainty.
+  An expiring installation grant does not prove per-session identity, human
+  approval or authority to launch workers.
 - EW.7 stages read-only adoption per trusted host after EW.5. Retain the
   local route on any host that cannot reach the authenticated endpoint.
   Leave the previous Mac mini untouched.

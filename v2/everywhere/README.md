@@ -1,4 +1,4 @@
-# Ledger Everywhere 0.3.0
+# Ledger Everywhere 0.4.0
 
 The pilot gives agents an on-demand canvas reader and a short skill.
 M5 Pro 1 keeps the database. No checkout, secret, background service,
@@ -10,8 +10,8 @@ Use Node 22+ on a trusted operator account with Tailscale access to the
 canvas. From this directory, package the release with
 
 ```sh
-COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.3.0.tgz install.mjs client.mjs skill/SKILL.md README.md PILOT.md
-shasum -a 256 ledger-everywhere-0.3.0.tgz
+COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.4.0.tgz install.mjs client.mjs skill/SKILL.md README.md PILOT.md
+shasum -a 256 ledger-everywhere-0.4.0.tgz
 ```
 
 Transfer the archive privately. Compare its SHA-256 with the approved
@@ -60,8 +60,8 @@ hub returns `no-data`. It cannot establish zero usage.
 
 ## Boundaries
 
-Commands and examples are in the [skill](skill/SKILL.md). The client uses
-GET only and follows no redirects. Tailscale Serve supplies the operator's
+Commands and examples are in the [skill](skill/SKILL.md). The default profile uses
+GET only. Neither profile follows redirects. Tailscale Serve supplies the operator's
 identity. The configured space and command set limit this tool's behaviour.
 They cannot restrict other tools available to the same account. Deploy
 only to accounts already trusted to use the canvas. There is no proof of
@@ -71,17 +71,30 @@ Most commands fetch the configured space into memory, then return a compact
 answer. No board cache is written. Reports are limited to the most recent
 observations. The canvas can omit folded details and external parents.
 An incomplete view cannot establish permission to proceed. Keep canonical
-continuation, planning writes, Quick Work, build and execution skills
+continuation, Quick Work, build and execution skills
 outside this pilot.
 
-## Operator-reviewed planning
+## Selected planning pilot
 
-Select a task for the agent, then ask it to propose a change. For example,
-`ledger-v2 propose child TASK_ID 'Test the release'` reads the space and selection
-and emits one JSON draft. Use `row` for a checklist item or `rename` for a title.
-Paste the JSON in **Review agent proposal** on the selected task. Check the
-space, task and proposed title. Cancel discards the local draft. Apply uses
-the existing canvas edit route with revision checks and atomic replay protection.
-Drafts are unsigned and expire after 15 minutes. They are neither credentials
-nor evidence of author identity. The CLI remains GET-only. This workflow does
-not enforce human presence for clients that already have canvas write access.
+On a trusted installation, generate an Ed25519 key once and keep the PKCS8
+PEM private at `~/.local/share/ledger-everywhere/planning-key.pem` (0600).
+Verify the public key fingerprint independently. Install with the extra
+`--planning` flag. The canvas host maintains a private `planning-grants.json`
+in the fixture directory keyed by lowercase SHA256 of SPKI DER. Each value
+contains `spaceId`, `publicKey` (SPKI PEM) and `expiresAt` (epoch milliseconds).
+Remove a key by atomically replacing the file to revoke future submissions.
+Rollback of client files alone does not revoke a key.
+
+For a task selected for the agent, `prepare child ID 'Title'` creates a local
+draft. Use `rename` or `row` for a title or checklist entry. The agent submits
+the exact draft with `submit DRAFT_ID` after a clear instruction or chat
+confirmation. Retry the same ID on uncertainty. Private drafts expire in
+15 minutes and files older than one hour are removed on the next prepare.
+The old `propose` command and manual canvas review remain available.
+
+The signature binds the origin and complete change to the installation.
+The server checks the grant, space, selection, placement and item revisions
+on the signed planning route. Shared edits affect other views of the task.
+A key identifies an installation, not a particular conversation or human.
+Chat confirmation is a skill instruction. The existing operator canvas
+route remains available to the trusted account. This grants no execution role.

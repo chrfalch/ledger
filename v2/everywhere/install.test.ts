@@ -55,3 +55,14 @@ test('refuse conflicts, insecure origins and modified release files', t => {
   appendFileSync(join(release, 'client.mjs'), 'changed');
   assert.throws(() => run(cli, 'doctor'), /mismatch/);
 });
+
+test('planning needs explicit installation and rollback restores read-only use', t => {
+  const { cli, run, installer, install } = fixture(t);
+  install();
+  assert.throws(() => run(cli, 'prepare', 'row', 'a', 'Check'), /Read-only/);
+  run(installer, '--url', 'https://canvas.example.ts.net:8444', '--space', 'pilot', '--planning');
+  assert.equal(run(cli, 'doctor').profile, 'selected-planning');
+  run(installer, '--rollback');
+  assert.equal(run(cli, 'doctor').profile, 'read-only');
+  assert.throws(() => run(cli, 'submit', 'id'), /Read-only/);
+});

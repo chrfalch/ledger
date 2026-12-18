@@ -5,7 +5,7 @@ import { chmodSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSyn
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 
-const version = '0.3.0';
+const version = '0.4.0';
 const files = ['install.mjs', 'client.mjs', 'skill/SKILL.md'];
 const root = join(realpathSync(homedir()), '.local/share/ledger-everywhere');
 const current = join(root, 'current');
@@ -47,10 +47,12 @@ function activate(path) {
 }
 function install(args) {
   const rollback = args.length === 1 && args[0] === '--rollback';
+  const planning = args.length === 5 && args[4] === '--planning';
+  if (planning) args = args.slice(0, 4);
   if (!rollback && (args.length !== 4 || args[0] !== '--url' || args[2] !== '--space')) {
-    throw Error('Usage: node install.mjs --url https://HOST.TAILNET.ts.net:8444 --space ID | --rollback');
+    throw Error('Usage: node install.mjs --url https://HOST.TAILNET.ts.net:8444 --space ID [--planning] | --rollback');
   }
-  const settings = rollback ? null : config(args[1], args[3]);
+  const settings = rollback ? null : { ...config(args[1], args[3]), planning };
   const hashes = Object.fromEntries(files.map(name => [name, hash(join(import.meta.dirname, name))]));
   mkdirSync(root, { recursive: true, mode: 0o700 });
   const lock = join(root, 'install.lock');
@@ -70,7 +72,7 @@ function install(args) {
       activate(old.previous);
       return { active: true, version: previous.version, release: old.previous };
     }
-    if (old && old.origin === settings.origin && old.space === settings.space &&
+    if (old && old.origin === settings.origin && old.space === settings.space && !!old.planning === planning &&
         files.every(name => old.hashes[name] === hashes[name])) return { version, unchanged: true, release: prior };
     const path = mkdtempSync(join(root, 'release-'));
     const created = [];
@@ -102,9 +104,13 @@ async function main(args) {
   if (release.version !== version || readlinkSync(current) !== import.meta.dirname) throw Error('Inactive or mismatched version');
   checkLinks(true);
   const { origin, space, hashes } = release;
-  const status = { version, origin, space, hashes, profile: 'read-only', links: links.map(([path]) => path) };
+  const status = { version, origin, space, hashes, profile: release.planning ? 'selected-planning' : 'read-only', links: links.map(([path]) => path) };
   if (args.length === 1 && args[0] === 'doctor') return status;
-  const { run } = await import('./client.mjs');
+  const { run, planning } = await import('./client.mjs');
+  if (args[0] === 'prepare' || args[0] === 'submit') {
+    if (!release.planning) throw Error('Read-only installation');
+    return planning(origin, space, args, root);
+  }
   const result = await run(origin, space, args);
   return args[0] === 'doctor' ? { ...status, ...result } : result;
 }

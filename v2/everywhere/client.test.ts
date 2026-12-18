@@ -86,3 +86,38 @@ test('dated recaps filter before picking the latest report per task and flag inc
   assert.match(missing.scope, /Missing reports/);
   assert.match((await recap('yesterday')).day, /^\d{4}-\d\d-\d\d$/);
 });
+
+test('trusted planning installation prepares locally, signs one selected change and safely retries', async t => {
+  const { planning } = await import(new URL('./client.mjs', import.meta.url).href);
+  const { createHash, generateKeyPairSync } = await import('node:crypto');
+  const { writeFileSync } = await import('node:fs');
+  const root = mkdtempSync(join(tmpdir(), 'planning-install-'));
+  const store = PlanningStore.memory();
+  t.after(() => { store.close(); rmSync(root, { recursive: true }); });
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  const id = createHash('sha256').update(publicKey.export({ type: 'spki', format: 'der' })).digest('hex');
+  const grantFile = join(root, 'grants.json');
+  writeFileSync(join(root, 'planning-key.pem'), privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 });
+  writeFileSync(grantFile, JSON.stringify({ [id]: { spaceId: 's', expiresAt: Date.now() + 60000,
+    publicKey: publicKey.export({ type: 'spki', format: 'pem' }) } }));
+  store.apply({ action: 'create-space', operation: 'space', spaceId: 's', title: 'Space' });
+  store.createAndPlace({ action: 'create', operation: 'task', id: 't', kind: 'task', title: 'Task' }, 's', 'place');
+  const { server, url } = await startFixtureServer(store, '.', 0, undefined, undefined, undefined,
+    undefined, undefined, undefined, undefined, undefined, undefined, grantFile);
+  t.after(() => { server.close(); });
+  const call = (...args: string[]) => planning(url, 's', args, root);
+  await assert.rejects(call('prepare', 'child', 't', 'Child'), /selected/);
+  store.agentSelections('s', { itemIds: ['t'], revision: 0 });
+  const draft = await call('prepare', 'child', 't', 'Child');
+  assert.equal(store.view('s')?.entries.length, 1);
+  const receipt = await call('submit', draft.draft);
+  assert.equal(receipt.url, url + '/#s?task=child-' + draft.operation);
+  assert.deepEqual(await call('submit', draft.draft), receipt);
+  assert.equal(store.view('s')?.entries.length, 2);
+  const rename = await call('prepare', 'rename', 't', 'Changed');
+  store.agentSelections('s', { itemIds: [], revision: 1 });
+  await assert.rejects(call('submit', rename.draft), /Stale/);
+  assert.equal(store.get('t')?.title, 'Task');
+  writeFileSync(grantFile, '{}');
+  await assert.rejects(call('submit', draft.draft), /403/);
+});

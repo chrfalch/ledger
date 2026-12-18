@@ -134,3 +134,57 @@ export async function run(origin, space, args) {
   if (!entry) throw Error('Item unavailable in this space');
   return { ...header, ...entry, url: link(arg) };
 }
+
+// The agent passes an immutable draft ID between turns. A lost acknowledgement
+// must retry the same operation, never regenerate it from the latest revision.
+export async function planning(origin, space, args, root) {
+  const { createHash, createPrivateKey, createPublicKey, sign } = await import('node:crypto');
+  const { lstatSync, readFileSync, writeFileSync, mkdirSync, readdirSync, unlinkSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+  const keyFile = join(root, 'planning-key.pem');
+  const info = lstatSync(keyFile);
+  if (!info.isFile() || (info.mode & 0o077) !== 0 || info.uid !== process.getuid())
+    throw Error('Expected a private planning key');
+  const key = createPrivateKey(readFileSync(keyFile));
+  if (key.asymmetricKeyType !== 'ed25519') throw Error('Expected Ed25519');
+  const keyId = hash(createPublicKey(key).export({ type: 'spki', format: 'der' }));
+  const dir = join(root, 'drafts');
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (!lstatSync(dir).isDirectory()) throw Error('Invalid draft directory');
+  const valid = id => /^[a-f0-9]{64}$/.test(id);
+  if (args[0] === 'prepare') {
+    const command = await run(origin, space, ['propose', ...args.slice(1)]);
+    const body = JSON.stringify(['ledger-planning-v1', origin, command]);
+    const draft = hash(body);
+    for (const file of readdirSync(dir)) {
+      if (valid(file) && lstatSync(join(dir, file), { throwIfNoEntry: false })?.mtimeMs < Date.now() - 3600000)
+        unlinkSync(join(dir, file));
+    }
+    writeFileSync(join(dir, draft), body, { flag: 'wx', mode: 0o600 });
+    return { draft, ...command, url: origin + '/#' + space + '?task=' + command.taskId };
+  }
+  const id = args[1];
+  if (args.length !== 2 || args[0] !== 'submit' || !valid(id)) throw Error('Expected submit DRAFT_ID');
+  const body = readFileSync(join(dir, id), 'utf8');
+  if (hash(body) !== id) throw Error('Draft changed');
+  const [tag, host, command] = JSON.parse(body);
+  if (tag !== 'ledger-planning-v1' || host !== origin || command.spaceId !== space ||
+      command.action !== 'apply-proposal' || command.expiresAt <= Date.now()) throw Error('Expired or mismatched draft');
+  let response;
+  try {
+    response = await fetch(origin + '/api/spaces/' + space + '/proposals', {
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10000),
+      headers: { origin, 'content-type': 'application/json', 'x-ledger-fixture': '1',
+        'x-ledger-key': keyId, 'x-ledger-signature': sign(null, Buffer.from(body), key).toString('base64') },
+      body: JSON.stringify({ command }),
+    });
+    if (response.ok && (await response.json())?.operation === command.operation) {
+      const target = command.kind === 'child' ? 'child-' + command.operation : command.taskId;
+      return { applied: true, operation: command.operation, url: origin + '/#' + space + '?task=' + target };
+    }
+  } catch { /* A lost reply can follow a committed transaction. */ }
+  if (response?.status === 409) throw Error('Stale or conflicting draft. Check the task before preparing another edit.');
+  if (response && response.status >= 400 && response.status < 500) throw Error('Planning request refused (HTTP ' + response.status + ')');
+  throw Error('Unconfirmed. Retry only submit ' + id);
+}

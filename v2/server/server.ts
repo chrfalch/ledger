@@ -1,3 +1,4 @@
+import { signedProposal } from './planning-grant.js';
 import { historyPage, type Journal } from '../follow/recent.js';
 import { changes, clearChanges, diagnostics } from './changes.js';
 import { pending, see, type Notice } from '../follow/work.js';
@@ -130,7 +131,7 @@ function selectionResponse(value: { revision: number; itemIds: string[] }) {
 
 export async function startFixtureServer(store: PlanningStore, staticRoot: string, port = 0,
   serve?: { host: string; login: string }, fleetFile?: string, timelines?: string, attentionFile?: string, worktrees?: string,
-  meterFile?: string, inboxFile?: string, workFile?: string, handledFile?: string) {
+  meterFile?: string, inboxFile?: string, workFile?: string, handledFile?: string, grantFile?: string) {
   if (serve && (!/^[a-z0-9.-]+\.ts\.net:[1-9][0-9]{0,4}$/.test(serve.host) || !serve.login.trim())) {
     throw Error('Expected Tailscale Serve hostname with port and login');
   }
@@ -161,6 +162,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       throw new RequestError(403, 'Invalid host or origin');
     }
     const path = request.url ?? '';
+    const proposals = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/proposals$/.exec(path);
     const preferences = /^\/api\/preferences\/([a-zA-Z0-9_-]{1,128})$/.exec(path);
     const selection = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/agent-selection$/.exec(path);
     function visible({ space, task }: Pick<Notice, 'space' | 'task'>) {
@@ -305,7 +307,10 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       }
       return serveStatic(path, staticRoot, response);
     }
-    if (request.method !== 'POST' || (path !== '/api/changes/seen' && path !== '/api/commands' && path !== '/api/arrange' && path !== '/api/work-inbox/read' && path !== '/api/pr-inbox/read' && !selection && !preferences)) throw new RequestError(404, 'Not found');
+    if (request.method !== 'POST' || (path !== '/api/changes/seen' && path !== '/api/commands' && path !== '/api/arrange' && path !== '/api/work-inbox/read' && path !== '/api/pr-inbox/read' && !selection && !preferences && !proposals)) throw new RequestError(404, 'Not found');
+    if (!proposals && (request.headersDistinct['x-ledger-key'] || request.headersDistinct['x-ledger-signature'])) {
+      throw new RequestError(403, 'Expected signed proposal route');
+    }
     const fixture = request.headersDistinct['x-ledger-fixture'];
     if (fixture?.length !== 1 || fixture[0] !== '1') throw new RequestError(403, 'Expected fixture header');
     const contentType = request.headersDistinct['content-type'];
@@ -363,9 +368,14 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
     if (arrangement !== (command.action === 'arrange')) throw new RequestError(400, 'Wrong command route');
     let result;
     try {
-      result = applyFixtureCommand(store, command);
+      result = proposals ? store.writeBatch(() => {
+        const proposal = signedProposal(grantFile, request, origin, proposals[1], command);
+        if (!proposal) throw new RequestError(403, 'Invalid planning grant or signature');
+        return store.applyProposal(proposal);
+      }) : applyFixtureCommand(store, command);
     } catch (error) {
       if (!(error instanceof Error) || 'code' in error) throw error;
+      if (error instanceof RequestError) throw error;
       // The validator's witness may include tasks outside the current space.
       if (error instanceof PlanningGraphError) throw new RequestError(400, 'This change would create a cycle');
       const message = error.message;
