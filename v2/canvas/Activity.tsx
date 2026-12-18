@@ -8,6 +8,7 @@ import './activity.css';
 
 function relatedId(event: ActivityEntry) {
   if ('childId' in event) return event.childId;
+  if ('parentId' in event) return event.parentId;
   if ('dependsOn' in event) return event.dependsOn;
 }
 
@@ -21,6 +22,8 @@ function describe(event: ActivityEntry, current: string, related?: string): [str
       return event.title === current ? [`Renamed ${event.kind}`] : ['Renamed to', event.title];
     case 'promote':
       return ['Promoted idea to task', event.title !== current ? event.title : undefined];
+    case 'reparent':
+      return ['Moved under parent', related];
     case 'create-row':
     case 'edit-row':
       return [event.action === 'create-row' ? 'Added subtask' : 'Edited subtask',

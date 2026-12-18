@@ -30,6 +30,25 @@ when the child has an active placement in that space. A promoted child
 entry includes the parent and source row IDs only when its parent is
 placed there. Promotion has no execution effects.
 
+## Reparenting existing tasks
+
+Send `reparent` through `PlanningStore.apply` to move an existing task under a
+new parent task without recreating the card. Provide `operation`, `id`, the
+task's exact current `revision`, target `parentId`, a fresh `rowId` for the
+parent's new child row, and an optional `parentRevision` guard.
+
+Reparenting preserves the task's `id`, `kind`, `title`, `description`,
+`requirements`, `dependencies`, `progress` updates, child rows/subtasks,
+item history (including an earlier promotion origin), and any existing `link`
+and `completed` state from a prior source row. The task's item `revision`
+increments by 1. Its placements across all spaces remain untouched: spaces
+where the new parent is not placed do not gain a placement for it and omit
+`parentId` and `sourceRowId` in `view(spaceId)`. When moving from an earlier
+parent, the previous source row is detached and hidden from active rows while
+preserving event foreign keys. Both endpoints must be tasks, moving to the
+current parent is rejected, and the full task graph is validated atomically
+for parent and dependency cycles (including across spaces).
+
 ## Dependencies
 
 Send `add-dependency` and `remove-dependency` through `PlanningStore.apply`.
@@ -123,6 +142,7 @@ Each `ActivityEntry` carries `sequence`, `action`, `itemId` and the resulting
 | Action | Meaning of `itemId` | Additional fields |
 | --- | --- | --- |
 | `create`, `rename`, `promote` | Idea or task | Recorded `kind` and `title` |
+| `reparent` | Moved task | Target `parentId` and new `rowId` (shown only when both task and parent are visible) |
 | `create-row`, `edit-row` | Owning task | `rowId`, recorded `title` and `completed` |
 | `promote-row` | Owning task | `rowId` and `childId` |
 | `add-dependency`, `remove-dependency` | Waiting task | `dependsOn` |

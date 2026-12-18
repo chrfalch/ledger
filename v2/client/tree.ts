@@ -498,7 +498,8 @@ function executeGuardedPlan(store: PlanningStore, space: Space, plan: CompiledPl
   // Track which items are mutated by this batch so guards on untouched items remain strict even on replay.
   const mutatedItemFirstRev = new Map<string, number>();
   for (const cmd of plan.commands) {
-    if (cmd.action === 'rename' || cmd.action === 'promote' || cmd.action === 'set-requirements' || cmd.action === 'set-description') {
+    if (cmd.action === 'rename' || cmd.action === 'promote' || cmd.action === 'set-requirements' ||
+        cmd.action === 'set-description' || cmd.action === 'reparent') {
       if (!mutatedItemFirstRev.has(cmd.id)) mutatedItemFirstRev.set(cmd.id, cmd.revision);
     }
   }
@@ -635,6 +636,38 @@ function executeGuardedPlan(store: PlanningStore, space: Space, plan: CompiledPl
           inFreshPhase = true;
           cur.revision += 1;
           if (cmd.action === 'promote') cur.kind = 'task';
+        } else if (cur.revision < cmd.revision || inFreshPhase) {
+          throw Error(`Stale revision for item "${cmd.id}": expected ${cmd.revision}, current ${cur.revision}`);
+        }
+        break;
+      }
+      case 'reparent': {
+        if (!placed.has(cmd.id)) throw Error(`Select an item placed in this workspace: ${cmd.id}`);
+        if (!placed.has(cmd.parentId)) throw Error(`Select an item placed in this workspace: ${cmd.parentId}`);
+        const cur = getItem(cmd.id)!;
+        const parent = getItem(cmd.parentId);
+        if (cur.kind !== 'task') throw Error(`Expected a task: ${cmd.id}`);
+        if (parent?.kind !== 'task') throw Error(`Expected a parent task: ${cmd.parentId}`);
+        if (cur.revision === cmd.revision) {
+          if (cmd.parentId === cmd.id) {
+            throw new PlanningGraphError(`Invalid planning graph. Parent cycle: ${cmd.id}:parent -> ${cmd.id}:parent [parent]`);
+          }
+          if (cmd.parentRevision !== undefined && parent.revision !== cmd.parentRevision) {
+            throw Error(`Stale revision for item "${cmd.parentId}": expected ${cmd.parentRevision}, current ${parent.revision}`);
+          }
+          if (cur.parentId === cmd.parentId) throw Error(`Task already has this parent: ${cmd.id}`);
+          if (rows.has(cmd.rowId)) throw Error(`Row already exists: ${cmd.rowId}`);
+          inFreshPhase = true;
+          graphChanged = true;
+          cur.revision += 1;
+          cur.parentId = cmd.parentId;
+          for (const [existingRowId, row] of rows) {
+            if (row.childId === cmd.id) {
+              rows.delete(existingRowId);
+              break;
+            }
+          }
+          rows.set(cmd.rowId, { parentId: cmd.parentId, revision: 1, promoted: true, childId: cmd.id });
         } else if (cur.revision < cmd.revision || inFreshPhase) {
           throw Error(`Stale revision for item "${cmd.id}": expected ${cmd.revision}, current ${cur.revision}`);
         }
@@ -1136,6 +1169,68 @@ function updateTreeInTransaction(store: PlanningStore, spaceRef: string, rawInpu
       : deriveId('op', operation, `step:${index}`, 48);
 
     switch (action) {
+      case 'create-and-place': {
+        assertNoExtraKeys(
+          step,
+          ['action', 'operation', 'placementOperation', 'spaceId', 'id', 'ref', 'kind', 'title', 'description'],
+          label,
+        );
+        if (step.spaceId !== undefined && step.spaceId !== space.id) throw Error(`Wrong workspace at ${label}`);
+        const kind: Item['kind'] = step.kind === undefined ? 'task' : step.kind as Item['kind'];
+        if (kind !== 'task' && kind !== 'idea') throw Error(`Invalid kind at ${label}`);
+        const title = assertNonEmptyTitle(step.title, label);
+        const id = step.id !== undefined ? validId(step.id, `${label}.id`) : deriveId('item', operation, `step:${index}`);
+        if (allocatedItemIds.has(id)) throw Error(`Duplicate item ID "${id}" in update-tree`);
+        allocatedItemIds.add(id);
+        if (step.ref !== undefined) {
+          if (typeof step.ref !== 'string' || !step.ref.trim()) throw Error(`Invalid ref at ${label}`);
+          const ref = step.ref.trim();
+          if (refs.has(ref)) throw Error(`Duplicate node ref "${ref}" in update-tree`);
+          refs.set(ref, id);
+        }
+        const placementOperation = step.placementOperation !== undefined
+          ? validId(step.placementOperation, `${label}.placementOperation`)
+          : deriveId('op', operation, `step:${index}:place`, 48);
+        commands.push({
+          action: 'create-and-place',
+          operation: stepOp,
+          placementOperation,
+          spaceId: space.id,
+          id,
+          kind,
+          title,
+          ...(step.description !== undefined ? { description: assertValidDescription(step.description, label) } : {}),
+        });
+        affectedItemIds.add(id);
+        break;
+      }
+      case 'reparent': {
+        assertNoExtraKeys(step, ['action', 'operation', 'id', 'revision', 'parentId', 'parentRevision', 'rowId'], label);
+        const id = validId(step.id, `${label}.id`);
+        const revision = assertNonNegativeRevision(step.revision, `${label}.revision`, 1);
+        const parentId = typeof step.parentId === 'string' && refs.has(step.parentId)
+          ? refs.get(step.parentId)! : validId(step.parentId, `${label}.parentId`);
+        const parentRevision = step.parentRevision !== undefined
+          ? assertNonNegativeRevision(step.parentRevision, `${label}.parentRevision`, 1)
+          : undefined;
+        const rowId = step.rowId !== undefined
+          ? validId(step.rowId, `${label}.rowId`)
+          : deriveId('row', operation, `step:${index}:row`);
+        if (allocatedRowIds.has(rowId)) throw Error(`Duplicate row ID "${rowId}" in update-tree`);
+        allocatedRowIds.add(rowId);
+        commands.push({
+          action: 'reparent',
+          operation: stepOp,
+          id,
+          revision,
+          parentId,
+          rowId,
+          ...(parentRevision !== undefined ? { parentRevision } : {}),
+        });
+        affectedItemIds.add(parentId);
+        affectedItemIds.add(id);
+        break;
+      }
       case 'rename': {
         assertNoExtraKeys(step, ['action', 'operation', 'id', 'revision', 'title'], label);
         const id = validId(step.id, `${label}.id`);

@@ -132,13 +132,16 @@ arbitrary spaces without changing the wrapper:
   `parentRevision` and `spaceRevision` guards). Supply a fresh UUID `operation`;
   omitted item/row IDs and sub-operation keys derive deterministically from
   `operation`, so exact retries replay idempotently without duplicating cards.
-- `update-tree JSON|-` applies an ordered `operations` array (`rename`,
-  `promote`, `set-requirements`, `set-description`, `create-row`, `edit-row`,
-  `promote-and-place`, `add-child`, `add-dependency`, `remove-dependency`,
-  `update-placement`, `add-placement`, `remove-placement`) with strict revision
-  guards and optional `spaceRevision` / `rootRevision`. Pre-validation checks
-  revisions, space membership, graph cycles and field validity before committing
-  any step while preserving exact replay of committed operations.
+- `update-tree JSON|-` applies an ordered `operations` array (`create-and-place`,
+  `reparent`, `rename`, `promote`, `set-requirements`, `set-description`,
+  `create-row`, `edit-row`, `promote-and-place`, `add-child`, `add-dependency`,
+  `remove-dependency`, `update-placement`, `add-placement`, `remove-placement`)
+  with strict revision guards and optional `spaceRevision` / `rootRevision`.
+  Pre-validation checks revisions, space membership, graph cycles and field
+  validity before committing any step while preserving exact replay of committed
+  operations. Use `create-and-place` (with `ref`) followed by `reparent` steps
+  to create a new parent and move existing task cards under it atomically while
+  preserving card IDs, metadata, state and placements in other spaces.
 - `apply JSON|-` supports single raw planning commands including `create-space`,
   `rename-space`, `add-placement`, `remove-placement`, `arrange` and item/row/
   dependency commands.

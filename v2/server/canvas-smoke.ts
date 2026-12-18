@@ -335,17 +335,71 @@ try {
       const original = await path.getAttribute('d');
       await card.locator('.content').hover();
       const start = (await card.locator('.content').boundingBox())!;
-      await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2);
-      await page.mouse.down();
-      await page.mouse.move(start.x + start.width / 2 + 26, start.y + start.height / 2 + 18, { steps: 8 });
-      await page.locator('.react-flow__node.dragging').waitFor();
-      assert.equal(await path.count(), 1, 'keep the edge during drag');
-      assert.notEqual(await path.getAttribute('d'), original);
-      await page.mouse.up();
-      await ready();
-      await path.waitFor({ state: 'attached' });
-      const snapped = placements().find(p => p.itemId === 'shared-layout')!.position!;
-      assert.ok(snapped.x % 20 === 0 && snapped.y % 20 === 0);
+      await page.evaluate(() => {
+        const calls: string[] = [];
+        const orig = Element.prototype.animate;
+        (window as unknown as Record<string, unknown>).__placementAnimations = calls;
+        (window as unknown as Record<string, unknown>).__restoreAnimate = () => { Element.prototype.animate = orig; };
+        Element.prototype.animate = function (keyframes, options) {
+          if (typeof options === 'object' && options?.id === 'placement') calls.push((this as HTMLElement).dataset.id ?? '');
+          return orig.call(this, keyframes, options);
+        };
+      });
+      try {
+        await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2);
+        await page.mouse.down();
+        await page.mouse.move(start.x + start.width / 2 + 26, start.y + start.height / 2 + 18, { steps: 8 });
+        await page.locator('.react-flow__node.dragging').waitFor();
+        assert.equal(await path.count(), 1, 'keep the edge during drag');
+        assert.notEqual(await path.getAttribute('d'), original);
+        await page.mouse.up();
+        await ready();
+        await path.waitFor({ state: 'attached' });
+        const snapped = placements().find(p => p.itemId === 'shared-layout')!.position!;
+        assert.ok(snapped.x % 20 === 0 && snapped.y % 20 === 0);
+        assert.deepEqual(await page.evaluate(() => (window as unknown as Record<string, unknown>).__placementAnimations), []);
+
+        const touchContext = await browser.newContext({ hasTouch: true });
+        try {
+          const touchPage = await touchContext.newPage();
+          touchPage.setDefaultTimeout(5000);
+          await touchPage.goto(page.url());
+          await touchPage.locator('.app[aria-busy=false]').waitFor();
+          await touchPage.evaluate(() => {
+            const calls: string[] = [];
+            const orig = Element.prototype.animate;
+            (window as unknown as Record<string, unknown>).__placementAnimations = calls;
+            Element.prototype.animate = function (keyframes, options) {
+              if (typeof options === 'object' && options?.id === 'placement') calls.push((this as HTMLElement).dataset.id ?? '');
+              return orig.call(this, keyframes, options);
+            };
+          });
+          const touchCard = touchPage.locator('[data-id="shared-layout"]');
+          const touchStart = (await touchCard.locator('.content').boundingBox())!;
+          const cdp = await touchContext.newCDPSession(touchPage);
+          const x0 = touchStart.x + touchStart.width / 2;
+          const y0 = touchStart.y + touchStart.height / 2;
+          await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: x0, y: y0, id: 0 }] });
+          for (let i = 1; i <= 8; i++) {
+            await cdp.send('Input.dispatchTouchEvent', {
+              type: 'touchMove',
+              touchPoints: [{ x: x0 + (32 * i) / 8, y: y0 + (24 * i) / 8, id: 0 }],
+            });
+          }
+          await touchPage.locator('.react-flow__node.dragging').waitFor();
+          await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+          await touchPage.locator('.app[aria-busy=false]').waitFor();
+          const touchSnapped = placements().find(p => p.itemId === 'shared-layout')!.position!;
+          assert.notDeepEqual(touchSnapped, snapped);
+          assert.ok(touchSnapped.x % 20 === 0 && touchSnapped.y % 20 === 0);
+          assert.deepEqual(await touchPage.evaluate(() => (window as unknown as Record<string, unknown>).__placementAnimations), []);
+          await cdp.detach();
+        } finally {
+          await touchContext.close();
+        }
+      } finally {
+        await page.evaluate(() => (window as unknown as Record<string, () => void>).__restoreAnimate?.());
+      }
 
       await card.locator('.content').click();
       await add('keyboard');
@@ -759,6 +813,7 @@ try {
         if (id !== 'inline') store.promoteAndPlace({ action: 'promote-row', parentId: 'group', rowId: id,
           childId: id, revision: 1, operation: 'child-' + id }, spaceId, 'place-' + id);
       }
+      store.apply({ action: 'add-dependency', operation: 'dep-nested', taskId: 'second', dependsOn: 'first', revision: 0 });
       await button('Refresh').click();
       await spaces.click();
       await button('Nested tasks').click();
@@ -767,6 +822,25 @@ try {
       await frame.getByText('0/2 verified').waitFor();
       await frame.getByRole('checkbox', { name: 'inline' }).waitFor();
       await page.waitForFunction(() => !document.querySelector<HTMLButtonElement>('.arrange')?.disabled);
+      const nestedEdge = page.locator('.react-flow__edge[data-id="dependency:first:second"]');
+      await nestedEdge.waitFor({ state: 'attached' });
+      const stacking = await nestedEdge.evaluate(g => {
+        const path = g.querySelector<SVGPathElement>('.react-flow__edge-path')!;
+        const mid = path.getPointAtLength(path.getTotalLength() / 2).matrixTransform(path.getScreenCTM()!);
+        return {
+          edgeZ: Number(getComputedStyle(g.closest('svg')!).zIndex),
+          frameZ: Number(getComputedStyle(document.querySelector('[data-id="group"]')!).zIndex),
+          childZ: Number(getComputedStyle(document.querySelector('[data-id="first"]')!).zIndex),
+          hit: document.elementFromPoint(mid.x, mid.y)?.closest('.react-flow__edge')?.getAttribute('data-id') ?? null,
+          mid: { x: mid.x, y: mid.y },
+        };
+      });
+      assert.ok(stacking.edgeZ > stacking.frameZ && stacking.edgeZ <= stacking.childZ, 'nested edge stacks above frame and below children');
+      assert.equal(stacking.hit, 'dependency:first:second');
+      await page.mouse.move(stacking.mid.x, stacking.mid.y);
+      await page.getByRole('tooltip').filter({ hasText: 'second waits for first' }).waitFor();
+      await page.mouse.move(1, 1);
+      await page.getByRole('tooltip').waitFor({ state: 'hidden' });
       const positions = () => store.view(spaceId)!.entries.map(e => e.placement.position!);
       const before = positions();
       const header = (await frame.locator('.content').boundingBox())!;
@@ -923,6 +997,15 @@ try {
         const board = document.querySelector('.react-flow')!.getBoundingClientRect();
         return Array.from(document.querySelectorAll('.card')).every(c => c.getBoundingClientRect().bottom <= board.bottom);
       });
+      execFileSync(process.execPath, [
+        '--import', 'tsx', 'v2/client/local.ts', join(directory, 'planning.sqlite'), spaceId, 'open', 'Canvas workshop',
+      ]);
+      await page.waitForFunction(() => document.querySelector('h1')?.textContent === 'Canvas workshop' && location.hash.startsWith('#canvas'));
+      await spaces.click();
+      await button('Vertical').click();
+      await page.waitForFunction(() => document.querySelector('h1')?.textContent === 'Vertical');
+      await page.waitForTimeout(2500);
+      assert.equal(await page.locator('h1').textContent(), 'Vertical');
     });
     assert.equal(staleViews, 1);
     assert.deepEqual(rejections, [400, 409]);

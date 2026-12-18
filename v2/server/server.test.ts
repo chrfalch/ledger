@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import type { ActivityPage, Space, SpaceView } from '../core/planning.js';
+import { signal, signalSpace } from './attention.js';
 import { openFixture } from './fixture.js';
 import { startFixtureServer } from './server.js';
 
@@ -444,4 +445,74 @@ test('fleet GET rereads a fixed file and exposes only validated machine and deli
   }
   await writeFile(file, JSON.stringify(empty));
   assert.deepEqual(await (await fetch(path)).json(), empty);
+});
+
+test('space open attention cues are emitted only to other known spaces while fresh', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'ledger-attention-test-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const store = openFixture(directory);
+  t.after(() => store.close());
+  const attentionFile = join(directory, 'planning.sqlite.attention');
+  const { server, url } = await startFixtureServer(store, directory, 0, undefined, undefined, undefined, attentionFile);
+  t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+  const spaces = store.listSpaces();
+  const canvas = spaces.find(s => s.id === 'canvas')!;
+  const release = spaces.find(s => s.id === 'release')!;
+  const header = async (spaceId: string) => (await fetch(`${url}/api/spaces/${spaceId}`)).headers.get('x-ledger-attention');
+
+  const cue = signalSpace(attentionFile, canvas);
+  assert.deepEqual(JSON.parse((await header(release.id))!), { action: 'open', space: canvas.id, nonce: cue.nonce });
+  assert.equal(await header(canvas.id), null);
+
+  await writeFile(attentionFile, JSON.stringify({ ...cue, space: 'missing' }));
+  assert.equal(await header(release.id), null);
+
+  await writeFile(attentionFile, JSON.stringify({ ...cue, at: Date.now() - 10_000 }));
+  assert.equal(await header(release.id), null);
+
+  const canvasView = store.view(canvas.id)!;
+  const itemCue = signal(attentionFile, canvasView, 'highlight', canvasView.entries[0].item.id);
+  assert.equal(await header(release.id), null);
+  assert.deepEqual(JSON.parse((await header(canvas.id))!), {
+    action: 'highlight', id: canvasView.entries[0].item.id, nonce: itemCue.nonce,
+  });
+});
+
+test('HTTP reparent strips description, returns 409 on stale revision and 400 on cycles without leaking unplaced tasks', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'ledger-reparent-http-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const store = openFixture(directory);
+  t.after(() => store.close());
+  const { server, url } = await startFixtureServer(store, directory);
+  t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+
+  store.apply({
+    action: 'set-description', operation: 'd-sl', id: 'shared-layout', revision: 1,
+    description: { context: 'Private note', goal: 'g', acceptanceCriteria: 'ac', links: [] },
+  });
+  store.apply({ action: 'add-dependency', operation: 'dep-kb', taskId: 'baseline', dependsOn: 'keyboard', revision: 0 });
+  store.apply({ action: 'add-dependency', operation: 'dep-ks', taskId: 'keyboard', dependsOn: 'shared-layout', revision: 0 });
+
+  const post = (body: unknown) => fetch(url + '/api/commands', {
+    method: 'POST', headers: { 'X-Ledger-Fixture': '1', 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+
+  const stale = await post({ action: 'reparent', operation: 'rp-stale', id: 'shared-layout', revision: 1, parentId: 'baseline', rowId: 'r1' });
+  assert.equal(stale.status, 409);
+
+  const selfCycle = await post({ action: 'reparent', operation: 'rp-self', id: 'shared-layout', revision: 2, parentId: 'shared-layout', rowId: 'r2' });
+  assert.equal(selfCycle.status, 400);
+  assert.deepEqual(await selfCycle.json(), { error: 'This change would create a cycle' });
+
+  const hiddenCycle = await post({ action: 'reparent', operation: 'rp-cycle', id: 'shared-layout', revision: 2, parentId: 'baseline', rowId: 'r3' });
+  assert.equal(hiddenCycle.status, 400);
+  assert.deepEqual(await hiddenCycle.json(), { error: 'This change would create a cycle' });
+
+  store.apply({ action: 'create', operation: 'c-rp', id: 'release-planning', kind: 'task', title: 'release planning' });
+  const ok = await post({ action: 'reparent', operation: 'rp-ok', id: 'shared-layout', revision: 2, parentId: 'release-planning', rowId: 'r4' });
+  assert.equal(ok.status, 200);
+  const receipt = await ok.json() as Record<string, unknown>;
+  assert.equal(receipt.parentId, 'release-planning');
+  assert.equal('description' in receipt, false);
 });

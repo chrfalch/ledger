@@ -148,3 +148,17 @@ test('a changed ancestry link invalidates a snapshot even without item edits', t
   assert.notEqual(detached.revision, before.revision)
   assert.doesNotMatch(JSON.stringify(detached), /Sampling protocol|Research/)
 })
+
+test('readContext omits detached rows on the old parent and follows the new parent after reparenting', t => {
+  const { store, db } = fixture(t)
+  store.apply({ action: 'create', operation: 'new-parent', id: 'new-parent', kind: 'task', title: 'New container' })
+  store.apply({ action: 'reparent', operation: 'move-leaf', id: 'leaf', revision: 1, parentId: 'new-parent', rowId: 'row-leaf-new' })
+
+  const leafCtx = readContext(db, 'leaf')
+  assert.deepEqual(leafCtx.tasks, ['leaf', 'new-parent'])
+  assert.match(JSON.stringify(leafCtx), /New container/)
+  assert.doesNotMatch(JSON.stringify(leafCtx), /Research/)
+
+  const midCtx = readContext(db, 'mid')
+  assert.doesNotMatch(JSON.stringify(midCtx), /leaf/)
+})

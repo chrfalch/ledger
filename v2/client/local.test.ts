@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
 import { promisify } from 'node:util';
 import { PlanningStore } from '../core/planning.js';
+import { openFixture } from '../server/fixture.js';
 import {
   createTree,
   findItems,
@@ -419,6 +420,30 @@ test('bundled plan.mjs stays compatible with existing plan wrapper across arbitr
   assert.equal(savedCue.id, 'task-cli');
   assert.equal(savedCue.space, 'alpha-space');
 
+  // Space open cue works via positional name, --space, and default space, and rejects ambiguous dual targeting.
+  const openByName = await runWrapper(
+    ['open', 'Alpha Ops'],
+    { env: { LEDGER_V2_CANVAS_URL: 'https://mac-mini.ts.net:8444/' } },
+  );
+  assert.equal(openByName.action, 'open');
+  assert.equal(openByName.space, 'alpha-space');
+  assert.equal(openByName.title, 'Alpha Ops');
+  assert.equal(openByName.link.url, 'https://mac-mini.ts.net:8444/#alpha-space');
+  assert.equal(JSON.parse(await readFile(dbPath + '.attention', 'utf8')).space, 'alpha-space');
+
+  const openByFlag = await runWrapper(['--space', 'beta-space', 'open']);
+  assert.equal(openByFlag.action, 'open');
+  assert.equal(openByFlag.space, 'beta-space');
+  assert.equal(JSON.parse(await readFile(dbPath + '.attention', 'utf8')).space, 'beta-space');
+
+  const openDefault = await runWrapper(['open']);
+  assert.equal(openDefault.space, 'ledger-v2');
+
+  await assert.rejects(
+    runWrapper(['--space', 'beta-space', 'open', 'alpha-space']),
+    /Specify either --space or a single space argument/,
+  );
+
   // --help exits 0 without touching DB.
   const { stdout: helpOut } = await execFileAsync(wrapperPath, ['--help']);
   assert.match(helpOut, /planning only/);
@@ -488,4 +513,99 @@ test('tree failures roll back earlier commands and receipts, then retry and repl
   assert.ok(performance.now() - start < 3000);
   db.exec('ROLLBACK');
   assert.deepEqual(updateTree(store, 'alpha-space', update), updated);
+});
+
+test('update-tree atomically creates release planning parent for shared-layout and baseline while preserving shared canvas placements', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'ledger-v2-reparent-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const store = openFixture(dir);
+  t.after(() => store.close());
+
+  const beforeCanvasShared = store.view('canvas')!.entries.find(e => e.item.id === 'shared-layout')!;
+  const beforeReleaseShared = store.view('release')!.entries.find(e => e.item.id === 'shared-layout')!;
+  const beforeReleaseBaseline = store.view('release')!.entries.find(e => e.item.id === 'baseline')!;
+
+  const desc = { context: 'Shared', goal: 'Keep layout', acceptanceCriteria: 'Verified', links: [] };
+  store.apply({ action: 'set-description', operation: 'desc-sl', id: 'shared-layout', revision: 1, description: desc });
+  store.apply({ action: 'set-requirements', operation: 'req-bl', id: 'baseline', revision: 1, requirements: ['runtime.node22'] });
+  store.report({ spaceId: 'release', itemId: 'baseline', revision: 0, agent: 'Agent', stage: 'Review', note: 'Ready' });
+
+  // Stale revision on the second reparent rolls back create-and-place and the first reparent.
+  assert.throws(() => updateTree(store, 'release', {
+    operation: 'op-group-stale',
+    spaceRevision: 1,
+    operations: [
+      { action: 'create-and-place', ref: 'rp', id: 'release-planning', kind: 'task', title: 'release planning' },
+      { action: 'reparent', id: 'shared-layout', revision: 2, parentId: 'rp' },
+      { action: 'reparent', id: 'baseline', revision: 1, parentId: 'rp' },
+    ],
+  }), /Stale revision/);
+  assert.equal(store.get('release-planning'), undefined);
+  assert.equal(store.get('shared-layout')?.revision, 2);
+  assert.equal(store.get('shared-layout')?.parentId, undefined);
+
+  // Cycle in a reparent batch is rejected before writing.
+  assert.throws(() => updateTree(store, 'release', {
+    operation: 'op-group-cycle',
+    operations: [
+      { action: 'reparent', id: 'shared-layout', revision: 2, parentId: 'baseline' },
+      { action: 'reparent', id: 'baseline', revision: 2, parentId: 'shared-layout' },
+    ],
+  }), /Invalid planning graph/);
+  assert.equal(store.get('shared-layout')?.parentId, undefined);
+  assert.equal(store.get('baseline')?.parentId, undefined);
+
+  // Atomic create-and-place + reparent of both existing cards.
+  const spec = {
+    operation: 'op-group-release',
+    spaceRevision: 1,
+    operations: [
+      { action: 'create-and-place', ref: 'release-planning', kind: 'task', title: 'release planning' },
+      { action: 'reparent', id: 'shared-layout', revision: 2, parentId: 'release-planning' },
+      { action: 'reparent', id: 'baseline', revision: 2, parentId: 'release-planning' },
+    ],
+  };
+  const result = updateTree(store, 'release', spec, 'https://host.ts.net:8444/');
+  assert.equal(result.applied, 3);
+  const parentId = (result.receipts[0].receipt as { id: string }).id;
+
+  const tree = inspectTree(store, 'release', parentId);
+  assert.equal(tree.root?.title, 'release planning');
+  assert.deepEqual(tree.root?.children.map(c => c.id), ['shared-layout', 'baseline']);
+
+  const afterReleaseShared = store.view('release')!.entries.find(e => e.item.id === 'shared-layout')!;
+  const afterReleaseBaseline = store.view('release')!.entries.find(e => e.item.id === 'baseline')!;
+  assert.equal(afterReleaseShared.item.parentId, parentId);
+  assert.deepEqual(afterReleaseShared.item.description, desc);
+  assert.deepEqual(afterReleaseShared.placement, beforeReleaseShared.placement);
+  assert.equal(afterReleaseBaseline.item.parentId, parentId);
+  assert.deepEqual(afterReleaseBaseline.item.requirements, ['runtime.node22']);
+  assert.equal(afterReleaseBaseline.updates?.[0]?.stage, 'Review');
+  assert.deepEqual(afterReleaseBaseline.placement, beforeReleaseBaseline.placement);
+
+  // Canvas placement of shared-layout stays intact and parent is not added to canvas.
+  const canvasView = store.view('canvas')!;
+  assert.ok(!canvasView.entries.some(e => e.item.id === parentId));
+  const afterCanvasShared = canvasView.entries.find(e => e.item.id === 'shared-layout')!;
+  assert.deepEqual(afterCanvasShared.placement, beforeCanvasShared.placement);
+  assert.equal(afterCanvasShared.item.parentId, undefined);
+  assert.doesNotMatch(JSON.stringify(store.activity('canvas')), new RegExp(`${parentId}|reparent`));
+
+  // Exact replay is idempotent.
+  const countBeforeReplay = store.view('release')!.entries.length;
+  const replayed = updateTree(store, 'release', spec, 'https://host.ts.net:8444/');
+  assert.equal(store.view('release')!.entries.length, countBeforeReplay);
+  assert.deepEqual(replayed.receipts, result.receipts);
+
+  // Low-level apply enforces placement in the target workspace.
+  assert.throws(
+    () => workspace(store, 'canvas', 'apply', JSON.stringify({
+      action: 'reparent', operation: 'op-apply-unplaced', id: 'shared-layout', revision: 3, parentId, rowId: 'r-x',
+    })),
+    /Select an item placed in this workspace/,
+  );
+  const movedAgain = workspace(store, 'release', 'apply', JSON.stringify({
+    action: 'reparent', operation: 'op-apply-ok', id: 'baseline', revision: 3, parentId: 'shared-layout', parentRevision: 3, rowId: 'r-under-sl',
+  })) as { parentId?: string };
+  assert.equal(movedAgain.parentId, 'shared-layout');
 });

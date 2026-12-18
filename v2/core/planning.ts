@@ -44,6 +44,7 @@ export type ActivityEntry = { sequence: number; itemId: string; revision: number
   | { action: 'set-description' }
   | { action: 'set-requirements' }
   | { action: 'create' | 'rename' | 'promote'; kind: Item['kind']; title: string }
+  | { action: 'reparent'; parentId: string; rowId: string }
   | { action: 'create-row' | 'edit-row'; rowId: string; title: string; completed: boolean }
   | { action: 'promote-row'; rowId: string; childId: string }
   | { action: 'add-dependency' | 'remove-dependency'; dependsOn: string }
@@ -57,6 +58,7 @@ export type ItemCommand = { operation: string; id: string } & (
   | { action: 'set-requirements'; revision: number; requirements: string[] }
   | { action: 'rename'; revision: number; title: string }
   | { action: 'promote'; revision: number }
+  | { action: 'reparent'; revision: number; parentId: string; rowId: string; parentRevision?: number }
 );
 export type SpaceCommand = { repositories?: string[]; operation: string; spaceId: string; title: string } & (
   | { action: 'create-space' }
@@ -98,6 +100,12 @@ function canonical(input: Command): Command {
       break;
     case 'rename': command = { operation, id: input.id, action, revision: input.revision, title: input.title }; break;
     case 'promote': command = { operation, id: input.id, action, revision: input.revision }; break;
+    case 'reparent':
+      command = {
+        operation, id: input.id, action, revision: input.revision, parentId: input.parentId, rowId: input.rowId,
+        ...(input.parentRevision === undefined ? {} : { parentRevision: input.parentRevision }),
+      };
+      break;
     case 'create-space': command = { operation, spaceId: input.spaceId, action, title: input.title }; break;
     case 'rename-space':
       command = { operation, spaceId: input.spaceId, action, revision: input.revision, title: input.title };
@@ -167,6 +175,10 @@ function canonical(input: Command): Command {
   if ('revision' in command && (!Number.isSafeInteger(command.revision) || command.revision < firstRevision)) {
     throw Error('Invalid revision');
   }
+  if ('parentRevision' in command && command.parentRevision !== undefined &&
+      (!Number.isSafeInteger(command.parentRevision) || command.parentRevision < 1)) {
+    throw Error('Invalid revision');
+  }
   return command;
 }
 
@@ -194,6 +206,8 @@ function activityFromRow(row: Record<string, SQLOutputValue>): ActivityEntry {
     case 'rename':
     case 'promote':
       return { ...event, action, kind: row.kind as Item['kind'], title: row.title as string };
+    case 'reparent':
+      return { ...event, action, parentId: row.parentId as string, rowId: row.targetRowId as string };
     case 'create-row':
     case 'edit-row':
       return { ...event, action, rowId: row.rowId as string, title: row.title as string, completed: row.completed === 1 };
@@ -514,6 +528,7 @@ export class PlanningStore {
     if (!before) throw Error('Unknown item');
     if (before.revision !== command.revision) throw Error('Stale revision');
     if (command.action === 'promote' && before.kind !== 'idea') throw Error('Expected an idea');
+    if (command.action === 'reparent') return this.#reparentItem(before, command);
     const item = { ...before, revision: before.revision + 1 };
     if (command.action === 'rename') item.title = command.title;
     else if (command.action === 'set-description') item.description = command.description;
@@ -524,6 +539,50 @@ export class PlanningStore {
     this.#db.prepare('UPDATE items SET kind=?, title=?, revision=? WHERE id=?')
       .run(item.kind, item.title, item.revision, id);
     return item;
+  }
+
+  #hasDetachedRows(): boolean {
+    return Boolean(this.#db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='detached_rows'").get());
+  }
+
+  #isDetachedRow(rowId: string): boolean {
+    return this.#hasDetachedRows() &&
+      Boolean(this.#db.prepare('SELECT 1 FROM detached_rows WHERE rowId=?').get(rowId));
+  }
+
+  #reparentItem(before: Item, command: Extract<ItemCommand, { action: 'reparent' }>): Item {
+    const { id, parentId, rowId, parentRevision } = command;
+    if (before.kind !== 'task') throw Error('Expected a task');
+    const parent = this.get(parentId);
+    if (parent?.kind !== 'task') throw Error('Expected a parent task');
+    if (parentRevision !== undefined && parent.revision !== parentRevision) throw Error('Stale revision');
+    if (parentId === id) {
+      throw new PlanningGraphError(`Invalid planning graph. Parent cycle: ${id}:parent -> ${id}:parent [parent]`);
+    }
+    if (before.parentId === parentId) throw Error('Task already has this parent');
+    if (this.#db.prepare('SELECT 1 FROM inline_rows WHERE id=?').get(rowId)) throw Error('Row already exists');
+
+    let link: string | null = null;
+    let completed = 0;
+    const oldRow = this.#db.prepare('SELECT id, link, completed FROM inline_rows WHERE childId=?').get(id);
+    if (oldRow) {
+      link = oldRow.link as string | null;
+      completed = oldRow.completed as number;
+      this.#db.prepare('UPDATE inline_rows SET childId=NULL WHERE id=?').run(oldRow.id as string);
+      this.#db.exec('CREATE TABLE IF NOT EXISTS detached_rows (rowId TEXT PRIMARY KEY REFERENCES inline_rows(id)) STRICT');
+      this.#db.prepare('INSERT INTO detached_rows (rowId) VALUES (?)').run(oldRow.id as string);
+    }
+
+    this.#db.prepare(`
+      INSERT INTO inline_rows (id, parentId, position, revision, title, link, completed, childId)
+      SELECT ?, ?, COALESCE(MAX(position), 0) + 1, 1, ?, ?, ?, ?
+      FROM inline_rows WHERE parentId=?
+    `).run(rowId, parentId, before.title, link, completed, id, parentId);
+
+    const revision = before.revision + 1;
+    this.#db.prepare('UPDATE items SET revision=? WHERE id=?').run(revision, id);
+    this.#validateGraph();
+    return { ...before, revision, parentId, sourceRowId: rowId, link, completed: completed === 1 };
   }
 
   #repositories(id: string, supplied?: string[]) {
@@ -599,7 +658,7 @@ export class PlanningStore {
       `).get(rowId, parentId, title, link, Number(completed), parentId);
       return { rowId, parentId, position: inserted!.position as number, revision: 1, title, link, completed, promoted: false };
     }
-    if (!stored || stored.parentId !== parentId) throw Error('Unknown row');
+    if (!stored || stored.parentId !== parentId || this.#isDetachedRow(rowId)) throw Error('Unknown row');
     const before = inlineRowFromRow(stored);
     if (before.revision !== command.revision) throw Error('Stale revision');
     if (before.promoted) throw Error('Row already promoted');
@@ -674,12 +733,14 @@ export class PlanningStore {
   }
 
   history(id: string): Item[] {
-    // The final event for a promoted row is also the child's creation event.
+    // The final event for a promoted row is also the child's creation event,
+    // even if the task was later moved under another parent.
     return this.#db.prepare(`
       SELECT result, sequence FROM events WHERE item=? AND space IS NULL AND rowId IS NULL AND dependsOn IS NULL
       UNION ALL
-      SELECT e.result, e.sequence FROM inline_rows r
-      JOIN events e ON e.rowId=r.id AND e.revision=r.revision WHERE r.childId=?
+      SELECT result, sequence FROM events WHERE rowId IS NOT NULL
+        AND json_extract(request, '$.action')='promote-row'
+        AND json_extract(request, '$.childId')=?
       ORDER BY sequence
     `).all(id, id).map(row => {
       const result = JSON.parse(String(row.result)) as Item | RowPromotion;
@@ -704,12 +765,14 @@ export class PlanningStore {
         WITH visible(id) AS (SELECT value FROM json_each(?))
         SELECT sequence, item AS itemId, revision, rowId, dependsOn,
                json_extract(request, '$.action') AS action, json_extract(request, '$.childId') AS childId,
+               json_extract(request, '$.parentId') AS parentId, json_extract(request, '$.rowId') AS targetRowId,
                json_extract(result, '$.kind') AS kind, json_extract(result, '$.title') AS title,
                json_extract(result, '$.completed') AS completed
         FROM events
         WHERE sequence <= ? AND space IS NULL AND item IN visible
           AND (dependsOn IS NULL OR dependsOn IN visible)
           AND (childId IS NULL OR childId IN visible)
+          AND (action != 'reparent' OR parentId IN visible)
         ORDER BY sequence DESC LIMIT ?
       `).all(JSON.stringify([...visible]), before === undefined ? Number.MAX_SAFE_INTEGER : before - 1, limit + 1);
       const entries = rows.slice(0, limit).map(activityFromRow);
@@ -748,6 +811,7 @@ export class PlanningStore {
   }
 
   #view(spaceId: string): SpaceView | undefined {
+    const activeRowFilter = this.#hasDetachedRows() ? ' AND r.id NOT IN (SELECT rowId FROM detached_rows)' : '';
     const rows = this.#db.prepare(`
       SELECT s.id AS spaceId, s.title AS spaceTitle, s.revision AS spaceRevision,
              i.id AS itemId, i.kind, i.title, i.revision AS itemRevision,
@@ -768,7 +832,7 @@ export class PlanningStore {
       FROM spaces s
       LEFT JOIN placements p ON p.spaceId=s.id AND p.removed=0
       LEFT JOIN items i ON i.id=p.itemId
-      LEFT JOIN inline_rows r ON r.parentId=i.id
+      LEFT JOIN inline_rows r ON r.parentId=i.id${activeRowFilter}
       LEFT JOIN inline_rows origin ON origin.childId=i.id
       LEFT JOIN placements child ON child.spaceId=s.id AND child.itemId=r.childId AND child.removed=0
       LEFT JOIN placements parent ON parent.spaceId=s.id AND parent.itemId=origin.parentId AND parent.removed=0

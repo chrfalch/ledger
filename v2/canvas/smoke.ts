@@ -418,6 +418,13 @@ try {
   await parent.locator('[data-state="review"]').waitFor();
   const beforeFilter = commands.length;
   const research = store.view('research');
+  const poseFor = (exclude: string[]) => page.evaluate((skip: string[]) => ({
+    viewport: document.querySelector<HTMLElement>('.react-flow__viewport')!.style.transform,
+    nodes: Object.fromEntries(Array.from(document.querySelectorAll<HTMLElement>('.react-flow__node'))
+      .filter(n => !skip.includes(n.dataset.id!))
+      .map(n => [n.dataset.id!, n.style.transform])),
+  }), exclude);
+  const beforeFilterPose = await poseFor([parentId]);
   await selectOnly('planned');
   await parent.waitFor({ state: 'detached' });
   await grandchild.waitFor();
@@ -425,6 +432,7 @@ try {
   assert.equal(await page.locator('.card').count(), 3);
   assert.equal(await edge.count(), 1);
   await page.waitForFunction(() => document.querySelector('.arrange:enabled'));
+  assert.deepEqual(await poseFor([]), beforeFilterPose);
   await page.locator('.stage-heading').filter({ hasText: /planned/i }).waitFor();
   // A remote addition and removal must not remount the filtered graph.
   const graphPose = () => page.evaluate(() => [
@@ -444,6 +452,8 @@ try {
   await button('Auto layout').click();
   await page.waitForFunction(() => document.querySelector('.arrange:enabled'));
   assert.equal(commands.length, beforeFilter);
+  const afterAutoLayoutCamera = (await poseFor([])).viewport;
+  await page.locator('.removal-fade .card').waitFor({ state: 'detached' });
   await selectOnly('blocked');
   await page.getByRole('status').filter({ hasText: 'No visible cards match' }).waitFor();
   assert.equal(await page.locator('.card').count(), 0);
@@ -452,6 +462,9 @@ try {
   await edge.nth(2).waitFor({ state: 'attached' });
   assert.equal(await filter.getAttribute('aria-label'), 'Task state: All states');
   assert.equal(await page.locator('.card').count(), 4);
+  const afterClearPose = await poseFor([parentId]);
+  assert.equal(afterClearPose.viewport, afterAutoLayoutCamera);
+  assert.deepEqual(afterClearPose.nodes, beforeFilterPose.nodes);
   assert.equal(commands.length, beforeFilter);
   assert.deepEqual(store.view('research'), research);
 
