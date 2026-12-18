@@ -34,6 +34,15 @@ test('dispatches index without reading stdin or requiring token', () => {
   assert.deepEqual(s.calls, [{ file: db, request: { action: 'index', task: 'trial' } }])
 })
 
+test('dispatches adaptive without reading stdin or requiring token', () => {
+  const response = { token: tok, text: 'context', mode: 'selective', remaining: ['trial/memory/store'], complete: false }
+  const s = stub('', response)
+  assert.deepEqual(runCli([...base, 'adaptive'], s.stdin, s.open), response)
+  assert.equal(s.stdinCalls, 0)
+  assert.equal(s.openCalls, 1)
+  assert.deepEqual(s.calls, [{ file: db, request: { action: 'adaptive', task: 'trial' } }])
+})
+
 test('dispatches section, full and history with token and without reading stdin', () => {
   const s1 = stub()
   runCli([...base, 'section', 'trial/memory/store', '--token', tok], s1.stdin, s1.open)
@@ -87,6 +96,10 @@ test('rejects missing store, missing required args, duplicates and unexpected ar
     [[...base, 'full', '--token', tok, '--token', tok], /Duplicate --token/],
     [[...base, 'index', '--token', tok], /Unexpected --token/],
     [[...base, 'index', 'extra'], /Usage:/],
+    [['--task', 'trial', 'adaptive'], /--db/],
+    [['--db', db, 'adaptive'], /--task/],
+    [[...base, 'adaptive', '--token', tok], /Unexpected --token for adaptive/],
+    [[...base, 'adaptive', 'extra'], /Usage:/],
     [[...base, 'section', '--token', tok], /Usage:/],
     [[...base, 'section', '   ', '--token', tok], /KEY/],
     [[...base, 'section', 'k', 'extra', '--token', tok], /Usage:/],

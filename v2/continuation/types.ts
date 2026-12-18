@@ -3,7 +3,7 @@ export type Section = { key: string; task: string; title: string; text: string }
 export type Context = { tasks: string[]; sections: Section[]; gaps: string[]; revision: string }
 export type Snapshot = Context & { token: string; used: number; limit: number }
 export type Request = {
-  action: 'index' | 'section' | 'full' | 'history' | 'edit' | 'preview' | 'compact'
+  action: 'index' | 'adaptive' | 'section' | 'full' | 'history' | 'edit' | 'preview' | 'compact'
   task: string
   key?: string
   token?: string

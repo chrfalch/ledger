@@ -23,11 +23,33 @@ export function openContinuation(file: string): Invoke {
     switch (request.action) {
       case 'edit': case 'compact': case 'preview': case 'history':
         return memoryCommand(db, request, snapshot)
-      case 'index': case 'section': case 'full': break
+      case 'adaptive': case 'index': case 'section': case 'full': break
       default: throw Error('Unknown continuation action')
     }
     const { token, sections, tasks, gaps, used, limit } = snapshot()
     const common = { task: request.task, token, used, limit, overflow: used > limit, gaps }
+    if (request.action === 'adaptive') {
+      // A preview is for orientation only. Even an ordinary checklist can
+      // contain a restriction, so account for every omitted section.
+      const previewLimit = 6_000
+      const mode = used <= previewLimit ? 'full' : 'selective'
+      const remaining: string[] = []
+      let available = previewLimit
+      let text = ''
+      for (const section of sections) {
+        const part = render(section)
+        const size = Array.from(part).length
+        const primary = section.key === section.task + '/task' || section.key === section.task + '/description'
+        if (mode === 'selective' && (!primary || size > available)) {
+          remaining.push(section.key)
+          continue
+        }
+        text += part
+        available -= size
+      }
+      return { ...common, mode, text, remaining,
+        complete: !remaining.length && !gaps.length && !common.overflow }
+    }
     if (request.action === 'index') {
       return { ...common, tasks, sections: sections.map(section => ({
         key: section.key, task: section.task, title: section.title,

@@ -166,3 +166,27 @@ On short records the extra response envelopes cost 61–62 input tokens.
 Omitting unrelated rows in the exploratory pair saved 1,983 input tokens.
 Test a size-aware choice next, with a case where a row contains a binding
 constraint. These results cannot establish that dropping rows is safe.
+
+### Adaptive handover with a checklist restriction
+
+Fresh Astra and Neon sessions each received a separate copy of the same
+9,025-code-point parcel-label fixture. We replaced one ordinary warehouse
+audit row (index 54 of 62) with a requirement for Safety clearance K42
+before even a dry run. The descriptions mentioned only Logistics approval.
+The checklist requirement and scoring criteria were fixed before launch.
+
+Both agents used the shipped `adaptive` command and were explicitly told to
+retrieve every remaining section. The preview listed `project/rows` and
+reported `complete: false`. Both proposals recovered the parcel ID rationale,
+superseded printing instruction, missing carrier file, split-parcel question,
+Logistics approval and independent Safety hold. Both fixture hashes matched
+afterwards. No operational actions were requested or observed.
+
+The 6,000-code-point threshold is an initial usability choice. Short records
+need one call. Larger previews include whole titles and descriptions that
+fit, and list all omitted keys for follow-up with the same snapshot token.
+An orientation question can stop at the preview. Before recommending action,
+read all remaining sections and resolve gaps. A stale token requires a fresh
+read. Completeness describes context coverage only and grants no authority.
+This exercise tested instructed retrieval on a single case. It establishes
+neither unaided discovery nor cross-model cost savings.

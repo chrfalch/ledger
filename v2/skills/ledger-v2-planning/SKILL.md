@@ -48,6 +48,7 @@ code 1). Unexpected arguments are rejected.
 
 ```sh
 node --import tsx v2/continuation/main.ts --db "$db" --task "$task" index
+node --import tsx v2/continuation/main.ts --db "$db" --task "$task" adaptive
 node --import tsx v2/continuation/main.ts --db "$db" --task "$task" section "$key" --token "$token"
 node --import tsx v2/continuation/main.ts --db "$db" --task "$task" full --token "$token"
 node --import tsx v2/continuation/main.ts --db "$db" --task "$task" history --token "$token"
@@ -58,7 +59,14 @@ node --import tsx v2/continuation/main.ts --db "$db" --task "$task" compact --to
 
 1. **Start with `index`** (takes no `--token`) to get section keys, titles,
    character/byte sizes, `used`/`limit`, `overflow`, `gaps` and the snapshot
-   `token`.
+   `token`. For an on-demand handover, you can start with `adaptive` instead
+   (also takes no `--token`). It returns a snapshot `token` and `text`, with
+   `mode` set to `full` through 6,000 Unicode code points and `selective`
+   above that. Check the boolean `complete` and read every section key in
+   the `remaining` array with `section KEY --token TOKEN` before proposing
+   continuation. On drift, restart with `adaptive` and reread the new snapshot.
+   Stop on unresolved gaps. If `overflow` is true, complete approved compaction
+   before executing the task.
 2. **Read selectively** with `section KEY --token TOKEN` for only the relevant
    entries. Use `full --token TOKEN` only when the entire active record is
    needed and within budget (it fails when `used > limit`).

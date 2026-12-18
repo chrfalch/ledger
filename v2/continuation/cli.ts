@@ -4,6 +4,7 @@ import type { Invoke, Request, Response } from './types.js'
 export const usage = `Usage: node --import tsx v2/continuation/main.ts --db FILE --task ID COMMAND
 
   index
+  adaptive
   section KEY --token TOKEN
   full --token TOKEN
   history --token TOKEN
@@ -57,8 +58,9 @@ export function runCli(args: string[], stdin: () => string, open: (file: string)
   let request: Request
   switch (action) {
     case 'index':
+    case 'adaptive':
       if (positionals.length !== 1) throw new Error(usage)
-      if (seen.has('token')) throw new Error('Unexpected --token for index')
+      if (seen.has('token')) throw new Error(`Unexpected --token for ${action}`)
       request = { action, task: '' }
       break
     case 'section':
@@ -82,7 +84,7 @@ export function runCli(args: string[], stdin: () => string, open: (file: string)
   const file = nonEmpty(values.db, '--db')
   request.task = nonEmpty(values.task, '--task')
 
-  if (action !== 'index') {
+  if ('token' in request) {
     if (!seen.has('token')) throw new Error(`Missing required --token for ${action}`)
     request.token = nonEmpty(values.token, '--token')
   }
