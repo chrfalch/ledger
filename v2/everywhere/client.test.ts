@@ -98,7 +98,7 @@ test('trusted planning installation prepares locally, signs one selected change 
   const id = createHash('sha256').update(publicKey.export({ type: 'spki', format: 'der' })).digest('hex');
   const grantFile = join(root, 'grants.json');
   writeFileSync(join(root, 'planning-key.pem'), privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 });
-  writeFileSync(grantFile, JSON.stringify({ [id]: { spaceId: 's', expiresAt: Date.now() + 60000,
+  writeFileSync(grantFile, JSON.stringify({ [id]: { spaceId: 's', tree: true, expiresAt: Date.now() + 60000,
     publicKey: publicKey.export({ type: 'spki', format: 'pem' }) } }));
   store.apply({ action: 'create-space', operation: 'space', spaceId: 's', title: 'Space' });
   store.createAndPlace({ action: 'create', operation: 'task', id: 't', kind: 'task', title: 'Task' }, 's', 'place');
@@ -114,6 +114,26 @@ test('trusted planning installation prepares locally, signs one selected change 
   assert.equal(receipt.url, url + '/#s?task=child-' + draft.operation);
   assert.deepEqual(await call('submit', draft.draft), receipt);
   assert.equal(store.view('s')?.entries.length, 2);
+  const tree = await call('prepare', 'create-tree', 't', JSON.stringify({
+    children: [{ title: 'First', ref: 'first' }, { title: 'Next', dependsOn: ['first'] }],
+  }));
+  await assert.rejects(planning(url, 'other', ['submit', tree.draft], root), /mismatched/);
+  const added = await call('submit', tree.draft);
+  assert.equal(added.created.length, 2);
+  assert.deepEqual(await call('submit', tree.draft), added);
+  const target = added.created[0].id;
+  const edit = await call('prepare', 'update-tree', 't', JSON.stringify({
+    operations: [{ action: 'rename', id: target, title: 'Revised', revision: store.get(target)!.revision }],
+  }));
+  await call('submit', edit.draft);
+  assert.equal(store.get(target)?.title, 'Revised');
+  const inspected = await run(url, 's', ['tree', 't']);
+  assert.equal(inspected.tasks.length, 4);
+  assert.equal(inspected.tasks.find((e: {item: {id: string}}) => e.item.id === target).url, added.created[0].url);
+  await assert.rejects(call('prepare', 'update-tree', 't', '{"operations":[]}'), /non-empty/);
+  await assert.rejects(call('prepare', 'create-tree', 't', JSON.stringify({
+    children: [{ title: 'x'.repeat(16384) }],
+  })), /16 KiB/);
   const rename = await call('prepare', 'rename', 't', 'Changed');
   store.agentSelections('s', { itemIds: [], revision: 1 });
   await assert.rejects(call('submit', rename.draft), /Stale/);

@@ -5,8 +5,9 @@ import { chmodSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSyn
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 
-const version = '0.5.0';
-const files = ['install.mjs', 'client.mjs', 'skill/SKILL.md'];
+const version = '0.6.0';
+const legacy = ['install.mjs', 'client.mjs', 'skill/SKILL.md'];
+const files = [...legacy, 'spaces.mjs'];
 const root = join(realpathSync(homedir()), '.local/share/ledger-everywhere');
 const current = join(root, 'current');
 const links = [
@@ -26,7 +27,7 @@ function readRelease(path) {
       !stat(path)?.isDirectory()) throw Error('Unmanaged release');
   const data = JSON.parse(readFileSync(join(path, 'release.json'), 'utf8'));
   config(data.origin, data.space);
-  for (const name of files) {
+  for (const name of (/^0\.[1-5]\.0$/.test(data.version) ? legacy : files)) {
     const file = join(path, name);
     if (!stat(file)?.isFile() || hash(file) !== data.hashes[name]) throw Error('Release mismatch in ' + name);
   }
@@ -103,12 +104,19 @@ async function main(args) {
   const release = readRelease(import.meta.dirname);
   if (release.version !== version || readlinkSync(current) !== import.meta.dirname) throw Error('Inactive or mismatched version');
   checkLinks(true);
-  const { origin, space, hashes } = release;
+  const { origin, hashes } = release;
+  const { resolveArgs } = await import('./spaces.mjs');
+  const resolved = await resolveArgs(origin, release.space, args);
+  if ('result' in resolved) return resolved.result;
+  const { space } = resolved;
+  args = resolved.args;
   const status = { version, origin, space, hashes, profile: release.planning ? 'selected-planning' : 'read-only', links: links.map(([path]) => path) };
   if (args.length === 1 && args[0] === 'doctor') return status;
   const { run, planning } = await import('./client.mjs');
   if (args[0] === 'prepare' || args[0] === 'submit') {
     if (!release.planning) throw Error('Read-only installation');
+    if (args[0] === 'prepare' && args.length === 4 && args[3] === '-' &&
+        ['create-tree', 'update-tree'].includes(args[1])) args[3] = readFileSync(0, 'utf8');
     return planning(origin, space, args, root);
   }
   const result = await run(origin, space, args);

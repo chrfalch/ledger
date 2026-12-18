@@ -1,4 +1,4 @@
-# Ledger Everywhere 0.5.0
+# Ledger Everywhere 0.6.0
 
 The pilot gives agents an on-demand canvas reader and a short skill.
 M5 Pro 1 keeps the database. No checkout, secret, background service,
@@ -10,8 +10,8 @@ Use Node 22+ on a trusted operator account with Tailscale access to the
 canvas. From this directory, package the release with
 
 ```sh
-COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.5.0.tgz install.mjs client.mjs skill/SKILL.md README.md PILOT.md
-shasum -a 256 ledger-everywhere-0.5.0.tgz
+COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.6.0.tgz install.mjs client.mjs spaces.mjs skill/SKILL.md README.md PILOT.md
+shasum -a 256 ledger-everywhere-0.6.0.tgz
 ```
 
 Transfer the archive privately. Compare its SHA-256 with the approved
@@ -33,7 +33,7 @@ overlapping instructions when qualifying each harness.
 ## Verify or revert
 
 - Run `~/.local/bin/ledger-v2 doctor` offline. Compare the version, space,
-  origin and three hashes with the approved files. Local integrity checks
+  origin and four hashes with the approved files. Local integrity checks
   can detect drift but do not authenticate the publisher.
 - Explicitly run `~/.local/bin/ledger-v2 doctor --online` from the target.
   Check [pilot criteria](PILOT.md) before wider use. M5 Pro 2 reached
@@ -62,7 +62,7 @@ hub returns `no-data`. It cannot establish zero usage.
 
 Commands and examples are in the [skill](skill/SKILL.md). The default profile uses
 GET only. Neither profile follows redirects. Tailscale Serve supplies the operator's
-identity. The configured space and command set limit this tool's behaviour.
+identity. Reads may target any space visible to the trusted account.
 They cannot restrict other tools available to the same account. Deploy
 only to accounts already trusted to use the canvas. There is no proof of
 agent identity or task ownership. Never inject identity headers.
@@ -106,3 +106,18 @@ updates for each of five selected tasks. Use `selected-changes ID` for
 remaining selected tasks or up to twenty updates per source. A `more` flag
 indicates older entries in the task sheet. The command rechecks the selection,
 includes seen updates, and neither acknowledges changes nor contacts GitHub.
+
+## Space switching and tree batches
+
+Run `ledger-v2 spaces` to discover IDs. For example,
+`ledger-v2 --space 'Canvas workshop' selected` reads that space once.
+Exact IDs take precedence over unique full titles. An unknown or ambiguous
+name fails without changing the default. Use `tree ID` for a scoped view.
+
+Existing grants require an explicit `"tree": true` field to apply tree
+batches in the granted space. Follow the [skill examples](skill/SKILL.md).
+The signed JSON envelope is limited to 16 KiB. A selected, placed task
+anchors each transaction. Both endpoints of a dependency must be inside
+the subtree. Retries return the stored created IDs for the same signed input
+while the grant, selection and draft remain valid. Independent new roots and
+cross-space placement changes remain local planning operations.

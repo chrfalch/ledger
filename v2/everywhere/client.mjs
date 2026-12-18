@@ -47,16 +47,26 @@ function usageSummary(data) {
 
 export async function run(origin, space, args) {
   const [action, arg, taskId, title] = args;
-  const proposing = action === 'propose' && args.length === 4 && ['row', 'child', 'rename'].includes(arg)
+  const tree = action === 'propose' && args.length === 4 && validId(taskId)
+    && ['create-tree', 'update-tree'].includes(arg);
+  let input;
+  if (tree) {
+    try { input = JSON.parse(title); } catch { throw Error('Expected tree JSON'); }
+    const allowed = arg === 'create-tree' ? ['rows', 'children'] : ['operations'];
+    if (!input || !Object.keys(input).length ||
+        !Object.keys(input).every(k => allowed.includes(k) && Array.isArray(input[k])) ||
+        !Object.values(input).some(list => list.length)) throw Error('Expected non-empty tree input');
+  }
+  const proposing = tree || action === 'propose' && args.length === 4 && ['row', 'child', 'rename'].includes(arg)
     && validId(taskId) && typeof title === 'string' && title && title === title.trim() && [...title].length <= 240
     && !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(title);
   if (!validId(space) || !(proposing ||
     (args.length === 1 && ['recap', 'selected', 'selected-changes', 'activity'].includes(action)) ||
-    (args.length === 2 && ((['show', 'usage', 'selected-changes'].includes(action) && validId(arg)) ||
+    (args.length === 2 && ((['show', 'usage', 'selected-changes', 'tree'].includes(action) && validId(arg)) ||
       (action === 'recap' && (arg === 'yesterday' || (/^\d{4}-\d{2}-\d{2}$/.test(arg) &&
         localDate(new Date(arg + 'T12:00:00')) === arg))) ||
       (action === 'find' && arg.trim()) || (action === 'doctor' && arg === '--online')))
-  )) throw Error('Expected recap [yesterday|YYYY-MM-DD], selected, selected-changes [ID], activity, find TEXT, show ID, usage ID, propose row|child|rename ID TITLE or doctor --online');
+  )) throw Error('Expected recap [yesterday|YYYY-MM-DD], selected, selected-changes [ID], activity, find TEXT, show ID, tree ID, usage ID, propose row|child|rename ID TITLE, propose create-tree|update-tree ID JSON or doctor --online');
 
   const base = origin + '/api/spaces/' + space;
   const link = id => origin + '/#' + space + '?task=' + encodeURIComponent(id);
@@ -91,6 +101,18 @@ export async function run(origin, space, args) {
     const latest = updates?.[0];
     return { id, title, kind, parentId, url: link(id),
       latest: latest && { ...latest, at: new Date(latest.at).toISOString() } };
+  }
+  if (action === 'tree') {
+    if (!entries.has(arg)) throw Error('Item unavailable in this space');
+    const children = new Map();
+    for (const { item } of entries.values()) {
+      if (!children.has(item.parentId)) children.set(item.parentId, []);
+      children.get(item.parentId).push(item.id);
+    }
+    const ids = new Set([arg]);
+    for (const id of ids) for (const child of children.get(id) ?? []) ids.add(child);
+    return { ...header, spaceRevision: view.space.revision, rootId: arg,
+      tasks: [...ids].map(id => ({ ...entries.get(id), url: link(id) })) };
   }
   if (action === 'recap') {
     const yesterday = new Date();
@@ -147,8 +169,12 @@ export async function run(origin, space, args) {
       const revisions = { spaceRevision: view.space.revision, selectionRevision: selection.revision,
         placementRevision: entry.placement?.revision, itemRevision: entry.item.revision };
       check(Object.values(revisions).every(n => Number.isSafeInteger(n) && n > 0));
-      return { action: 'apply-proposal', operation: crypto.randomUUID(), kind: arg, taskId, spaceId: space,
-        title, ...revisions, expiresAt: Date.now() + 15 * 60_000 };
+      const guard = { operation: crypto.randomUUID(), taskId, spaceId: space, ...revisions,
+        expiresAt: Date.now() + 15 * 60_000 };
+      const command = tree ? { ...guard, action: arg, input }
+        : { ...guard, action: 'apply-proposal', kind: arg, title };
+      if (Buffer.byteLength(JSON.stringify({ command })) > 16384) throw Error('Draft exceeds 16 KiB');
+      return command;
     }
     return { ...header, revision: selection.revision, selected: ids.map(id => {
       const entry = entries.get(id);
@@ -196,7 +222,7 @@ export async function planning(origin, space, args, root) {
   if (hash(body) !== id) throw Error('Draft changed');
   const [tag, host, command] = JSON.parse(body);
   if (tag !== 'ledger-planning-v1' || host !== origin || command.spaceId !== space ||
-      command.action !== 'apply-proposal' || command.expiresAt <= Date.now()) throw Error('Expired or mismatched draft');
+      !['apply-proposal', 'create-tree', 'update-tree'].includes(command.action) || command.expiresAt <= Date.now()) throw Error('Expired or mismatched draft');
   let response;
   try {
     response = await fetch(origin + '/api/spaces/' + space + '/proposals', {
@@ -205,9 +231,12 @@ export async function planning(origin, space, args, root) {
         'x-ledger-key': keyId, 'x-ledger-signature': sign(null, Buffer.from(body), key).toString('base64') },
       body: JSON.stringify({ command }),
     });
-    if (response.ok && (await response.json())?.operation === command.operation) {
+    const receipt = response.ok ? await response.json() : null;
+    if (receipt?.operation === command.operation) {
       const target = command.kind === 'child' ? 'child-' + command.operation : command.taskId;
-      return { applied: true, operation: command.operation, url: origin + '/#' + space + '?task=' + target };
+      const link = id => origin + '/#' + space + '?task=' + id;
+      const created = receipt.created?.filter(validId).map(id => ({ id, url: link(id) }));
+      return { applied: true, operation: command.operation, url: link(target), created };
     }
   } catch { /* A lost reply can follow a committed transaction. */ }
   if (response?.status === 409) throw Error('Stale or conflicting draft. Check the task before preparing another edit.');

@@ -1,4 +1,4 @@
-import { validateProposal, type Proposal } from './proposal.js';
+import { validateProposal, validateScope, type TreeProposal, type Proposal } from './proposal.js';
 import { description, validateLink, type Description } from './description.js';
 import { parentProgress } from './parent-progress.js';
 import { report, recent, type Report, type Update } from './progress.js';
@@ -438,20 +438,86 @@ export class PlanningStore {
     return this.#transaction(() => this.#record(command));
   }
 
+  #checkProposal(p: Proposal | TreeProposal, replay: boolean) {
+    const selection = this.agentSelections(p.spaceId);
+    const placement = this.getPlacement(p.spaceId, p.taskId);
+    const task = this.get(p.taskId);
+    if (!selection || selection.revision !== p.selectionRevision || !selection.itemIds.includes(p.taskId) ||
+        this.listSpaces().find(space => space.id === p.spaceId)?.revision !== p.spaceRevision ||
+        !placement || 'removed' in placement || placement.revision !== p.placementRevision ||
+        task?.kind !== 'task' || (!replay && task.revision !== p.itemRevision)) {
+      throw Error('Stale revision for proposal');
+    }
+  }
+
+  #treeGuard?: (command: Command) => void;
+
+  // A receipt covers the whole tree, including its guards. Never reuse an
+  // individual command receipt as evidence for a new signed batch.
+  applyTreeProposal(p: TreeProposal, execute: () => void) {
+    return this.writeBatch(() => {
+      validateScope(p);
+      const digest = createHash('sha256').update(JSON.stringify(p)).digest('hex');
+      this.#db.exec('CREATE TABLE IF NOT EXISTS tree_receipts (operation TEXT PRIMARY KEY, digest TEXT NOT NULL, created TEXT NOT NULL) STRICT');
+      const prior = this.#db.prepare('SELECT digest,created FROM tree_receipts WHERE operation=?').get(p.operation);
+      this.#checkProposal(p, !!prior);
+      if (prior) {
+        if (prior.digest !== digest) throw Error('Operation reused with different inputs');
+        return { operation: p.operation, created: JSON.parse(String(prior.created)) as string[] };
+      }
+      if (this.#db.prepare('SELECT 1 FROM events WHERE operation=?').get('proposal-' + p.operation))
+        throw Error('Operation reused with different inputs');
+      const created = new Set<string>();
+      const check = (id: string) => {
+        const seen = new Set<string>();
+        while (id !== p.taskId) {
+          if (seen.has(id)) throw Error('Outside selected subtree');
+          seen.add(id);
+          const placement = this.getPlacement(p.spaceId, id);
+          const parent = this.get(id)?.parentId;
+          if (!placement || 'removed' in placement || !parent) throw Error('Outside selected subtree');
+          id = parent;
+        }
+      };
+      // Guard resolved IDs after compilation, including nested refs and
+      // dependency aliases. Check both sides of each edge.
+      this.#treeGuard = command => {
+        switch (command.action) {
+          case 'rename': case 'set-description': case 'set-requirements': return check(command.id);
+          case 'create-row': case 'edit-row': return check(command.parentId);
+          case 'reparent':
+            if (command.id === p.taskId) break;
+            check(command.id);
+            return check(command.parentId);
+          case 'promote-row':
+            check(command.parentId);
+            created.add(command.childId);
+            return;
+          case 'add-dependency': case 'remove-dependency':
+            check(command.taskId);
+            return check(command.dependsOn);
+          case 'add-placement':
+            if (command.spaceId === p.spaceId && created.has(command.itemId) && command.revision === 0) return;
+            break;
+          case 'update-placement':
+            if (command.spaceId === p.spaceId && command.itemId !== p.taskId) return check(command.itemId);
+        }
+        throw Error('Outside selected subtree');
+      };
+      try { execute(); } finally { this.#treeGuard = undefined; }
+      this.#db.prepare('INSERT INTO tree_receipts VALUES (?,?,?)').run(p.operation, digest, JSON.stringify([...created]));
+      return { operation: p.operation, created: [...created] };
+    });
+  }
+
   applyProposal(input: Proposal) {
     return this.writeBatch(() => {
       const p = validateProposal(input);
-      const selection = this.agentSelections(p.spaceId);
-      const placement = this.getPlacement(p.spaceId, p.taskId);
-      const task = this.get(p.taskId);
       const operation = 'proposal-' + p.operation;
-      const replay = this.#db.prepare('SELECT 1 FROM events WHERE operation=?').get(operation);
-      if (!selection || selection.revision !== p.selectionRevision || !selection.itemIds.includes(p.taskId) ||
-          this.listSpaces().find(space => space.id === p.spaceId)?.revision !== p.spaceRevision ||
-          !placement || 'removed' in placement || placement.revision !== p.placementRevision ||
-          task?.kind !== 'task' || (!replay && task.revision !== p.itemRevision)) {
-        throw Error('Stale revision for proposal');
-      }
+      if (this.#db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='tree_receipts'").get() &&
+          this.#db.prepare('SELECT 1 FROM tree_receipts WHERE operation=?').get(p.operation))
+        throw Error('Operation reused with different inputs');
+      this.#checkProposal(p, !!this.#db.prepare('SELECT 1 FROM events WHERE operation=?').get(operation));
       const digest = createHash('sha256').update(JSON.stringify(p)).digest('hex');
       const rowId = 'row-' + p.operation;
       this.#record(canonical(p.kind === 'rename'
@@ -514,8 +580,9 @@ export class PlanningStore {
     const request = JSON.stringify(paired ? { ...command, paired } : command);
     const { operation } = command;
     const prior = this.#db.prepare('SELECT request, result FROM events WHERE operation=?').get(operation);
+    this.#treeGuard?.(command);
     if (prior) {
-      if (prior.request !== request) throw Error('Operation reused with different inputs');
+      if (this.#treeGuard || prior.request !== request) throw Error('Operation reused with different inputs');
       return JSON.parse(String(prior.result)) as Result;
     }
     let item: string | null = null;

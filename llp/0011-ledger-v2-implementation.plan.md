@@ -43,6 +43,12 @@ supports A through D. Use the [release instructions](../v2/everywhere/README.md)
 - EW.7 stages read-only adoption per trusted host after EW.5. Retain the
   local route on any host that cannot reach the authenticated endpoint.
   Leave the previous Mac mini untouched.
+- EW.8 resolves a space by exact ID or unique title for one command.
+  A read never changes another session’s default space or selection.
+- EW.9 adds a separately granted signed batch for a selected subtree.
+  Validate resolved targets and both endpoints of dependencies, preserve
+  revision guards and retry the same receipt after a lost reply. Keep new
+  independent roots and cross-space placement changes on the trusted host.
 
 ### A · Everyday Ledger
 

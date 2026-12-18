@@ -25,7 +25,7 @@ async function fixture(t: TestContext) {
   const command = { action: 'apply-proposal', kind: 'child', operation: randomUUID(), taskId: 't',
     spaceId: 's', selectionRevision: 1, placementRevision: 1, itemRevision: 1, spaceRevision: 1,
     title: 'Child', expiresAt: Date.now() + 900000 };
-  const signature = (value = command, origin = url) =>
+  const signature = (value: unknown = command, origin = url) =>
     sign(null, Buffer.from(JSON.stringify(['ledger-planning-v1', origin, value])), privateKey).toString('base64');
   async function post(body: unknown = { command }, headers = {}, route = '/api/spaces/s/proposals') {
     const response = await fetch(url + route, { method: 'POST', headers: {
@@ -75,4 +75,66 @@ test('signature binds exact edit, origin and space and permits only selected-tas
   store.agentSelections('s', { revision: 1, itemIds: [] });
   assert.equal(await post(), 409);
   assert.deepEqual(store.view('s'), before);
+});
+
+test('tree grants bind nested creation, descendant changes and exact retries to a selected task', async t => {
+  const { command, allow, post, store, signature } = await fixture(t);
+  const { kind, title, ...scope } = command;
+  const submit = (value: unknown) => post({ command: value }, { 'x-ledger-signature': signature(value) });
+  const create = { ...scope, action: 'create-tree', input: { children: [
+    { id: 'a', title: 'First', ref: 'first', children: [{ id: 'sub', title: 'Nested' }] },
+    { id: 'b', title: 'Second', dependsOn: ['first'] },
+  ] } };
+  allow();
+  assert.equal(await submit(create), 403);
+  allow({ tree: true });
+  assert.equal(await submit(create), 200);
+  assert.equal(await submit(create), 200);
+  assert.equal(store.get('sub')?.parentId, 'a');
+  assert.deepEqual(store.view('s')?.entries.find(e => e.item.id === 'b')?.dependencyIds, ['a']);
+  assert.equal(await submit({ ...create, input: { rows: [{title: 'Different'}] } }), 409);
+  assert.equal(await submit(command), 409);
+  const change = { ...scope, action: 'update-tree', operation: randomUUID(), input: { operations: [
+    { action: 'rename', id: 't', revision: 1, title: 'Renamed' },
+    { action: 'set-description', id: 'sub', revision: 1,
+      description: { context: '', goal: 'Check', acceptanceCriteria: '', links: [] } },
+    { action: 'create-row', parentId: 'b', title: 'Check later' },
+  ] } };
+  assert.equal(await submit(change), 200);
+  assert.equal(await submit(change), 200);
+  assert.equal(store.get('t')?.title, 'Renamed');
+  assert.equal(store.get('sub')?.description?.goal, 'Check');
+  assert.equal(store.view('s')?.entries.find(e => e.item.id === 'b')?.rows?.length, 1);
+  assert.equal(await submit({ ...change, operation: randomUUID() }), 409);
+  allow({ tree: false });
+  assert.equal(await submit(change), 403);
+  allow({ tree: true });
+  store.agentSelections('s', { revision: 1, itemIds: [] });
+  assert.equal(await submit(change), 409);
+});
+
+test('signed trees roll back when a later step escapes the subtree or cannot run', async t => {
+  const { command, allow, post, store, signature } = await fixture(t);
+  const { kind, title, ...scope } = command;
+  const submit = (value: unknown) => post({ command: value }, { 'x-ledger-signature': signature(value) });
+  store.createAndPlace({ action: 'create', operation: 'other', id: 'o', kind: 'task', title: 'Outside' }, 's', 'place-o');
+  const before = store.view('s');
+  allow({ tree: true });
+  for (const step of [
+    { action: 'rename', id: 'o', revision: 1, title: 'Bad' },
+    { action: 'add-child', parentId: 'o', title: 'Bad' },
+    { action: 'add-child', parentId: 't', title: 'Bad', children: [{ title: 'Bad', dependsOn: ['o'] }] },
+    { action: 'reparent', id: 'o', revision: 1, parentId: 't' },
+    { action: 'add-dependency', taskId: 't', dependsOn: 'o', revision: 0 },
+    { action: 'remove-placement', itemId: 't', revision: 1 },
+    { action: 'create-and-place', title: 'Root' },
+    { action: 'create-row', parentId: 't', title: 'Bad', operation: 'unsafe' },
+    { action: 'launch' },
+  ]) {
+    const input = { operations: [{ action: 'create-row', parentId: 't', title: 'Partial' }, step] };
+    assert.equal(await submit({ ...scope, action: 'update-tree', input }), 400, step.action);
+    assert.deepEqual(store.view('s'), before);
+  }
+  assert.equal(await submit({ ...scope, action: 'create-tree', input: { parentId: 'o', rows: [{ title: 'x' }] } }), 400);
+  assert.equal(await submit({ ...scope, action: 'create-tree', input: { rows: [{ title: 'x' }] } }), 200);
 });

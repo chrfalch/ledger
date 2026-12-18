@@ -71,3 +71,11 @@ created one child under EW.6 via the signed route and verified the returned
 task and parent. The stale probe was rejected with HTTP 409. This qualifies
 a selected child creation on this installation. It does not establish
 Claude write behavior, Neon discovery, execution privileges or fleet rollout.
+
+## Cross-project check · 2026-12-18
+
+In an Expo checkout on M5 Pro 2 a fresh Codex session recovered the dated
+recap, linked the selected EW.6 task and identified its parent restrictions.
+Neon answered the Git question but exhausted Antigravity quota on the recap.
+The MacBook verified Node 22.20.0, access to all five spaces and no install
+path conflicts. Keep the staged rollout pending the Neon trial.

@@ -1,3 +1,4 @@
+import { applySignedTree } from './signed-tree.js';
 import { signedProposal } from './planning-grant.js';
 import { historyPage, type Journal } from '../follow/recent.js';
 import { changes, clearChanges, diagnostics } from './changes.js';
@@ -371,7 +372,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       result = proposals ? store.writeBatch(() => {
         const proposal = signedProposal(grantFile, request, origin, proposals[1], command);
         if (!proposal) throw new RequestError(403, 'Invalid planning grant or signature');
-        return store.applyProposal(proposal);
+        return proposal.action === 'apply-proposal' ? store.applyProposal(proposal) : applySignedTree(store, proposal);
       }) : applyFixtureCommand(store, command);
     } catch (error) {
       if (!(error instanceof Error) || 'code' in error) throw error;
