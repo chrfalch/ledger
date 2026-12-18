@@ -23,7 +23,7 @@ type Actions = {
   editRow: (id: string, rowId?: string) => void;
   save: (commands: FixtureCommand[]) => Promise<boolean>;
 };
-type CardNode = Node<Entry & Actions & { titles: Map<string, string>; group?: number; heading?: StageHeading; autoFolded?: boolean; expand?: () => void; focused?: boolean }, 'card'>;
+type CardNode = Node<Entry & Actions & { titles: Map<string, string>; group?: number; hiddenChildren?: number; heading?: StageHeading; autoFolded?: boolean; expand?: () => void; focused?: boolean }, 'card'>;
 
 export const cardStates = ['idea', 'planned', 'working', 'review', 'blocked', 'deferred', 'verified'] as const;
 type CardState = typeof cardStates[number];
@@ -99,6 +99,7 @@ function Card({ positionAbsoluteX, data, id, height, width: cardWidth }: NodePro
     latest ? `${latest.stage} (${latest.agent})` : item.kind === 'idea' ? 'Idea' : 'Task',
   ];
   if (count) summaryParts.push(count);
+  if (data.hiddenChildren) summaryParts.push(data.hiddenChildren + ' hidden by the state filter');
   if (checklist.length) summaryParts.push(`${done} of ${checklist.length} subtasks checked`);
   if (needs > 0) summaryParts.push(`${needs} ${needs === 1 ? 'prerequisite' : 'prerequisites'}`);
   const { agentSelected, toggle } = useAgentSelection(item.id);
@@ -137,6 +138,9 @@ function Card({ positionAbsoluteX, data, id, height, width: cardWidth }: NodePro
         <span className="chips">
           {progress && <span className="chip progress child-progress" title={count}>
             {count}
+          </span>}
+          {!!data.hiddenChildren && <span className="chip hidden-count" title="Child tasks hidden by the state filter">
+            {data.hiddenChildren} hidden
           </span>}
           {showProgress && <span className={`chip progress${allChecked ? ' all-checked' : ''}`}
             title={`${done} of ${checklist.length} subtasks checked (checklist)`}>
@@ -385,10 +389,24 @@ export function Canvas({ camera, recordCamera, cue, related, clearRelated, board
     const affected = marked.get(entry.item.id);
     return !!affected && (affected.includes(entry.item.id) || (!focus && entry.placement.folded));
   }, [filter, marked, focus]);
-  // Filter after resolving folds. A matching child can stand alone without its parent.
+  // Project rows before sizing frames so excluded children don't return as
+  // text links or reserve header space. Preserve checklist and out-of-space rows.
+  const hidden = useMemo(() => {
+    const excluded = new Set(filtered ? entries.filter(e => e !== focus && !passesState(e)).map(e => e.item.id) : []);
+    const parents = new Map<string, { entry: Entry; count: number }>();
+    if (excluded.size) for (const entry of entries) {
+      if (!entry.rows?.length || (entry.placement.folded && !focus)) continue;
+      const rows = entry.rows.filter(row => !row.childId || !excluded.has(row.childId));
+      const count = entry.rows.length - rows.length;
+      if (count) parents.set(entry.item.id, { entry: { ...entry, rows }, count });
+    }
+    return { excluded, parents };
+  }, [entries, filtered, focus, passesState]);
   const subset = useMemo(() => filtered && !focus
-    ? allCards.filter(({ entry }) => passesState(entry)) : allCards,
-    [allCards, passesState, filtered, focus]);
+    ? allCards.filter(c => !hidden.excluded.has(c.entry.item.id)).map(card => {
+      const parent = hidden.parents.get(card.entry.item.id);
+      return parent ? { ...card, entry: parent.entry, height: expandedHeight(parent.entry) } : card;
+    }) : allCards, [allCards, hidden, filtered, focus]);
   const filterKey = filter.join(',');
   const [previewRequest, setPreviewRequest] = useState<{ id: number; filterKey: string; worldWidth: number }>();
   const [preview, setPreview] = useState<{ key: string; points?: Map<string, Position> }>();
@@ -426,14 +444,14 @@ export function Canvas({ camera, recordCamera, cue, related, clearRelated, board
     // Temporarily expand direct relatives, including children of a folded card.
     // Keep real placements for edits such as bookmarking while focused.
     const included = new Set([focus.item.parentId, ...focus.dependencyIds ?? []]);
-    const neighbors = entries.filter(e => e !== focus && passesState(e) &&
+    const neighbors = entries.filter(e => e !== focus && !hidden.excluded.has(e.item.id) &&
       (included.has(e.item.id) || e.item.parentId === related || e.dependencyIds?.includes(focus.item.id)));
     const cols = compact ? 1 : Math.min(5, Math.ceil(Math.sqrt(neighbors.length + 1)));
-    return [focus, ...neighbors].map((entry, i) => ({
+    return [focus, ...neighbors].map(e => hidden.parents.get(e.item.id)?.entry ?? e).map((entry, i) => ({
       entry, height: expandedHeight(entry),
       position: { x: i % cols * 320, y: Math.floor(i / cols) * 350 },
     }));
-  }, [cards, entries, passesState, focus, related, compact]);
+  }, [cards, entries, hidden, focus, related, compact]);
   const relatedCards = useAnchors(neighborsView, focus?.item.id ?? '', true);
   const matches = focus ? relatedCards : cards;
   usePlacementMotion(entries, board, localMove, !!drag || filtered || !!focus || actions.busy);
@@ -454,7 +472,7 @@ export function Canvas({ camera, recordCamera, cue, related, clearRelated, board
     for (let at = id; owner.has(at); at = owner.get(at)!) depth++;
     depths.set(id, depth);
     return {
-      id, className: id === related ? 'focus-root' : undefined, type: 'card', data: { ...entry, ...actions, titles, focused: !!focus, group: frame?.count,
+      id, className: id === related ? 'focus-root' : undefined, type: 'card', data: { ...entry, ...actions, titles, focused: !!focus, group: frame?.count, hiddenChildren: hidden.parents.get(id)?.count,
         autoFolded: autoFold(entry), expand: () => setInitiallyFolded(ids => {
           const next = new Set(ids);
           next.delete(id);

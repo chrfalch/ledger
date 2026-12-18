@@ -815,6 +815,17 @@ try {
       store.report({ itemId: 'left', spaceId, revision: 2, agent: 'Test', stage: 'Verified', note: 'Fixed' });
       store.report({ itemId: 'container', spaceId, revision: 0, agent: 'Test', stage: 'Review', note: 'Parent approval pending' });
       await page.locator('[data-id="container"] .state-review').getByText('2/2 verified').waitFor();
+      await parent.getByTitle('Unfold', { exact: true }).click();
+      await page.locator('#card-left').waitFor();
+      await page.getByRole('button', { name: /^Task state:/ }).click();
+      await page.getByRole('checkbox', { name: 'Verified', exact: true }).uncheck();
+      await parent.getByText('2 hidden').waitFor();
+      await parent.getByText('2/2 verified').waitFor();
+      assert.equal(await parent.getByTitle(/Open child/).count(), 0);
+      assert.equal(await page.locator('#card-left, #card-right').count(), 0);
+      await button('Clear task state filter').click();
+      await page.locator('#card-left').waitFor();
+      assert.equal(await parent.locator('.hidden-count').count(), 0);
     });
     await run(async store => {
       await page.setViewportSize({ width: 1280, height: 800 });
