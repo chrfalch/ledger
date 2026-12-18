@@ -115,3 +115,18 @@ and 21,272 for both release runs (full vs selective, same in each round).
 These counts exclude errors, reference reads and agent reasoning. No
 token or cost conclusion follows. The pilot did not exercise live negative
 controls, fresh agents after compaction, or a second harness.
+
+### Development handover at 28e8b47
+
+A fresh agent in the same harness received the task ID, isolated database
+path, planning skill location and permission to add one test file. It had
+no prior conversation. The 2,188-character checkpoint included pinned
+references and a superseded proposal for a harness-specific launcher.
+The agent followed the current plan and added real-cli.test.ts, covering
+both retrieval strategies across all three fixture sizes. The checkpoint
+database checksum was unchanged.
+
+Include a canonical canvas link when a handover needs a board update.
+The isolated task ID alone gave the agent neither the space nor the canvas
+origin. This single implementation exercise leaves post-compaction recovery,
+independent evaluation on unseen cases and provider costs open.
