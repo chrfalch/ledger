@@ -955,7 +955,7 @@ test('view keeps space metadata in one snapshot across a concurrent WAL commit',
   const reader = PlanningStore.create(path);
   t.after(() => reader.close());
   const db = new DatabaseSync(path);
-  db.exec('PRAGMA journal_mode=WAL');
+  assert.equal(db.prepare('PRAGMA journal_mode').get()?.journal_mode, 'wal');
   db.close();
   const writer = PlanningStore.open(path);
   t.after(() => writer.close());

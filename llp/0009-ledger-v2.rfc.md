@@ -57,6 +57,14 @@ Keep every applicable safety gate for real effects. Unsupported proof
 disables the protected operation. The everyday path confers no exception
 to production identity, isolation, durability or migration requirements.
 
+**E6 trial boundary.** One operator on one trusted host may use the
+local CLI and canvas service against the same disposable planning fixture.
+Both use PlanningStore transactions on local disk. Assume all participating
+processes can read the whole fixture. Use synthetic data. This trial
+proves neither remote access, caller isolation nor off-host recovery.
+Only the hub opens the production database. Never share its file with a
+CLI, mount it remotely or authorise execution from a lab record.
+
 ### Task working memory
 
 Compose one working record from authoritative SQLite facts. The existing
@@ -116,8 +124,7 @@ from verified source on resumption. Waiting never authorises destructive
 retirement, branch deletion or loss of local-only material.
 
 This is a proposal for a selective rewrite. It authorises no deployment,
-data conversion, cancellation or removal. The first experiment remains
-the inbox pilot in [LLP 0008](0008-message-board.rfc.md). A successful
+data conversion, cancellation or removal. The separate inbox pilot is described in [LLP 0008](0008-message-board.rfc.md). A successful
 pilot proves delivery to an inbox. Thread execution needs separate proof.
 
 ## Trusted fleet experiment

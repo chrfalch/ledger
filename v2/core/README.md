@@ -150,3 +150,8 @@ no historical layout reconstruction, execution history, HTTP route or UI.
 Create a fresh schema 4 fixture with `PlanningStore.create(path)` and
 reopen it with `PlanningStore.open(path)`. The fixture guard rejects
 earlier schema versions and leaves their files intact.
+
+Disk fixtures use local SQLite WAL, FULL synchronous writes and foreign
+keys. Use SQLite backup or close all connections before copying the main
+database. An active WAL can hold committed changes. Direct access is
+limited to the trusted local planning lab.

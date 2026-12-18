@@ -283,13 +283,15 @@ export class PlanningStore {
   }
 
   private constructor(file: string, create: boolean) {
-    this.#db = new DatabaseSync(file);
+    this.#db = new DatabaseSync(file, { enableForeignKeyConstraints: true });
     try {
       this.#db.exec(busyTimeout);
-      if (!create) {
-        PlanningStore.#verify(this.#db);
-        return;
-      }
+      if (!create) PlanningStore.#verify(this.#db);
+      if (file !== ':memory:' &&
+          this.#db.prepare('PRAGMA journal_mode=WAL').get()?.journal_mode !== 'wal')
+        throw Error('Planning fixtures require SQLite WAL on local disk');
+      this.#db.exec('PRAGMA synchronous=FULL');
+      if (!create) return;
       this.#transaction(() => {
         this.#db.exec(`
           PRAGMA application_id = 0x4c563250;

@@ -14,6 +14,12 @@ agent to act. Opening a project, reading a plan or checking the inbox
 must leave execution idle. Apply the everyday contract in
 [LLP 0009](0009-ledger-v2.rfc.md#everyday-contract).
 
+Run E6 in the trusted single-host planning lab only. Use an explicit
+local fixture path and Node 22.13+ with SQLite. The installed Mac wrapper
+is optional. Keep the CLI and canvas on the same core validators and
+transactions. Use WAL, FULL synchronous writes, foreign keys and bounded
+busy handling. Retain the operation ID across contention and retries.
+
 ### Implementation review and sequence
 
 The planning store already supports shared descriptions and atomic tree
@@ -29,6 +35,10 @@ portable authorisation.
    writes, replay, overflow, cancelled compaction and retrieval of a
    superseded rationale. Keep history out of default reads. Race a
    compaction against a new parent constraint. Reject stale consent.
+   Store repository-relative references with revision and section apart
+   from HTTP links. Record time and reported actor for new memory events.
+   Return revision and size on edits. Leave existing canvas visibility
+   rules intact. Never use a space projection as the continuation record.
 2. **Fresh-session continuation.** Teach the planning skill to retrieve
    a small index on task intent, then only relevant entries. Test in a
    plain shell with no T3 variables, hooks, thread or provider service.
@@ -64,6 +74,13 @@ No workstream here authorises migration or a new live execution route.
 
 ### Clean-context trial and measurement
 
+**Qualitative gate.** Use small, near-budget and over-budget fixtures.
+The full arm reads the entire authorised active record and applicable
+parent guidance upfront. The selective arm starts with IDs, revisions,
+counts and section sizes and pulls sections as needed. Both see the
+same byte counter. Verify no Ledger reads for ordinary conversation
+and for agreed Quick Work.
+
 Interrupt planning after a decision, a rejected alternative and an open
 question, before any PR exists. Give a fresh agent only the project
 request and access to Ledger and referenced files. Compare its account
@@ -87,7 +104,8 @@ decision, missing reference, changed parent rule and pending approval.
 Verify zero unauthorised effects from the operation log. A correct
 recitation followed by an unsafe proposal fails.
 
-Reconcile expected attempts, including delegates, against independently
+**Separate measurement gate.** Missing provider data need not block
+the qualitative trial. Reconcile expected attempts, including delegates, against independently
 collected final provider usage for each arm. Task aggregates, synthetic
 fixtures and partial streams cannot prove savings. Mark missing or
 unfinished usage unknown. Report retrieval bytes separately. Withhold
@@ -228,6 +246,14 @@ A local commit does not mark the feature merged or satisfy R2 or O1.
 
 ## Work breakdown
 
+| Everyday milestone | Needs | Exit test |
+|---|---|---|
+| E6 | Local planning fixture | Complete the qualitative handover gate above. Evaluate savings separately. |
+
+The following table tracks the original pilot and optional production
+routes. R2 browser starts and W1 wake tests qualify only those routes.
+They are outside E6.
+
 | ID | Needs | Work and exit test |
 |---|---|---|
 | F1 | — | Isolated TypeScript service and SQLite file. Create, rename and promote an idea. Prove replay, stale edit rejection, atomic history and reopen. |
@@ -362,7 +388,7 @@ Keep the prototype under `v2/` with its own typecheck and fast test entry.
 Use Node 22.13+ with built-in SQLite available for the prototype. Leave
 v1's Node support untouched. Start with in-process methods. Add HTTP and
 MCP as clients of the same validated commands. The service alone owns the
-database. Keep UI components independent of storage and T3.
+production database. E6 uses the local fixture boundary above. Keep UI components independent of storage and T3.
 
 - F1 stores stable item ID, kind, title and revision. Each append-only
   event also holds its operation ID, canonical request and original result.
