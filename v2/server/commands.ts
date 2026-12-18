@@ -1,3 +1,4 @@
+import type { Proposal } from '../core/proposal.js';
 import type { Command, Placement, PlanningStore } from '../core/planning.js';
 
 type Creation = Extract<Command, { action: 'create' }>;
@@ -6,12 +7,13 @@ type Destination = {
   spaceId: string;
   placementOperation: string;
 };
-export type FixtureCommand = Command
+export type FixtureCommand = Command | Proposal
   | { action: 'arrange'; operation: string; spaceId: string; moves: Omit<Placement, 'spaceId'>[] }
   | (Omit<Promotion, 'action'> & Destination & { action: 'promote-and-place' })
   | (Omit<Creation, 'action'> & Destination & { action: 'create-and-place' });
 
 export function applyFixtureCommand(store: PlanningStore, command: FixtureCommand) {
+  if (command.action === 'apply-proposal') return store.applyProposal(command);
   if (command.action === 'arrange') return store.arrange(command.operation, command.spaceId, command.moves);
   if (command.action === 'create-and-place') {
     const { spaceId, placementOperation, ...creation } = command;

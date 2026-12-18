@@ -1,3 +1,4 @@
+import { validateProposal, type Proposal } from './proposal.js';
 import { description, validateLink, type Description } from './description.js';
 import { parentProgress } from './parent-progress.js';
 import { report, recent, type Report, type Update } from './progress.js';
@@ -435,6 +436,34 @@ export class PlanningStore {
   apply(input: Command): Result {
     const command = canonical(input);
     return this.#transaction(() => this.#record(command));
+  }
+
+  applyProposal(input: Proposal) {
+    return this.writeBatch(() => {
+      const p = validateProposal(input);
+      const selection = this.agentSelections(p.spaceId);
+      const placement = this.getPlacement(p.spaceId, p.taskId);
+      const task = this.get(p.taskId);
+      const operation = 'proposal-' + p.operation;
+      const replay = this.#db.prepare('SELECT 1 FROM events WHERE operation=?').get(operation);
+      if (!selection || selection.revision !== p.selectionRevision || !selection.itemIds.includes(p.taskId) ||
+          this.listSpaces().find(space => space.id === p.spaceId)?.revision !== p.spaceRevision ||
+          !placement || 'removed' in placement || placement.revision !== p.placementRevision ||
+          task?.kind !== 'task' || (!replay && task.revision !== p.itemRevision)) {
+        throw Error('Stale revision for proposal');
+      }
+      const digest = createHash('sha256').update(JSON.stringify(p)).digest('hex');
+      const rowId = 'row-' + p.operation;
+      this.#record(canonical(p.kind === 'rename'
+        ? { action: 'rename', operation, id: p.taskId, revision: p.itemRevision, title: p.title }
+        : { action: 'create-row', operation, parentId: p.taskId, rowId, revision: 0, title: p.title }), digest);
+      if (p.kind === 'child') {
+        this.promoteAndPlace({ action: 'promote-row', operation: operation + '-promote',
+          parentId: p.taskId, rowId, revision: 1, childId: 'child-' + p.operation },
+        p.spaceId, operation + '-place');
+      }
+      return { operation: p.operation };
+    });
   }
 
   arrange(operation: string, spaceId: string, moves: Omit<Placement, 'spaceId'>[]) {

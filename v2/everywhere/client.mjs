@@ -46,14 +46,17 @@ function usageSummary(data) {
 }
 
 export async function run(origin, space, args) {
-  const [action, arg] = args;
-  if (!validId(space) || !(
+  const [action, arg, taskId, title] = args;
+  const proposing = action === 'propose' && args.length === 4 && ['row', 'child', 'rename'].includes(arg)
+    && validId(taskId) && typeof title === 'string' && title && title === title.trim() && [...title].length <= 240
+    && !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(title);
+  if (!validId(space) || !(proposing ||
     (args.length === 1 && ['recap', 'selected', 'activity'].includes(action)) ||
     (args.length === 2 && ((['show', 'usage'].includes(action) && validId(arg)) ||
       (action === 'recap' && (arg === 'yesterday' || (/^\d{4}-\d{2}-\d{2}$/.test(arg) &&
         localDate(new Date(arg + 'T12:00:00')) === arg))) ||
       (action === 'find' && arg.trim()) || (action === 'doctor' && arg === '--online')))
-  )) throw Error('Expected recap [yesterday|YYYY-MM-DD], selected, activity, find TEXT, show ID, usage ID or doctor --online');
+  )) throw Error('Expected recap [yesterday|YYYY-MM-DD], selected, activity, find TEXT, show ID, usage ID, propose row|child|rename ID TITLE or doctor --online');
 
   const base = origin + '/api/spaces/' + space;
   const link = id => origin + '/#' + space + '?task=' + encodeURIComponent(id);
@@ -108,10 +111,19 @@ export async function run(origin, space, args) {
       [item.id, item.title].some(value => value.toLowerCase().includes(query)));
     return { ...header, total: matches.length, matches: matches.slice(0, 20).map(summary) };
   }
-  if (action === 'selected') {
+  if (action === 'selected' || proposing) {
     const selection = await get(base + '/agent-selection');
     const ids = selection?.itemIds ?? (selection?.itemId === null ? [] : [selection?.itemId]);
     check(Number.isSafeInteger(selection?.revision) && Array.isArray(ids) && ids.every(validId));
+    if (proposing) {
+      const entry = entries.get(taskId);
+      if (!ids.includes(taskId) || entry?.item.kind !== 'task') throw Error('Choose a selected task in this space');
+      const revisions = { spaceRevision: view.space.revision, selectionRevision: selection.revision,
+        placementRevision: entry.placement?.revision, itemRevision: entry.item.revision };
+      check(Object.values(revisions).every(n => Number.isSafeInteger(n) && n > 0));
+      return { action: 'apply-proposal', operation: crypto.randomUUID(), kind: arg, taskId, spaceId: space,
+        title, ...revisions, expiresAt: Date.now() + 15 * 60_000 };
+    }
     return { ...header, revision: selection.revision, selected: ids.map(id => {
       const entry = entries.get(id);
       if (!entry) throw Error('Selection changed during read. Retry selected.');

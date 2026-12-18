@@ -122,7 +122,7 @@ export function AgentSelection({ spaceId, children }: { spaceId?: string; childr
 
 export function useAgentSelection(id: string) {
   const { current, toggle } = useContext(Context);
-  return { agentSelected: current?.itemIds.includes(id) ?? false, toggle: () => toggle(id) };
+  return { selectionRevision: current?.revision, agentSelected: current?.itemIds.includes(id) ?? false, toggle: () => toggle(id) };
 }
 
 export function SelectForAgent({ id }: { id: string }) {
