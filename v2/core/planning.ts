@@ -274,6 +274,17 @@ export class PlanningStore {
     return new PlanningStore(file, false);
   }
 
+  // Internal trusted fixture access. Read commands use a read-only connection
+  // so a continuation lookup cannot provision a database or change its mode.
+  static withSnapshot<T>(file: string, write: boolean, run: (db: DatabaseSync) => T): T {
+    const store = write ? PlanningStore.open(file) : new PlanningStore(file, false, true);
+    try {
+      return store.#transaction(() => run(store.#db), write ? 'write' : 'read');
+    } finally {
+      store.close();
+    }
+  }
+
   static memory() { return new PlanningStore(':memory:', true); }
 
   static #verify(db: DatabaseSync) {
@@ -282,11 +293,12 @@ export class PlanningStore {
       throw Error('Expected a v2 planning fixture');
   }
 
-  private constructor(file: string, create: boolean) {
-    this.#db = new DatabaseSync(file, { enableForeignKeyConstraints: true });
+  private constructor(file: string, create: boolean, readOnly = false) {
+    this.#db = new DatabaseSync(file, { readOnly, enableForeignKeyConstraints: true });
     try {
       this.#db.exec(busyTimeout);
       if (!create) PlanningStore.#verify(this.#db);
+      if (readOnly) return;
       if (file !== ':memory:' &&
           this.#db.prepare('PRAGMA journal_mode=WAL').get()?.journal_mode !== 'wal')
         throw Error('Planning fixtures require SQLite WAL on local disk');

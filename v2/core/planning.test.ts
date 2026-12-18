@@ -975,3 +975,16 @@ test('view keeps space metadata in one snapshot across a concurrent WAL commit',
   assert.ok(committed);
   assert.deepEqual(reader.view('s')?.space, { id: 's', revision: 2, title: 'Changed', repositories: ['org/second'] });
 });
+
+test('fixture snapshots refuse writes on a read connection and roll back failed edits', t => {
+  const path = file(t);
+  assert.throws(() => PlanningStore.withSnapshot(path, false, () => {}));
+  PlanningStore.create(path).close();
+  const insert = "INSERT INTO items VALUES ('test','task','Example',1)";
+  assert.throws(() => PlanningStore.withSnapshot(path, false, db => db.exec(insert)), /readonly/);
+  assert.throws(() => PlanningStore.withSnapshot(path, true, db => {
+    db.exec(insert);
+    throw Error('abort');
+  }), /abort/);
+  assert.equal(PlanningStore.withSnapshot(path, false, db => db.prepare('SELECT id FROM items').get()), undefined);
+});
