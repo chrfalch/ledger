@@ -31,6 +31,10 @@ test('CLI clears exactly the requested snapshot and keeps later arrivals and ans
   const work = join(dir, 'work-inbox.sqlite');
   const question = { id: 'q1', space: 'canvas', task: 'shared-layout', kind: 'question', message: 'Ready?' } as const;
   postNotice(work, question);
+  assert.equal(call('wait canvas shared-layout 1').wait, 'awaiting-answer');
+  call('wait release shared-layout 1', undefined, true);
+  call('wait canvas shared-layout 1x', undefined, true);
+  call('show canvas shared-layout 1', undefined, true);
   const db = new DatabaseSync(join(dir, 'pr-inbox.sqlite'));
   t.after(() => db.close());
   const follow = new FollowStore(db);

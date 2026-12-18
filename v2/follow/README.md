@@ -106,3 +106,19 @@ Pass receipts unchanged. Retrying the same receipt preserves newer updates.
 A shared task clears across placements. A sibling linked to the same PR
 keeps its own indicator. Clearing an indicator grants no authority, answers
 no questions and leaves task state unchanged.
+
+## Reconstruct a question
+
+Past updates shows a question's notice number and whether it awaits an
+answer, has a recorded answer or has a matching handled receipt. Seen is
+independent. Only when explicitly asked to inspect the exact answer, use
+the trusted local command with the original space, task and notice number.
+
+```sh
+task_changes wait canvas keyboard 17
+```
+
+This returns the question and its private answer locally. Keep private text
+out of logs and shared reports. A null answer means the question remains
+open. The journal has no answer timestamps, actor identity or proof that
+execution resumed. A receipt grants no permission to act.

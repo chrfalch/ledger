@@ -78,6 +78,28 @@ function candidates(s: HistorySources, space: string, task: string, limit: numbe
   return rows;
 }
 
+// A handled receipt acknowledges the question after an answer was recorded.
+// It cannot tell us who answered, when, or whether a worker resumed.
+function waitState(detail: Detail): 'awaiting-answer' | 'answered' | 'handled' {
+  return !detail.answered ? 'awaiting-answer' : detail.handled ? 'handled' : 'answered';
+}
+
+// Trusted local lookup only. Keep answer contents out of historyPage and
+// require the original space even when a task has additional placements.
+export function replayWait(s: Sources, space: string, task: string, cursor: number) {
+  if (!Number.isSafeInteger(cursor) || cursor < 1 || !placed(s.store, space, task))
+    throw Error('Invalid wait reference');
+  const notice = access(s.workFile, 'read', db => db.prepare(`
+    SELECT cursor,id,space,kind,message,seen,answer,answer IS NULL AS unanswered
+    FROM notices WHERE space=? AND task=? AND kind='question' AND cursor=?
+  `).get(space, task, cursor));
+  if (!notice) throw Error('Unknown question in this space and task');
+  const row = workDetail(notice);
+  applyHandled(s.handledFile, task, [row]);
+  return { space, task, cursor, question: row.detail.text, answer: notice.answer,
+    seen: !!notice.seen, wait: waitState(row.detail) };
+}
+
 // Page one journal at a time. Filter before limiting so an old open question
 // remains discoverable even after many newer notices. Keep private IDs internal.
 export function historyPage(s: HistorySources, space: string, task: string, journal: Journal, before?: number) {
@@ -88,7 +110,8 @@ export function historyPage(s: HistorySources, space: string, task: string, jour
   if (more) rows.pop();
   if (s.handledFile) applyHandled(s.handledFile, task, rows);
   return {
-    items: rows.map(({ cursor, detail, seen }) => ({ cursor, seen, ...detail })),
+    items: rows.map(({ cursor, detail, seen }) => ({ cursor, seen, ...detail,
+      ...(detail.kind === 'question' && { wait: waitState(detail) }) })),
     before: more ? rows.at(-1)!.cursor : null,
   };
 }

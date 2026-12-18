@@ -7,7 +7,7 @@ import test, { type TestContext } from 'node:test';
 import { openFixture } from '../server/fixture.js';
 import { answerNotice, pending, postNotice, see } from './work.js';
 import { FollowStore } from './store.js';
-import { handle, recent, historyPage } from './recent.js';
+import { handle, recent, historyPage, replayWait } from './recent.js';
 
 function setup(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), 'recent-'));
@@ -97,4 +97,36 @@ test('history filters before paging and never returns private IDs or answers', t
   assert.equal(conversation.items[0].answered, true);
   assert.doesNotMatch(JSON.stringify([conversation, first]), /private|noticeId|digest/);
   assert.throws(() => historyPage(s, 'canvas', task, 'work', -1));
+});
+
+test('wait replay joins exact answers and receipts without mutating a shared question', t => {
+  const s = setup(t);
+  const replay = () => replayWait(s, 'canvas', task, 1);
+  assert.throws(replay, /Unknown question/);
+  assert.ok(!existsSync(s.workFile));
+  postNotice(s.workFile, question);
+  postNotice(s.workFile, { ...question, id: 'again' });
+  postNotice(s.workFile, { ...question, id: 'note', kind: 'instruction' });
+  const page = () => historyPage(s, 'release', task, 'conversations').items;
+  assert.equal(replay().wait, 'awaiting-answer');
+  assert.equal(replay().answer, null);
+  assert.equal(page()[0].wait, undefined);
+  assert.equal(page()[2].wait, 'awaiting-answer');
+  see(s.workFile, 1, () => true);
+  answerNotice(s.workFile, 'again', 'other');
+  assert.equal(replay().wait, 'awaiting-answer');
+  answerNotice(s.workFile, 'q', 'private answer');
+  assert.equal(page()[2].wait, 'answered');
+  assert.ok(!existsSync(s.handledFile));
+  handle(s, 'canvas', task, [work]);
+  const before = pending(s.workFile);
+  assert.deepEqual(replay(), { space: 'canvas', task, cursor: 1, question: 'Approve?',
+    answer: 'private answer', wait: 'handled', seen: true });
+  assert.deepEqual(page().map(i => i.wait), [undefined, 'answered', 'handled']);
+  assert.doesNotMatch(JSON.stringify(page()), /private answer|other/);
+  assert.throws(() => replayWait(s, 'release', task, 1), /Unknown question/);
+  assert.throws(() => replayWait(s, 'canvas', 'keyboard', 1), /Unknown question/);
+  assert.throws(() => replayWait(s, 'canvas', task, 3), /Unknown question/);
+  assert.throws(() => replayWait(s, 'canvas', task, 0), /Invalid wait/);
+  assert.deepEqual(pending(s.workFile), before);
 });

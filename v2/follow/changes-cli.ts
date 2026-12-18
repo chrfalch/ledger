@@ -2,15 +2,16 @@ import { lstatSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { PlanningStore } from '../core/planning.js';
+import { replayWait } from './recent.js';
 import { changes, clearChanges, type Receipt } from '../server/changes.js';
 
-const usage = 'Expected DIRECTORY list [SPACE] | show SPACE TASK | seen SPACE [TASK]';
+const usage = 'Expected DIRECTORY list [SPACE] | show SPACE TASK | seen SPACE [TASK] | wait SPACE TASK CURSOR';
 const valid = (s: string) => /^[a-zA-Z0-9_-]{1,128}$/.test(s);
 
-function run([directory, action, space, task, ...extra]: string[]) {
-  if (!directory || extra.length || (space !== undefined && !valid(space)) ||
+function run([directory, action, space, task, cursor, ...extra]: string[]) {
+  if (!directory || extra.length || (action !== 'wait' && cursor !== undefined) || (space !== undefined && !valid(space)) ||
       (task !== undefined && !valid(task)) ||
-      !(action === 'list' && !task || action === 'show' && task || action === 'seen' && space))
+      !(action === 'wait' && task && /^[1-9]\d*$/.test(cursor) || action === 'list' && !task || action === 'show' && task || action === 'seen' && space))
     throw Error(usage);
 
   // Never re-fetch pending changes to decide what the operator saw.
@@ -25,6 +26,7 @@ function run([directory, action, space, task, ...extra]: string[]) {
   try {
     const sources = { store, handledFile: join(directory, 'handled.sqlite'), workFile: join(directory, 'work-inbox.sqlite'), inboxFile: join(directory, 'pr-inbox.sqlite') };
     if (space && !store.listSpaces().some(s => s.id === space)) throw Error('Unknown space');
+    if (action === 'wait') return replayWait(sources, space, task, Number(cursor));
     if (action === 'seen') return clearChanges(sources, { space, items: receipt.items });
     const result = changes(sources, task, space);
     if (!result) throw Error('Unknown task in space');
