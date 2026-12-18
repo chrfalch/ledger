@@ -44,10 +44,18 @@ adapter is required for ordinary planning.
 - **E9** follows one standalone PR and one linked PR through changed heads,
   checks, reviews, duplicate events, disconnect and closure without merge.
   Test unfollow, fresh and stale observations, and zero idle agent calls.
-- **B.2** exposes cross-project inbox counts and targeted reads. Test that
-  marking something seen cannot answer, publish, start or merge anything.
+- **B.2** retains the internal event store, replay protection, receipts
+  and targeted reads for follow-up across projects. Keep standalone PR
+  observations available on request.
 - **B.3** joins decisions, delivery evidence and plan changes in the
   timeline. Reconstruct an earlier wait and show which answer released it.
+- **B.4** replaces standalone Inbox navigation with changed-task indicators
+  per LLP 0009. Test red dots on the chooser, space counts, task cards and
+  collapsed parents. Verify one count per affected task across repeated
+  comments, shared placements, filters and reconnects. Show linked changes
+  in **What's new**. Test opening a task, explicit task and space clears,
+  and equivalent agent commands. Preserve unseen arrivals during a clear.
+  Verify no answer, status change, publication, launch or merge follows.
 - **E10** asks before removing a clean, reproducible checkout. Verify a
   pushed pin, stopped writers, retained evidence and safe reconstruction.
   Keep local-only changes, uncertain files and explicit retention overrides.
@@ -88,7 +96,7 @@ v1 integrations did not import those records or qualify production routes.
 **E6 · Pick up and continue work from any agent** established a local,
 instructed read-only trial. Unaided recovery and savings remain open.
 The everyday path replaces the proposed canvas Start control. The operator asks an
-agent to act. Opening a project, reading a plan or checking the inbox
+agent to act. Opening a project, reading a plan or checking for changes
 must leave execution idle. Apply the everyday contract in
 [LLP 0009](0009-ledger-v2.rfc.md#everyday-contract).
 
@@ -104,7 +112,7 @@ The planning store already supports shared descriptions and atomic tree
 edits. The lab retains run timelines and the worktree trials provision
 fresh checkouts. These help recovery but do not by themselves reconstruct
 a planning conversation. The machine-note inbox and the lab's T3 handoff
-are separate experiments. Neither proves a general operator inbox or
+are separate experiments. Neither proves task-level change tracking or
 portable authorisation.
 
 1. **Working memory.** Extend the planning store and trusted CLI with

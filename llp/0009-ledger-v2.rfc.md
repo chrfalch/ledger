@@ -47,8 +47,8 @@ A ready dependency, incoming message or PR change can update durable
 state without inference. A future check-in retrieves pending actions.
 Idle work can remain ready indefinitely. Continuing an authorised run
 still requires valid ownership, scope, budget and permissions. New work
-requires explicit direction. Offer a pull inbox, with push and automated
-wake helpers deferred.
+requires explicit direction. Surface changes on the affected tasks at check-in.
+Defer push notifications and automated wake helpers.
 
 The T3 pilot below and later browser-start, launch, queue and wake
 experiments qualify specific optional routes. Their automatic dispatch
@@ -86,12 +86,34 @@ or report why they cannot be satisfied. The agent uses its own harness to
 create a thread. A recommendation neither reserves an account nor launches
 work. The later scheduler must independently revalidate and reserve capacity.
 
-The operator inbox combines questions, instructions, PR observations and
-ready work across authorised projects. Give each observation a stable
-identity and a replayable cursor. Separate seen, acknowledged, decided and
-applied states. Reconnecting may reveal a gap. Show it until reconciled.
-A check-in may surface a suggested action but cannot send a reply or approve
-a change. Background observation needs no agent turn or active checkout.
+### Changed tasks
+
+Use the inbox internally to associate observed changes with the tasks
+waiting for them. Keep stable event identities and replayable cursors for
+PR observations, questions, instructions and readiness changes. Deduplicate
+replays. Show observation gaps until reconciled. Tracking a standalone PR
+remains available on request without creating a task or a canvas badge.
+Observation needs no agent turn or active checkout.
+
+Replace standalone Inbox navigation with a red dot on the space chooser
+when any authorised space has unseen task updates. Show a dot and the
+number of distinct changed tasks beside each affected space. Mark each
+affected card and propagate the indicator through collapsed parents.
+A parent representing a child adds no extra count. Keep task status colours
+independent. Provide accessible labels and a way to reveal filtered matches.
+
+Opening a task shows a compact **What's new** summary with linked sources
+and marks only that task's successfully displayed updates seen. Opening a
+space, expanding a parent, selecting a task for an agent or querying changes
+does not clear them. Offer **Mark as seen** for one task and **Mark all as
+seen** for a space, including by explicit conversational request. Scope each
+receipt to the operator, task and observed cursor. Shared placements reflect
+the same receipt. Bulk clearing covers only tasks in that space at the
+displayed snapshot. Preserve later arrivals even during a clear or retry.
+
+Seeing an update never answers a question, resolves a wait, approves a
+change or starts work. Retain outstanding decisions and task history.
+Agents can retrieve changed tasks and targeted details on request.
 
 ### Task working memory
 

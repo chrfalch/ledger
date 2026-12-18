@@ -139,7 +139,7 @@ A report of verification is still separate from task completion.
 
 Opening a repository or asking a technical question costs no Ledger
 lookup. When I ask to resume a project, show the agent only relevant
-counts and ways to fetch details. For example, three unread items and
+counts and ways to fetch details. For example, three changed tasks and
 a command to read them. Let the skill guide further reads. I may just
 want yesterday's reasoning repeated. Wait for me to delegate initiative.
 
@@ -147,8 +147,15 @@ I can ask in a new session, on a different machine or through a different
 harness. One orchestrator owns the parent task, even if two React Native
 PRs and one Expo PR make up the feature. Relay my changes to that owner.
 If it is unavailable, let me choose who takes over. I accept that ready
-work may wait until check-in. I can ask what needs attention or open the
-inbox when convenient. No phone alerts needed.
+work may wait until check-in. I can ask what changed or look at the graph.
+
+A red dot on the space chooser tells me something changed. I open it and
+see two affected tasks in Expo. Twenty comments on one PR still count as
+one changed task if only one task is waiting on it. A collapsed parent
+points me to changes inside. I open the task, read **What's new** and ask
+an agent to look into it if I want. I can also say “I know, mark this as
+seen” or clear a space in one step. Questions still need answers. I have
+no separate inbox to manage.
 
 For a small self-contained fix, offer **Quick Work**. With my agreement
 the agent handles it directly, observing repository rules without
