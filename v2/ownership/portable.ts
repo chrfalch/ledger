@@ -1,6 +1,6 @@
 // Signed file exchange for isolated rehearsals. There is deliberately no
 // command to enrol a production identity or attest operator presence.
-import { createPrivateKey, generateKeyPairSync } from 'node:crypto';
+import { createHash, createPrivateKey, generateKeyPairSync } from 'node:crypto';
 import { closeSync, constants, fstatSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import { apply, initialise, inspect, publicKey, request } from './signed.js';
 
@@ -24,14 +24,36 @@ function run([verb, ...args]: string[]) {
   }
   if (verb === 'init' && args.length === 3)
     return initialise(args[0], json(args[2]), key(args[1]));
+  if ((verb === 'preview-transfer' && args.length === 3) || (verb === 'confirm-transfer' && args.length === 5)) {
+    const [pin, readPath, replyPath, session, confirmation] = args;
+    const address = json(pin);
+    const packet = json(readPath);
+    const { view } = inspect(packet, json(replyPath), address);
+    const [, input] = JSON.parse(packet.body);
+    if (input.edit !== null || input.expires <= Date.now() || input.actor === view.owner || input.actor === 'operator')
+      throw Error('Fresh read from incoming agent required');
+    const proposal = { root: view.root, repositories: view.repositories, from: view.owner, to: input.actor,
+      revision: view.revision, generation: view.generation, expires: input.expires, operation: input.operation };
+    const digest = createHash('sha256').update(JSON.stringify([input.incarnation, input.hub, proposal])).digest('hex');
+    if (verb === 'preview-transfer') return { ...proposal, digest };
+    if (confirmation !== digest) throw Error('Changed transfer');
+    return request(address, input.actor, key(session), { revision: view.revision, generation: view.generation,
+      action: 'transfer', args: [view.owner, input.actor, 'confirmed-in-conversation'] }, input.expires - 120_000, digest);
+  }
   if (verb === 'request' && (args.length === 3 || args.length === 4)) {
     const [address, actor, file, edit] = args;
     if (actor === 'operator') throw Error('Unsupported role');
-    return request(json(address), actor, key(file), edit ? json(edit) : null);
+    const change = edit ? json(edit) : null;
+    if (change?.action === 'transfer') throw Error('Preview and confirm the transfer');
+    return request(json(address), actor, key(file), change);
   }
   if (verb === 'receive' && args.length === 4) {
     const [file, secret, roster, packet] = args;
     return apply(file, key(secret), json(packet), {
+      conversationalSuccessor(_address, actor, enrolled) {
+        const { conversationalSuccessors, members } = json(roster);
+        return Array.isArray(conversationalSuccessors) && conversationalSuccessors.includes(actor) && members[actor] === enrolled;
+      },
       active(actor, enrolled) {
         const { members } = json(roster);
         return Object.hasOwn(members, actor) && members[actor] === enrolled;

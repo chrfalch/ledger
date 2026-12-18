@@ -78,6 +78,8 @@ supports A through D. Use the [release instructions](../v2/everywhere/README.md)
 - **E8** relays a change across a parent with Expo and React Native
   deliveries. Verify one owner, acknowledgement, unanswered questions,
   operator-selected succession and rejection of writes by the former owner.
+  Exercise LLP 0012 conversational confirmation, cancellation, stale
+  proposals, competing successors and lost replies with no extra authority.
 - **A.3** offers Quick Work, handles cancellation, isolates the build and
   asks before turning a small fix into tracked work. Offer E9 separately.
 - **E11** qualifies stock React Native CI inputs and a full iOS build.

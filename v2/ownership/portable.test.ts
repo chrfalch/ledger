@@ -39,6 +39,27 @@ test('independent shell clients exchange signed changes without a harness or sha
   exchange('parent', 2, 'ack', '2');
   exchange('parent', 3, 'ask', '2', 'Which release?');
   assert.deepEqual(exchange('helper').unanswered, [4]);
+  const packet = ['address.json', 'request.json', 'receipt.json'];
+  const proposal = run('preview-transfer', ...packet);
+  assert.equal(proposal.from, 'parent');
+  assert.equal(proposal.to, 'helper');
+  assert.equal(exchange('helper').owner, 'parent'); // cancellation leaves no trace
+  const fresh = run('preview-transfer', ...packet);
+  assert.throws(() => run('confirm-transfer', ...packet, 'helper.pem', proposal.digest), /refused/);
+  const confirmed = run('confirm-transfer', ...packet, 'helper.pem', fresh.digest);
+  write('request.json', confirmed);
+  assert.throws(() => run(...hub), /refused/); // ordinary enrolment alone is insufficient
+  write('roster.json', { ...setup, conversationalSuccessors: ['helper'] });
+  run(...hub);
+  write('receipt.json', run(...hub));
+  const result = run('inspect', ...packet);
+  assert.equal(result.replay, true);
+  assert.equal(result.view.owner, 'helper');
+  assert.equal(result.view.generation, 2);
+  assert.deepEqual(result.view.unanswered, [4]);
+  assert.equal(result.view.pending[0].needsAck, true);
+  assert.throws(() => exchange('parent', 5, 'relay', '*', 'old writer'), /refused/);
+  exchange('helper');
   write('roster.json', { ...setup, members: { parent: members.parent } });
   assert.throws(() => run(...hub), /refused/);
 });

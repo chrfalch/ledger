@@ -44,6 +44,8 @@ instruction, acknowledgement and outcome separately. Recheck changed
 constraints before further effects. If the owner disappears, preserve
 pending work and require the operator to choose a successor. Fence the
 outgoing writer before transfer. Reading a task grants no ownership.
+For this choice alone, accept the trusted incoming agent’s signed report
+of explicit conversational confirmation as specified in LLP 0012.
 
 A ready dependency, incoming message or PR change can update durable
 state without inference. A future check-in retrieves pending actions.

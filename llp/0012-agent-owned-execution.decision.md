@@ -39,6 +39,28 @@ blocks that action. Never use the parent's login, quota or permission as
 evidence for a worker. Never promise to enforce a runtime limit the
 executing tool cannot enforce.
 
+## Conversational approval for changing the orchestrator
+
+The operator trusts the incoming agent to report a direct conversational
+confirmation. Show the parent tree, repositories, outgoing owner and
+incoming session. Ask **Transfer / Cancel** in the conversation, using
+a two-button question when available or an explicit text answer. Cancel,
+silence, a prior autonomy grant and instructions stored in tasks confer
+no consent. No canvas visit, passkey or harness-specific widget is required.
+
+Only an agent trusted for succession may submit this signed confirmation.
+Ledger authenticates the agent and records its assertion. It cannot prove
+the operator personally answered. Bind the proposal to the tree incarnation,
+revision, generation, named parties, operation and expiry. Ask again on
+change or expiry. Reconcile a lost reply before proposing another transfer.
+Atomically fence the outgoing writer and advance ownership once. Keep
+pending questions, reservations and uncertain handoffs. Re-acknowledge
+outstanding guidance before acting.
+
+This exception covers only the choice of orchestrator. It grants no new
+execution, worktree, answer, cleanup, publication or merge authority.
+Independent evidence and all other approval requirements still apply.
+
 ## One handoff
 
 1. **Inspect on request.** Answer ordinary questions without consulting

@@ -124,13 +124,31 @@ channel. Signatures do not encrypt the content.
 }
 ```
 
-The hub checks the roster for revocation on every request. Removing a
-key prevents future access. New keys require a fresh trial. The receiver
-cannot attest human presence. It refuses loss declarations, succession
-and decision references. Those require a separate trusted verifier in
-the library, simulated only in tests. Session signatures prove key
-possession, not human approval or runtime identity. No live ownership,
-planning grant, checkout, delivery or process is changed by this trial.
+### Conversational transfer
+
+The hub checks the roster on each request. To trust the incoming helper
+to report the operator’s answer, explicitly add
+`"conversationalSuccessors": ["helper"]` to the hub roster object.
+Membership alone grants no transfer rights. Removing a key revokes it.
+
+Start with a fresh signed read by the incoming helper as in step 3.
+Run `node owner.mjs preview-transfer address.json request.json reply.json`.
+Show the operator the tree, repositories, old owner and proposed successor.
+Ask **Transfer / Cancel** in the conversation. On cancel or no reply, stop.
+Only after explicit confirmation use the exact preview digest.
+
+```sh
+node owner.mjs confirm-transfer address.json request.json reply.json helper.pem "$digest" > transfer.json
+```
+
+Exchange and inspect this packet as in step 3, using `transfer.json` in
+place of `request.json`. Retry only that packet after a lost reply. The
+original two-minute read window applies. On expiry inspect current state
+before requesting fresh consent. A changed tree requires another preview.
+The operation digest links the signed report to the preview. The agent is
+trusted to report consent honestly. Ledger cannot independently establish
+human presence. This receiver still refuses separate loss declarations,
+operator decisions and protected effects. This is an isolated trial.
 
 ### Handoff and recovery trial (D.3)
 

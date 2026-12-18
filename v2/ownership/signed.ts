@@ -18,6 +18,8 @@ export type Policy = {
   // and reservation digest. Neither callback may perform an external effect.
   reserved?: (address: Address, intent: Readonly<Event>) => boolean;
   stopped?: (address: Address, held: Readonly<Handoff>, evidence: string) => boolean;
+  // A trusted incoming agent attests to the operator's conversational answer.
+  conversationalSuccessor?: (address: Address, actor: string, key: string) => boolean;
   // External user-presence verifier must check the exact signed request.
   confirm?: (digest: string, request: Readonly<Request>) => boolean;
 };
@@ -108,7 +110,8 @@ export function apply(file: string, hub: KeyObject, packet: Envelope, policy: Po
       check(typeof key === 'string' && policy.active(actor, key) === true, 'Inactive session');
       return key;
     };
-    authenticate(packet, keyOf(input.actor));
+    const actorKey = keyOf(input.actor);
+    authenticate(packet, actorKey);
     const rows = db.prepare('SELECT * FROM ledger_events ORDER BY revision').all();
     const events = rows.map(r => JSON.parse(String(r.event)) as Event);
     let view = project(events);
@@ -123,21 +126,24 @@ export function apply(file: string, hub: KeyObject, packet: Envelope, policy: Po
     if (edit !== null) {
       check(edit && Array.isArray(edit.args) && edit.args.every(a => typeof a === 'string' && a.trim() && a.length <= 2000)
         && typeof edit.action === 'string', 'Invalid edit');
-      check(!view.transfers.some(e => e.action === 'lost' && e.args[0] === input.actor), 'Fenced session');
+      check(!view.transfers.some(e => (e.action === 'lost' || e.action === 'transfer') && e.args[0] === input.actor), 'Fenced session');
       if (!prior) {
         check(edit.revision === view.revision && edit.generation === view.generation, 'Stale snapshot');
         const { action, args, generation } = edit;
         if (action === 'succeed') {
           keyOf(args[0]);
-          check(!view.transfers.some(e => e.action === 'lost' && e.args[0] === args[0]), 'Fenced successor');
+          check(!view.transfers.some(e => (e.action === 'lost' || e.action === 'transfer') && e.args[0] === args[0]), 'Fenced successor');
         }
         const event = { operation: input.operation, revision: view.revision + 1, generation, actor: input.actor, action, args };
         const address = { root: input.root, incarnation: input.incarnation, hub: input.hub };
         const held = view.handoffs.find(h => String(h.intent.revision) === args[0]);
         view = project([...events, event]);
+        if (action === 'transfer') {
+          check(policy.conversationalSuccessor?.(address, input.actor, actorKey) === true, 'Untrusted successor');
+        }
         if (action === 'intent') {
           keyOf(args[2]);
-          check(!view.transfers.some(e => e.action === 'lost' && e.args[0] === args[2]), 'Fenced worker');
+          check(!view.transfers.some(e => (e.action === 'lost' || e.action === 'transfer') && e.args[0] === args[2]), 'Fenced worker');
           check(policy.reserved?.(address, structuredClone(event)) === true, 'Missing verified reservation');
         }
         if (action === 'reconcile') {

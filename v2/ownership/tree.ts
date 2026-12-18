@@ -32,7 +32,7 @@ export function project(events: Event[]) {
       needsAck: !i.acknowledgements.some(a => a.generation === tree.generation),
     })),
     unanswered: tree.questions.filter(q => !q.decision).map(q => q.asked.revision),
-    transfers: events.filter(e => e.action === 'lost' || e.action === 'succeed'),
+    transfers: events.filter(e => e.action === 'lost' || e.action === 'succeed' || e.action === 'transfer'),
   };
 }
 
@@ -40,7 +40,13 @@ function transition(tree: Tree, e: Event) {
   const { actor, action, args, generation } = e;
   const [target] = args;
   check(e.revision === tree.revision + 1 && generation === tree.generation, 'Stale tree or generation');
-  if (action === 'lost' || action === 'succeed' || action === 'decision') {
+  if (action === 'transfer') {
+    check(args.length === 3 && target === tree.owner && actor !== target && actor !== operator &&
+      actor === args[1] && args[2] === 'confirmed-in-conversation', 'Expected confirmed incoming owner');
+    tree.owner = actor;
+    tree.generation++;
+    tree.lost = false;
+  } else if (action === 'lost' || action === 'succeed' || action === 'decision') {
     check(actor === operator, 'Operator choice required');
     if (action === 'lost') {
       check(!tree.lost && args.length === 1 && target === tree.owner, 'Expected current owner');
@@ -134,7 +140,7 @@ export function ownership(file: string, root: string, ...command: string[]) {
     if (read) check(!rest.length, 'Unexpected arguments');
     else if (verb !== 'init') {
       const [revision, generation, action, ...args] = rest;
-      check(!['intent', 'report', 'reconcile'].includes(action), 'Signed handoff required');
+      check(!['intent', 'report', 'reconcile', 'transfer'].includes(action), 'Signed handoff required');
       check(id(verb) && args.every(a => a.trim() && a.length <= 2000), 'Expected actor and nonempty fields');
       check(String(view.generation) === generation, 'Stale generation');
       check(!view.transfers.some(e => e.action === 'lost' && e.args[0] === verb) || (verb === view.owner && !view.lost),

@@ -240,3 +240,23 @@ test('signed handoff retains the last subscription slot after lost pickup and pa
   submit(resolve);
   assert.equal(reserve(next).state, 'queued');
 });
+
+test('conversational approval is limited to the exact transfer and never authorises decisions', t => {
+  const { policy, submit, edit, show } = fixture(t);
+  policy.conversationalSuccessor = () => true;
+  const transfer = () => edit('helper', 'transfer', 'parent', 'helper', 'confirmed-in-conversation');
+  const stale = transfer();
+  submit(edit('parent', 'relay', '*', 'Wait for approval'));
+  assert.throws(() => submit(stale), /Stale/);
+  assert.throws(() => submit(edit('helper', 'transfer', 'parent', 'worker', 'confirmed-in-conversation')), /incoming owner/);
+  assert.throws(() => submit(edit('helper', 'transfer', 'parent', 'helper', 'cancel')), /confirmed/);
+  const competing = edit('worker', 'transfer', 'parent', 'worker', 'confirmed-in-conversation');
+  submit(transfer());
+  assert.throws(() => submit(competing), /Stale/);
+  assert.throws(() => submit(edit('parent', 'transfer', 'helper', 'parent', 'confirmed-in-conversation')), /Fenced/);
+  submit(edit('helper', 'ack', '2'));
+  submit(edit('helper', 'ask', '2', 'Release?'));
+  assert.throws(() => submit(edit('helper', 'decision', '5', 'yes')), /Operator/);
+  assert.throws(() => submit(edit('operator', 'decision', '5', 'yes')), /confirmation/);
+  assert.deepEqual(show().unanswered, [5]);
+});
