@@ -29,7 +29,7 @@ supports A through D. Use the [release instructions](../v2/everywhere/README.md)
   skill. Keep startup silent and leave SQLite on M5 Pro 1.
 - EW.3 and EW.4 verify one-command installation, local diagnostics,
   denied access, updates and rollback in disposable homes.
-- EW.5 qualifies fresh Codex and Neon sessions on M5 Pro 2 using the
+- EW.5 qualifies fresh Codex and Claude sessions on M5 Pro 2 using the
   [same prompts and evidence](../v2/everywhere/PILOT.md). A successful
   HTTP request alone cannot qualify skill discovery or continuation.
 - EW.6 separately gates edits and execution on identity, scope,

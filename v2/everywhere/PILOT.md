@@ -20,7 +20,7 @@ canvas access only. It supplies no proof of agent identity or work ownership.
 
 ## Two independent runs
 
-Repeat in fresh **Codex** and **Neon** sessions outside the Ledger checkout.
+Repeat in fresh **Codex** and **Claude** sessions outside the Ledger checkout.
 Use normal skill discovery, empty conversation history and no pasted context.
 Keep the checklist, skill name, CLI path and first answer out of the prompts.
 
@@ -79,3 +79,19 @@ recap, linked the selected EW.6 task and identified its parent restrictions.
 Neon answered the Git question but exhausted Antigravity quota on the recap.
 The MacBook verified Node 22.20.0, access to all five spaces and no install
 path conflicts. Keep the staged rollout pending the Neon trial.
+
+## Pilot decision and MacBook rollout · 2026-12-18
+
+The operator approved a different second model while Neon was quota-limited.
+Codex Astra and Claude Sonnet 5.5 passed the read-only checks in fresh Expo
+sessions on M5 Pro 2. Neither session queried Ledger for the Git question.
+Codex also consulted thread history before checking the dated CLI recap.
+Sonnet discovered the skill directly. Both linked December 17 work, read
+the selected EW.6 task and checked the Ledger Everywhere parent guidance
+without starting work. Neon discovery remains unverified.
+
+MacBook Pro installed the read-only 0.6.0 release. All four hashes and both
+skill links matched. Local and online diagnostics, space listing, selection,
+parent lookup and dated recap passed. The shared selection matched EW.6.
+No signing key or execution capability was installed. M5 Pro 1 continues
+to use its local planning CLI because self-access over HTTPS failed.
