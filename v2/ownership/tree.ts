@@ -1,0 +1,130 @@
+import { closeSync, openSync, lstatSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+
+type Event = { revision: number; actor: string; generation: number; action: string; args: string[] };
+type Instruction = { relay: Event; acknowledgements: Event[]; outcome?: Event };
+type Question = { asked: Event; decision?: Event };
+type Tree = {
+  root: string; revision: number; owner: string; generation: number; lost: boolean;
+  repositories: string[]; instructions: Instruction[]; questions: Question[];
+};
+const id = (s: string) => typeof s === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(s);
+const operator = 'operator';
+
+function check(ok: unknown, message: string): asserts ok {
+  if (!ok) throw Error(message);
+}
+
+function project(events: Event[]) {
+  const start = events[0];
+  check(start?.action === 'init', 'Expected an ownership trial');
+  const [root, owner, ...repositories] = start.args;
+  const tree: Tree = { root, owner, repositories, generation: 1, lost: false,
+    revision: 1, instructions: [], questions: [] };
+  for (const event of events.slice(1)) transition(tree, event);
+  return {
+    ...tree,
+    pending: tree.instructions.filter(i => !i.outcome).map(i => ({
+      instruction: i.relay.revision,
+      needsAck: !i.acknowledgements.some(a => a.generation === tree.generation),
+    })),
+    unanswered: tree.questions.filter(q => !q.decision).map(q => q.asked.revision),
+    transfers: events.filter(e => e.action === 'lost' || e.action === 'succeed'),
+  };
+}
+
+function transition(tree: Tree, e: Event) {
+  const { actor, action, args, generation } = e;
+  const [target] = args;
+  check(e.revision === tree.revision + 1 && generation === tree.generation, 'Stale tree or generation');
+  if (action === 'lost' || action === 'succeed' || action === 'decision') {
+    check(actor === operator, 'Operator choice required');
+    if (action === 'lost') {
+      check(!tree.lost && args.length === 1 && target === tree.owner, 'Expected current owner');
+      tree.lost = true;
+    } else if (action === 'succeed') {
+      check(tree.lost && args.length === 1 && id(target) && !['operator', 'init', 'show', tree.owner].includes(target),
+        'Expected fenced owner and explicit successor');
+      tree.owner = target;
+      tree.generation++;
+      tree.lost = false;
+    } else {
+      const q = tree.questions.find(q => String(q.asked.revision) === target);
+      check(q && !q.decision && args.length === 2 && id(args[1]), 'Expected pending question and decision reference');
+      q.decision = e;
+    }
+  } else if (action === 'relay') {
+    check(args.length === 2 && (target === '*' || tree.repositories.includes(target)), 'Outside tree scope');
+    tree.instructions.push({ relay: e, acknowledgements: [] });
+  } else {
+    check(!tree.lost && actor === tree.owner, 'Owner unavailable or fenced');
+    const i = tree.instructions.find(i => String(i.relay.revision) === target);
+    check(i && !i.outcome, 'Expected pending instruction');
+    const acknowledged = i.acknowledgements.some(a => a.generation === generation);
+    if (action === 'ack') {
+      check(!acknowledged && args.length === 1, 'Expected unacknowledged instruction');
+      i.acknowledgements.push(e);
+    } else if (action === 'ask') {
+      check(acknowledged && args.length === 2, 'Acknowledge before asking');
+      tree.questions.push({ asked: e });
+    } else {
+      check(action === 'outcome' && args.length === 2, 'Expected outcome and summary');
+      check(tree.instructions.every(i => i.outcome || i.acknowledgements.some(a => a.generation === generation)),
+        'Review pending instructions first');
+      check(tree.questions.every(q => q.decision), 'Unanswered question');
+      i.outcome = e;
+    }
+  }
+  tree.revision = e.revision;
+}
+
+// One private, synthetic fixture per parent. Actor names model roles on the
+// trusted host. No command grants access to a checkout or execution service.
+export function ownership(file: string, root: string, ...command: string[]) {
+  const [verb, ...rest] = command;
+  check(id(root) && file && file !== ':memory:', 'Expected database path and tree ID');
+  if (verb === 'init') {
+    const [owner, ...repos] = rest;
+    check(id(owner) && !['operator', 'init', 'show'].includes(owner) && repos.length && new Set(repos).size === repos.length &&
+      repos.every(repo => /^[a-z0-9-]+\/[a-z0-9._-]+$/.test(repo)), 'Expected owner and distinct owner/repo names');
+    closeSync(openSync(file, 'wx', 0o600));
+  }
+  check(lstatSync(file).isFile(), 'Expected a regular trial database');
+  const read = verb === 'show';
+  const db = new DatabaseSync(file, { readOnly: read });
+  try {
+    db.exec('PRAGMA busy_timeout=1000');
+    db.exec(read ? 'BEGIN' : 'BEGIN IMMEDIATE');
+    if (verb === 'init') {
+      db.exec('CREATE TABLE ownership(revision INTEGER PRIMARY KEY, event TEXT NOT NULL) STRICT');
+      const first: Event = { revision: 1, generation: 1, actor: operator, action: 'init', args: [root, ...rest] };
+      db.prepare('INSERT INTO ownership VALUES(1,?)').run(JSON.stringify(first));
+    }
+    const events = db.prepare('SELECT event FROM ownership ORDER BY revision').all()
+      .map(row => JSON.parse(String(row.event)) as Event);
+    const view = project(events);
+    check(view.root === root, 'Wrong tree');
+    if (read) check(!rest.length, 'Unexpected arguments');
+    else if (verb !== 'init') {
+      const [revision, generation, action, ...args] = rest;
+      check(id(verb) && args.every(a => a.trim() && a.length <= 2000), 'Expected actor and nonempty fields');
+      check(String(view.generation) === generation, 'Stale generation');
+      check(!view.transfers.some(e => e.action === 'lost' && e.args[0] === verb) || (verb === view.owner && !view.lost),
+        'Owner unavailable or fenced');
+      const event: Event = { revision: Number(revision) + 1, actor: verb, generation: view.generation, action, args };
+      const prior = events[event.revision - 1];
+      if (prior) {
+        check(JSON.stringify(prior) === JSON.stringify(event), 'Stale revision');
+      } else {
+        check(revision === String(view.revision), 'Stale revision');
+        transition(view, event);
+        db.prepare('INSERT INTO ownership VALUES(?,?)').run(event.revision, JSON.stringify(event));
+        events.push(event);
+      }
+    }
+    db.exec('COMMIT');
+    return project(events);
+  } finally {
+    db.close();
+  }
+}
