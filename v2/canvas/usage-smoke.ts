@@ -11,7 +11,7 @@ for (const [id, kind] of [['idea', 'idea'], ['task', 'task'], ['other', 'task']]
 
 const task = {
   includedTaskCount: 1,
-  observed: { totalTokens: 500, unpricedTokens: 30, pricedSubtotalUsd: 0.0123 },
+  observed: { usage: { cacheRead: 400 }, totalTokens: 500, unpricedTokens: 30, pricedSubtotalUsd: 0.0123 },
   estimated: { totalTokens: 90, unpricedTokens: 90, pricedSubtotalUsd: null },
   attempts: 3, failedAttempts: 1, unresolvedAttempts: 0, missingUsageCount: 2, offlineGaps: 1,
   labels: ['unknown-price'], costCoverage: 'partial', elapsedMs: 62000, activeDurationMs: 3000,
@@ -66,7 +66,7 @@ try {
   await page.clock.fastForward(15000);
   // Metrics render as label and value cells. Compare the text without layout line breaks.
   const content = (await details.innerText()).replace(/\s+/g, ' ');
-  for (const phrase of ['Observed 500 tokens', '30 unpriced', '$0.0123', 'Estimated 90 tokens',
+  for (const phrase of ['Observed 500 tokens', '30 unpriced', 'Includes 400 cached input tokens', '$0.0123', 'Estimated 90 tokens',
     'No priced subtotal', 'Elapsed 1m 2s', 'Active 3s', 'Failed 1', 'Cost coverage Partial',
     'Missing usage 2', 'Offline gaps 1', 'Task tree (2 tasks', 'Observed 600 tokens']) {
     assert.ok(content.includes(phrase), content);

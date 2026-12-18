@@ -39,3 +39,32 @@ The SQLite and Codex processes have independent two and five second timeouts.
 No Claude client, credential files, message tables or session transcripts are
 used. Only aggregate SQL results and fixed output fields are exposed.
 Raw RPC replies can contain private metadata and must never be logged.
+
+## One-shot placement observation
+
+Run `node --import tsx v2/telemetry/host.ts m5-1 3 .` on the target with
+an explicit concurrency ceiling and the intended checkout volume. Set
+`LEDGER_CHECKOUTS` to a JSON map from owner/repository to absolute checkout
+path for repository and tool probes. Use the resulting row in the
+[parallel planner](../placement/README.md). A sample provides no account
+binding, spending authority, or dispatch permission.
+
+## Completed Codex delegate
+
+For a single explicitly attributed, closed child turn, use the local file
+and the parent and child session IDs from that delegation. Keep the raw
+file on its machine. No prompt or transcript field belongs in the packet.
+
+```sh
+set -o pipefail
+node --import tsx v2/telemetry/delegate.ts "$rollout" \
+  '{"sessionId":"child","parentSessionId":"parent","installation":"worker","taskId":"child-task","parentTaskId":"root","runId":"trial","workflowVersion":"one"}' |
+  node --import tsx v2/meter/attempt.ts "$outbox" "$hub"
+```
+
+This explicit import supports forks with a recorded child history boundary,
+one local turn and a matching completion. It skips inherited turns and checks
+each cumulative counter against the response increment. Missing or inconsistent
+counters stop the import. Replaying the same packet is safe. Cached input is
+included in total tokens. The report covers imported workers only, excludes
+unattributed parent conversation usage and makes no price or quota inference.

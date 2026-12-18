@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import './usage.css';
 
 type Props = { spaceId: string; itemId: string };
-type Bucket = { totalTokens: number; unpricedTokens: number; pricedSubtotalUsd: number | null };
+type Bucket = { usage?: { cacheRead: number }; totalTokens: number; unpricedTokens: number; pricedSubtotalUsd: number | null };
 type Summary = {
   observed: Bucket;
   estimated: Bucket;
@@ -30,6 +30,7 @@ function validSummary(data: Summary) {
     && ['complete', 'partial', 'unavailable'].includes(data.costCoverage)
     && Array.isArray(data.labels) && data.labels.every(label => typeof label === 'string')
     && [data.observed, data.estimated].every(bucket => bucket && count(bucket.totalTokens)
+      && (bucket.usage === undefined || (count(bucket.usage?.cacheRead) && bucket.usage.cacheRead <= bucket.totalTokens))
       && count(bucket.unpricedTokens) && (bucket.pricedSubtotalUsd === null ||
         (Number.isFinite(bucket.pricedSubtotalUsd) && bucket.pricedSubtotalUsd >= 0)));
 }
@@ -62,6 +63,7 @@ function Tokens({ label, bucket }: { label: string; bucket: Bucket }) {
       <span><b>{bucket.totalTokens.toLocaleString()}</b> tokens
         {bucket.unpricedTokens > 0 && <> ({bucket.unpricedTokens.toLocaleString()} unpriced)</>}</span>
       {' '}
+      {bucket.usage && bucket.usage.cacheRead > 0 && <span>Includes {bucket.usage.cacheRead.toLocaleString()} cached input tokens</span>}
       <span>{cost === null ? 'No priced subtotal' :
         <>Priced subtotal <b>{cost > 0 && cost < 0.000001 ? '<$0.000001' : usd.format(cost)}</b></>}</span>
     </dd>

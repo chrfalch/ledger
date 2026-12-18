@@ -156,3 +156,58 @@ file for advice only and leave the authoritative fleet file untouched.
 The label, clock and readings are supplied by the caller. This is no proof
 of installation identity, disk capacity, budget or a reserved account.
 It never admits, starts or moves work.
+
+## D.1 and D.2 · Parallel Codex advice
+
+Run `node --import tsx v2/placement/parallel.ts INPUT.json` or call
+`parallelAdvice(input, now)`. Pass only independent, ready tasks, in
+enqueue order. Active priority wins first. Given equal priority the
+original order wins. The planner greedily uses the eligible machine
+with the fewest projected active runs, then higher CLI quota, then ID.
+Within that machine it uses the subscription picker. Each proposed
+assignment deducts one machine slot, the estimated disk footprint and
+one shared subscription slot from the rest of this batch. It never
+credits a new slot for a second binding to the same subscription.
+
+A disposable example, with synthetic evidence only, can be run from the
+repository root.
+
+```sh
+input=$(mktemp)
+node --input-type=module >"$input" <<'JS'
+const at = Date.now()
+const machines = ['a','b'].map(id => ({id, lastSeen:at, capabilities:['codex.quota'],
+  runningTasks:0, subscriptionRemaining:75, maxRuns:2, freeBytes:8000000000}))
+const bindings = machines.map(({id:machine}) => ({
+  machine, instance:'local', provider:'codex', subscription:'shared'
+}))
+const tasks = ['one','two'].map(id => ({id, required:[], diskBytes:1000000000,
+  budget:{dispatchAllowed:true, validUntil:at+30000}}))
+console.log(JSON.stringify({machines, tasks, verified:bindings.map(b=>({...b, at})),
+  pool:{subscriptions:[{id:'shared',provider:'codex',slots:2}], bindings,
+    reservations:[], reports:[{subscription:'shared',at,remaining:75}]}}))
+JS
+node --import tsx v2/placement/parallel.ts "$input"
+rm "$input"
+```
+
+- Use an independent host reading for available worktree bytes and a
+  configured maximum concurrent run count. A task may specify `machine`,
+  `model` (requires a matching host `models` list), `priority` and
+  `priorityUntil`. Times are Unix milliseconds. Use a fresh task ID as
+  the proposed session key. Existing sessions need separate recovery.
+- Use trusted, unexpired budget decisions. The caller evaluates pinned
+  budget policy and supplies its validity deadline. The planner does
+  not infer budget allowance from quota or cost.
+- Supply the current enrolled pool from [the picker](../subscriptions/pick.ts)
+  including all active reservations. Supply one independent target
+  verification per binding. Machine readings, quota reports and target
+  verification expire after 60 seconds. Use opaque IDs only.
+- If subscriptions cannot be verified, pass `verified:[]` and empty arrays
+  for the four pool properties. Inspect `rankedHosts` for machine-only
+  evidence and `candidates` for exclusions. CLI quota is a host signal,
+  never evidence of an account binding.
+- Exit 0 means all tasks have proposals, 2 means at least one is blocked,
+  and 1 means invalid input. This is a single snapshot with no writes,
+  live authentication, parent admission, account reservation or launches.
+  Recheck all evidence before real admission.

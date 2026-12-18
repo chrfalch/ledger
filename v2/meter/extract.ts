@@ -331,6 +331,15 @@ export function compareUsageSnapshot(
     throw new Error(`Conflicting observation kind for ${existing.dedupKey}`);
   }
 
+  if (existing.provider === 'openai' && existing.messageId === 'codex-cumulative' && existing.model === 'codex-session') {
+    const fields = ['input', 'output', 'cacheRead'] as const;
+    // Partial prefixes may arrive out of order. A declared final total must
+    // dominate every prefix and remain unchanged on subsequent retries.
+    const shrank = fields.some(key => incoming.usage[key] < existing.usage[key]);
+    const grew = fields.some(key => incoming.usage[key] > existing.usage[key]);
+    if ((shrank && grew) || (shrank && incoming.isFinal) || (grew && existing.isFinal))
+      throw Error('Conflicting cumulative usage');
+  }
   // Final snapshot always wins over a partial snapshot; never regress final -> partial.
   if (existing.isFinal !== incoming.isFinal) {
     return incoming.isFinal ? 'replace' : 'keep';
@@ -338,15 +347,6 @@ export function compareUsageSnapshot(
   // Observed usage beats a missing-usage placeholder.
   if (existing.usageStatus !== incoming.usageStatus) {
     return incoming.usageStatus === 'observed' ? 'replace' : 'keep';
-  }
-  // A session total can advance only if all of its cumulative counters agree
-  // on direction. An older complete prefix is still a safe replay.
-  if (existing.provider === 'openai' && existing.messageId === 'codex-cumulative' && existing.model === 'codex-session') {
-    const fields = ['input', 'output', 'cacheRead'] as const;
-    if (fields.some(key => incoming.usage[key] < existing.usage[key]) &&
-        fields.some(key => incoming.usage[key] > existing.usage[key])) {
-      throw Error('Conflicting cumulative usage');
-    }
   }
   // Within the same finality, higher stream sequence wins.
   if (incoming.streamSeq !== existing.streamSeq) {

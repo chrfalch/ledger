@@ -163,6 +163,7 @@ function openSqlite(filePath: string, markerTable: string, schemaSql: string): D
 }
 
 function runTransaction<T>(db: DatabaseSync, work: () => T): T {
+  if (db.isTransaction) return work(); // Inner inserts share the enclosing packet rollback.
   db.exec('BEGIN IMMEDIATE');
   try {
     const result = work();
@@ -423,6 +424,19 @@ export class LocalMeterJournal {
 
   close(): void {
     this.#db.close();
+  }
+
+  recordAttempt(event: SourceMeterEvent, rows: readonly ExtractedUsageRecord[]) {
+    return runTransaction(this.#db, () => {
+      if (event.kind !== 'attempt') throw Error('Expected attempt event');
+      const result = this.recordEvent(event);
+      for (const row of rows) {
+        for (const key of ['taskId','parentTaskId','attemptId','sessionId','runId','workflowVersion','delegateRole'] as const)
+          if (event[key] !== row[key]) throw Error('Mismatched attempt');
+        this.recordUsage(row, { pinAttribution: true });
+      }
+      return result;
+    });
   }
 
   recordUsage(record: ExtractedUsageRecord, options: { pinAttribution?: boolean } = {}): 'inserted' | 'updated' | 'duplicate' {
@@ -1033,7 +1047,8 @@ export class HubMeterStore {
         // Legacy events can omit run or workflow. Honour every supplied dimension.
         for (const run of [rec.runId, null]) {
           for (const version of [rec.workflowVersion, null]) {
-            metered.add(JSON.stringify([rec.taskId, run, version, rec.attemptId]));
+            for (const session of [rec.sessionId, null])
+              metered.add(JSON.stringify([rec.taskId, run, version, rec.attemptId, session]));
           }
         }
       }
@@ -1085,7 +1100,7 @@ export class HubMeterStore {
           break;
         case 'attempt':
           attempts += 1;
-          if (!metered.has(JSON.stringify([event.taskId, event.runId, event.workflowVersion, event.attemptId]))) unmeteredAttempt = true;
+          if (!metered.has(JSON.stringify([event.taskId, event.runId, event.workflowVersion, event.attemptId, event.sessionId]))) unmeteredAttempt = true;
           if (event.attemptStatus === 'failed' && event.attemptId) failedAttempts.add(event.attemptId);
           if (event.attemptStatus === 'unresolved' && event.attemptId) unresolvedAttempts.add(event.attemptId);
           if (event.startedAt !== null && event.endedAt !== null) {

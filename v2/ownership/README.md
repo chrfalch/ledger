@@ -40,3 +40,32 @@ an event. After a conflict or transfer, read again and reconsider the
 changed instructions. Neither reading nor acknowledgement triggers work.
 
 Run `node --import tsx --test v2/ownership/*.test.ts` for regression tests.
+
+## E8 and D3 · Ownership at remote pickup
+
+Run `node --import tsx --test v2/integration/remote-pickup.test.ts` to
+rehearse alpha admitting work for beta with a shared parent covering
+`example/app` and `example/sdk`. The two roles use disposable SQLite
+files on one machine. No network access or worker launch is involved.
+
+Use [reserveOwned, pickupOwned and recoverOwned](../integration/owned-pickup.ts)
+together. Pass the trusted ownership database path and the root, owner,
+generation and revision from the latest `show`. The wrapper acquires the
+ownership writer lock before the execution journal lock and holds it through
+witness publication. The ownership transaction changes no records. Admission
+and pickup require fresh acknowledgement of all pending instructions in the
+current generation and decisions for all unanswered questions, across both
+repositories. An acknowledgement does not record completion.
+
+The immutable journal caller includes a random tree incarnation, root,
+generation and owner. Older ownership fixtures without an incarnation can
+still be inspected but cannot admit work through this wrapper. After a lost
+reply, reopen the journal and inspect the original generation with
+`recoverOwned`. A successor can inspect predecessor work. Queued and
+uncertain reservations keep their task and subscription until independent
+reconciliation. Never resubmit an uncertain operation as a fresh launch.
+
+The wrapper assumes a trusted coordinator controls the owner file and
+validates task membership. The file lock cannot authenticate a remote caller
+or prevent direct use of the lower-level synthetic journal. Real identity,
+transport and lost-machine recovery remain separate qualification steps.

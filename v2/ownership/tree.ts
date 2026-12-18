@@ -1,7 +1,8 @@
+import { randomUUID } from 'node:crypto';
 import { closeSync, openSync, lstatSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 
-type Event = { revision: number; actor: string; generation: number; action: string; args: string[] };
+type Event = { incarnation?: string; revision: number; actor: string; generation: number; action: string; args: string[] };
 type Instruction = { relay: Event; acknowledgements: Event[]; outcome?: Event };
 type Question = { asked: Event; decision?: Event };
 type Tree = {
@@ -97,11 +98,10 @@ export function ownership(file: string, root: string, ...command: string[]) {
     db.exec(read ? 'BEGIN' : 'BEGIN IMMEDIATE');
     if (verb === 'init') {
       db.exec('CREATE TABLE ownership(revision INTEGER PRIMARY KEY, event TEXT NOT NULL) STRICT');
-      const first: Event = { revision: 1, generation: 1, actor: operator, action: 'init', args: [root, ...rest] };
+      const first: Event = { incarnation: randomUUID(), revision: 1, generation: 1, actor: operator, action: 'init', args: [root, ...rest] };
       db.prepare('INSERT INTO ownership VALUES(1,?)').run(JSON.stringify(first));
     }
-    const events = db.prepare('SELECT event FROM ownership ORDER BY revision').all()
-      .map(row => JSON.parse(String(row.event)) as Event);
+    const events = readEvents(db);
     const view = project(events);
     check(view.root === root, 'Wrong tree');
     if (read) check(!rest.length, 'Unexpected arguments');
@@ -124,6 +124,36 @@ export function ownership(file: string, root: string, ...command: string[]) {
     }
     db.exec('COMMIT');
     return project(events);
+  } finally {
+    db.close();
+  }
+}
+
+function readEvents(db: DatabaseSync) {
+  return db.prepare('SELECT event FROM ownership ORDER BY revision').all()
+    .map(row => JSON.parse(String(row.event)) as Event);
+}
+
+export type OwnerGuard = { file: string; root: string; owner: string; generation: number; revision: number };
+
+// Acquire this lock before any journal lock. No ownership mutations occur
+// here, so a lost reply cannot roll back an ownership change separately
+// from a committed journal pickup. Only synchronous fixture calls belong here.
+export function withOwner<T>(guard: OwnerGuard,
+  run: (view: ReturnType<typeof project>, incarnation: string) => T extends PromiseLike<unknown> ? never : T): T {
+  check(lstatSync(guard.file).isFile(), 'Expected a regular trial database');
+  const db = new DatabaseSync(guard.file);
+  try {
+    db.exec('PRAGMA busy_timeout=1000; BEGIN IMMEDIATE');
+    const events = readEvents(db);
+    const view = project(events);
+    const incarnation = events[0].incarnation;
+    check(incarnation && view.root === guard.root, 'Wrong tree or missing incarnation');
+    check(!view.lost && view.owner === guard.owner && view.generation === guard.generation, 'Owner unavailable or fenced');
+    check(view.revision === guard.revision, 'Stale ownership revision');
+    const result = run(view, incarnation);
+    db.exec('COMMIT');
+    return result;
   } finally {
     db.close();
   }

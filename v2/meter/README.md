@@ -4,6 +4,52 @@ Compact R2c metering slice for [LLP 0009](../../llp/0009-ledger-v2.rfc.md#workfl
 and [LLP 0011](../../llp/0011-ledger-v2-implementation.plan.md#module-boundaries-and-data).
 Tests use synthetic provider messages, disposable SQLite databases and fake clocks.
 
+## C.1 and C.2 · One explicit attempt through to its report
+
+Use a trusted provider metadata projection for a single completed or failed
+attempt. This example uses **synthetic** counters. No automatic collection,
+transcript discovery or network access occurs.
+
+```sh
+node --import tsx v2/meter/attempt.ts ./outbox.sqlite ./hub.sqlite <<'JSON'
+{
+  "installation":"worker-1","taskId":"child","parentTaskId":"root",
+  "runId":"r1","attemptId":"a1","sessionId":"s1","workflowVersion":"w1",
+  "startedAt":1796083200000,"endedAt":1796083205000,"status":"completed",
+  "provider":"openai","model":"gpt-6.3-astra",
+  "messages":[{"id":"response-1","final":true,"usage":{
+    "input_tokens":13,"input_tokens_details":{"cached_tokens":8},"output_tokens":7
+  }}]
+}
+JSON
+```
+
+The TypeScript entry point is `ingestAttempt(input, outbox, hub)`. The CLI
+accepts one JSON object up to 1 MiB. Times are Unix milliseconds, status
+is `completed` or `failed` and both `parentTaskId` and `delegateRole` are
+optional. Use a new attempt ID per retry within an installation and run.
+Send provider message IDs with explicit finality. Use `usage: null` for
+a known message without counters or `messages: []` for a missing attempt
+measurement. Partial streams and unmetered attempts keep coverage incomplete.
+
+Project only the supported token counters. OpenAI uses response input and
+output totals, Anthropic uses input and output plus optional cache reads
+and writes, Google uses prompt and candidate totals plus optional cache
+and thoughts. For a standalone Codex session use one message with reserved
+ID `codex-cumulative` and the **entire session** totals. It shares the
+`codex.ts` identity and unpriced `codex-session` model. Mark it final only
+on trusted confirmation of session completion. Never mix per-message and
+session-level sources for the same usage. Attribution, finality and
+completeness of the supplied message list depend on the caller.
+
+One transaction writes the attempt and messages into a private worker
+outbox. The command then uploads **all** pending rows to the chosen local
+hub. Keep a single destination per journal and retry identical input after
+failure. The JSON report covers the supplied parent (or task if no parent)
+and its inclusive recorded tree. Use `usage.ts` to inspect a child separately.
+For a separate host, call `decodeAttempt(input)` and
+`journal.recordAttempt(event, rows)`, then use the SSH drain below.
+
 ## C.1 · Import one Codex session
 
 Use only an explicitly chosen rollout belonging entirely to one attempt.
