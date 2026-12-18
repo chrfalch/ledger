@@ -176,9 +176,9 @@ function anchors(from: CardNode, to: CardNode) {
     : { sourceHandle: 'up', targetHandle: 'below' };
 }
 
-function Zoom({ recordCamera, restored, readFromTop, temporary, related, clearRelated, arrange, busy, failed, refit }: {
+function Zoom({ recordCamera, restored, readFromTop, temporary, related, clearRelated, arrange, busy, failed, refit, hidden }: {
   related?: string; clearRelated: () => void;
-  recordCamera: (camera: Viewport) => void; restored: boolean; readFromTop: boolean; temporary: boolean; arrange: (zoom: number) => void; busy: boolean; failed: boolean; refit: number;
+  recordCamera: (camera: Viewport) => void; restored: boolean; readFromTop: boolean; temporary: boolean; arrange: (zoom: number) => void; busy: boolean; failed: boolean; refit: number; hidden?: boolean;
 }) {
   const { x, y, zoom } = useViewport();
   const report = useRef(recordCamera);
@@ -259,7 +259,7 @@ function Zoom({ recordCamera, restored, readFromTop, temporary, related, clearRe
     return () => flow.removeEventListener('wheel', pan, true);
   }, [getViewport, setViewport]);
   return (
-    <div ref={controls} className="zoom" role="group" aria-label="Canvas zoom">
+    <div ref={controls} className="zoom" role="group" aria-label="Canvas zoom" hidden={hidden}>
       <button aria-label="Zoom out" title="Zoom out" onClick={() => zoomOut()}><Icon name="minus" /></button>
       <output>{Math.round(zoom * 100)}%</output>
       <button aria-label="Zoom in" title="Zoom in" onClick={() => zoomIn()}><Icon name="add" /></button>
@@ -325,7 +325,6 @@ export function Canvas({ camera, recordCamera, cue, related, clearRelated, board
   }, []);
   const [pending, setPending] = useState(false);
   const [failed, setFailed] = useState(false);
-  const [worldWidth, setWorldWidth] = useState(0);
   const [refit, setRefit] = useState(0);
   const localMove = useRef(false);
   type Arrangement = Extract<FixtureCommand, { action: 'arrange' }>;
@@ -370,28 +369,31 @@ export function Canvas({ camera, recordCamera, cue, related, clearRelated, board
   const subset = useMemo(() => filtered && !focus
     ? allCards.filter(({ entry }) => filter.includes(cardState(entry))) : allCards,
     [allCards, filter, filtered, focus]);
-  const [retry, setRetry] = useState(0);
+  const filterKey = filter.join(',');
+  const [previewRequest, setPreviewRequest] = useState<{ id: number; filterKey: string; worldWidth: number }>();
   const [preview, setPreview] = useState<{ key: string; points?: Map<string, Position> }>();
-  // Repack on an explicit filter change or Auto layout, never on a poll.
-  const key = filtered && !focus && subset.length ? JSON.stringify([retry, filter]) : '';
+  // Only repack filtered cards on an explicit Auto layout, never on a filter change or poll.
+  const activeRequest = filtered && !focus && subset.length && previewRequest?.filterKey === filterKey ? previewRequest : undefined;
+  const key = activeRequest ? JSON.stringify([activeRequest.id, filter]) : '';
   useEffect(() => {
-    if (!key || !board.current) {
+    if (!key || !activeRequest || !board.current) {
       setPreview(undefined);
       return;
     }
-    const { clientWidth, clientHeight } = board.current;
-    const { x, top, bottom } = autoFit.padding;
+    const { clientHeight } = board.current;
+    const { top, bottom } = autoFit.padding;
     let cancelled = false;
     void import('./layered').then(({ arrangeTree }) =>
-      arrangeTree(subset, worldWidth || Math.max(1, clientWidth - 2 * x), Math.max(1, clientHeight - top - bottom))
+      arrangeTree(subset, activeRequest.worldWidth, Math.max(1, clientHeight - top - bottom))
     ).then(points => {
       if (cancelled) return;
       setPreview({ key, points });
+      setRefit(n => n + 1);
     }).catch(() => {
       if (!cancelled) setPreview({ key });
     });
     return () => { cancelled = true; };
-  }, [key, board, worldWidth]);
+  }, [key, activeRequest, board]);
   const points = preview?.key === key ? preview.points : undefined;
   const projected = useMemo(() => points ? subset.map(c => ({
     ...c, position: points.get(c.entry.item.id) ?? c.position,
@@ -423,12 +425,14 @@ export function Canvas({ camera, recordCamera, cue, related, clearRelated, board
     const origin = cards.find(c => c.entry.item.id === id)?.position;
     return origin ? { x: position.x + move.position.x - origin.x, y: position.y + move.position.y - origin.y } : position;
   }
+  const depths = new Map<string, number>();
   const nodes: CardNode[] = matches.map(({ entry, position, height }) => {
     const id = entry.item.id;
     const frame = focus ? undefined : boxes.get(id);
     const size = { width: frame?.width ?? width, height: frame?.height ?? height };
     let depth = 0;
     for (let at = id; owner.has(at); at = owner.get(at)!) depth++;
+    depths.set(id, depth);
     return {
       id, className: id === related ? 'focus-root' : undefined, type: 'card', data: { ...entry, ...actions, titles, focused: !!focus, group: frame?.count,
         autoFolded: autoFold(entry), expand: () => setInitiallyFolded(ids => {
@@ -442,12 +446,14 @@ export function Canvas({ camera, recordCamera, cue, related, clearRelated, board
     };
   });
   const visible = new Map(nodes.map(node => [node.id, node]));
+  // Parent frames are regular nodes, so lift edges to their endpoints' frame depth to paint above enclosing frames and below sibling cards.
+  const edgeZ = (a: string, b: string) => focus ? 0 : Math.max(depths.get(a) ?? 0, depths.get(b) ?? 0);
   const edges: Edge[] = [];
   for (const to of nodes) {
     const { id, data: { item, dependencyIds } } = to;
     const parent = item.parentId && visible.get(item.parentId);
     if (parent && (focus || !owner.has(id))) edges.push({
-      id: `parent:${id}`, source: parent.id, target: id, ...anchors(parent, to),
+      id: `parent:${id}`, source: parent.id, target: id, ...anchors(parent, to), zIndex: edgeZ(parent.id, id),
       ariaLabel: `${parent.data.item.title} is parent of ${item.title}`, type: 'parent',
     });
     for (const source of dependencyIds ?? []) {
@@ -457,7 +463,7 @@ export function Canvas({ camera, recordCamera, cue, related, clearRelated, board
       const start = visible.get(a) ?? from;
       const end = visible.get(b) ?? to;
       edges.push({
-        id: `dependency:${source}:${id}`, source: start.id, target: end.id, data: { task: id }, ...anchors(start, end),
+        id: `dependency:${source}:${id}`, source: start.id, target: end.id, data: { task: id }, ...anchors(start, end), zIndex: edgeZ(start.id, end.id),
         type: 'dependency', className: 'dependency', ariaLabel: `${item.title} waits for ${from.data.item.title}`,
         markerEnd: { type: MarkerType.ArrowClosed, color: 'var(--dependency)', width: 16, height: 16 },
       });
@@ -465,18 +471,14 @@ export function Canvas({ camera, recordCamera, cue, related, clearRelated, board
   }
 
 
-  if (!nodes.length) return <div className="empty" role="status">
-    {filter.length ? 'No visible cards match the selected states.' : 'No states selected.'} Clear the filter to see all cards.
-  </div>;
-
   const hovered = hover && edges.find(edge => edge.id === hover.id);
   // Start at a readable scale on phones. Fit to view still shows every card.
-  const nearby = nodes.filter(({ position }) =>
-    Math.abs(position.x - cards[0].position.x) < 40 && Math.abs(position.y - cards[0].position.y) <= 340);
+  const nearby = cards.length ? nodes.filter(({ position }) =>
+    Math.abs(position.x - cards[0].position.x) < 40 && Math.abs(position.y - cards[0].position.y) <= 340) : [];
   const widthFirst = nodes.length > 5 && (!compact || filtered);
   const initial = compact && !filtered ? { ...fit, nodes: focusId ? [{ id: focusId }] : nearby, minZoom: 0.9 } : filtered ? autoFit : fit;
   return (
-    <ReactFlow<CardNode> key={filtered && points ? key : filter.join(',')} nodes={nodes} edges={edges} nodeTypes={nodeTypes} defaultViewport={camera} fitView={!camera && !widthFirst} fitViewOptions={initial}
+    <ReactFlow<CardNode> nodes={nodes} edges={edges} nodeTypes={nodeTypes} defaultViewport={camera} fitView={!camera && !widthFirst} fitViewOptions={initial}
       onInit={flow => {
         focusCard.current = (id, reduced) => {
           void flow.fitView({ ...autoFit, nodes: [{ id }], duration: reduced ? 0 : 350 });
@@ -510,6 +512,8 @@ export function Canvas({ camera, recordCamera, cue, related, clearRelated, board
         const parent = owner.get(id);
         const anchor = parent && cards.some(c => owner.get(c.entry.item.id) === parent &&
           !c.entry.placement.position);
+        localMove.current = true;
+        let saved = false;
         if (boxes.has(id) || anchor) {
           const moves = cards.flatMap(c => {
             const point = shifted(c.entry.item.id, c.position, { id, position });
@@ -518,8 +522,9 @@ export function Canvas({ camera, recordCamera, cue, related, clearRelated, board
             const { itemId, revision, folded, bookmarked } = c.entry.placement;
             return [{ itemId, revision, folded, bookmarked, position: point }];
           });
-          await actions.save([{ action: 'arrange', operation: uuid(), spaceId, moves }]);
-        } else await actions.save([update(data.placement, { position })]);
+          saved = await actions.save([{ action: 'arrange', operation: uuid(), spaceId, moves }]);
+        } else saved = await actions.save([update(data.placement, { position })]);
+        if (!saved) localMove.current = false;
         setDrag(undefined);
       }}>
       {hover && hovered && (
@@ -533,12 +538,15 @@ export function Canvas({ camera, recordCamera, cue, related, clearRelated, board
         </div>
       )}
       <Background gap={20} size={1} color="var(--dots)" />
+      {!nodes.length && <div className="empty filter-empty" role="status">
+        {filter.length ? 'No visible cards match the selected states.' : 'No states selected.'} Clear the filter to see all cards.
+      </div>}
       <Zoom recordCamera={recordCamera} restored={!!camera} readFromTop={!camera && widthFirst} related={focus?.item.id} clearRelated={clearRelated} arrange={filtered ? zoom => {
-        setWorldWidth(Math.max(width, ((board.current?.clientWidth ?? width) - 2 * autoFit.padding.x) / zoom));
-        setRetry(n => n + 1);
+        const available = Math.max(width, ((board.current?.clientWidth ?? width) - 2 * autoFit.padding.x) / zoom);
+        setPreviewRequest(current => ({ id: (current?.id ?? 0) + 1, filterKey, worldWidth: available }));
       } : arrange}
-        refit={filtered ? 0 : refit} busy={!!key && preview?.key !== key || pending || actions.busy}
-        failed={filtered ? preview?.key === key && !points : failed} temporary={filtered} />
+        refit={refit} busy={!!key && preview?.key !== key || pending || actions.busy}
+        failed={filtered ? preview?.key === key && !points : failed} temporary={filtered} hidden={!nodes.length} />
     </ReactFlow>
   );
 }

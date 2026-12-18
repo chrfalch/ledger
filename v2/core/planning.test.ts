@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
-import { PlanningStore } from './planning.js';
+import { PlanningGraphError, PlanningStore } from './planning.js';
 
 const create = { operation: 'a', id: 'one', action: 'create', kind: 'idea', title: 'Measure startup' } as const;
 function file(t: TestContext) {
@@ -987,4 +987,166 @@ test('fixture snapshots refuse writes on a read connection and roll back failed 
     throw Error('abort');
   }), /abort/);
   assert.equal(PlanningStore.withSnapshot(path, false, db => db.prepare('SELECT id FROM items').get()), undefined);
+});
+
+test('reparent moves top-level and promoted tasks while preserving metadata, history, shared placements and detaching old rows', t => {
+  const path = file(t);
+  const store = PlanningStore.create(path);
+  store.apply({ action: 'create-space', operation: 'sp-rel', spaceId: 'release', title: 'Release' });
+  store.apply({ action: 'create-space', operation: 'sp-can', spaceId: 'canvas', title: 'Canvas' });
+
+  const desc = { context: 'ctx', goal: 'goal', acceptanceCriteria: 'ac', links: ['https://example.org/spec'] };
+  store.createAndPlace({ action: 'create', operation: 'c-old', id: 'old-parent', kind: 'task', title: 'Old parent' }, 'release', 'p-old');
+  store.createAndPlace({ action: 'create', operation: 'c-new', id: 'new-parent', kind: 'task', title: 'New parent' }, 'release', 'p-new');
+  store.createAndPlace({ action: 'create', operation: 'c-idea', id: 'idea-1', kind: 'idea', title: 'Idea' }, 'release', 'p-idea');
+  store.createAndPlace({ action: 'create', operation: 'c-top', id: 'shared-task', kind: 'task', title: 'Shared task', description: desc }, 'release', 'p-top-rel');
+  const canvasPlacement = store.apply({ action: 'add-placement', operation: 'p-top-can', spaceId: 'canvas', itemId: 'shared-task', revision: 0 });
+  const canvasLayout = store.apply({
+    action: 'update-placement', operation: 'l-top-can', spaceId: 'canvas', itemId: 'shared-task',
+    revision: canvasPlacement.revision, position: { x: 120, y: 240 }, folded: true, bookmarked: true,
+  });
+  store.apply({ action: 'set-requirements', operation: 'req-top', id: 'shared-task', revision: 1, requirements: ['runtime.node22'] });
+  store.report({ spaceId: 'release', itemId: 'shared-task', revision: 0, agent: 'Agent', stage: 'Working', note: 'In progress' });
+  store.apply({ action: 'create-row', operation: 'r-sub', parentId: 'shared-task', rowId: 'sub-row', revision: 0, title: 'Subtask' });
+  store.createAndPlace({ action: 'create', operation: 'c-dep', id: 'prereq', kind: 'task', title: 'Prereq' }, 'release', 'p-dep');
+  store.apply({ action: 'add-dependency', operation: 'd-1', taskId: 'shared-task', dependsOn: 'prereq', revision: 0 });
+
+  // Promoted child under old-parent with link and completed flag.
+  store.apply({
+    action: 'create-row', operation: 'r-orig', parentId: 'old-parent', rowId: 'orig-row', revision: 0,
+    title: 'Child', link: 'https://example.org/pr/1', completed: true,
+  });
+  store.promoteAndPlace({
+    action: 'promote-row', operation: 'pr-orig', parentId: 'old-parent', rowId: 'orig-row', revision: 1, childId: 'child-1',
+  }, 'release', 'p-child');
+
+  // Guard checks and invalid inputs.
+  assert.throws(() => store.apply({ action: 'reparent', operation: 'bad-rev', id: 'shared-task', revision: 1, parentId: 'new-parent', rowId: 'nr-bad' }), /Stale revision/);
+  assert.throws(() => store.apply({ action: 'reparent', operation: 'bad-prev', id: 'shared-task', revision: 2, parentId: 'new-parent', parentRevision: 9, rowId: 'nr-bad' }), /Stale revision/);
+  assert.throws(() => store.apply({ action: 'reparent', operation: 'bad-idea', id: 'idea-1', revision: 1, parentId: 'new-parent', rowId: 'nr-bad' }), /Expected a task/);
+  assert.throws(() => store.apply({ action: 'reparent', operation: 'bad-parent', id: 'shared-task', revision: 2, parentId: 'idea-1', rowId: 'nr-bad' }), /Expected a parent task/);
+  assert.throws(() => store.apply({ action: 'reparent', operation: 'bad-same', id: 'child-1', revision: 1, parentId: 'old-parent', rowId: 'nr-bad' }), /already has this parent/);
+  assert.throws(() => store.apply({ action: 'reparent', operation: 'bad-row', id: 'shared-task', revision: 2, parentId: 'new-parent', rowId: 'orig-row' }), /Row already exists/);
+
+  // Move top-level shared task under new-parent (placed only in release).
+  const moveTop = {
+    action: 'reparent', operation: 'mv-top', id: 'shared-task', revision: 2,
+    parentId: 'new-parent', parentRevision: 1, rowId: 'row-shared',
+  } as const;
+  const movedTop = store.apply(moveTop);
+  assert.equal(movedTop.id, 'shared-task');
+  assert.equal(movedTop.revision, 3);
+  assert.equal(movedTop.parentId, 'new-parent');
+  assert.equal(movedTop.sourceRowId, 'row-shared');
+  assert.deepEqual(movedTop.description, desc);
+  assert.deepEqual(movedTop.requirements, ['runtime.node22']);
+
+  // Move promoted child from old-parent to new-parent.
+  const movedChild = store.apply({
+    action: 'reparent', operation: 'mv-child', id: 'child-1', revision: 1, parentId: 'new-parent', rowId: 'row-child',
+  });
+  assert.equal(movedChild.parentId, 'new-parent');
+  assert.equal(movedChild.sourceRowId, 'row-child');
+  assert.equal(movedChild.link, 'https://example.org/pr/1');
+  assert.equal(movedChild.completed, true);
+
+  // Detached row cannot be edited, promoted, or reused.
+  assert.throws(() => store.apply({ action: 'edit-row', operation: 'e-det', parentId: 'old-parent', rowId: 'orig-row', revision: 2, title: 'Nope' }), /Unknown row/);
+  assert.throws(() => store.apply({ action: 'promote-row', operation: 'p-det', parentId: 'old-parent', rowId: 'orig-row', revision: 2, childId: 'x' }), /Unknown row/);
+  assert.throws(() => store.apply({ action: 'create-row', operation: 'c-det', parentId: 'old-parent', rowId: 'orig-row', revision: 0, title: 'Nope' }), /Stale revision|Row already exists/);
+
+  // Rename parent later, then verify exact replay still returns the original receipt.
+  store.apply({ action: 'rename', operation: 'rn-new', id: 'new-parent', revision: 1, title: 'Renamed parent' });
+  store.close();
+
+  const reopened = PlanningStore.open(path);
+  t.after(() => reopened.close());
+  assert.deepEqual(reopened.apply(moveTop), movedTop);
+  assert.throws(() => reopened.apply({ ...moveTop, rowId: 'different-row' }), /Operation reused/);
+
+  // Release view reflects updated tree, preserved metadata, and removed old row.
+  const release = reopened.view('release')!;
+  const relShared = release.entries.find(e => e.item.id === 'shared-task')!;
+  assert.equal(relShared.item.parentId, 'new-parent');
+  assert.deepEqual(relShared.item.description, desc);
+  assert.deepEqual(relShared.item.requirements, ['runtime.node22']);
+  assert.deepEqual(relShared.dependencyIds, ['prereq']);
+  assert.equal(relShared.updates?.[0]?.stage, 'Working');
+  assert.deepEqual(relShared.rows?.map(r => r.rowId), ['sub-row']);
+
+  const relOld = release.entries.find(e => e.item.id === 'old-parent')!;
+  assert.equal(relOld.rows, undefined);
+  assert.equal(relOld.childrenProgress, undefined);
+
+  const relNew = release.entries.find(e => e.item.id === 'new-parent')!;
+  assert.deepEqual(relNew.rows?.map(r => r.childId), ['shared-task', 'child-1']);
+
+  // Folding old-parent no longer hides child-1.
+  reopened.apply({
+    action: 'update-placement', operation: 'fold-old', spaceId: 'release', itemId: 'old-parent',
+    revision: relOld.placement.revision, position: null, folded: true, bookmarked: false,
+  });
+  const releaseActivity = reopened.activity('release')!.entries;
+  assert.ok(releaseActivity.some(e => e.action === 'reparent' && e.itemId === 'child-1' && e.parentId === 'new-parent'));
+  assert.ok(releaseActivity.some(e => e.action === 'reparent' && e.itemId === 'shared-task' && e.parentId === 'new-parent'));
+
+  // Canvas view keeps shared-task placement untouched and does not leak new-parent.
+  const canvas = reopened.view('canvas')!;
+  assert.deepEqual(canvas.entries.map(e => e.item.id), ['shared-task']);
+  assert.deepEqual(canvas.entries[0].placement, canvasLayout);
+  assert.equal(canvas.entries[0].item.parentId, undefined);
+  assert.equal(canvas.entries[0].item.sourceRowId, undefined);
+  assert.doesNotMatch(JSON.stringify(reopened.activity('canvas')), /new-parent|reparent/);
+
+  // History of promoted child retains original creation event after reparenting.
+  const childHistory = reopened.history('child-1');
+  assert.deepEqual(childHistory.map(h => h.revision), [1, 2]);
+  assert.equal(childHistory[0].parentId, 'old-parent');
+  assert.equal(childHistory[1].parentId, 'new-parent');
+});
+
+test('reparent rejects self, ancestor and dependency cycles and rolls back on event insert failure', t => {
+  const path = file(t);
+  const store = PlanningStore.create(path);
+  t.after(() => store.close());
+  store.apply({ action: 'create', operation: 'c-a', id: 'a', kind: 'task', title: 'A' });
+  store.apply({ action: 'create-row', operation: 'r-b', parentId: 'a', rowId: 'rb', revision: 0, title: 'B' });
+  store.apply({ action: 'promote-row', operation: 'p-b', parentId: 'a', rowId: 'rb', revision: 1, childId: 'b' });
+  store.apply({ action: 'create-row', operation: 'r-c', parentId: 'b', rowId: 'rc', revision: 0, title: 'C' });
+  store.apply({ action: 'promote-row', operation: 'p-c', parentId: 'b', rowId: 'rc', revision: 1, childId: 'c' });
+  store.apply({ action: 'create', operation: 'c-d', id: 'd', kind: 'task', title: 'D' });
+  store.apply({ action: 'add-dependency', operation: 'd-ac', taskId: 'd', dependsOn: 'a', revision: 0 });
+
+  assert.throws(
+    () => store.apply({ action: 'reparent', operation: 'self', id: 'a', revision: 1, parentId: 'a', rowId: 'rs' }),
+    PlanningGraphError,
+  );
+  assert.throws(
+    () => store.apply({ action: 'reparent', operation: 'anc', id: 'a', revision: 1, parentId: 'c', rowId: 'ra' }),
+    PlanningGraphError,
+  );
+  assert.throws(
+    () => store.apply({ action: 'reparent', operation: 'dep-cyc', id: 'a', revision: 1, parentId: 'd', rowId: 'rd' }),
+    PlanningGraphError,
+  );
+  assert.equal(store.get('a')?.revision, 1);
+  assert.equal(store.get('a')?.parentId, undefined);
+  assert.equal(store.get('b')?.parentId, 'a');
+
+  // Event append failure rolls back inline_rows, detached_rows and revision.
+  const db = new DatabaseSync(path);
+  t.after(() => db.close());
+  db.exec("CREATE TRIGGER fail_reparent BEFORE INSERT ON events WHEN json_extract(NEW.request, '$.action')='reparent' BEGIN SELECT RAISE(ABORT,'boom'); END");
+  assert.throws(
+    () => store.apply({ action: 'reparent', operation: 'mv-c', id: 'c', revision: 1, parentId: 'a', rowId: 'rc2' }),
+    /boom/,
+  );
+  assert.equal(store.get('c')?.revision, 1);
+  assert.equal(store.get('c')?.parentId, 'b');
+  assert.equal(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='detached_rows'").get(), undefined);
+  db.exec('DROP TRIGGER fail_reparent');
+
+  const ok = store.apply({ action: 'reparent', operation: 'mv-c', id: 'c', revision: 1, parentId: 'a', rowId: 'rc2' });
+  assert.equal(ok.parentId, 'a');
+  assert.equal(ok.revision, 2);
 });

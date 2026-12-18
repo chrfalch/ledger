@@ -176,6 +176,8 @@ dependency or placement). The CLI pre-validates revisions, space membership,
 graph cycles and forbidden launch actions before committing any step.
 
 Supported `update-tree` step actions:
+- `create-and-place`: `title` (optional `kind` defaulting to `task`, `id`, `ref`, `description`, `operation`, `placementOperation`)
+- `reparent`: `id`, `revision`, `parentId` (existing placed task ID or earlier step `ref`; optional `parentRevision`, `rowId`). Moves an existing task under a new parent while preserving its ID, metadata, dependencies, progress updates, child subtree and placements across other spaces.
 - `rename`: `id`, `revision`, `title`
 - `promote`: `id`, `revision` (idea to task)
 - `set-requirements`: `id`, `revision`, `requirements`
@@ -188,10 +190,24 @@ Supported `update-tree` step actions:
 - `update-placement`: `itemId`, `revision`, `position`, `folded`, `bookmarked` (preserve unrelated fields)
 - `add-placement` / `remove-placement`: `itemId`, `revision` (share or hide an item across spaces)
 
+Example — atomically create a new parent and move existing placed task cards under it (using a fresh UUID for `operation` and each card's observed item `revision`; shared placements in other spaces stay untouched and do not receive the new parent):
+
+```sh
+"$plan" --space release update-tree '{
+  "operation": "FRESH-UUID",
+  "spaceRevision": 1,
+  "operations": [
+    { "action": "create-and-place", "ref": "release-planning", "kind": "task", "title": "release planning" },
+    { "action": "reparent", "id": "shared-layout", "revision": 1, "parentId": "release-planning" },
+    { "action": "reparent", "id": "baseline", "revision": 1, "parentId": "release-planning" }
+  ]
+}'
+```
+
 ### Single low-level commands (`apply`)
 
 For one raw command (including `create-space`, `rename-space`, `arrange`, or
-individual `create-and-place`, `rename`, `promote`, `set-requirements`,
+individual `create-and-place`, `reparent`, `rename`, `promote`, `set-requirements`,
 `set-description`, `create-row`, `edit-row`, `promote-and-place`,
 `add-dependency`, `remove-dependency`, `add-placement`, `update-placement`,
 `remove-placement`), pass one JSON object to `"$plan" [--space SPACE] apply`.
@@ -225,9 +241,12 @@ formats.
 
 On the trusted host use `"$plan" [--space SPACE] highlight ID_OR_NAME` to point
 out a card or parent. Use `"$plan" [--space SPACE] focus ID_OR_NAME` only for an
-explicit request to move the operator's view. Verify the target with `show` or
-`tree` first. Keep including the task link. Cues go to open views of that space,
-expire in ten seconds and may be missed. The latest cue replaces the previous one.
+explicit request to move the operator's view, and `"$plan" open [SPACE]` (or
+`--space SPACE open`) only for an explicit request to switch idle open canvas
+views to another space. Verify the target with `show`, `tree` or `spaces` first.
+Keep including the task or space link. Item cues go to open views of that space,
+`open` cues go to idle visible views on other spaces, and cues expire in ten
+seconds and may be missed. The latest cue replaces the previous one.
 
 ## Install or update on the trusted host
 

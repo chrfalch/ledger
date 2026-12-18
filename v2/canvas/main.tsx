@@ -127,6 +127,7 @@ function App() {
   const navigating = useRef(false);
   const currentHash = useRef('');
   const dirty = useRef(false);
+  const seenCue = useRef<string | null | undefined>(undefined);
   useEffect(() => { dirty.current = false; }, [panel]);
   function recordCamera(camera: Viewport) {
     if (navigating.current || location.hash !== currentHash.current || !space) return;
@@ -156,6 +157,7 @@ function App() {
         }
       }
       setData(snapshot);
+      seenCue.current = snapshot.cue;
       // Only switch spaces or focus a local creation by remounting React Flow.
       if (focus || snapshot.view?.space.id !== space?.id) {
         setRelated(undefined);
@@ -206,8 +208,7 @@ function App() {
     if (related) params.set('related', related);
     if (drawer) params.set('panel', drawer);
     params.set('sidebar', collapsed ? 'closed' : 'open');
-    const sameGraph = old.space === space.id && old.params.get('states') === params.get('states')
-      && old.params.get('related') === params.get('related');
+    const sameGraph = old.space === space.id && old.params.get('related') === params.get('related');
     if (sameGraph && old.camera) params.set('view', cameraValue(old.camera));
     const hash = '#' + space.id + '?' + params;
     if (location.hash !== hash) {
@@ -240,6 +241,7 @@ function App() {
         const next = await load(space?.id, signal);
         if (signal.aborted || document.hidden) return;
         if (panel?.type === 'details') {
+          seenCue.current = next.cue;
           // Refresh only coordinator notes. Drafts and their revision guards
           // must stay attached to the version that the operator opened.
           const updates = next.view?.entries.find(e => e.item.id === panel.id)?.updates;
@@ -249,6 +251,19 @@ function App() {
             return { ...current, view: { ...current.view, entries } };
           });
           return;
+        }
+        if (next.cue && next.cue !== seenCue.current) {
+          seenCue.current = next.cue;
+          if (!dirty.current) {
+            try {
+              const parsed = JSON.parse(next.cue) as { action?: unknown; space?: unknown };
+              if (parsed.action === 'open' && typeof parsed.space === 'string' &&
+                  parsed.space !== space?.id && next.spaces.some(s => s.id === parsed.space)) {
+                void refresh(parsed.space);
+                return;
+              }
+            } catch { /* Ignore malformed hints. */ }
+          }
         }
         if (next.cue !== cue || next.viewTag !== viewTag || JSON.stringify(next.spaces) !== JSON.stringify(spaces)) {
           setData(next);
@@ -289,6 +304,7 @@ function App() {
         try {
           const latest = await load(space?.id);
           setData(latest);
+          seenCue.current = latest.cue;
           const current = latest.view?.entries.find(e => e.item.id === selected?.item.id);
           if (selected && !current) setPanel(undefined);
           if (panel?.type === 'row' && panel.rowId &&

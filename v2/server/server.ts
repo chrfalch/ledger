@@ -136,7 +136,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       if (space) {
         const view = store.view(space[1]);
         if (!view) throw new RequestError(404, 'Unknown space');
-        const cue = attentionFile && attentionHeader(attentionFile, view);
+        const cue = attentionFile && attentionHeader(attentionFile, view, store.listSpaces());
         if (cue) response.setHeader('X-Ledger-Attention', cue);
         response.setHeader('X-Ledger-View', viewTag(view));
         return json(response, 200, view);

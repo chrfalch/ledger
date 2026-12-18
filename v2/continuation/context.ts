@@ -16,9 +16,10 @@ export function readContext(db: DatabaseSync, task: string, allowed: (id: string
       AND json_extract(request, '$.action') IN (?, ?)
     ORDER BY revision DESC LIMIT 1
   `)
+  const hasDetached = Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'detached_rows'").get())
   const rows = db.prepare(`
     SELECT id, position, revision, title, link, completed, childId
-    FROM inline_rows WHERE parentId = ? ORDER BY position
+    FROM inline_rows WHERE parentId = ?${hasDetached ? ' AND id NOT IN (SELECT rowId FROM detached_rows)' : ''} ORDER BY position
   `)
   const dependencies = db.prepare(`
     SELECT dependsOn, revision, removed FROM dependencies WHERE taskId = ? ORDER BY dependsOn

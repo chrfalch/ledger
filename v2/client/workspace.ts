@@ -1,11 +1,12 @@
 import { readFileSync } from 'node:fs';
 import { PlanningStore } from '../core/planning.js';
-import { signal } from '../server/attention.js';
+import { signal, signalSpace } from '../server/attention.js';
 import { applyFixtureCommand, type FixtureCommand } from '../server/commands.js';
 import {
   assertNoLaunchAction,
   createTree,
   findItems,
+  formatSpaceLink,
   formatTaskLink,
   inspectTree,
   itemLinkInfo,
@@ -59,6 +60,7 @@ Commands (planning only — no task launches or execution):
   update-tree JSON|-    Apply revision-guarded tree edits (pre-validated, replay-safe)
   apply JSON|-          Apply one low-level planning command
   report JSON|-         Record a space-scoped coordinator observation
+  open [SPACE]          Switch idle open canvas views to a space (explicit request only)
   highlight ID_OR_NAME  Pulse an item on open canvas views of the target space
   focus ID_OR_NAME      Move open canvas views to an item (explicit request only)`;
 
@@ -116,6 +118,10 @@ export function workspace(
       case 'rename':
       case 'promote':
         entry(command.id);
+        break;
+      case 'reparent':
+        entry(command.id);
+        entry(command.parentId);
         break;
       case 'add-placement':
         if (!store.get(command.itemId)) throw Error('Unknown item');
@@ -311,12 +317,15 @@ export function runLocal(
   if (action === 'tree' && args.length > 1) {
     throw Error('Expected at most one item ID or name for tree');
   }
+  if (action === 'open' && args.length > 1) {
+    throw Error('Expected at most one space ID or name for open');
+  }
   if (oneArgActions.has(action) && args.length !== 1) {
     throw Error(`Expected one argument for ${action}`);
   }
-  if (!noArgActions.has(action) && !oneArgActions.has(action) && action !== 'tree') {
+  if (!noArgActions.has(action) && !oneArgActions.has(action) && action !== 'tree' && action !== 'open') {
     throw Error(
-      `Unknown action "${action}". Expected spaces, list, find, show, tree, link, activity, create-tree, update-tree, apply, report, highlight or focus`,
+      `Unknown action "${action}". Expected spaces, list, find, show, tree, link, activity, create-tree, update-tree, apply, report, open, highlight or focus`,
     );
   }
 
@@ -327,6 +336,21 @@ export function runLocal(
 
   const store = PlanningStore.open(file);
   try {
+    if (action === 'open') {
+      if (spaceOverride !== undefined && arg !== undefined) {
+        throw Error('Specify either --space or a single space argument for open');
+      }
+      const ref = arg ?? targetSpace;
+      if (!ref) throw Error('Expected a space ID or name');
+      const space = resolveSpace(store, ref);
+      return {
+        data: {
+          ...signalSpace(file + '.attention', space),
+          title: space.title,
+          link: formatSpaceLink(space, canvasUrl),
+        },
+      };
+    }
     if (action === 'highlight' || action === 'focus') {
       if (!targetSpace || !arg) throw Error('Expected a space and item ID');
       const space = resolveSpace(store, targetSpace);
