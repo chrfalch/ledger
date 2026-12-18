@@ -21,17 +21,50 @@ async function get(url) {
   return response.json();
 }
 
+function localDate(date) {
+  return [date.getFullYear(), date.getMonth() + 1, date.getDate()]
+    .map(n => String(n).padStart(2, '0')).join('-');
+}
+
+function usageSummary(data) {
+  const count = n => Number.isSafeInteger(n) && n >= 0;
+  function bucket(b) {
+    check(count(b?.totalTokens) && count(b.unpricedTokens) && b.unpricedTokens <= b.totalTokens &&
+      (b.pricedSubtotalUsd === null || (Number.isFinite(b.pricedSubtotalUsd) && b.pricedSubtotalUsd >= 0)));
+    return { totalTokens: b.totalTokens, unpricedTokens: b.unpricedTokens, pricedSubtotalUsd: b.pricedSubtotalUsd };
+  }
+  check(['complete', 'partial', 'unavailable'].includes(data?.costCoverage) &&
+    Array.isArray(data.labels) && data.labels.every(label => typeof label === 'string'));
+  const summary = { observed: bucket(data.observed), estimated: bucket(data.estimated),
+    costCoverage: data.costCoverage, labels: data.labels };
+  for (const key of ['includedTaskCount', 'attempts', 'failedAttempts', 'unresolvedAttempts',
+    'offlineGaps', 'missingUsageCount', 'activeDurationMs']) {
+    check(count(data[key]));
+    summary[key] = data[key];
+  }
+  return summary;
+}
+
 export async function run(origin, space, args) {
   const [action, arg] = args;
   if (!validId(space) || !(
     (args.length === 1 && ['recap', 'selected', 'activity'].includes(action)) ||
-    (args.length === 2 && ((action === 'show' && validId(arg)) ||
+    (args.length === 2 && ((['show', 'usage'].includes(action) && validId(arg)) ||
+      (action === 'recap' && (arg === 'yesterday' || (/^\d{4}-\d{2}-\d{2}$/.test(arg) &&
+        localDate(new Date(arg + 'T12:00:00')) === arg))) ||
       (action === 'find' && arg.trim()) || (action === 'doctor' && arg === '--online')))
-  )) throw Error('Expected recap, selected, activity, find TEXT, show ID or doctor --online');
+  )) throw Error('Expected recap [yesterday|YYYY-MM-DD], selected, activity, find TEXT, show ID, usage ID or doctor --online');
 
   const base = origin + '/api/spaces/' + space;
   const link = id => origin + '/#' + space + '?task=' + encodeURIComponent(id);
   const context = 'Partial canvas view. Folded details and guidance outside this space may be missing.';
+  if (action === 'usage') {
+    const report = await get(base + '/items/' + arg + '/usage');
+    const identity = { space, taskId: arg, url: link(arg), quota: 'unknown' };
+    if (report === null) return { ...identity, status: 'no-data' };
+    check(report?.taskId === arg && report.quota === 'unknown');
+    return { ...identity, status: 'reported', task: usageSummary(report.task), tree: usageSummary(report.tree) };
+  }
   if (action === 'activity') {
     const page = await get(base + '/activity?limit=10');
     check(Array.isArray(page?.entries) && page.entries.every(e => validId(e?.itemId) && typeof e.action === 'string'));
@@ -57,9 +90,16 @@ export async function run(origin, space, args) {
       latest: latest && { ...latest, at: new Date(latest.at).toISOString() } };
   }
   if (action === 'recap') {
-    const reported = view.entries.filter(e => e.updates?.length)
+    const yesterday = new Date();
+    yesterday.setDate(yesterday.getDate() - 1);
+    const day = arg === 'yesterday' ? localDate(yesterday) : arg;
+    const reported = view.entries.map(entry => ({ ...entry, updates: day ?
+      entry.updates?.filter(u => localDate(new Date(u.at)) === day) : entry.updates }))
+      .filter(e => e.updates?.length)
       .sort((a, b) => b.updates[0].at - a.updates[0].at);
     return { ...header, items: entries.size, reportedItems: reported.length,
+      day, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      scope: 'Latest matching report per task from up to five retained reports. At most ten tasks shown. Missing reports do not imply inactivity.',
       recent: reported.slice(0, 10).map(summary) };
   }
   if (action === 'find') {

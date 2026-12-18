@@ -1,4 +1,4 @@
-# Ledger Everywhere 0.1.0
+# Ledger Everywhere 0.2.0
 
 The pilot gives agents an on-demand canvas reader and a short skill.
 M5 Pro 1 keeps the database. No checkout, secret, background service,
@@ -10,8 +10,8 @@ Use Node 22+ on a trusted operator account with Tailscale access to the
 canvas. From this directory, package the release with
 
 ```sh
-COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.1.0.tgz install.mjs client.mjs skill/SKILL.md README.md PILOT.md
-shasum -a 256 ledger-everywhere-0.1.0.tgz
+COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.2.0.tgz install.mjs client.mjs skill/SKILL.md README.md PILOT.md
+shasum -a 256 ledger-everywhere-0.2.0.tgz
 ```
 
 Transfer the archive privately. Compare its SHA-256 with the approved
@@ -45,6 +45,18 @@ overlapping instructions when qualifying each harness.
   Release files remain private on disk. Restart agent sessions to refresh
   discovered skills. After an interrupted install inspect the current link,
   managed paths and install.lock before retrying.
+
+## Read by date and check usage
+
+Use `ledger-v2 recap yesterday` or `ledger-v2 recap 2026-12-17` for a
+local calendar day. Output includes the machine time zone and UTC timestamps.
+At most five reports per task reach this client. An empty result cannot
+establish that no work took place.
+
+Use `ledger-v2 usage TASK_ID` for a single placed task and its inclusive
+tree. Only the usage endpoint is queried. Keep estimates separate and
+treat unpriced usage, unknown quota and missing data explicitly. An empty
+hub returns `no-data`. It cannot establish zero usage.
 
 ## Boundaries
 

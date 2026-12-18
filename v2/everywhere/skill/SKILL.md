@@ -1,6 +1,6 @@
 ---
 name: ledger-everywhere
-description: Use when the operator asks to resume a Ledger project, recall recent task progress, inspect selected canvas tasks or look up a task in the configured space. Read-only pilot for agents with shell access.
+description: Use for “continue working on Ledger v2”, “what were we doing yesterday?” about Ledger work, selected tasks, task lookup and task usage in the configured space. Read-only pilot for agents with shell access.
 ---
 
 # Ledger Everywhere
@@ -14,11 +14,18 @@ The installation targets one space.
 | Request | Command |
 | --- | --- |
 | Where did we leave off? | `recap` for recent progress |
+| What were we doing yesterday? | `recap yesterday` or `recap YYYY-MM-DD` in the machine’s local time zone |
+| What did this task cost? | `usage ID` for measured and estimated totals. The tree includes the task. Missing data is unknown. |
 | What did I select? | `selected` for the current canvas selection |
 | Which task is this? | `find 'search terms'` |
 | What does this task say? | `show ID` with the exact task ID |
 | What planning edits happened? | `activity` for ordered edits without timestamps |
 | Is the installation working? | `doctor` locally or `doctor --online` to check access |
+
+For a Ledger recap, start with the dated canvas reports before relying on
+conversation history. Include task links. If the reports are insufficient,
+say what is missing and distinguish any other source. Never treat the most
+recent report as evidence for a different day.
 
 For a handover, inspect the relevant task and any needed parent with `show`.
 Ask which task the operator means if matches are ambiguous. Link each task

@@ -4,6 +4,24 @@ Compact R2c metering slice for [LLP 0009](../../llp/0009-ledger-v2.rfc.md#workfl
 and [LLP 0011](../../llp/0011-ledger-v2-implementation.plan.md#module-boundaries-and-data).
 Tests use synthetic provider messages, disposable SQLite databases and fake clocks.
 
+## C.1 · Import one Codex session
+
+Use only an explicitly chosen rollout belonging entirely to one attempt.
+A multi-task conversation cannot be attributed this way. Run locally with
+a private outbox and replace the sample IDs with known values.
+
+```sh
+node --import tsx v2/meter/codex.ts ./rollout.jsonl ./outbox.sqlite \
+  '{"installation":"worker-1","taskId":"t1","runId":"r1","attemptId":"a1","sessionId":"s1","workflowVersion":"v1"}'
+```
+
+The importer checks session metadata and cumulative token counts. It records
+one nonfinal observation per session. Re-reading advances the observation
+without summing overlapping totals. Counts can span models, so cost stays
+unknown. Counter resets, malformed events and session mismatches prevent
+import. Exit 2 means check the input, including missing usage. No files
+are discovered automatically and nothing is uploaded by this command.
+
 ## C.1 · Import one Claude Code session
 
 Use a trusted regular JSONL file containing one session for one attempt. Supply the
@@ -125,7 +143,7 @@ detect records absent from the snapshot unless a gap was recorded.
 ## Remaining gaps before production R2/O1
 
 1. **Live transcript extraction & hook ingestion**: No real local transcript tailer/scanner
-   is wired yet. Claude JSONL supports explicit file import. Other providers use synthetic inputs.
+   is wired yet. Claude and Codex support explicit file import. Other providers use synthetic inputs.
 2. **Worker authorization & off-host recovery barrier**: Production R2 still requires
    binding each installation to an authenticated principal and gating acknowledgement
    on the encrypted off-host recovery journal barrier.
@@ -135,5 +153,6 @@ detect records absent from the snapshot unless a gap was recorded.
 4. **Pricing table coverage**: Models without entries in `tools/models.json` (currently
    OpenAI/Codex and Google/Gemini subscription models) are explicitly labeled `unknown-price`
    and excluded from observed USD cost until priced or covered by separate quota telemetry.
-5. **Remote reporting**: The CLI needs local access to a hub database. The canvas task sheet can
-   read summaries from the local hub. Independent remote CLI reporting remains open.
+5. **Remote reporting**: The [portable reader](../everywhere/README.md) and task sheet
+   can read task and tree summaries without the worker. Real usage still
+   depends on attributed imports and a populated hub.

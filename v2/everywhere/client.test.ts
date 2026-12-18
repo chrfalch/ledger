@@ -56,11 +56,33 @@ test('invalid commands stay offline, denials, redirects and incompatible respons
   const address = server.address();
   assert.ok(address && typeof address === 'object');
   const url = 'http://127.0.0.1:' + address.port;
-  for (const args of [['edit'],['find',' '],['show','../task'],['recap','extra']]) {
+  for (const args of [['edit'],['usage','../id'],['recap','2026-02-30'],['find',' '],['show','../task'],['recap','extra']]) {
     await assert.rejects(run(url, 'pilot', args), /Expected/);
   }
   await assert.rejects(run(url, 'denied', ['recap']), /HTTP 403/);
   await assert.rejects(run(url, 'bounce', ['recap']), /Redirects/);
   await assert.rejects(run(url, 'pilot', ['recap']), /Incompatible/);
   assert.deepEqual(requests, ['denied','bounce','pilot'].map(id => 'GET /api/spaces/' + id + '  '));
+});
+
+test('dated recaps filter before picking the latest report per task and flag incomplete history', async t => {
+  const entries = [{ item: { id: 'test', kind: 'task', title: 'Test' }, updates: [
+    { at: new Date(2026, 11, 18, 0, 1).getTime(), note: 'Today' },
+    { at: new Date(2026, 11, 17, 23, 59).getTime(), note: 'Yesterday' },
+  ] }];
+  const server = createServer((_req, res) => res.writeHead(200, { 'Content-Type': 'application/json' })
+    .end(JSON.stringify({ space: { id: 'pilot', title: 'Pilot' }, entries })));
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.close(); });
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const recap = (day: string) => run('http://127.0.0.1:' + address.port, 'pilot', ['recap', day]);
+  const day = await recap('2026-12-17');
+  assert.equal(day.recent[0].latest.note, 'Yesterday');
+  assert.equal(day.timeZone, Intl.DateTimeFormat().resolvedOptions().timeZone);
+  assert.match(day.recent[0].url, /#pilot\?task=test$/);
+  const missing = await recap('2026-12-16');
+  assert.equal(missing.reportedItems, 0);
+  assert.match(missing.scope, /Missing reports/);
+  assert.match((await recap('yesterday')).day, /^\d{4}-\d\d-\d\d$/);
 });

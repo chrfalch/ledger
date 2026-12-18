@@ -18,11 +18,14 @@ async function fixture(t: TestContext) {
     rmSync(dir, { recursive: true, force: true });
   });
   const get = (id = 'shared-layout') => fetch(url + '/api/spaces/canvas/items/' + id + '/usage');
-  return { dir, file, store, get };
+  return { dir, file, store, get, url };
 }
 
 test('usage reads a snapshot without exposing descendant, attempt or worker identifiers', async t => {
-  const { dir, file, get } = await fixture(t);
+  const { dir, file, get, url } = await fixture(t);
+  const { run } = await import(new URL('../everywhere/client.mjs', import.meta.url).href);
+  const read = () => run(url, 'canvas', ['usage', 'shared-layout']);
+  assert.equal((await read()).status, 'no-data');
   assert.equal(await (await get()).json(), null);
   assert.deepEqual(readdirSync(dir), ['fixture']);
   const hub = HubMeterStore.open(file);
@@ -63,6 +66,14 @@ test('usage reads a snapshot without exposing descendant, attempt or worker iden
   assert.equal(tree.estimated.totalTokens, 15);
   assert.equal(tree.includedTaskCount, 2);
   assert.equal(tree.unresolvedAttempts, 1);
+  const portable = await read();
+  assert.equal(portable.tree.estimated.totalTokens, 15);
+  assert.equal(portable.task.observed.totalTokens, 15);
+  assert.equal(portable.tree.unresolvedAttempts, 1);
+  assert.equal(portable.task.failedAttempts, 1);
+  assert.equal(portable.quota, 'unknown');
+  assert.equal(portable.tree.costCoverage, tree.costCoverage);
+  assert.doesNotMatch(JSON.stringify(portable), /baseline|private-|includedTaskIds/);
   assert.equal(tree.elapsedMs, 30);
   assert.equal(await (await get('keyboard')).json(), null);
   assert.deepEqual(readFileSync(file), before);
