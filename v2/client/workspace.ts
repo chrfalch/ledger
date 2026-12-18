@@ -1,5 +1,7 @@
 import { readFileSync } from 'node:fs';
-import { PlanningStore, type AgentSelection } from '../core/planning.js';
+import { join, dirname } from 'node:path';
+import { recent, handle } from '../follow/recent.js';
+import { PlanningStore } from '../core/planning.js';
 import { signal, signalSpace } from '../server/attention.js';
 import { applyFixtureCommand, type FixtureCommand } from '../server/commands.js';
 import {
@@ -36,6 +38,7 @@ export type WorkspaceOptions = {
   limit?: number;
   before?: number;
   revision?: number;
+  selectionIds?: string[];
 };
 
 export const localUsage = `Usage:
@@ -57,7 +60,9 @@ Commands (planning only — no task launches or execution):
   tree [ID_OR_NAME]     Inspect the space forest or a task subtree with revisions and links
   link ID_OR_NAME       Print copyable task links for an item (and direct children)
   selected              Inspect the agent selection and its revision (initially 0)
-  select ID --revision N  Select one placed task by exact ID for the agent
+  selected-changes       Inspect recent updates on selected tasks, including seen updates
+  handled JSON|-         Record completed follow-up for specific selected events
+  select ID... --revision N  Replace selection with up to 50 placed task IDs
   deselect --revision N   Clear the agent selection
   activity              Show recent visible activity in the target space
   create-tree JSON|-    Create a new task tree or attach rows/children under an existing task
@@ -153,22 +158,27 @@ export function workspace(
   if (action === 'selected' || action === 'select' || action === 'deselect') {
     if (action === 'select' && !arg) throw Error('Expected an exact task ID');
     if (action !== 'select' && arg !== undefined) throw Error(`Unexpected argument for ${action}`);
-    const inspect = (selection: AgentSelection) => {
-      if (selection.itemId === null) return { ...selection, task: null };
+    const inspect = ({ revision, itemIds }: { revision: number; itemIds: string[] }) => {
+      if (!itemIds.length) return { revision, itemId: null, task: null };
       const view = store.view(space.id)!;
-      const entry = view.entries.find(e => e.item.id === selection.itemId);
-      if (!entry) throw Error('Selection changed, read selected again');
-      const link = formatTaskLink(space.id, entry.item.id, entry.item.title, canvasUrl);
-      return { ...selection, task: { ...entry, space: view.space, link } };
+      const tasks = itemIds.map(id => {
+        const entry = view.entries.find(e => e.item.id === id);
+        if (!entry) throw Error('Selection changed, read selected again');
+        const link = formatTaskLink(space.id, id, entry.item.title, canvasUrl);
+        return { ...entry, space: view.space, link };
+      });
+      return tasks.length === 1 ? { revision, itemId: itemIds[0], task: tasks[0] }
+        : { revision, itemIds, tasks };
     };
     if (action === 'selected') {
-      const result = inspect(store.agentSelection(space.id)!);
-      if (result.revision !== store.agentSelection(space.id)!.revision) throw Error('Selection changed, read selected again');
+      const result = inspect(store.agentSelections(space.id)!);
+      if (result.revision !== store.agentSelections(space.id)!.revision) throw Error('Selection changed, read selected again');
       return result;
     }
     const { revision } = options;
     if (revision === undefined) throw Error('Expected --revision for agent selection');
-    return store.writeBatch(() => inspect(store.agentSelection(space.id, { revision, itemId: arg ?? null })!));
+    const itemIds = arg ? options.selectionIds ?? [arg] : [];
+    return store.writeBatch(() => inspect(store.agentSelections(space.id, { revision, itemIds })!));
   }
   const view = store.view(space.id)!;
   const exactEntry = (id: string) => {
@@ -339,11 +349,11 @@ export function runLocal(
   const canvasUrl = normalizeCanvasUrl(canvasUrlFlag ?? env.LEDGER_V2_CANVAS_URL);
   const targetSpace = spaceOverride ?? defaultSpace;
 
-  const noArgActions = new Set(['spaces', 'list', 'activity', 'selected', 'deselect']);
+  const noArgActions = new Set(['spaces', 'list', 'activity', 'selected', 'selected-changes', 'deselect']);
   const oneArgActions = new Set([
-    'find', 'show', 'link', 'apply', 'create-tree', 'update-tree', 'report', 'highlight', 'focus', 'select',
+    'find', 'show', 'link', 'apply', 'create-tree', 'update-tree', 'report', 'highlight', 'focus', 'handled',
   ]);
-  const jsonActions = new Set(['apply', 'create-tree', 'update-tree', 'report']);
+  const jsonActions = new Set(['handled', 'apply', 'create-tree', 'update-tree', 'report']);
 
   if (noArgActions.has(action) && args.length > 0) {
     throw Error(`Unexpected argument for ${action}`);
@@ -357,7 +367,7 @@ export function runLocal(
   if (oneArgActions.has(action) && args.length !== 1) {
     throw Error(`Expected one argument for ${action}`);
   }
-  if (!noArgActions.has(action) && !oneArgActions.has(action) && action !== 'tree' && action !== 'open') {
+  if (!noArgActions.has(action) && !oneArgActions.has(action) && action !== 'tree' && action !== 'open' && action !== 'select') {
     throw Error(
       `Unknown action "${action}". Expected spaces, list, find, show, tree, link, selected, select, deselect, activity, create-tree, update-tree, apply, report, open, highlight or focus`,
     );
@@ -368,8 +378,33 @@ export function runLocal(
     arg = readStdin();
   }
 
-  const store = PlanningStore.open(file);
+  const store = action === 'selected-changes' || action === 'selected' ? PlanningStore.openReadOnly(file) : PlanningStore.open(file);
   try {
+    if (action === 'selected-changes' || action === 'handled') {
+      const space = resolveSpace(store, targetSpace ?? '');
+      const directory = dirname(file);
+      const sources = { store, workFile: join(directory, 'work-inbox.sqlite'),
+        inboxFile: join(directory, 'pr-inbox.sqlite'), handledFile: join(directory, 'handled.sqlite') };
+      if (action === 'handled') {
+        const input = parseJsonObject(arg, action);
+        return { data: store.writeBatch(() => {
+          const selection = store.agentSelections(space.id)!;
+          if (input.space !== space.id || input.revision !== selection.revision ||
+              !selection.itemIds.includes(input.task) || Object.keys(input).length !== 4) {
+            throw Error('Expected the current selection revision, space, selected task and exact events');
+          }
+          return handle(sources, space.id, input.task, input.events);
+        }) };
+      }
+      const { revision, itemIds } = store.agentSelections(space.id)!;
+      const tasks = itemIds.map(task => {
+        const title = store.get(task)!.title;
+        return { task, title, link: formatTaskLink(space.id, task, title, canvasUrl),
+          events: recent(sources, space.id, task) };
+      });
+      if (revision !== store.agentSelections(space.id)!.revision) throw Error('Selection changed, read selected-changes again');
+      return { data: { space: space.id, revision, tasks } };
+    }
     if (action === 'open') {
       if (spaceOverride !== undefined && arg !== undefined) {
         throw Error('Specify either --space or a single space argument for open');
@@ -393,7 +428,7 @@ export function runLocal(
       return { data: signal(file + '.attention', view, action, entry.item.id) };
     }
     return {
-      data: workspace(store, targetSpace ?? '', action, arg, { canvasUrl, limit, before, revision }),
+      data: workspace(store, targetSpace ?? '', action, arg, { canvasUrl, limit, before, revision, selectionIds: args }),
     };
   } finally {
     store.close();

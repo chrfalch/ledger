@@ -1175,3 +1175,46 @@ test('agent selection is durable, revision guarded and cleared on placement remo
   store.apply({ ...placement, action: 'add-placement', operation: 'again', revision: 2 });
   assert.deepEqual(store.agentSelection('alpha'), { revision: 2, itemId: null });
 });
+
+test('ordered selections upgrade singleton stores, guard legacy writers and prune removed members', t => {
+  const path = file(t);
+  const first = PlanningStore.create(path);
+  for (const spaceId of ['alpha', 'beta']) first.apply({ action: 'create-space', operation: spaceId, spaceId, title: spaceId });
+  for (const id of ['a', 'b', 'c', 'idea']) first.createAndPlace({
+    action: 'create', operation: 'create-' + id, id, kind: id === 'idea' ? 'idea' : 'task', title: id,
+  }, 'alpha', 'place-' + id);
+  first.agentSelection('alpha', { revision: 0, itemId: 'a' });
+  first.close();
+  const writer = PlanningStore.open(path);
+  t.after(() => writer.close());
+  const old = new DatabaseSync(path);
+  t.after(() => old.close());
+  assert.equal(old.prepare("SELECT 1 FROM sqlite_schema WHERE name='agentSelectionMembers'").get(), undefined);
+  assert.deepEqual(writer.agentSelections('alpha'), { revision: 1, itemIds: ['a'] });
+  assert.equal(writer.agentSelections('unknown'), undefined);
+  assert.throws(() => writer.agentSelections('beta', { revision: 0, itemIds: ['a'] }), /placed/);
+  const selection = { revision: 2, itemIds: ['c', 'a', 'b'] };
+  assert.deepEqual(writer.agentSelections('alpha', { ...selection, revision: 1 }), selection);
+  const reader = PlanningStore.openReadOnly(path);
+  t.after(() => reader.close());
+  assert.deepEqual(reader.agentSelections('alpha'), selection);
+  assert.deepEqual(reader.agentSelection('alpha'), { revision: 2, itemId: null });
+  for (const revision of [1, 2]) assert.throws(() => writer.agentSelection('alpha', { revision, itemId: null }), /Stale/);
+  assert.throws(() => old.exec("INSERT INTO agentSelections VALUES ('alpha',3,NULL) ON CONFLICT(spaceId) DO UPDATE SET itemId=NULL"), /multi-selection/);
+  assert.throws(() => writer.agentSelections('alpha', { revision: 1, itemIds: [] }), /Stale/);
+  for (const itemIds of [['a', 'a'], ['a', 'idea'], ['unknown'], Array(51).fill('a')]) {
+    assert.throws(() => writer.agentSelections('alpha', { revision: 2, itemIds }));
+  }
+  assert.deepEqual(reader.agentSelections('alpha'), selection);
+  for (const itemId of ['a', 'c']) {
+    writer.apply({ action: 'remove-placement', operation: 'remove-' + itemId, spaceId: 'alpha', itemId, revision: 1 });
+    writer.apply({ action: 'add-placement', operation: 'again-' + itemId, spaceId: 'alpha', itemId, revision: 2 });
+    assert.deepEqual(reader.agentSelections('alpha'), itemId === 'a'
+      ? { revision: 3, itemIds: ['c','b'] } : { revision: 4, itemIds: ['b'] });
+  }
+  assert.deepEqual(reader.agentSelection('alpha'), { revision: 4, itemId: 'b' });
+  writer.agentSelections('alpha', { revision: 4, itemIds: ['a','b'] });
+  writer.agentSelections('alpha', { revision: 5, itemIds: [] });
+  assert.deepEqual(reader.agentSelections('alpha'), { revision: 6, itemIds: [] });
+  assert.deepEqual(reader.agentSelections('beta'), { revision: 0, itemIds: [] });
+});

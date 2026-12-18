@@ -38,6 +38,7 @@ type SpaceEntry = {
   dependencyIds?: string[];
   dependencyRevisions?: Record<string, number>;
 };
+export type AgentSelections = { revision: number; itemIds: string[] };
 export type AgentSelection = { revision: number; itemId: string | null };
 export type SpaceView = { space: Space; entries: SpaceEntry[] };
 
@@ -880,18 +881,38 @@ export class PlanningStore {
   }
 
   agentSelection(spaceId: string, update?: AgentSelection): AgentSelection | undefined {
+    const result = this.#selection(spaceId, update && {
+      revision: update.revision, itemIds: update.itemId === null ? [] : [update.itemId],
+    }, true);
+    return result && { revision: result.revision, itemId: result.itemIds.length === 1 ? result.itemIds[0] : null };
+  }
+
+  agentSelections(spaceId: string, update?: AgentSelections): AgentSelections | undefined {
+    return this.#selection(spaceId, update, false);
+  }
+
+  #selection(spaceId: string, update: AgentSelections | undefined, legacy: boolean): AgentSelections | undefined {
     return this.#transaction(() => {
       if (!this.#db.prepare('SELECT 1 FROM spaces WHERE id=?').get(spaceId)) return undefined;
       const exists = this.#db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='agentSelections'").get();
       const row = exists && this.#db.prepare('SELECT revision, itemId FROM agentSelections WHERE spaceId=?').get(spaceId);
       const revision = (row?.revision as number | undefined) ?? 0;
-      if (update === undefined) return { revision, itemId: (row?.itemId as string | null) ?? null };
+      const multi = this.#db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='agentSelectionMembers'").get();
+      const current = row?.itemId ? [row.itemId as string] : multi ? this.#db.prepare(
+        'SELECT itemId FROM agentSelectionMembers WHERE spaceId=? ORDER BY position'
+      ).all(spaceId).map(r => r.itemId as string) : [];
+      if (update === undefined) return { revision, itemIds: current };
       if (update.revision !== revision) throw Error('Stale revision for agent selection');
-      const { itemId } = update;
-      if (itemId !== null && (typeof itemId !== 'string' || !this.#db.prepare(`
+      if (legacy && current.length > 1) throw Error('Stale revision for agent selection: use multi-selection');
+      if (!Array.isArray(update.itemIds) || update.itemIds.length > 50) throw Error('Expected at most 50 tasks');
+      const itemIds = [...update.itemIds];
+      if (new Set(itemIds).size !== itemIds.length) throw Error('Expected distinct tasks');
+      const placed = this.#db.prepare(`
         SELECT 1 FROM placements p JOIN items i ON i.id=p.itemId
         WHERE p.spaceId=? AND p.itemId=? AND p.removed=0 AND i.kind='task'
-      `).get(spaceId, itemId))) throw Error('Expected a task placed in this space');
+      `);
+      if (itemIds.some(id => typeof id !== 'string' || !placed.get(spaceId, id)))
+        throw Error('Expected a task placed in this space');
 
       // Install on first write. The trigger also handles removals from older clients.
       if (!exists) this.#db.exec(`
@@ -907,11 +928,41 @@ export class PlanningStore {
           WHERE spaceId=NEW.spaceId AND itemId=NEW.itemId;
         END;
       `);
+      // Keep zero/one selections in the original column. Only a multi-selection
+      // needs member rows. Legacy upserts cannot replace an invisible group.
+      if (!multi && itemIds.length > 1) this.#db.exec(`
+        CREATE TABLE agentSelectionMembers (
+          spaceId TEXT NOT NULL REFERENCES agentSelections(spaceId),
+          itemId TEXT NOT NULL,
+          position INTEGER NOT NULL,
+          PRIMARY KEY(spaceId, itemId),
+          FOREIGN KEY (spaceId, itemId) REFERENCES placements(spaceId, itemId)
+        ) STRICT;
+        CREATE TRIGGER guardAgentGroup BEFORE INSERT ON agentSelections
+        WHEN EXISTS (SELECT 1 FROM agentSelectionMembers WHERE spaceId=NEW.spaceId)
+        BEGIN SELECT RAISE(ABORT, 'Use multi-selection'); END;
+        CREATE TRIGGER removeAgentMember AFTER UPDATE OF removed ON placements
+        WHEN NEW.removed=1 AND EXISTS (
+          SELECT 1 FROM agentSelectionMembers WHERE spaceId=NEW.spaceId AND itemId=NEW.itemId
+        ) BEGIN
+          DELETE FROM agentSelectionMembers WHERE spaceId=NEW.spaceId AND itemId=NEW.itemId;
+          UPDATE agentSelections SET revision=revision+1, itemId=(
+            SELECT min(itemId) FROM agentSelectionMembers WHERE spaceId=NEW.spaceId HAVING count(*)=1
+          ) WHERE spaceId=NEW.spaceId;
+          DELETE FROM agentSelectionMembers WHERE spaceId=NEW.spaceId
+            AND itemId=(SELECT itemId FROM agentSelections WHERE spaceId=NEW.spaceId);
+        END;
+      `);
+      if (multi) this.#db.prepare('DELETE FROM agentSelectionMembers WHERE spaceId=?').run(spaceId);
       this.#db.prepare(`
         INSERT INTO agentSelections (spaceId, revision, itemId) VALUES (?,?,?)
         ON CONFLICT(spaceId) DO UPDATE SET revision=excluded.revision, itemId=excluded.itemId
-      `).run(spaceId, revision + 1, itemId);
-      return { revision: revision + 1, itemId };
+      `).run(spaceId, revision + 1, itemIds.length === 1 ? itemIds[0] : null);
+      if (itemIds.length > 1) {
+        const insert = this.#db.prepare('INSERT INTO agentSelectionMembers(spaceId,itemId,position) VALUES (?,?,?)');
+        itemIds.forEach((id, position) => insert.run(spaceId, id, position));
+      }
+      return { revision: revision + 1, itemIds };
     }, update === undefined ? 'read' : 'write');
   }
 

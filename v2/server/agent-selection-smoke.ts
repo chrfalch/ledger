@@ -5,12 +5,18 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
+import { postNotice } from '../follow/work.js';
 import { openFixture } from './fixture.js';
 import { startFixtureServer } from './server.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'selection-roundtrip-'));
 const store = openFixture(dir);
-const { server, url } = await startFixtureServer(store, 'v2/canvas/dist');
+const work = join(dir, 'work-inbox.sqlite');
+const { server, url } = await startFixtureServer(store, 'v2/canvas/dist', 0, undefined, undefined,
+  undefined, undefined, undefined, undefined, undefined, work);
+for (const task of ['shared-layout', 'keyboard']) {
+  postNotice(work, { id: task, space: 'canvas', task, kind: 'ready', message: 'Review ' + task });
+}
 const browser = await chromium.launch();
 try {
   const page = await browser.newPage();
@@ -27,13 +33,41 @@ try {
   await marker.locator('#card-shared-layout').waitFor();
   const selected = cli('selected');
   assert.equal(selected.task.item.id, 'shared-layout');
-  const changed = cli('select', 'keyboard', '--revision', String(selected.revision));
+  await page.keyboard.press('Escape');
+  await page.locator('#card-keyboard').click();
+  await page.getByText(/Review keyboard/).waitFor();
+  await select.click();
+  await page.getByText('2 tasks selected').waitFor();
+  assert.equal(await marker.count(), 2);
+  assert.equal(await page.locator('.sheet h3').first().innerText(), 'Add keyboard navigation between canvas cards');
+  const history = cli('selected-changes');
+  assert.deepEqual(history.tasks.map((t: { task: string }) => t.task), ['shared-layout', 'keyboard']);
+  assert.equal(history.tasks[0].events[0].seen, true);
+  assert.equal(history.tasks[0].events[0].text, 'Review shared-layout');
+  await page.getByRole('button', { name: 'Remove from agent selection' }).click();
+  await page.getByRole('button', { name: 'Select for agent' }).waitFor();
+  assert.equal(cli('selected').task.item.id, 'shared-layout');
+  await page.keyboard.press('Escape');
+  await page.locator('#card-shared-layout').click();
+  const changed = cli('select', 'keyboard', '--revision', String(cli('selected').revision));
   await marker.locator('#card-keyboard').waitFor();
   assert.equal(new URL(page.url()).hash, '#canvas?task=shared-layout');
   cli('deselect', '--revision', String(changed.revision));
   await marker.waitFor({ state: 'detached' });
   await page.locator('.usage summary').click();
   await page.getByText('No usage received.').waitFor();
+  await page.keyboard.press('Escape');
+  const shift = { modifiers: ['Shift'] as ['Shift'] };
+  await page.locator('#card-shared-layout').click(shift);
+  await page.locator('#card-keyboard').click(shift);
+  await page.getByText('2 tasks selected').waitFor();
+  assert.equal(await page.locator('dialog[open]').count(), 0);
+  assert.deepEqual(cli('selected').itemIds, ['shared-layout','keyboard']);
+  await page.locator('#card-keyboard').click(shift);
+  await marker.locator('#card-keyboard').waitFor({ state: 'detached' });
+  assert.equal(cli('selected').itemId, 'shared-layout');
+  await page.getByRole('button', { name: 'Clear agent selection' }).click();
+  await marker.waitFor({ state: 'detached' });
 } finally {
   await browser.close();
   server.close();

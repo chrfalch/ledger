@@ -213,14 +213,17 @@ The fragment `#SPACE?task=ITEM` uses the space and item IDs. Opening a
 link checks membership in the named space. Closing the sheet returns
 to the space URL. The link carries no credentials or permission grants.
 
-### Choose a task for an agent
+### Choose tasks for an agent
 
-Open a task and choose **Select for agent**. One task per space is shared
-across viewers. Opening another card only changes your own details sheet.
-Use **Clear agent selection** to remove the shared marker. The trusted
-planning tool supports `selected`, `select ID --revision N` and
-`deselect --revision N` with `--space SPACE`. Read the current revision
-first. A selection conveys intent only and grants no execution authority.
+Shift-click task titles to toggle selection without opening details. On touch,
+open each task and choose **Select for agent**. The sheet edits one task.
+The canvas shows the selected count and marks each selected card. Remove one
+task in its sheet or clear the whole selection from the canvas badge. Up to
+50 tasks per space are shared across viewers and survive restarts.
+
+Ask an agent to inspect changes on those tasks. The trusted [planning CLI](client/README.md#selected-task-follow-up)
+can retrieve updates even after the red badges clear. A selection conveys
+intent only. It does not start work, grant access or approve changes.
 
 ### On-demand follow-up and usage
 

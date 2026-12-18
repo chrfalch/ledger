@@ -122,6 +122,11 @@ function taskUsage(file: string | undefined, taskId: string) {
   }
 }
 
+function selectionResponse(value: { revision: number; itemIds: string[] }) {
+  return value.itemIds.length > 1 ? { ...value, itemId: null }
+    : { revision: value.revision, itemId: value.itemIds[0] ?? null };
+}
+
 export async function startFixtureServer(store: PlanningStore, staticRoot: string, port = 0,
   serve?: { host: string; login: string }, fleetFile?: string, timelines?: string, attentionFile?: string, worktrees?: string,
   meterFile?: string, inboxFile?: string, workFile?: string) {
@@ -167,9 +172,9 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
     }
     if (request.method === 'GET') {
       if (selection) {
-        const result = store.agentSelection(selection[1]);
+        const result = store.agentSelections(selection[1]);
         if (!result) throw new RequestError(404, 'Unknown space');
-        return json(response, 200, result);
+        return json(response, 200, selectionResponse(result));
       }
       const changed = /^\/api\/changes(?:\/([A-Za-z0-9_-]+)\/([A-Za-z0-9_-]+))?$/.exec(path);
       if (changed) {
@@ -300,13 +305,20 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       }
     }
     if (selection) {
-      if (Object.keys(command).length !== 2 || !('itemId' in command) || !('revision' in command) ||
-          typeof command.revision !== 'number' || !Number.isSafeInteger(command.revision) || command.revision < 0 ||
-          !(command.itemId === null || (typeof command.itemId === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(command.itemId))))
-        throw new RequestError(400, 'Expected itemId and selection revision');
+      const { revision, itemId, itemIds } = command as unknown as Record<string, unknown>;
+      const valid = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(v);
+      const multi = Array.isArray(itemIds) && itemIds.length <= 50 && itemIds.every(valid);
+      if (Object.keys(command).length !== 2 || typeof revision !== 'number' ||
+          !Number.isSafeInteger(revision) || revision < 0 || !(multi || itemId === null || valid(itemId)))
+        throw new RequestError(400, 'Expected task IDs and selection revision');
       let result;
       try {
-        result = store.agentSelection(selection[1], { itemId: command.itemId, revision: command.revision });
+        if (multi) {
+          const saved = store.agentSelections(selection[1], { revision, itemIds });
+          if (saved) result = selectionResponse(saved);
+        } else {
+          result = store.agentSelection(selection[1], { revision, itemId: valid(itemId) ? itemId : null });
+        }
       } catch (error) {
         if (!(error instanceof Error) || 'code' in error) throw error;
         if (error.message.startsWith('Stale revision')) throw new RequestError(409, 'Stale revision');

@@ -631,3 +631,33 @@ test('trusted CLI reads only the explicitly selected task and requires guarded u
   assert.throws(() => run('deselect', '--revision=0'), /Stale revision/);
   assert.deepEqual(run('deselect', '--revision=1'), { data: { revision: 2, itemId: null, task: null } });
 });
+
+test('selected-changes survives seeing, scopes tasks and guards exact follow-up across restarts', async t => {
+  const { postNotice, see } = await import('../follow/work.js');
+  const dir = await mkdtemp(join(tmpdir(), 'selection-events-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  openFixture(dir).close();
+  const file = join(dir, 'work-inbox.sqlite');
+  const run = (...args: string[]) => {
+    const result = runLocal([join(dir, 'planning.sqlite'), 'canvas', ...args]);
+    if (!('data' in result)) throw Error('Expected data');
+    return JSON.parse(JSON.stringify(result.data));
+  };
+  for (const task of ['shared-layout','keyboard']) {
+    postNotice(file, { task, id: task, kind: 'ready', message: task, space: 'canvas' });
+  }
+  see(file, 1, () => true);
+  assert.deepEqual(run('selected-changes').tasks, []);
+  run('select', 'shared-layout', 'keyboard', '--revision', '0');
+  assert.deepEqual(run('selected').itemIds, ['shared-layout','keyboard']);
+  const history = run('selected-changes');
+  assert.deepEqual(history.tasks.map((t: { events: { seen: boolean }[] }) => t.events[0].seen), [true,false]);
+  const receipt = { task: 'shared-layout', space: 'canvas', revision: history.revision, events: [{ source: 'work', cursor: 1 }] };
+  assert.throws(() => run('handled', JSON.stringify({ ...receipt, task: 'keyboard' })), /Unknown task event/);
+  assert.equal(run('handled', JSON.stringify(receipt)).handled, 1);
+  assert.equal(run('selected-changes').tasks[0].events[0].handled, true);
+  assert.equal(run('selected-changes').tasks[1].events[0].seen, false);
+  run('select', 'keyboard', '--revision', '1');
+  assert.equal(run('selected-changes').tasks.length, 1);
+  assert.throws(() => run('handled', JSON.stringify(receipt)), /current selection/);
+});

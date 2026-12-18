@@ -170,3 +170,34 @@ repository root:
 2. Sync `v2/skills/ledger-v2-planning/` (`SKILL.md` and `agents/openai.yaml`)
    into your agent runtime's installed skills directory (such as
    `~/.codex/skills/ledger-v2-planning` or `~/.claude/skills/ledger-v2-planning`).
+
+### Selected task follow-up
+
+Use the trusted host wrapper with the exact space and task IDs.
+`selected` returns the original `itemId` and `task` for zero or one task
+and ordered `itemIds` and `tasks` for multiple tasks. Replace the complete
+selection with `select ID [ID ...] --revision N` or clear it with
+`deselect --revision N`. Never retry a stale edit without checking the new set.
+
+```sh
+"$plan" --space canvas selected
+"$plan" --space canvas selected-changes
+```
+
+The second command returns task links and cached history even after seeing
+an update. It reads up to 20 notices and 20 PR observations per selected
+task, newest first within each source. No GitHub calls or read receipts.
+Task notices and PR records come from `work-inbox.sqlite` and
+`pr-inbox.sqlite` beside the planning file.
+
+Only after authorised follow-up is complete, submit the exact events from
+the displayed selection. For example, after handling PR observation 12
+for task keyboard in revision 7, the command would be
+
+```sh
+"$plan" --space canvas handled '{"space":"canvas","revision":7,"task":"keyboard","events":[{"source":"pr","cursor":12}]}'
+```
+
+This records a separate receipt in `handled.sqlite`. It never marks seen,
+answers a question, changes task status or takes a PR action. An unanswered
+question, stale selection or unrelated event blocks the request.

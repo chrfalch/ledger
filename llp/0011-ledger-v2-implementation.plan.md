@@ -56,6 +56,11 @@ adapter is required for ordinary planning.
   in **What's new**. Test opening a task, explicit task and space clears,
   and equivalent agent commands. Preserve unseen arrivals during a clear.
   Verify no answer, status change, publication, launch or merge follows.
+- **B.5** lets the operator select several tasks in one space while the
+  sheet edits one task. Test that a fresh agent can retrieve recent events
+  for exactly those tasks after their badges clear. Record handled events
+  individually, independently of seen receipts. Reject stale selections
+  and unanswered questions. Selection never authorises execution.
 - **E10** asks before removing a clean, reproducible checkout. Verify a
   pushed pin, stopped writers, retained evidence and safe reconstruction.
   Keep local-only changes, uncertain files and explicit retention overrides.

@@ -38,6 +38,17 @@ test('explicit agent selection is independent of layout and cannot overwrite a n
   store.agentSelection('canvas', { itemId: 'keyboard', revision: 1 });
   assert.deepEqual(await (await get(path)).json(), { itemId: 'keyboard', revision: 2 });
   assert.deepEqual(await (await post(path, { itemId: null, revision: 2 })).json(), { itemId: null, revision: 3 });
+  const pair = { itemIds: ['keyboard', 'shared-layout'], revision: 3 };
+  const both = { ...pair, itemId: null, revision: 4 };
+  assert.deepEqual(await (await post(path, pair)).json(), both);
+  assert.deepEqual(await (await get(path)).json(), both);
+  assert.equal((await post(path, pair)).status, 409);
+  assert.equal((await post(path, { revision: 4, itemId: null })).status, 409);
+  for (const itemIds of [['keyboard','keyboard'], ['keyboard','baseline'], [null], ['inbox']]) {
+    assert.equal((await post(path, { revision: 4, itemIds })).status, 400);
+  }
+  assert.deepEqual(await (await get(path)).json(), both);
+  assert.deepEqual(await (await post(path, { revision: 4, itemIds: [] })).json(), { revision: 5, itemId: null });
   assert.deepEqual(store.view('canvas'), before);
 });
 

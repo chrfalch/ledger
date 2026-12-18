@@ -1,5 +1,5 @@
 import { useChanges } from './Changes';
-import { useAgentSelected } from './AgentSelection';
+import { useAgentSelection } from './AgentSelection';
 import { displayStage } from '../core/parent-progress';
 import {
   Background, BaseEdge, getBezierPath, Handle, MarkerType, Position as Side, ReactFlow,
@@ -101,7 +101,7 @@ function Card({ positionAbsoluteX, data, id, height, width: cardWidth }: NodePro
   if (count) summaryParts.push(count);
   if (checklist.length) summaryParts.push(`${done} of ${checklist.length} subtasks checked`);
   if (needs > 0) summaryParts.push(`${needs} ${needs === 1 ? 'prerequisite' : 'prerequisites'}`);
-  const agentSelected = useAgentSelected(item.id);
+  const { agentSelected, toggle } = useAgentSelection(item.id);
   if (agentSelected) summaryParts.push('Selected for agent');
   const affected = useChanges().marked.get(item.id);
   const changed = folded ? affected?.length : Number(affected?.includes(item.id) ?? false);
@@ -125,7 +125,9 @@ function Card({ positionAbsoluteX, data, id, height, width: cardWidth }: NodePro
       <Handle id="children" type="source" position={Side.Bottom} isConnectable={false} />
       <Handle id="waits" type="target" position={Side.Left} isConnectable={false} />
       <Handle id="prerequisite" type="source" position={Side.Right} isConnectable={false} />
-      <button id={'card-' + item.id} className="content" disabled={busy} onClick={() => open(item.id)}
+      <button id={'card-' + item.id} className="content" disabled={busy}
+        aria-description={item.kind === 'task' ? 'Shift-click to toggle agent selection' : undefined}
+        onClick={event => event.shiftKey && item.kind === 'task' ? toggle() : open(item.id)}
         title={latest ? `${item.title}\n${latest.stage} · ${latest.agent}: ${latest.note}` : item.title}>
         {!folded && !data.group && <code>{item.id}</code>}
         <strong>{item.title}</strong>
@@ -514,7 +516,7 @@ export function Canvas({ camera, recordCamera, cue, related, clearRelated, board
         const { clientX: x, clientY: y } = event;
         setSelectedEdge(current => current?.id === edge.id ? undefined : { id: edge.id, x, y });
       }}
-      elementsSelectable={false} deleteKeyCode={null} minZoom={0.01} maxZoom={2}
+      elementsSelectable={false} selectionKeyCode={null} deleteKeyCode={null} minZoom={0.01} maxZoom={2}
       proOptions={{ hideAttribution: true }}
       onNodeDragStart={() => setGesturing(true)}
       onNodeDrag={(_, { id, position }) => setDrag({ id, position })}

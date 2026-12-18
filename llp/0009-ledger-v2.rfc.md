@@ -114,6 +114,11 @@ displayed snapshot. Preserve later arrivals even during a clear or retry.
 Seeing an update never answers a question, resolves a wait, approves a
 change or starts work. Retain outstanding decisions and task history.
 Agents can retrieve changed tasks and targeted details on request.
+Persist a revisioned selection per space, separate from the open sheet.
+Reading selected tasks includes recent updates already seen. Record
+completed follow-up separately for exact task and event pairs. A handled
+receipt cannot substitute for a decision, an answer, or execution evidence.
+Opening another sheet, reading events or selecting tasks never handles them.
 
 ### Task working memory
 
