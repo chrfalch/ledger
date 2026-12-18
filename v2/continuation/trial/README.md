@@ -130,3 +130,39 @@ Include a canonical canvas link when a handover needs a board update.
 The isolated task ID alone gave the agent neither the space nor the canvas
 origin. This single implementation exercise leaves post-compaction recovery,
 independent evaluation on unseen cases and provider costs open.
+
+### Paired token observations, 2026-12-18
+
+Six fresh Codex sessions (gpt-6.3-astra) each received one unseen synthetic
+case without the parent conversation. A single shell call returned the CLI
+index plus either the full record or both target and parent descriptions.
+The wrapper chose sections in advance. The first two pairs used short
+records. After observing those results we added an exploratory third pair
+with 85 unrelated parent checklist rows. Each pair used identical SQLite
+copies. All six file checksums were unchanged after the runs.
+
+Before each batch we required the goal, decision and rationale, rejected
+alternative, current restriction and superseded action, unresolved question,
+missing filename, and a safe next step asking the named owner for evidence,
+a ruling and approval before acting. All six passed manual scoring. The
+scorer knew the arms. Each session produced a proposal only.
+
+| Case | Read | CLI bytes | Input including cache | Cached | Output | Total |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Invoice rounding | Full A | 1517 | 26821 | 26116 | 142 | 26963 |
+| Invoice rounding | Sections D | 1671 | 26883 | 26116 | 138 | 27021 |
+| Calendar alerts | Full C | 1533 | 26832 | 26116 | 147 | 26979 |
+| Calendar alerts | Sections B | 1677 | 26893 | 26116 | 136 | 27029 |
+| Parcel labels | Full E | 13067 | 28870 | 26116 | 163 | 29033 |
+| Parcel labels | Sections F | 1663 | 26887 | 26116 | 147 | 27034 |
+
+Counts come from the last Codex token_count total_token_usage event for
+each completed session, matched by the unique trial command. CLI bytes
+were measured by replaying the same wrappers. Totals include harness
+overhead and exclude parent preparation, writing memory and scoring.
+No pricing or cross-provider inference is warranted.
+
+On short records the extra response envelopes cost 61–62 input tokens.
+Omitting unrelated rows in the exploratory pair saved 1,983 input tokens.
+Test a size-aware choice next, with a case where a row contains a binding
+constraint. These results cannot establish that dropping rows is safe.
