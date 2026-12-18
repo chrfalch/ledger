@@ -157,13 +157,13 @@ The label, clock and readings are supplied by the caller. This is no proof
 of installation identity, disk capacity, budget or a reserved account.
 It never admits, starts or moves work.
 
-## D.1 and D.2 · Parallel Codex advice
+## D.1 and D.2 · Parallel placement advice
 
 Run `node --import tsx v2/placement/parallel.ts INPUT.json` or call
 `parallelAdvice(input, now)`. Pass only independent, ready tasks, in
 enqueue order. Active priority wins first. Given equal priority the
 original order wins. The planner greedily uses the eligible machine
-with the fewest projected active runs, then higher CLI quota, then ID.
+with the fewest projected active runs, then higher verified pool quota, then ID.
 Within that machine it uses the subscription picker. Each proposed
 assignment deducts one machine slot, the estimated disk footprint and
 one shared subscription slot from the rest of this batch. It never
@@ -176,12 +176,12 @@ repository root.
 input=$(mktemp)
 node --input-type=module >"$input" <<'JS'
 const at = Date.now()
-const machines = ['a','b'].map(id => ({id, lastSeen:at, capabilities:['codex.quota'],
-  runningTasks:0, subscriptionRemaining:75, maxRuns:2, freeBytes:8000000000}))
+const machines = ['a','b'].map(id => ({id, lastSeen:at, capabilities:[],
+  runningTasks:0, maxRuns:2, freeBytes:8000000000}))
 const bindings = machines.map(({id:machine}) => ({
   machine, instance:'local', provider:'codex', subscription:'shared'
 }))
-const tasks = ['one','two'].map(id => ({id, required:[], diskBytes:1000000000,
+const tasks = ['one','two'].map(id => ({id, provider:"codex", required:[], diskBytes:1000000000,
   budget:{dispatchAllowed:true, validUntil:at+30000}}))
 console.log(JSON.stringify({machines, tasks, verified:bindings.map(b=>({...b, at})),
   pool:{subscriptions:[{id:'shared',provider:'codex',slots:2}], bindings,
@@ -205,9 +205,15 @@ rm "$input"
   verification expire after 60 seconds. Use opaque IDs only.
 - If subscriptions cannot be verified, pass `verified:[]` and empty arrays
   for the four pool properties. Inspect `rankedHosts` for machine-only
-  evidence and `candidates` for exclusions. CLI quota is a host signal,
-  never evidence of an account binding.
+  evidence and `candidates` for exclusions. Host-wide quota is ignored.
 - Exit 0 means all tasks have proposals, 2 means at least one is blocked,
   and 1 means invalid input. This is a single snapshot with no writes,
   live authentication, parent admission, account reservation or launches.
   Recheck all evidence before real admission.
+
+Any orchestrator can use this command. Set each task's `provider` to the
+opaque worker provider ID used in its enrolled bindings. Omitting it gives
+host rankings only. Earlier inputs that implicitly requested Codex must now
+specify `"provider":"codex"` to receive a proposal. Count an active parent
+against its own pool using `pool.reservations`. Neither the parent's login
+nor another worker's quota can establish the requested worker's capacity.

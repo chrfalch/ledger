@@ -19,10 +19,7 @@ export type SubscriptionRequest = {
   machine: string; provider: string; session: string; now: number; maxAgeMs: number;
 };
 
-export function pickSubscription(pool: Pool, request: SubscriptionRequest) {
-  const { machine, provider, session, now, maxAgeMs } = request;
-  if (![machine, provider, session].every(Boolean) || !Number.isSafeInteger(now) ||
-      !Number.isSafeInteger(maxAgeMs) || maxAgeMs < 0) throw Error('Invalid subscription request');
+export function validatePool(pool: Pool) {
   const accounts = new Map(pool.subscriptions.map(s => [s.id, s]));
   if (accounts.size !== pool.subscriptions.length || pool.subscriptions.some(s =>
     !s.id || !s.provider || !Number.isSafeInteger(s.slots) || s.slots < 1))
@@ -44,7 +41,14 @@ export function pickSubscription(pool: Pool, request: SubscriptionRequest) {
     sessions.add(r.session);
     used.set(r.subscription, (used.get(r.subscription) ?? 0) + 1);
   }
+  return used;
+}
 
+export function pickSubscription(pool: Pool, request: SubscriptionRequest) {
+  const { machine, provider, session, now, maxAgeMs } = request;
+  if (![machine, provider, session].every(Boolean) || !Number.isSafeInteger(now) ||
+      !Number.isSafeInteger(maxAgeMs) || maxAgeMs < 0) throw Error('Invalid subscription request');
+  const used = validatePool(pool);
   const bindings = pool.bindings.filter(b => b.machine === machine && b.provider === provider);
   const pin = pool.reservations.find(r => r.session === session);
   if (pin) {

@@ -80,7 +80,13 @@ supports A through D. Use the [release instructions](../v2/everywhere/README.md)
 
 Keep pre-thread placement advice available as a later experiment.
 The existing recommendation card is linked from A and D.1. No harness
-adapter is required for ordinary planning.
+adapter is required for ordinary planning. The orchestrator can use any
+harness. Keep provider probes optional and separate from scheduling.
+Rank hosts using machine evidence alone. A worker proposal also requires
+an explicit provider, verified binding, fresh capacity and budget. Never
+infer a worker account from the orchestrator. Test with an unfamiliar
+provider, mixed parent and child providers, and no provider installed.
+Missing usage leaves an attributed attempt with unknown coverage.
 
 ### B · Follow-up and waiting
 

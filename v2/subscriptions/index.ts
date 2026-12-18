@@ -136,11 +136,17 @@ export class SubscriptionRegistry {
       .run(session, machine, instance, subscription, provider).changes;
   }
 
-  // The caller must first verify the old session has stopped.
-  rebalance(previous: Reservation, next: SubscriptionRequest) {
+  // The trusted caller verifies the stopped session and exact replacement
+  // under the same transaction. A missing or asynchronous verdict fails closed.
+  rebalance(previous: Reservation, next: SubscriptionRequest,
+    verifyHandoff: (from: Readonly<Reservation>, to: Readonly<Reservation>) => boolean) {
     return write(this.db, () => {
       if (!this.release(previous)) throw Error('No matching active subscription pin');
-      return this.reserveNew(next);
+      const replacement = this.reserveNew(next);
+      if (typeof verifyHandoff !== 'function' ||
+          verifyHandoff(Object.freeze({ ...previous }), Object.freeze({ ...replacement })) !== true)
+        throw Error('Handoff not authorised');
+      return replacement;
     });
   }
 }

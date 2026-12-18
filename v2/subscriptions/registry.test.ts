@@ -105,19 +105,19 @@ test('admission and handoff join the caller transaction, including rollback and 
   assert.deepEqual(registry.reserveNew(request), pin);
 
   db.exec("BEGIN IMMEDIATE; INSERT INTO admissions VALUES ('first')");
-  assert.throws(() => registry.rebalance(pin, request), /released/);
-  assert.throws(() => registry.rebalance(pin, { ...second, now: 120 }), /fresh quota/);
+  assert.throws(() => registry.rebalance(pin, request, () => true), /released/);
+  assert.throws(() => registry.rebalance(pin, { ...second, now: 120 }, () => true), /fresh quota/);
   assert.equal(registry.reserve(second).kind, 'blocked');
   assert.deepEqual(registry.reserve(request), { kind: 'pinned', pin });
   assert.equal(db.prepare('SELECT session FROM admissions').get()?.session, 'first');
-  assert.deepEqual(registry.rebalance(pin, second), { ...remote, session: 'second' });
+  assert.deepEqual(registry.rebalance(pin, second, () => true), { ...remote, session: 'second' });
   db.exec('ROLLBACK');
   assert.deepEqual(registry.reserve(request), { kind: 'pinned', pin });
 
   backup(registry);
   const next = { ...request, session: 'fresh' };
-  assert.deepEqual(registry.rebalance(pin, next), { ...other, session: next.session });
-  assert.throws(() => registry.rebalance(pin, second), /No matching/);
+  assert.deepEqual(registry.rebalance(pin, next, () => true), { ...other, session: next.session });
+  assert.throws(() => registry.rebalance(pin, second, () => true), /No matching/);
   assert.equal(registry.reserve(request).kind, 'blocked');
   assert.equal(registry.reserve(second).kind, 'reserved');
 });
@@ -175,4 +175,21 @@ test('independent writers race for the final fleet slot and replay after reopeni
       assert.equal(result.pin.session, requests[1 - winner].session);
     }
   } finally { reopened.close(); }
+});
+
+test('handoff approval is required for the actual replacement and refusal preserves the old pin', t => {
+  const { registry } = fixture(t);
+  registry.report({ ...local, at: 100, remaining: 90 }, 100);
+  const pin = registry.reserveNew(request);
+  assert.throws(() => registry.rebalance(pin, second, undefined as never), /not authorised/);
+  assert.throws(() => registry.rebalance(pin, second, (_, to) => to.instance === 'other'), /not authorised/);
+  assert.throws(() => registry.rebalance(pin, second, () => { throw Error('offline'); }), /offline/);
+  assert.ok(registry.isPinned(pin));
+  const replacement = registry.rebalance(pin, second, (from, to) => {
+    assert.deepEqual(from, pin);
+    assert.deepEqual(to, { ...remote, session: second.session });
+    return Object.isFrozen(from) && Object.isFrozen(to);
+  });
+  assert.ok(registry.isPinned(replacement));
+  assert.equal(registry.isPinned(pin), false);
 });

@@ -82,3 +82,14 @@ test('projected responses preserve partial and absent coverage, reject raw text 
       { input_tokens: 5 }].map(usage => ({ messages: [{ ...message, usage }] }))])
     assert.throws(() => decodeAttempt({ ...input, ...bad }));
 });
+
+test('unrecognised providers can record attempts without guessing a counter format', async t => {
+  const [outbox, hub] = files(t);
+  const packet = { ...input, provider: 'future-provider', model: 'unpriced' };
+  assert.throws(() => decodeAttempt(packet), /Unknown counter format/);
+  const { tree } = await ingestAttempt({ ...packet, messages: [{ id: 'm', final: true, usage: null }] }, outbox, hub);
+  assert.equal(tree.attempts, 1);
+  assert.ok(tree.labels.includes('unsupported-provider'));
+  assert.equal(tree.observed.pricedSubtotalUsd, null);
+  assert.equal(tree.costCoverage, 'unavailable');
+});

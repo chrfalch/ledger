@@ -28,12 +28,34 @@ together. An outer transaction must commit before relying on its result.
   independent target evidence with the assignment and call `isPinned(pin)`
   for a read-only registry check. A pin alone grants no execution rights.
 - After verified reconciliation, `release(pin)` returns true only for the
-  exact active assignment. Released session IDs stay retired. After an
-  authorised handoff, `rebalance(pin, freshRequest)` atomically releases
-  and reserves a new session. Failure leaves the previous pin intact.
+  exact active assignment. Released session IDs stay retired.
+  `rebalance(pin, freshRequest, verifyHandoff)` replaces a pin only if the
+  trusted synchronous verifier confirms the former session stopped and
+  authorisation covers the exact replacement. A refusal rolls back both changes.
 
 The caller supplies authentication, target checks, time policy and
 handoff evidence. No automatic expiry releases uncertain work. The
 disposable fixture retains usage history and retired IDs.
 
 Run `node_modules/.bin/tsx --test v2/subscriptions/*.test.ts`.
+
+## D.2 · Read the default Codex CLI workspace
+
+Run `node v2/subscriptions/codex.ts MACHINE` from the checkout on Node 26.
+This opt-in probe uses Codex CLI 0.179.0 app-server, including the experimental
+workspace routing field. It requests no proactive refresh. Two account reads
+around the quota response must agree on user, workspace and plan. The quota
+must name that workspace and cover the full next minute. Missing evidence
+returns exit 1 with a generic diagnostic. A known hold returns zero remaining.
+
+The output identifies the default CLI workspace by a deterministic SHA-256
+fingerprint. Treat fingerprints as linkable pseudonyms. Multiple seats in one
+workspace share one conservative pool. This cannot identify the account used
+by a T3 worker, prove billing identity or grant execution. No credentials,
+raw account IDs, email, or workspace names are exported.
+
+Authenticate the machine independently. Compare a new sample to its enrolled
+binding with `matchesCodexBinding(binding, sample, now)` before reporting and
+again at pickup against the pin. Check quota separately. Keep report age below
+60 seconds. An unavailable or changed reading disqualifies that target even
+when another machine reports quota. Never register capacity from a sample.

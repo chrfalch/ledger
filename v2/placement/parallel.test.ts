@@ -12,7 +12,7 @@ function fixture(at = now): ParallelInput {
     maxRuns: 3, subscriptionRemaining: 75, capabilities: ['codex.quota', 'runtime.node26'] }));
   const bindings = machines.map(m => ({ machine: m.id, instance: 'local', provider: 'codex', subscription: 'shared' }));
   return { machines, verified: bindings.map(b => ({ ...b, at })),
-    tasks: ['first', 'second', 'third'].map(id => ({ id, diskBytes: 60, required: ['runtime.node26'],
+    tasks: ['first', 'second', 'third'].map(id => ({ id, provider: 'codex', diskBytes: 60, required: ['runtime.node26'],
       budget: { dispatchAllowed: true, validUntil: at + 90_000 } })),
     pool: { subscriptions: [{ id: 'shared', provider: 'codex', slots: 3 }], bindings, reservations: [],
       reports: [{ subscription: 'shared', at, remaining: 75 }] } };
@@ -57,7 +57,7 @@ test('shared slots, existing pins, minimum quota and binding drift are independe
 
 test('deny unknown or stale input, missing budgets and unavailable explicit choices', () => {
   for (const patch of [{ freeBytes: null }, { lastSeen: now - 60_001 }, { runningTasks: null },
-    { lastSeen: now + 2000 }, { subscriptionRemaining: null }, { capabilities: ['codex.quota'] }]) {
+    { lastSeen: now + 2000 }, { capabilities: ['codex.quota'] }]) {
     const input = fixture();
     for (const m of input.machines) Object.assign(m, patch);
     assert.ok(parallelAdvice(input, now).decisions.every(d => !d.assignment && !d.rankedHosts.length));
@@ -94,4 +94,38 @@ test('CLI never prints private fields and returns partial advice when subscripti
   const bad = run();
   assert.equal(bad.status, 1);
   assert.doesNotMatch(bad.stdout + bad.stderr, /PRIVATE/);
+});
+
+test('a Claude parent can plan mixed workers without borrowing quota from either provider', () => {
+  const input = fixture();
+  input.tasks[0].provider = 'claudeAgent';
+  input.tasks[1].provider = 'codex';
+  input.tasks[2].provider = 'claudeAgent';
+  const binding = { machine: 'a', instance: 'sonnet', provider: 'claudeAgent', subscription: 'claude' };
+  input.machines[0].runningTasks = 0;
+  input.machines[0].capabilities = ['runtime.node26'];
+  input.pool.bindings = [...input.pool.bindings, binding];
+  input.pool.subscriptions = [...input.pool.subscriptions, { id: 'claude', provider: 'claudeAgent', slots: 1 }];
+  input.verified.push({ ...binding, at: now });
+  assert.equal(parallelAdvice(input, now).decisions[0].assignment, undefined);
+  input.pool.reports = [...input.pool.reports, { subscription: 'claude', remaining: 25, at: now }];
+  const result = parallelAdvice(input, now);
+  assert.deepEqual(result.decisions.map(d => d.assignment && [d.assignment.provider, d.assignment.machine]),
+    [['claudeAgent', 'a'], ['codex', 'b'], undefined]);
+  input.verified.pop();
+  assert.equal(parallelAdvice(input, now).decisions[0].assignment, undefined);
+});
+
+test('an unfamiliar worker needs no harness integration and a missing provider only ranks hosts', () => {
+  const input = fixture();
+  for (const task of input.tasks) task.provider = 'future-worker';
+  input.tasks[0].provider = undefined;
+  for (const host of input.machines) host.capabilities = ['runtime.node26'];
+  for (const row of [...input.pool.subscriptions, ...input.pool.bindings, ...input.verified])
+    row.provider = 'future-worker';
+  const [unspecified, first, second] = parallelAdvice(input, now).decisions;
+  assert.deepEqual(unspecified.rankedHosts, ['a', 'b']);
+  assert.equal(unspecified.assignment, undefined);
+  assert.equal(first.assignment?.provider, 'future-worker');
+  assert.equal(second.assignment?.machine, 'b');
 });

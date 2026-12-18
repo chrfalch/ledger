@@ -222,3 +222,36 @@ detect records absent from the snapshot unless a gap was recorded.
 5. **Remote reporting**: The [portable reader](../everywhere/README.md) and task sheet
    can read task and tree summaries without the worker. Real usage still
    depends on attributed imports and a populated hub.
+
+## Signed delivery between trusted machines
+
+Use one private local SQLite outbox per installation, task, parent and run.
+Either Claude or Codex may orchestrate. Attribute the parent's own counters
+separately from each worker, using the provider that produced each record.
+The relay uses the existing attempt input format. It has no launch permission.
+
+Run `node --import tsx v2/meter/relay.ts key PRIVATE_KEY` on each machine
+once. Exchange only the printed public keys over an authenticated channel.
+Pin one hub key per database and verify the worker key and scope independently
+before accepting a delivery. Store private keys locally, outside the transfer
+directory. Signatures authenticate metadata but do not encrypt it. Use only
+an access-controlled channel and never transfer transcripts.
+
+```sh
+relay() { node --import tsx v2/meter/relay.ts "$@"; }
+scope='{"installation":"worker","task":"child","parent":"root","run":"run"}'
+# Worker (use parent: null for a root task)
+relay queue worker.pem out.db "$scope" <attempt.json
+relay send worker.pem out.db "$scope" >packet
+# Hub after transfer
+relay receive hub.pem hub.db "$scope" "$workerPublic" <packet >receipt
+# Worker after returning the receipt
+relay ack worker.pem out.db "$scope" "$hubPublic" <receipt
+```
+
+Repeat send, receive and ack until both pending counts are zero. A lost
+receipt leaves the worker journal pending. Retrying the same packet against
+the same hub deduplicates committed records. If the pending batch changed,
+send it again for a matching receipt. Acknowledge only after a successful
+receive. This is explicit delivery with local hub durability. It does not
+provide an off-host recovery barrier, automated collection or a daemon.

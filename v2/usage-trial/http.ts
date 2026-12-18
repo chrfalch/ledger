@@ -182,7 +182,7 @@ function parseSourceEvent(raw: unknown): SourceMeterEvent {
   }
 }
 
-function parseUploadBatch(raw: unknown, actorInstallation: string): MeterUploadBatch {
+export function parseUploadBatch(raw: unknown, actorInstallation: string): MeterUploadBatch {
   if (!isPlainObject(raw)) throw new RequestError(400, 'Invalid upload batch');
   checkAllowedKeys(raw, ALLOWED_BATCH_KEYS, 'upload batch');
   const batchId = checkId(raw.batchId, 'batchId');
