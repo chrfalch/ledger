@@ -33,9 +33,13 @@ export async function loadPreferences(space: string): Promise<Preferences | null
 
 // Preserve write order within a tab. Camera reports are debounced by Zoom.
 export function savePreferences(space: string, preferences: Preferences) {
-  const body = JSON.stringify(preferences);
+  // Layout tuples contain ASCII IDs and numbers. Oversized boards can still
+  // arrange locally and save the other preferences within the HTTP limit.
+  const serialized = JSON.stringify(preferences);
+  const body = serialized.length <= 512 * 1024 ? serialized :
+    JSON.stringify({ ...preferences, filterLayout: undefined });
   const write = (writes.get(space) ?? Promise.resolve()).then(async () => {
-    const result = await fetch(path(space), { method: 'POST', keepalive: true, headers, body, signal: AbortSignal.timeout(4000) });
+    const result = await fetch(path(space), { method: 'POST', keepalive: body.length <= 64 * 1024, headers, body, signal: AbortSignal.timeout(4000) });
     if (!result.ok) throw Error('Could not save canvas preferences');
   }).catch(() => { console.warn('Could not save canvas preferences'); });
   writes.set(space, write);

@@ -1,6 +1,7 @@
 import { ChangeProvider } from './Changes';
 import { AgentSelection, AgentBadge } from './AgentSelection';
 import { loadPreferences, readRoute, savePreferences } from './navigation';
+import type { FilterLayout } from '../core/preferences.js';
 import type { Viewport } from '@xyflow/react';
 import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -61,12 +62,18 @@ function App() {
     open(id);
   }
 
-  const [restored, setRestored] = useState<{ epoch: number; camera?: Viewport }>({ epoch: 0 });
+  const [restored, setRestored] = useState<{ epoch: number; camera?: Viewport; filterLayout?: FilterLayout }>({ epoch: 0 });
   const navigating = useRef(false);
   const currentHash = useRef('');
   const dirty = useRef(false);
   const seenCue = useRef<string | null | undefined>(undefined);
   useEffect(() => { dirty.current = false; }, [panel]);
+  function recordLayout(filterLayout: FilterLayout) {
+    const active = preferences.current;
+    if (!active || active.space !== space?.id) return;
+    // The fit that follows saves its camera with these private coordinates.
+    active.value = { ...active.value, camera: undefined, filterLayout };
+  }
   function recordCamera(camera: Viewport) {
     if (navigating.current || location.hash !== currentHash.current || !space) return;
     const active = preferences.current;
@@ -114,7 +121,7 @@ function App() {
           }
         }
         setFocusId(focus);
-        setRestored(prev => ({ epoch: prev.epoch + 1, camera: value.camera }));
+        setRestored(prev => ({ epoch: prev.epoch + 1, camera: value.camera, filterLayout: value.filterLayout }));
       } else if (focus && !route) {
         setRelated(undefined);
         setFilter(cardStates);
@@ -157,6 +164,7 @@ function App() {
     const changedGraph = old.related !== related || old.states.join() !== filter.join();
     if (!changedGraph && old.panel === drawer && old.selected === detailId) return;
     active.value = { collapsed: old.collapsed, states: [...filter], related, selected: detailId, panel: drawer,
+      filterLayout: old.states.join() === filter.join() ? old.filterLayout : undefined,
       camera: old.related !== related ? undefined : old.camera };
     savePreferences(active.space, active.value);
   }, [space?.id, filter, related, drawer, detailId]);
@@ -318,7 +326,7 @@ function App() {
           <div className="board" ref={board} inert={drawerOpen}>
             <AgentBadge entries={entries} />
             {space && <RemovalFade key={space.id} entries={entries} />}
-            {entries.length ? <Canvas camera={restored.camera} recordCamera={recordCamera} cue={cue} related={related} clearRelated={() => setRelated(undefined)} filter={filter} board={board} key={space!.id + ':' + focusId + ':' + restored.epoch} entries={entries} focusId={focusId} jump={jump}
+            {entries.length ? <Canvas filterLayout={restored.filterLayout} recordLayout={recordLayout} camera={restored.camera} recordCamera={recordCamera} cue={cue} related={related} clearRelated={() => setRelated(undefined)} filter={filter} board={board} key={space!.id + ':' + focusId + ':' + restored.epoch} entries={entries} focusId={focusId} jump={jump}
               setGesturing={setGesturing}
               busy={disabled} open={open} save={save} visit={visit}
               editRow={(id, rowId) => setPanel({ type: 'row', id, rowId })} /> :

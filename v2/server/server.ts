@@ -313,7 +313,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       throw new RequestError(415, 'Expected application/json');
     }
     const arrangement = path === '/api/arrange';
-    const command = await readCommand(request, arrangement || path === '/api/changes/seen');
+    const command = await readCommand(request, arrangement || !!preferences || path === '/api/changes/seen');
     if (path === '/api/changes/seen') {
       try { return json(response, 200, clearChanges({ store, inboxFile, workFile }, command)); }
       catch (error) {

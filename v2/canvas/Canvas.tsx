@@ -6,6 +6,7 @@ import {
   useReactFlow, useUpdateNodeInternals, useViewport, type Viewport, type Edge, type EdgeProps, type Node, type NodeProps,
 } from '@xyflow/react';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import type { FilterLayout } from '../core/preferences.js';
 import type { Position, SpaceView } from '../core/planning.js';
 import type { FixtureCommand } from '../server/commands.js';
 import { promoteRow, update, uuid } from './api';
@@ -197,12 +198,15 @@ function Zoom({ recordCamera, restored, readFromTop, temporary, related, clearRe
   recordCamera: (camera: Viewport) => void; restored: boolean; readFromTop: boolean; temporary: boolean; arrange: (zoom: number) => void; busy: boolean; failed: boolean; refit: number; hidden?: boolean;
 }) {
   const { x, y, zoom } = useViewport();
+  const [fitted, setFitted] = useState(0);
   const report = useRef(recordCamera);
   useEffect(() => { report.current = recordCamera; });
-  useEffect(() => {
+  useLayoutEffect(() => {
+    // Never pair a newly arranged layout with the pre-fit camera.
+    if (refit !== fitted) return;
     const timer = window.setTimeout(() => report.current({ x, y, zoom }), 100);
     return () => clearTimeout(timer);
-  }, [x, y, zoom, related]);
+  }, [x, y, zoom, related, refit, fitted]);
   const { zoomIn, zoomOut, fitView, getViewport, setViewport, getNodes, getNodesBounds } = useReactFlow();
   const controls = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -219,6 +223,30 @@ function Zoom({ recordCamera, restored, readFromTop, temporary, related, clearRe
     observer.observe(flow);
     return () => observer.disconnect();
   }, [x, zoom]);
+  // Older filtered views saved a camera without its temporary layout. Check
+  // once on entry, never while the user pans or the live board changes.
+  const checkCamera = useRef(restored);
+  useEffect(() => {
+    if (!checkCamera.current || hidden) return;
+    const frame = requestAnimationFrame(() => {
+      const flow = controls.current?.closest<HTMLElement>('.react-flow');
+      const nodes = getNodes();
+      if (!flow || !nodes.length) return;
+      checkCamera.current = false;
+      const { x, y, zoom } = getViewport();
+      if (nodes.some(node => {
+        const left = node.position.x * zoom + x;
+        const top = node.position.y * zoom + y;
+        return left < flow.clientWidth && top < flow.clientHeight
+          && left + node.width! * zoom > 0 && top + node.height! * zoom > 0;
+      })) return;
+      const first = nodes.reduce((a, b) => a.position.y < b.position.y ||
+        (a.position.y === b.position.y && a.position.x < b.position.x) ? a : b);
+      void setViewport({ zoom, x: autoFit.padding.x - first.position.x * zoom,
+        y: Math.max(autoFit.padding.top, 54 * zoom) - first.position.y * zoom });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [hidden, getNodes, getViewport, setViewport]);
   const previous = useRef<ReturnType<typeof getViewport> | null>(null);
   const initialRelated = useRef(restored ? related : undefined);
   useEffect(() => {
@@ -234,7 +262,6 @@ function Zoom({ recordCamera, restored, readFromTop, temporary, related, clearRe
       previous.current = null;
     }
   }, [related, getViewport, setViewport, fitView]);
-  const [fitted, setFitted] = useState(0);
   const [initialTop] = useState(readFromTop);
   useEffect(() => {
     if (!refit && !initialTop) return;
@@ -281,7 +308,7 @@ function Zoom({ recordCamera, restored, readFromTop, temporary, related, clearRe
       <button aria-label="Zoom in" title="Zoom in" onClick={() => zoomIn()}><Icon name="add" /></button>
       {related ? <button className="arrange" onClick={clearRelated}>Back to graph</button> :
       <button className="arrange"  disabled={busy || fitted !== refit} onClick={() => arrange(getViewport().zoom)}
-        title={temporary ? 'Fit matching cards without saving positions' : 'Arrange visible cards to fit this window and save their positions'}>
+        title={temporary ? 'Arrange matching cards for this view only' : 'Arrange visible cards to fit this window and save their positions'}>
         {failed ? 'Retry layout' : 'Auto layout'}
       </button>}
       <button aria-label="Fit to view" title="Fit to view" onClick={() => fitView(refit ? autoFit : fit)}><Icon name="fit" /></button>
@@ -297,9 +324,10 @@ function useAnchors(cards: CardBox[], key: string, preview = false) {
   return result;
 }
 
-export function Canvas({ camera, recordCamera, cue, related, clearRelated, board, entries, filter, focusId, jump, setGesturing, ...actions }: Actions & {
+export function Canvas({ camera, recordCamera, filterLayout, recordLayout, cue, related, clearRelated, board, entries, filter, focusId, jump, setGesturing, ...actions }: Actions & {
   related?: string; clearRelated: () => void;
   board: RefObject<HTMLDivElement | null>;
+  filterLayout?: FilterLayout; recordLayout: (points: FilterLayout) => void;
   camera?: Viewport; recordCamera: (camera: Viewport) => void;
   cue?: string | null;
   entries: Entry[];
@@ -420,6 +448,7 @@ export function Canvas({ camera, recordCamera, cue, related, clearRelated, board
       const parent = hidden.parents.get(card.entry.item.id);
       return parent ? { ...card, entry: parent.entry, height: expandedHeight(parent.entry) } : card;
     }) : allCards, [allCards, hidden, filtered, focus]);
+  const savedPoints = useMemo(() => filterLayout && new Map(filterLayout.map(([id, x, y]) => [id, { x, y }])), [filterLayout]);
   const filterKey = filter.join(',');
   const [previewRequest, setPreviewRequest] = useState<{ id: number; filterKey: string; worldWidth: number }>();
   const [preview, setPreview] = useState<{ key: string; points?: Map<string, Position> }>();
@@ -428,6 +457,7 @@ export function Canvas({ camera, recordCamera, cue, related, clearRelated, board
   const key = activeRequest ? JSON.stringify([activeRequest.id, filter]) : '';
   useEffect(() => {
     if (!key || !activeRequest || !board.current) {
+      if (previewRequest && previewRequest.filterKey !== filterKey) setPreviewRequest(undefined);
       setPreview(undefined);
       return;
     }
@@ -438,18 +468,19 @@ export function Canvas({ camera, recordCamera, cue, related, clearRelated, board
       arrangeTree(subset, activeRequest.worldWidth, Math.max(1, clientHeight - top - bottom))
     ).then(points => {
       if (cancelled) return;
+      recordLayout(Array.from(points, ([id, p]) => [id, p.x, p.y]));
       setPreview({ key, points });
       setRefit(n => n + 1);
     }).catch(() => {
       if (!cancelled) setPreview({ key });
     });
     return () => { cancelled = true; };
-  }, [key, activeRequest, board]);
-  const points = preview?.key === key ? preview.points : undefined;
+  }, [key, activeRequest, board, filterKey]);
+  const points = preview?.key === key ? preview.points : filtered && !focus ? savedPoints : undefined;
   const projected = useMemo(() => points ? subset.map(c => ({
     ...c, position: points.get(c.entry.item.id) ?? c.position,
   })) : subset, [subset, points]);
-  const anchored = useAnchors(projected, points ? key : '', true);
+  const anchored = useAnchors(projected, points ? key || 'restored' : '', true);
   const cards = points ? anchored : projected;
   const { boxes, owner } = useMemo(() => frames(cards), [cards]);
   const neighborsView = useMemo(() => {

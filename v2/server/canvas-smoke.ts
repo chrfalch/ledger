@@ -789,6 +789,46 @@ try {
     });
     await run(async store => {
       await page.setViewportSize({ width: 1280, height: 800 });
+      // Legacy filtered fits saved the camera but lost the visible-only positions.
+      const spaceId = 'offscreen';
+      store.apply({ action: 'create-space', operation: 'offscreen', spaceId, title: 'Offscreen' });
+      for (let i = 0; i < 8; i++) {
+        const id = 'far-' + i;
+        store.createAndPlace({ action: 'create', id, title: id, kind: 'task', operation: id }, spaceId, 'place-' + id);
+        store.apply({ action: 'update-placement', operation: 'position-' + id, spaceId, itemId: id,
+          revision: 1, position: { x: 980, y: 1460 + i * 300 }, folded: false, bookmarked: false });
+      }
+      const before = store.view(spaceId);
+      const viewer = await page.evaluate(() => localStorage.getItem('ledger.v2.viewer')!);
+      store.preferences(spaceId, viewer, { states: ['planned'], collapsed: false, camera: { x: 17, y: 50, zoom: 0.93 } });
+      await button('Refresh').click();
+      await spaces.click();
+      await button('Offscreen').click();
+      const first = page.locator('#card-far-0');
+      await first.waitFor();
+      await page.waitForFunction(() => {
+        const r = document.getElementById('card-far-0')?.getBoundingClientRect();
+        return r && r.top >= 48 && r.bottom < innerHeight;
+      });
+      const saved = page.waitForResponse(r => r.url().endsWith('/preferences/offscreen') &&
+        r.request().method() === 'POST' && r.request().postDataJSON().filterLayout?.length === 8 && r.ok());
+      await button('Auto layout').click();
+      await saved;
+      await page.waitForFunction(() => document.querySelector('.arrange:enabled'));
+      const pose = () => page.locator('.react-flow__viewport, .react-flow__node').evaluateAll(els =>
+        els.map(el => (el as HTMLElement).style.transform));
+      const arranged = await pose();
+      await page.reload();
+      await first.waitFor();
+      await page.waitForTimeout(350);
+      assert.deepEqual(await pose(), arranged);
+      assert.deepEqual(store.view(spaceId), before);
+      await page.getByRole('button', { name: /^Task state:/ }).click();
+      await button('Clear task state filter').click();
+      await page.waitForFunction(() => document.querySelector<HTMLElement>('[data-id="far-0"]')?.style.transform.includes('1460px'));
+      assert.deepEqual(store.view(spaceId), before);
+    });
+    await run(async store => {
       const spaceId = 'rollup';
       store.apply({ action: 'create-space', operation: 'rollup-space', spaceId, title: 'Container progress' });
       store.createAndPlace({ action: 'create', id: 'container', title: 'Parent', kind: 'task', operation: 'container' }, spaceId, 'place-container');

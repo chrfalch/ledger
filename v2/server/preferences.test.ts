@@ -11,7 +11,7 @@ test('view settings survive reopen without leaking across spaces, viewers or pla
   t.after(() => rmSync(dir, { recursive: true }));
   const viewer = 'a'.repeat(32);
   const prefs = { states: ['working'], camera: { x: 2, y: -15.5, zoom: 0.2 },
-    collapsed: true, related: 'shared-layout', panel: 'activity' };
+    filterLayout: [['keyboard', 17, 54]], collapsed: true, related: 'shared-layout', panel: 'activity' };
   const store = openFixture(dir);
   const before = store.view('canvas');
   const history = store.activity('canvas');
@@ -34,7 +34,9 @@ test('view settings survive reopen without leaking across spaces, viewers or pla
     assert.deepEqual(await (await get('canvas')).json(), selection);
     assert.equal((await save({ ...selection, selected: '../' })).status, 400);
     assert.equal((await save(prefs)).status, 200);
-    for (const patch of [{ camera: { ...prefs.camera, zoom: -1 } }, { states: ['unknown'] },
+    for (const patch of [{ filterLayout: [['keyboard', 1, 2], ['keyboard', 3, 4]] },
+      { filterLayout: [['bad/id', 0, 0]] }, { filterLayout: [['keyboard', '1', 0]] },
+      { camera: { ...prefs.camera, zoom: -1 } }, { states: ['unknown'] },
       { states: ['idea', 'idea'] }, { panel: 'details' }, { selected: 'shared-layout' }, { placement: {} }, { related: '../' }]) {
       assert.equal((await save({ ...prefs, ...patch })).status, 400);
     }
