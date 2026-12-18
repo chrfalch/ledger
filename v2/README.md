@@ -1,5 +1,7 @@
 # Ledger v2 development journal
 
+See [Ledger Everywhere](everywhere/README.md) for the read-only agent deployment pilot.
+
 Use [LLP 0011](../llp/0011-ledger-v2-implementation.plan.md) for task IDs.
 Keep implementation branches based on `feature/ledger-v2`. The integration
 PR stays in draft. The lab has no access to the installed CLI or task store

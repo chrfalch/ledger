@@ -1,0 +1,66 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { PlanningStore } from '../core/planning.js';
+import { startFixtureServer } from '../server/server.js';
+
+const { run } = await import(new URL('./client.mjs', import.meta.url).href);
+
+test('portable reads work against the canvas and leave activity and selections intact', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'everywhere-'));
+  const store = PlanningStore.create(join(dir, 'store.db'));
+  t.after(() => { store.close(); rmSync(dir, { recursive: true }); });
+  const spaceId = 'pilot';
+  store.apply({ action: 'create-space', operation: 'start', spaceId, title: 'Pilot' });
+  for (const id of ['a','b']) {
+    store.createAndPlace({ action: 'create', operation: id, id, kind: 'task', title: 'Goal ' + id }, spaceId, 'place-' + id);
+  }
+  store.report({ itemId: 'a', spaceId, revision: 0, stage: 'Working', agent: 'Tester', note: 'Started' });
+  const { server, url } = await startFixtureServer(store, '.');
+  t.after(() => { server.close(); });
+  const read = (...args: string[]) => run(url, spaceId, args);
+  const before = store.activity(spaceId);
+  assert.equal((await read('doctor','--online')).items, 2);
+  const recap = await read('recap');
+  assert.match(recap.context, /Partial/);
+  assert.equal(recap.recent.length, 1);
+  assert.equal(recap.recent[0].latest.note, 'Started');
+  assert.match(recap.recent[0].latest.at, /^\d{4}-.*Z$/);
+  assert.equal((await read('show','a')).url, url + '/#pilot?task=a');
+  await assert.rejects(read('show','missing'), /unavailable/);
+  assert.equal((await read('find','GOAL')).total, 2);
+  assert.equal((await read('activity')).entries.length, 2);
+  assert.deepEqual((await read('selected')).selected, []);
+  store.agentSelections(spaceId, { revision: 0, itemIds: ['a'] });
+  assert.equal((await read('selected')).selected[0].id, 'a');
+  const selection = store.agentSelections(spaceId, { revision: 1, itemIds: ['b','a'] });
+  assert.deepEqual((await read('selected')).selected.map((s: {id: string}) => s.id), ['b','a']);
+  assert.deepEqual(store.agentSelections(spaceId), selection);
+  assert.deepEqual(store.activity(spaceId), before);
+  await assert.rejects(run(url, 'other', ['recap']), /404/);
+});
+
+test('invalid commands stay offline, denials, redirects and incompatible responses fail closed', async t => {
+  const requests: string[] = [];
+  const server = createServer((req, res) => {
+    requests.push([req.method, req.url, req.headers['tailscale-user-login'], req.headers.authorization].join(' '));
+    if (req.url === '/api/spaces/denied') res.writeHead(403).end('private');
+    else if (req.url === '/api/spaces/bounce') res.writeHead(302, { Location: '/elsewhere' }).end();
+    else res.writeHead(200, { 'Content-Type': 'application/json' }).end('{"space":{"id":"wrong"},"entries":[]}');
+  });
+  await new Promise<void>(resolve => server.listen(0,'127.0.0.1', resolve));
+  t.after(() => { server.close(); });
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const url = 'http://127.0.0.1:' + address.port;
+  for (const args of [['edit'],['find',' '],['show','../task'],['recap','extra']]) {
+    await assert.rejects(run(url, 'pilot', args), /Expected/);
+  }
+  await assert.rejects(run(url, 'denied', ['recap']), /HTTP 403/);
+  await assert.rejects(run(url, 'bounce', ['recap']), /Redirects/);
+  await assert.rejects(run(url, 'pilot', ['recap']), /Incompatible/);
+  assert.deepEqual(requests, ['denied','bounce','pilot'].map(id => 'GET /api/spaces/' + id + '  '));
+});

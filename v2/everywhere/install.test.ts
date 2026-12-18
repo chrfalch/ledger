@@ -1,0 +1,57 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { tmpdir } from 'node:os';
+
+function fixture(t: import('node:test').TestContext) {
+  const home = mkdtempSync(join(tmpdir(), 'ledger-home-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const cli = join(home, '.local/bin/ledger-v2');
+  const installer = join(import.meta.dirname, 'install.mjs');
+  function run(...args: string[]) {
+    const result = spawnSync(process.execPath, args, { cwd: home, env: { HOME: home }, encoding: 'utf8' });
+    if (result.status !== 0) throw Error(result.stderr);
+    return JSON.parse(result.stdout);
+  }
+  return { home, cli, run, installer, install: (space = 'pilot') =>
+    run(installer, '--url', 'https://canvas.example.ts.net:8444', '--space', space) };
+}
+
+test('clean install, local diagnosis, repeat, switch, rollback and deactivate without harness state', t => {
+  const { home, cli, run, installer, install } = fixture(t);
+  const first = install();
+  assert.equal(install().unchanged, true);
+  const status = run(cli, 'doctor');
+  assert.equal(status.space, 'pilot');
+  assert.equal(status.version, first.version);
+  for (const dir of ['.agents', '.claude']) {
+    const skill = join(home, dir, 'skills/ledger-everywhere/SKILL.md');
+    assert.match(readFileSync(skill, 'utf8'), /name: ledger-everywhere/);
+    assert.equal(existsSync(join(home, dir, 'settings.json')), false);
+  }
+  assert.throws(() => run(cli, 'apply'), /Expected recap/);
+  assert.notEqual(install('other').release, first.release);
+  assert.equal(run(cli, 'doctor').space, 'other');
+  assert.equal(run(installer, '--rollback').release, first.release);
+  assert.deepEqual(run(cli, 'doctor'), status);
+  assert.equal(run(installer, '--rollback').active, false);
+  for (const path of status.links) assert.equal(existsSync(path), false);
+});
+
+test('refuse conflicts, insecure origins and modified release files', t => {
+  const { cli, run, installer, install } = fixture(t);
+  for (const origin of ['http://a.b.ts.net', 'https://x@y.z.ts.net', 'https://a.b.ts.net/path', 'https://example.org']) {
+    assert.throws(() => run(installer, '--url', origin, '--space', 'pilot'), /Expected/);
+  }
+  assert.throws(() => install('../other'), /Expected/);
+  mkdirSync(dirname(cli), { recursive: true });
+  writeFileSync(cli, 'local');
+  assert.throws(() => install(), /conflicting/);
+  assert.equal(readFileSync(cli, 'utf8'), 'local');
+  rmSync(cli);
+  const { release } = install();
+  appendFileSync(join(release, 'client.mjs'), 'changed');
+  assert.throws(() => run(cli, 'doctor'), /mismatch/);
+});

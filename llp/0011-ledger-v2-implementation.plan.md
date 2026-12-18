@@ -20,6 +20,24 @@ child (`roadmap-D1`). Undotted D1, C1 and other pilot codes below retain
 their original meanings. Keep the experiments as evidence and link to them
 from current tasks instead of reopening a completed rehearsal.
 
+### Ledger Everywhere · Deployment milestone
+
+The [Everywhere tree](https://mac-mini-m5-pro-1.tail0e98ab.ts.net:8444/#ledger-v2?task=everywhere)
+supports A through D. Use the [release instructions](../v2/everywhere/README.md).
+
+- EW.1 and EW.2 deliver a portable GET-only reader and an on-demand
+  skill. Keep startup silent and leave SQLite on M5 Pro 1.
+- EW.3 and EW.4 verify one-command installation, local diagnostics,
+  denied access, updates and rollback in disposable homes.
+- EW.5 qualifies fresh Codex and Neon sessions on M5 Pro 2 using the
+  [same prompts and evidence](../v2/everywhere/PILOT.md). A successful
+  HTTP request alone cannot qualify skill discovery or continuation.
+- EW.6 separately gates edits and execution on identity, scope,
+  revocation and revision checks. Operator access grants no agent role.
+- EW.7 stages read-only adoption per trusted host after EW.5. Retain the
+  local route on any host that cannot reach the authenticated endpoint.
+  Leave the previous Mac mini untouched.
+
 ### A · Everyday Ledger
 
 - **E7** starts from the [E6 trial](../v2/continuation/trial/README.md).
