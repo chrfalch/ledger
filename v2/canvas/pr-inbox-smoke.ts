@@ -27,6 +27,7 @@ try {
   const menu = page.locator('.space-trigger');
   assert.equal(await menu.locator('.change-dot').textContent(), '2');
   assert.equal(await page.locator('.card:has(#card-keyboard) > .change-dot').textContent(), '1');
+  assert.ok(Math.abs((await menu.locator('.change-dot').boundingBox())!.height - 14) < 0.5);
   await menu.click();
   const count = page.locator('.space-option[aria-current=true] .change-dot');
   await count.getByText('changed tasks').waitFor();
@@ -62,7 +63,15 @@ try {
   await page.reload();
   const badge = page.locator('.card:has(#card-keyboard) > .change-dot');
   assert.equal(await badge.textContent(), '2');
-  assert.ok((await badge.boundingBox())!.width >= 23);
+  for (const step of ['Zoom out', 'Zoom in']) {
+    await page.getByRole('button', { name: step, exact: true }).click();
+    const relativeSize = await badge.evaluate(el => {
+      const title = el.parentElement!.querySelector('strong')!;
+      const scale = title.getBoundingClientRect().height / parseFloat(getComputedStyle(title).lineHeight);
+      return el.getBoundingClientRect().height / (scale * parseFloat(getComputedStyle(title).fontSize));
+    });
+    assert.ok(Math.abs(relativeSize - 1) < 0.03, String(relativeSize));
+  }
   await page.locator('#card-keyboard').click();
   await page.locator('.changed-children').getByText(/ios ready/).waitFor();
   assert.equal(pending(file).unread, 2);

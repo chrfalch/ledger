@@ -2,13 +2,15 @@
   display: inline-block;
   box-sizing: border-box;
   flex: none;
-  min-width: 26px;
-  height: 26px;
-  padding: 0 6px;
+  /* One title em in diameter, with room to widen for multiple digits. */
+  min-width: 1.42em;
+  height: 1.42em;
+  padding: 0 .25em;
   border-radius: 999px;
   background: #cc233b;
   color: white;
-  font: 700 14px/26px system-ui;
+  font: 700 70%/1.42 system-ui;
+  letter-spacing: normal;
   font-variant-numeric: tabular-nums;
   text-align: center;
   pointer-events: none;
@@ -18,9 +20,9 @@
   z-index: 2;
   left: 0;
   top: 0;
-  transform-origin: 0 0;
-  transform: scale(var(--badge-scale, 1)) translate(-72%, -72%);
-  box-shadow: 0 0 0 2px var(--surface);
+  font-size: calc(var(--card-title-size) * .7);
+  transform: translate(-55%, -55%);
+  box-shadow: 0 0 0 1.5px var(--surface);
 }
 .changed-children button {
   width: 100%;

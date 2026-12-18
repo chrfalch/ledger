@@ -202,7 +202,6 @@ function Zoom({ recordCamera, restored, readFromTop, temporary, related, clearRe
     const flow = controls.current?.closest<HTMLElement>('.react-flow');
     // Boost distant headings, capped at 1.6 times the card title size.
     if (!flow) return;
-    flow.style.setProperty('--badge-scale', String(Math.min(5, 1 / zoom)));
     flow.style.setProperty('--stage-size', Math.min(24, Math.max(14, 7 / zoom)) + 'px');
     const measure = () => {
       flow.style.setProperty('--stage-view-left', (16 - x) / zoom + 'px');

@@ -241,7 +241,9 @@ h1, .card code, .folded strong { white-space: nowrap; text-overflow: ellipsis; o
 .folded .chip { font-size: 10px; padding: 1px 6px; }
 .folded .chip.report::before { width: 9px; height: 9px; }
 .folded .chip.report.Verified::before { width: 5px; height: 8px; }
-.card strong { font-size: 15px; line-height: 1.35; font-weight: 650; letter-spacing: -0.01em; }
+.card { --card-title-size: 15px; }
+.card.folded { --card-title-size: 13px; }
+.card strong { font-size: var(--card-title-size); line-height: 1.35; font-weight: 650; letter-spacing: -0.01em; }
 .card.state-verified strong { color: var(--grey); }
 .card:not(.folded) strong {
   display: -webkit-box;
@@ -254,7 +256,7 @@ h1, .card code, .folded strong { white-space: nowrap; text-overflow: ellipsis; o
 .card.state-verified code { color: var(--grey); font-weight: 600; }
 .folded .content, .folded .content:hover:enabled { height: 100%; flex-direction: row; align-items: center; padding: 0 74px 0 14px; gap: 8px; }
 .folded .card-actions { top: 50%; transform: translateY(-50%); }
-.folded strong { flex: 1; min-width: 0; font-size: 13px; }
+.folded strong { flex: 1; min-width: 0; }
 
 dialog {
   padding: 0;
