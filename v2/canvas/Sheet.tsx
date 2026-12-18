@@ -360,7 +360,7 @@ export function Sheet({ panel, view, entry, close, disabled, save, notice, share
         </section> : null}
             {item.kind === 'task' && <Prerequisites entry={entry!} entries={view!.entries} disabled={disabled} save={save} />}
           </section>}
-          {item.kind === 'task' && <section className="task-section" aria-label="Run">
+          {item.kind === 'task' && <section className="task-section run-section" aria-label="Run">
             <h3>Run</h3>
           <Execution key={JSON.stringify([space.id, item.id])} spaceId={space.id} itemId={item.id}
             parent={parentEntry?.item} />
