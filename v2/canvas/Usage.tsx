@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react';
 import './usage.css';
 
 type Props = { spaceId: string; itemId: string };
-type Bucket = { usage?: { cacheRead: number }; totalTokens: number; unpricedTokens: number; pricedSubtotalUsd: number | null };
+type TokenCounts = { input: number; output: number; cacheRead: number; cacheWrite5m: number; cacheWrite1h: number };
+type Bucket = { usage?: TokenCounts; totalTokens: number; unpricedTokens: number; pricedSubtotalUsd: number | null };
 type Summary = {
   observed: Bucket;
   estimated: Bucket;
@@ -23,6 +24,14 @@ function count(value: unknown) {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 
+function validCounts({ usage, totalTokens }: Bucket) {
+  if (usage === undefined) return true;
+  if (!usage) return false;
+  const { input, output, cacheRead, cacheWrite5m, cacheWrite1h } = usage;
+  return [input, output, cacheRead, cacheWrite5m, cacheWrite1h].every(count)
+    && input + output + cacheRead + cacheWrite5m + cacheWrite1h === totalTokens;
+}
+
 function validSummary(data: Summary) {
   return data && [data.attempts, data.failedAttempts, data.unresolvedAttempts, data.missingUsageCount,
     data.offlineGaps, data.includedTaskCount, data.activeDurationMs].every(count)
@@ -30,7 +39,7 @@ function validSummary(data: Summary) {
     && ['complete', 'partial', 'unavailable'].includes(data.costCoverage)
     && Array.isArray(data.labels) && data.labels.every(label => typeof label === 'string')
     && [data.observed, data.estimated].every(bucket => bucket && count(bucket.totalTokens)
-      && (bucket.usage === undefined || (count(bucket.usage?.cacheRead) && bucket.usage.cacheRead <= bucket.totalTokens))
+      && validCounts(bucket)
       && count(bucket.unpricedTokens) && (bucket.pricedSubtotalUsd === null ||
         (Number.isFinite(bucket.pricedSubtotalUsd) && bucket.pricedSubtotalUsd >= 0)));
 }
@@ -57,13 +66,18 @@ const usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD',
 
 function Tokens({ label, bucket }: { label: string; bucket: Bucket }) {
   const cost = bucket.pricedSubtotalUsd;
+  const counts = bucket.usage;
+  const writes = counts ? counts.cacheWrite5m + counts.cacheWrite1h : 0;
   return <div>
     <dt>{label}</dt>
     <dd>
       <span><b>{bucket.totalTokens.toLocaleString()}</b> tokens
         {bucket.unpricedTokens > 0 && <> ({bucket.unpricedTokens.toLocaleString()} unpriced)</>}</span>
       {' '}
-      {bucket.usage && bucket.usage.cacheRead > 0 && <span>Includes {bucket.usage.cacheRead.toLocaleString()} cached input tokens</span>}
+      {counts && bucket.totalTokens > 0 && <span>
+        {counts.input.toLocaleString()} fresh input · {counts.output.toLocaleString()} output · {counts.cacheRead.toLocaleString()} cache reads
+        {writes > 0 && <> · {writes.toLocaleString()} cache writes</>}
+      </span>}
       <span>{cost === null ? 'No priced subtotal' :
         <>Priced subtotal <b>{cost > 0 && cost < 0.000001 ? '<$0.000001' : usd.format(cost)}</b></>}</span>
     </dd>
@@ -117,6 +131,7 @@ function UsageReport({ spaceId, itemId }: Props) {
   if (report === 'error') return <p role="status">Usage unavailable. Reopen to retry.</p>;
   if (report === null) return <p role="status">No usage received.</p>;
   return <>
+    <p>Totals include cached tokens and cover reported attempts only.</p>
     <Breakdown title="This task" data={report.task} />
     {report.tree.includedTaskCount > 1
       ? <Breakdown title={`Task tree (${report.tree.includedTaskCount} tasks, including this task)`} data={report.tree} />
