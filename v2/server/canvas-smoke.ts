@@ -838,9 +838,14 @@ try {
       assert.ok(stacking.edgeZ > stacking.frameZ && stacking.edgeZ <= stacking.childZ, 'nested edge stacks above frame and below children');
       assert.equal(stacking.hit, 'dependency:first:second');
       await page.mouse.move(stacking.mid.x, stacking.mid.y);
-      await page.getByRole('tooltip').filter({ hasText: 'second waits for first' }).waitFor();
-      await page.mouse.move(1, 1);
-      await page.getByRole('tooltip').waitFor({ state: 'hidden' });
+      const tooltip = page.getByRole('tooltip');
+      assert.equal(await tooltip.count(), 0);
+      await page.mouse.click(stacking.mid.x, stacking.mid.y);
+      await tooltip.filter({ hasText: 'second waits for first' }).waitFor();
+      assert.ok(await page.locator('.edge-muted').count() > 0);
+      await page.mouse.click(stacking.mid.x, stacking.mid.y);
+      await tooltip.waitFor({ state: 'hidden' });
+      assert.equal(await page.locator('.edge-muted').count(), 0);
       const positions = () => store.view(spaceId)!.entries.map(e => e.placement.position!);
       const before = positions();
       const header = (await frame.locator('.content').boundingBox())!;

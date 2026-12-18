@@ -116,6 +116,7 @@ function Card({ positionAbsoluteX, data, id, height, width: cardWidth }: NodePro
       <Handle id="left" type="source" position={Side.Left} isConnectable={false} />
       <Handle id="right" type="target" position={Side.Right} isConnectable={false} />
       <Handle id="parent" type="target" position={Side.Top} isConnectable={false} />
+      {data.group && <Handle id="frame-children" className="frame-children-handle" type="source" position={Side.Bottom} isConnectable={false} />}
       <Handle id="children" type="source" position={Side.Bottom} isConnectable={false} />
       <Handle id="waits" type="target" position={Side.Left} isConnectable={false} />
       <Handle id="prerequisite" type="source" position={Side.Right} isConnectable={false} />
@@ -158,8 +159,8 @@ function Card({ positionAbsoluteX, data, id, height, width: cardWidth }: NodePro
 
 const nodeTypes = { card: Card };
 
-function Curve({ sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition, markerEnd, interactionWidth }: EdgeProps) {
-  const [path] = getBezierPath({ sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition });
+function Curve({ sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition, markerEnd, interactionWidth, data }: EdgeProps) {
+  const [path] = getBezierPath({ sourceX: typeof data?.frameCenter === 'number' ? data.frameCenter : sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition });
   return <BaseEdge path={path} markerEnd={markerEnd} interactionWidth={interactionWidth} />;
 }
 
@@ -295,20 +296,20 @@ export function Canvas({ camera, recordCamera, cue, related, clearRelated, board
   jump: RefObject<((id: string) => void) | null>;
   setGesturing: (active: boolean) => void;
 }) {
-  const [hover, setHover] = useState<{ id: string; x: number; y: number; pinned?: boolean }>();
+  const [selectedEdge, setSelectedEdge] = useState<{ id: string; x: number; y: number }>();
   useEffect(() => {
-    if (!hover?.pinned) return;
+    if (!selectedEdge) return;
     const dismiss = (event: PointerEvent) => {
-      if (!(event.target instanceof Element && event.target.closest('.react-flow__edge'))) setHover(undefined);
+      if (!(event.target instanceof Element && event.target.closest('.react-flow__edge'))) setSelectedEdge(undefined);
     };
-    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') setHover(undefined); };
+    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') setSelectedEdge(undefined); };
     document.addEventListener('pointerdown', dismiss, true);
     document.addEventListener('keydown', escape);
     return () => {
       document.removeEventListener('pointerdown', dismiss, true);
       document.removeEventListener('keydown', escape);
     };
-  }, [hover?.pinned]);
+  }, [selectedEdge]);
   const [drag, setDrag] = useState<{ id: string; position: Position }>();
   const [compact] = useState(() => matchMedia('(max-width: 680px)').matches);
   const focusCard = useRef<((id: string, reduced: boolean) => void) | null>(null);
@@ -455,8 +456,12 @@ export function Canvas({ camera, recordCamera, cue, related, clearRelated, board
   for (const to of nodes) {
     const { id, data: { item, dependencyIds } } = to;
     const parent = item.parentId && visible.get(item.parentId);
-    if (parent && (focus || !owner.has(id))) edges.push({
-      id: `parent:${id}`, source: parent.id, target: id, ...anchors(parent, to), zIndex: edgeZ(parent.id, id),
+    if (parent) edges.push({
+      id: `parent:${id}`, source: parent.id, target: id,
+      ...(owner.get(id) === parent.id && !focus
+        ? { sourceHandle: 'frame-children', targetHandle: 'parent', data: { frameCenter: parent.position.x + parent.width! / 2 } }
+        : anchors(parent, to)),
+      zIndex: edgeZ(parent.id, id),
       ariaLabel: `${parent.data.item.title} is parent of ${item.title}`, type: 'parent',
     });
     for (const source of dependencyIds ?? []) {
@@ -474,7 +479,12 @@ export function Canvas({ camera, recordCamera, cue, related, clearRelated, board
   }
 
 
-  const hovered = hover && edges.find(edge => edge.id === hover.id);
+  const activeEdge = selectedEdge && edges.find(edge => edge.id === selectedEdge.id);
+  if (activeEdge) {
+    for (const edge of edges) {
+      edge.className = [edge.className, edge === activeEdge ? 'edge-pinned' : 'edge-muted'].filter(Boolean).join(' ');
+    }
+  }
   // Start at a readable scale on phones. Fit to view still shows every card.
   const nearby = cards.length ? nodes.filter(({ position }) =>
     Math.abs(position.x - cards[0].position.x) < 40 && Math.abs(position.y - cards[0].position.y) <= 340) : [];
@@ -494,14 +504,10 @@ export function Canvas({ camera, recordCamera, cue, related, clearRelated, board
       snapToGrid snapGrid={[20, 20]}
       nodesDraggable={!focus && !filtered && !pending && !actions.busy} nodesFocusable={false} nodesConnectable={false}
       edgeTypes={edgeTypes}
-      onMoveStart={() => { setHover(undefined); setGesturing(true); }} onMoveEnd={(_, viewport) => { setGesturing(false); recordCamera(viewport); }}
-      onEdgeMouseEnter={(event, edge) => {
-        if (!hover?.pinned && !event.buttons) setHover({ id: edge.id, x: event.clientX, y: event.clientY });
-      }}
-      onEdgeMouseLeave={() => setHover(current => current?.pinned ? current : undefined)}
+      onMoveStart={() => { setSelectedEdge(undefined); setGesturing(true); }} onMoveEnd={(_, viewport) => { setGesturing(false); recordCamera(viewport); }}
       onEdgeClick={(event, edge) => {
         const { clientX: x, clientY: y } = event;
-        setHover(current => current?.pinned && current.id === edge.id ? undefined : { id: edge.id, x, y, pinned: true });
+        setSelectedEdge(current => current?.id === edge.id ? undefined : { id: edge.id, x, y });
       }}
       elementsSelectable={false} deleteKeyCode={null} minZoom={0.01} maxZoom={2}
       proOptions={{ hideAttribution: true }}
@@ -530,14 +536,14 @@ export function Canvas({ camera, recordCamera, cue, related, clearRelated, board
         if (!saved) localMove.current = false;
         setDrag(undefined);
       }}>
-      {hover && hovered && (
+      {selectedEdge && activeEdge && (
         <div role="tooltip" className="edge-tip" style={{
-          left: `clamp(8px, ${hover.x - 140}px, 100vw - 288px)`,
-          ...(hover.y < window.innerHeight / 2
-            ? { top: hover.y + 14 } : { bottom: window.innerHeight - hover.y + 14 }),
+          left: `clamp(8px, ${selectedEdge.x - 140}px, 100vw - 288px)`,
+          ...(selectedEdge.y < window.innerHeight / 2
+            ? { top: selectedEdge.y + 14 } : { bottom: window.innerHeight - selectedEdge.y + 14 }),
         }}>
-          <strong>{hovered.type === 'dependency' ? 'Prerequisite' : 'Parent and child'}</strong>
-          {hovered.ariaLabel}
+          <strong>{activeEdge.type === 'dependency' ? 'Prerequisite' : 'Parent and child'}</strong>
+          {activeEdge.ariaLabel}
         </div>
       )}
       <Background gap={20} size={1} color="var(--dots)" />
