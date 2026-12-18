@@ -2,10 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { closeSync, openSync, lstatSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 
-export type Event = { incarnation?: string; revision: number; actor: string; generation: number; action: string; args: string[] };
+export type Event = { operation?: string; incarnation?: string; revision: number; actor: string; generation: number; action: string; args: string[] };
 type Instruction = { relay: Event; acknowledgements: Event[]; outcome?: Event };
 type Question = { asked: Event; decision?: Event };
+export type Handoff = { intent: Event; report?: Event; resolution?: Event };
 type Tree = {
+  handoffs: Handoff[];
   root: string; revision: number; owner: string; generation: number; lost: boolean;
   repositories: string[]; instructions: Instruction[]; questions: Question[];
 };
@@ -21,7 +23,7 @@ export function project(events: Event[]) {
   check(start?.action === 'init', 'Expected an ownership trial');
   const [root, owner, ...repositories] = start.args;
   const tree: Tree = { root, owner, repositories, generation: 1, lost: false,
-    revision: 1, instructions: [], questions: [] };
+    revision: 1, instructions: [], questions: [], handoffs: [] };
   for (const event of events.slice(1)) transition(tree, event);
   return {
     ...tree,
@@ -53,6 +55,26 @@ function transition(tree: Tree, e: Event) {
       const q = tree.questions.find(q => String(q.asked.revision) === target);
       check(q && !q.decision && args.length === 2 && id(args[1]), 'Expected pending question and decision reference');
       q.decision = e;
+    }
+  } else if (action === 'intent') {
+    const [task, repo, worker, digest] = args;
+    check(!tree.lost && actor === tree.owner, 'Owner unavailable or fenced');
+    check(args.length === 4 && id(task) && tree.repositories.includes(repo) && id(worker) &&
+      worker !== operator && worker !== actor && /^[0-9a-f]{64}$/.test(digest), 'Invalid handoff scope');
+    check(!tree.handoffs.some(h => h.intent.args[3] === digest), 'Reservation already recorded');
+    check(!tree.handoffs.some(h => h.intent.args[0] === task && !h.resolution), 'Task held for reconciliation');
+    check(tree.instructions.every(i => i.outcome || i.acknowledgements.some(a => a.generation === generation)) &&
+      tree.questions.every(q => q.decision), 'Pending guidance');
+    tree.handoffs.push({ intent: e });
+  } else if (action === 'report' || action === 'reconcile') {
+    const handoff = tree.handoffs.find(h => String(h.intent.revision) === target);
+    check(handoff && !handoff.resolution && args.length === 2 && id(args[1]), 'Expected held intent and evidence reference');
+    if (action === 'report') {
+      check(!handoff.report && actor === handoff.intent.args[2], 'Expected assigned worker');
+      handoff.report = e;
+    } else {
+      check(!tree.lost && actor === tree.owner, 'Owner unavailable or fenced');
+      handoff.resolution = e;
     }
   } else if (action === 'relay') {
     check(args.length === 2 && (target === '*' || tree.repositories.includes(target)), 'Outside tree scope');
@@ -112,6 +134,7 @@ export function ownership(file: string, root: string, ...command: string[]) {
     if (read) check(!rest.length, 'Unexpected arguments');
     else if (verb !== 'init') {
       const [revision, generation, action, ...args] = rest;
+      check(!['intent', 'report', 'reconcile'].includes(action), 'Signed handoff required');
       check(id(verb) && args.every(a => a.trim() && a.length <= 2000), 'Expected actor and nonempty fields');
       check(String(view.generation) === generation, 'Stale generation');
       check(!view.transfers.some(e => e.action === 'lost' && e.args[0] === verb) || (verb === view.owner && !view.lost),

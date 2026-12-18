@@ -9,8 +9,8 @@ import { buildSync } from 'esbuild';
 test('independent shell clients exchange signed changes without a harness or shared database access', t => {
   const cwd = mkdtempSync(join(tmpdir(), 'owner-client-'));
   t.after(() => rmSync(cwd, { recursive: true }));
-  const outfile = join(cwd, 'owner.mjs');
-  buildSync({ entryPoints: [join(import.meta.dirname, 'portable.ts')], outfile, bundle: true, platform: 'node', format: 'esm' });
+  const outfile = process.env.LEDGER_OWNER_BUNDLE ?? join(cwd, 'owner.mjs');
+  if (!process.env.LEDGER_OWNER_BUNDLE) buildSync({ entryPoints: [join(import.meta.dirname, 'portable.ts')], outfile, bundle: true, platform: 'node', format: 'esm' });
   const write = (file: string, value: unknown) => writeFileSync(join(cwd, file), JSON.stringify(value));
   function run(...args: string[]) {
     const result = spawnSync(process.execPath, [outfile, ...args], { cwd, env: {}, encoding: 'utf8' });
@@ -32,7 +32,10 @@ test('independent shell clients exchange signed changes without a harness or sha
   assert.equal(exchange('helper').revision, 1);
   exchange('helper', 1, 'relay', '*', 'Coordinate the release');
   run(...hub); // Simulate a lost reply and a restarted receiver.
-  assert.equal(exchange('parent').instructions.length, 1);
+  const received = exchange('parent');
+  assert.deepEqual(received.repositories, setup.repositories);
+  assert.equal(received.instructions.length, 1);
+  assert.deepEqual(received.instructions[0].relay.args, ['*', 'Coordinate the release']);
   exchange('parent', 2, 'ack', '2');
   exchange('parent', 3, 'ask', '2', 'Which release?');
   assert.deepEqual(exchange('helper').unanswered, [4]);

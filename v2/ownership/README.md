@@ -131,3 +131,22 @@ and decision references. Those require a separate trusted verifier in
 the library, simulated only in tests. Session signatures prove key
 possession, not human approval or runtime identity. No live ownership,
 planning grant, checkout, delivery or process is changed by this trial.
+
+### Handoff and recovery trial (D.3)
+
+The signed library can record an owner’s `intent` with task ID, repository,
+worker session and reservation digest. The hub must independently verify
+the reservation against the tree, operation ID, owner generation and
+assignment. Keep that operation ID for reconciliation. A signed receipt
+describes stored state and never grants permission to launch.
+
+An assigned worker can `report` an evidence reference against the intent
+revision. Only the current owner can `reconcile` it, with independent proof
+that the worker stopped or the attempt never started. A lost reply,
+restart, worker report or change of owner leaves the task held. Even after
+reconciliation the original reservation digest cannot be reused.
+
+The standalone receiver has no reservation or stop verifier. The tests
+supply synthetic evidence and make zero native delegation calls. This
+trial exercises the record within one tree. Cross-tree exclusion, runtime
+attestation and real resource release still require the shared authority.

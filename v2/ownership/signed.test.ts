@@ -1,3 +1,5 @@
+import { once } from 'node:events';
+import { Worker } from 'node:worker_threads';
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -12,8 +14,8 @@ function fixture(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), 'signed-owner-'));
   t.after(() => rmSync(dir, { recursive: true }));
   const file = join(dir, 'hub.db');
-  const keys = { parent: key(), helper: key(), operator: key(), hub: key() };
-  const members = { parent: publicKey(keys.parent), helper: publicKey(keys.helper), operator: publicKey(keys.operator) };
+  const keys = { parent: key(), helper: key(), worker: key(), operator: key(), hub: key() };
+  const members = { worker: publicKey(keys.worker), parent: publicKey(keys.parent), helper: publicKey(keys.helper), operator: publicKey(keys.operator) };
   const setup = { root: 'mobile', owner: 'parent', repositories: ['expo/expo', 'facebook/react-native'], members };
   const address = initialise(file, setup, keys.hub);
   const policy: Policy = { active: () => true };
@@ -89,4 +91,86 @@ test('tampering, wrong actors, cross-store replay, revoked keys and the unsigned
   assert.throws(() => submit(packet), /Inactive/);
   assert.throws(show, /Inactive/);
   assert.throws(() => initialise(file + '.dup', { ...setup, members: { ...setup.members, helper: publicKey(keys.parent) } }, keys.hub), /Duplicate/);
+});
+
+test('two hub connections record one intent and restart cannot turn an uncertain attempt into a new handoff', async t => {
+  const { file, keys, edit, policy, approve, show, submit } = fixture(t);
+  const intent = (actor: 'parent' | 'helper', char: string) =>
+    edit(actor, 'intent', 'task', 'expo/expo', 'worker', char.repeat(64));
+  const first = intent('parent', 'a');
+  assert.throws(() => submit(first), /reservation/);
+  const packets = [first, intent('parent', 'b')];
+  const gate = new Int32Array(new SharedArrayBuffer(4));
+  const writers = packets.map(packet => new Worker(`
+    const { parentPort, workerData: { gate, file, key, packet, path } } = require('node:worker_threads');
+    const { apply } = require(path);
+    parentPort.postMessage('ready');
+    Atomics.wait(gate, 0, 0);
+    try {
+      apply(file, key, packet, { active: () => true, reserved: () => true });
+      // Lose the signed reply after committing. No native call is made.
+      parentPort.postMessage('committed');
+    } catch (err) { parentPort.postMessage(err.message); }
+  `, { eval: true, execArgv: ['--require', 'tsx/cjs'],
+    workerData: { gate, file, key: keys.hub, packet, path: join(import.meta.dirname, 'signed.ts') } }));
+  try {
+    await Promise.all(writers.map(w => once(w, 'message')));
+    const replies = writers.map(w => once(w, 'message'));
+    Atomics.store(gate, 0, 1);
+    Atomics.notify(gate, 0);
+    const results = (await Promise.all(replies)).flat();
+    assert.deepEqual([...results].sort(), ['Stale snapshot', 'committed']);
+    assert.equal(submit(packets[results.indexOf('committed')]).replay, true);
+  } finally { await Promise.all(writers.map(w => w.terminate())); }
+
+  assert.equal(show().handoffs.length, 1);
+  assert.throws(() => submit(edit('helper', 'report', '2', 'done')), /assigned/);
+  approve(edit('operator', 'lost', 'parent'));
+  approve(edit('operator', 'succeed', 'helper'));
+  policy.reserved = () => true;
+  assert.throws(() => submit(intent('parent', 'e')), /Fenced/);
+  assert.throws(() => submit(intent('helper', 'c')), /held/);
+  submit(edit('worker', 'report', '2', 'worker-receipt'));
+  assert.throws(() => submit(edit('helper', 'reconcile', '2', 'worker-receipt')), /Independent/);
+  assert.throws(() => submit(intent('helper', 'c')), /held/);
+  policy.stopped = (address, held, ref) => address.root === 'mobile' && held.intent.generation === 1 &&
+    held.report?.actor === 'worker' && ref === 'verified-stop';
+  submit(edit('helper', 'reconcile', '2', 'verified-stop'));
+  const previous = show().handoffs[0];
+  assert.equal(previous.resolution?.generation, 2);
+  assert.throws(() => submit(intent('helper', previous.intent.args[3][0])), /already recorded/);
+  submit(intent('helper', 'c'));
+  assert.equal(show().handoffs.length, 2);
+});
+
+test('pending guidance, an expired check and a revoked target each prevent recording intent', t => {
+  const { edit, policy, submit, show, file, keys } = fixture(t);
+  const intent = () => edit('parent', 'intent', 'task', 'facebook/react-native', 'worker', 'a'.repeat(64));
+  policy.reserved = () => true;
+  submit(edit('helper', 'relay', '*', 'Review new requirements'));
+  assert.throws(() => submit(intent()), /Pending guidance/);
+  submit(edit('parent', 'ack', '2'));
+  const now = Date.now();
+  let at = now;
+  policy.reserved = () => { at += 130000; return true; };
+  assert.throws(() => apply(file, keys.hub, intent(), policy, () => at), /Expired/);
+  policy.active = actor => actor !== 'worker';
+  assert.throws(() => submit(intent()), /Inactive/);
+  assert.deepEqual(show().handoffs, []);
+});
+
+test('choosing an assigned worker as successor cannot convert its own report into stop evidence', t => {
+  const { policy, submit, edit, approve, show } = fixture(t);
+  const intent = edit('parent', 'intent', 'task', 'expo/expo', 'worker', 'a'.repeat(64));
+  const operation = JSON.parse(intent.body)[1].operation;
+  policy.reserved = (_, event) => event.operation === operation;
+  submit(intent);
+  approve(edit('operator', 'lost', 'parent'));
+  approve(edit('operator', 'succeed', 'worker'));
+  submit(edit('worker', 'report', '2', 'self-report'));
+  assert.throws(() => submit(edit('worker', 'reconcile', '2', 'self-report')), /Independent/);
+  assert.throws(() => submit(edit('worker', 'intent', 'task', 'expo/expo', 'helper', 'b'.repeat(64))), /held/);
+  const [held] = show().handoffs;
+  assert.equal(held.intent.operation, operation);
+  assert.equal(held.resolution, undefined);
 });

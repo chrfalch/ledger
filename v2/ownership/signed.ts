@@ -1,7 +1,7 @@
 import { createHash, createPublicKey, randomUUID, sign, verify, type KeyObject } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { closeSync, lstatSync, openSync } from 'node:fs';
-import { checkSetup, project, type Event } from './tree.js';
+import { checkSetup, project, type Event, type Handoff } from './tree.js';
 
 // Only public keys are enrolled. Each name denotes one session for the
 // lifetime of this tree. A replacement gets its own key and name.
@@ -14,6 +14,10 @@ type Receipt = { request: string; replay: boolean; view: ReturnType<typeof proje
 export type Policy = {
   // Supplied by the hub, never by the submitted packet. Recheck on replay.
   active: (actor: string, key: string) => boolean;
+  // The trusted authority checks the exact operation, task, repo, worker, generation
+  // and reservation digest. Neither callback may perform an external effect.
+  reserved?: (address: Address, intent: Readonly<Event>) => boolean;
+  stopped?: (address: Address, held: Readonly<Handoff>, evidence: string) => boolean;
   // External user-presence verifier must check the exact signed request.
   confirm?: (digest: string, request: Readonly<Request>) => boolean;
 };
@@ -127,11 +131,22 @@ export function apply(file: string, hub: KeyObject, packet: Envelope, policy: Po
           keyOf(args[0]);
           check(!view.transfers.some(e => e.action === 'lost' && e.args[0] === args[0]), 'Fenced successor');
         }
-        const event = { revision: view.revision + 1, generation, actor: input.actor, action, args };
+        const event = { operation: input.operation, revision: view.revision + 1, generation, actor: input.actor, action, args };
+        const address = { root: input.root, incarnation: input.incarnation, hub: input.hub };
+        const held = view.handoffs.find(h => String(h.intent.revision) === args[0]);
         view = project([...events, event]);
+        if (action === 'intent') {
+          keyOf(args[2]);
+          check(!view.transfers.some(e => e.action === 'lost' && e.args[0] === args[2]), 'Fenced worker');
+          check(policy.reserved?.(address, structuredClone(event)) === true, 'Missing verified reservation');
+        }
+        if (action === 'reconcile') {
+          check(held && policy.stopped?.(address, held, args[1]) === true, 'Independent stop evidence required');
+        }
         if (['lost', 'succeed', 'decision'].includes(action)) {
           check(policy.confirm?.(hash, JSON.parse(packet.body)[1]) === true && input.expires > clock(), 'Operator confirmation required');
         }
+        check(input.expires > clock(), 'Expired request');
         db.prepare('INSERT INTO ledger_events VALUES(?,?,?,?)').run(event.revision, input.operation, hash, JSON.stringify(event));
       }
     }
