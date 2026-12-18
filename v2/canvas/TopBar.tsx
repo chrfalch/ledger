@@ -5,10 +5,10 @@ import type { Space, SpaceView } from '../core/planning.js';
 import { cardStates, type StateFilter } from './Canvas';
 import { Icon } from './icons';
 import { Search } from './Search';
-import { PrInbox, usePrInbox } from './PrInbox';
+import { SpaceUpdates, useChanges } from './Changes';
 import './topbar.css';
 
-type Menu = 'spaces' | 'bookmarks' | 'state' | 'overflow' | 'inbox';
+type Menu = 'spaces' | 'bookmarks' | 'state' | 'overflow';
 
 type TopBarProps = {
   spaces: Space[];
@@ -343,7 +343,7 @@ export function TopBar({
   const phone = useMediaQuery('(max-width: 680px)');
   const compact = useMediaQuery('(max-width: 820px)');
   const [openMenu, setOpenMenu] = useState<Menu | null>(null);
-  const inbox = usePrInbox(openMenu === 'inbox');
+  const changes = useChanges();
   const spaceTrigger = useRef<HTMLButtonElement>(null);
   const bookmarksTrigger = useRef<HTMLButtonElement>(null);
   const stateTrigger = useRef<HTMLButtonElement>(null);
@@ -382,7 +382,6 @@ export function TopBar({
       case 'spaces': return spaceTrigger;
       case 'bookmarks': return bookmarksTrigger;
       case 'state': return stateTrigger;
-      case 'inbox':
       case 'overflow': return overflowButton;
     }
   }
@@ -410,10 +409,12 @@ export function TopBar({
             aria-haspopup="dialog"
             aria-expanded={openMenu === 'spaces'}
             aria-label={space ? `Space: ${space.title}` : 'Space: None'}
+            aria-description={changes.spaces.length ? 'Unseen task changes' : undefined}
             title={space?.title ?? 'Planning canvas'}
             onClick={() => toggle('spaces')}
           >
             <span className="space-title">{space?.title ?? 'Planning canvas'}</span>
+            {changes.spaces.length > 0 && <span className="change-dot" aria-hidden="true" />}
             <CaretIcon className="space-caret" />
           </button>
         </h1>
@@ -532,11 +533,11 @@ export function TopBar({
           type="button"
           className="topbar-btn overflow-trigger"
           aria-haspopup="dialog"
-          aria-expanded={openMenu === 'overflow' || openMenu === 'inbox'}
+          aria-expanded={openMenu === 'overflow'}
           aria-label="More options"
           title="More options"
           data-active={compact && drawerOpen ? 'true' : undefined}
-          onClick={() => openMenu === 'inbox' ? closeMenu('inbox', true) : toggle('overflow')}
+          onClick={() => toggle('overflow')}
         >
           <MoreIcon />
           {compact && drawerOpen && <span className="filter-dot" aria-hidden="true" />}
@@ -553,10 +554,15 @@ export function TopBar({
           triggerRef={spaceTrigger}
           onClose={restore => closeMenu('spaces', restore)}
         >
+          {space && <SpaceUpdates space={space.id} entries={entries} visit={id => {
+            closeMenu('spaces', false);
+            onVisit(id);
+          }} />}
           {spaces.length > 0 ? (
             <div className="overlay-list" role="group" aria-label="Spaces">
               {spaces.map(item => {
                 const current = space?.id === item.id;
+                const count = changes.spaces.find(g => g.space === item.id)?.items.length;
                 return (
                   <button
                     key={item.id}
@@ -572,6 +578,7 @@ export function TopBar({
                   >
                     <Icon name="space" />
                     <span className="overlay-item-label">{item.title}</span>
+                    {count && <span className="change-dot">{count}<span className="sr-only"> changed tasks</span></span>}
                     {current && <CheckIcon className="overlay-check" />}
                   </button>
                 );
@@ -690,23 +697,6 @@ export function TopBar({
         </TopBarOverlay>
       )}
 
-      {openMenu === 'inbox' && (
-        <TopBarOverlay
-          title="Inbox"
-          subtitle="Cached updates · Loaded on demand"
-          className="pr-inbox"
-          align="end"
-          phone={phone}
-          triggerRef={overflowButton}
-          onClose={restore => closeMenu('inbox', restore)}
-        >
-          <PrInbox dismiss={() => closeMenu('inbox', false)} inbox={inbox} entries={entries} disabled={disabled} onVisit={id => {
-            closeMenu('inbox', false);
-            onVisit(id);
-          }} />
-        </TopBarOverlay>
-      )}
-
       {openMenu === 'overflow' && (
         <TopBarOverlay
           title="More options"
@@ -768,10 +758,6 @@ export function TopBar({
               <div className="overlay-divider" role="separator" />
             </>
           )}
-          <button type="button" className="overlay-item" aria-haspopup="dialog" onClick={() => toggle('inbox')}>
-            <Icon name="branch" />
-            <span className="overlay-item-label">Inbox</span>
-          </button>
           <div className="fixture-notice" role="note">
             <span className="fixture-badge">v2</span>
             <span>Synthetic fixture</span>

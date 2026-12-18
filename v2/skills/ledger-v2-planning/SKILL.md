@@ -137,6 +137,25 @@ never include credentials in the URL.
 3. Ambiguous space or item matches fail with the candidate list. Clarify with
    the operator instead of guessing. For a discussion, propose changes without writing.
 
+### Changed tasks on request
+
+When asked what changed, run from the trusted Ledger checkout on the canvas
+host. Use the requested scope and fetch details only as needed.
+
+```sh
+task_changes() { node --import tsx v2/follow/changes-cli.ts "$HOME/Library/Application Support/Ledger-v2-canvas/data" "$@"; }
+task_changes list
+snapshot=$(task_changes list SPACE)
+snapshot=$(task_changes show SPACE TASK)
+```
+
+Use the exact IDs and choose one scoped snapshot. Include task links in
+the reply. Only when explicitly asked to mark this snapshot seen, pipe
+`printf '%s' "$snapshot" | jq '.receipt' | task_changes seen SPACE TASK`.
+Omit TASK for a confirmed whole-space clear. Never refresh a snapshot to
+retry a clear. New arrivals must stay unseen. This neither answers a
+question nor authorises work.
+
 ### Agent selection
 
 Read `"$plan" --space SPACE selected` for the space's single explicit agent

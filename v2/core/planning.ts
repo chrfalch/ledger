@@ -278,6 +278,8 @@ export class PlanningStore {
     return new PlanningStore(file, true);
   }
 
+  static openReadOnly(file: string) { return new PlanningStore(file, false, true); }
+
   static open(file: string) {
     const probe = new DatabaseSync(file, { readOnly: true });
     try {
@@ -292,7 +294,7 @@ export class PlanningStore {
   // Internal trusted fixture access. Read commands use a read-only connection
   // so a continuation lookup cannot provision a database or change its mode.
   static withSnapshot<T>(file: string, write: boolean, run: (db: DatabaseSync) => T): T {
-    const store = write ? PlanningStore.open(file) : new PlanningStore(file, false, true);
+    const store = write ? PlanningStore.open(file) : PlanningStore.openReadOnly(file);
     try {
       return store.#transaction(() => run(store.#db), write ? 'write' : 'read');
     } finally {

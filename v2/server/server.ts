@@ -1,3 +1,4 @@
+import { changes, clearChanges } from './changes.js';
 import { pending, see, type Notice } from '../follow/work.js';
 import { readInbox, markRead } from './pr-inbox.js';
 import { validPreferences } from '../core/preferences.js';
@@ -170,6 +171,12 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
         if (!result) throw new RequestError(404, 'Unknown space');
         return json(response, 200, result);
       }
+      const changed = /^\/api\/changes(?:\/([A-Za-z0-9_-]+)\/([A-Za-z0-9_-]+))?$/.exec(path);
+      if (changed) {
+        const snapshot = changes({ store, inboxFile, workFile }, changed[2], changed[1]);
+        if (!snapshot) throw new RequestError(404, 'Unknown task');
+        return json(response, 200, snapshot);
+      }
       const notices = /^\/api\/work-inbox(?:\?after=(0|[1-9][0-9]*))?$/.exec(path);
       if (notices) {
         const after = Number(notices[1] ?? 0);
@@ -276,7 +283,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       }
       return serveStatic(path, staticRoot, response);
     }
-    if (request.method !== 'POST' || (path !== '/api/commands' && path !== '/api/arrange' && path !== '/api/work-inbox/read' && path !== '/api/pr-inbox/read' && !selection && !preferences)) throw new RequestError(404, 'Not found');
+    if (request.method !== 'POST' || (path !== '/api/changes/seen' && path !== '/api/commands' && path !== '/api/arrange' && path !== '/api/work-inbox/read' && path !== '/api/pr-inbox/read' && !selection && !preferences)) throw new RequestError(404, 'Not found');
     const fixture = request.headersDistinct['x-ledger-fixture'];
     if (fixture?.length !== 1 || fixture[0] !== '1') throw new RequestError(403, 'Expected fixture header');
     const contentType = request.headersDistinct['content-type'];
@@ -284,7 +291,14 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       throw new RequestError(415, 'Expected application/json');
     }
     const arrangement = path === '/api/arrange';
-    const command = await readCommand(request, arrangement);
+    const command = await readCommand(request, arrangement || path === '/api/changes/seen');
+    if (path === '/api/changes/seen') {
+      try { return json(response, 200, clearChanges({ store, inboxFile, workFile }, command)); }
+      catch (error) {
+        if (error instanceof Error && error.message === 'Invalid receipt') throw new RequestError(400, error.message);
+        throw new RequestError(503, 'Could not mark changes seen');
+      }
+    }
     if (selection) {
       if (Object.keys(command).length !== 2 || !('itemId' in command) || !('revision' in command) ||
           typeof command.revision !== 'number' || !Number.isSafeInteger(command.revision) || command.revision < 0 ||

@@ -63,8 +63,37 @@ work_inbox show review-17
 
 Use `pending CURSOR` for the next 25 results. The trusted CLI sees all records.
 The canvas shows only notices with an active task placement in the given space.
-Mark read there to dismiss a ready notice or instruction. An unanswered
+Mark a task seen there to clear its indicator. An unanswered
 question remains pending. Only after the operator gives an explicit answer,
 pass that text on stdin to `work_inbox answer review-17`. A different second
 answer is rejected. A recorded answer grants no execution rights. Omit
 secrets and private content. Anyone with local file access can write answers.
+
+## Changed tasks from conversation
+
+Only when asked, use the trusted local canvas data directory containing
+`planning.sqlite` and its optional `pr-inbox.sqlite` and `work-inbox.sqlite`.
+These commands read cached changes without calling GitHub, creating inbox
+databases or marking a task seen.
+
+```sh
+task_changes() { node --import tsx v2/follow/changes-cli.ts "$directory" "$@"; }
+task_changes list
+space_snapshot=$(task_changes list canvas)
+task_snapshot=$(task_changes show canvas keyboard)
+printf '%s' "$task_snapshot" | jq '.details'
+```
+
+The first command counts changed tasks per space. The other two take exact
+space and task IDs. Use the matching receipt from the displayed result only
+after an explicit request to clear that task or space. Choose one command.
+
+```sh
+printf '%s' "$task_snapshot" | jq '.receipt' | task_changes seen canvas keyboard
+printf '%s' "$space_snapshot" | jq '.receipt' | task_changes seen canvas
+```
+
+Pass receipts unchanged. Retrying the same receipt preserves newer updates.
+A shared task clears across placements. A sibling linked to the same PR
+keeps its own indicator. Clearing an indicator grants no authority, answers
+no questions and leaves task state unchanged.

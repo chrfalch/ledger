@@ -1,3 +1,4 @@
+import { ChangeProvider, WhatsNew } from './Changes';
 import { AgentSelection, AgentBadge } from './AgentSelection';
 import { loadPreferences, readRoute, savePreferences } from './navigation';
 import type { Viewport } from '@xyflow/react';
@@ -47,7 +48,11 @@ function App() {
   const ideas = entries.filter(entry => entry.item.kind === 'idea').length;
   const selected = panel && 'id' in panel ? entries.find(entry => entry.item.id === panel.id) : undefined;
   const disabled = busy || !!problem?.retry;
-  const open = (id: string) => setPanel({ type: 'details', id });
+  const [explicit, setExplicit] = useState(false);
+  const open = (id: string, user = true) => {
+    setExplicit(user);
+    setPanel({ type: 'details', id });
+  };
 
   function visit(id: string) {
     jump.current?.(id);
@@ -102,7 +107,7 @@ function App() {
         if (linked === undefined) {
           if (value.panel) setPanel({ type: value.panel });
           else if (value.selected && snapshot.view?.entries.some(e => e.item.id === value.selected)) {
-            open(value.selected);
+            open(value.selected, false);
           }
         }
         setFocusId(focus);
@@ -270,6 +275,7 @@ function App() {
 
   return (
     <div onInputCapture={event => { if ((event.target as Element).closest('dialog:not(.topbar-sheet)')) dirty.current = true; }} className="app" aria-busy={busy}>
+      <ChangeProvider view={view}>
       <AgentSelection spaceId={space?.id}>
       <main>
         <TopBar
@@ -333,6 +339,8 @@ function App() {
       </main>
       {panel && !drawerOpen && <Sheet key={selected?.item.id} panel={panel} view={view} entry={selected} disabled={disabled}
         notice={<>{notice}
+          {panel.type === 'details' && selected?.item.kind === 'task' && space &&
+            <WhatsNew key={space.id + ':' + panel.id} space={space.id} task={panel.id} automatic={explicit} />}
           {panel.type === 'details' && space && <ShareItem spaces={spaces} source={space.id}
             itemId={panel.id} disabled={disabled} save={save} />}
         </>} visit={visit} showRelated={id => {
@@ -340,6 +348,7 @@ function App() {
           setRelated(id);
         }} close={() => { if (!busy) setPanel(undefined); }} save={save} />}
       </AgentSelection>
+      </ChangeProvider>
     </div>
   );
 }

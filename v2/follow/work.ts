@@ -8,7 +8,7 @@ type Row = Notice & { cursor: number; seen: number; answer: string | null };
 const valid = (v: unknown) => typeof v === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(v);
 const content = (v: unknown) => typeof v === 'string' && v.length <= 1000 && !!v.trim();
 
-function access<T>(path: string, mode: 'post' | 'write' | 'read', fn: (db: DatabaseSync) => T) {
+export function access<T>(path: string, mode: 'post' | 'write' | 'read', fn: (db: DatabaseSync) => T) {
   const file = lstatSync(path, { throwIfNoEntry: false });
   if (file && !file.isFile()) throw Error('Invalid inbox');
   if (!file && mode !== 'post') return null;

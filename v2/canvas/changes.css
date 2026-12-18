@@ -1,0 +1,39 @@
+.change-dot {
+  display: inline-block;
+  flex: none;
+  background: light-dark(#ca263b, #ff5364);
+  border-radius: 999px;
+  width: 9px;
+  height: 9px;
+  pointer-events: none;
+}
+.space-option .change-dot {
+  width: auto;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  font: 600 12px/20px system-ui;
+  background: #be2036;
+  color: white;
+  text-align: center;
+}
+.card > .change-dot {
+  position: absolute;
+  z-index: 2;
+  width: 14px;
+  height: 14px;
+  top: -5px;
+  left: -5px;
+  box-shadow: 0 0 0 2px var(--surface);
+}
+.space-updates summary { padding: 8px 12px; cursor: pointer; font-size: 13px; }
+.whats-new {
+  background: var(--muted-bg);
+  border-radius: 10px;
+  padding: 12px;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+}
+.whats-new p { margin: 6px 0; }
+.whats-new b { text-transform: capitalize; }
+.whats-new a { color: var(--blue); }

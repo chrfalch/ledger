@@ -224,14 +224,17 @@ first. A selection conveys intent only and grants no execution authority.
 
 ### On-demand follow-up and usage
 
-**More options → Inbox** reads cached observations from
-`pr-inbox.sqlite` in the fixture directory. Use the [follow CLI](follow/README.md)
-with this file to follow or check PRs. Receipts use the shared single-user
-reader `operator`. Opening an entry has no GitHub side effects.
+A red dot on the space chooser indicates unseen changes. Each space counts
+distinct affected tasks. Open the chooser to list changed tasks in the
+current space, including filtered ones, or mark the space seen. Folded
+parents signal updates inside. Opening a task displays **What’s new** and
+marks that snapshot seen. Shared placements use one receipt per task.
+Questions still require an answer.
 
-The same panel reads [task notices](follow/README.md#task-notices) from
-`work-inbox.sqlite` on demand across spaces. A read question stays visible
-until answered. Discuss answers with the agent. No background wake or dispatch.
+The canvas checks cached changes while visible. It never contacts GitHub.
+Use the [follow and changes CLIs](follow/README.md) with `pr-inbox.sqlite`
+and `work-inbox.sqlite` alongside the planning database. Standalone PRs
+remain available through the CLI without a canvas indicator.
 
 Expand **Usage** on a task to read `meter-hub.sqlite` in the same directory.
 Tree totals include descendants across spaces. The HTTP view omits attempt
