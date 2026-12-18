@@ -66,3 +66,18 @@ test('planning needs explicit installation and rollback restores read-only use',
   assert.equal(run(cli, 'doctor').profile, 'read-only');
   assert.throws(() => run(cli, 'submit', 'id'), /Read-only/);
 });
+
+test('canvas-only upgrade enables targeting without signed edits and rolls back', t => {
+  const { cli, run, installer, install } = fixture(t);
+  install();
+  const upgrade = () => run(installer, '--url', 'https://canvas.example.ts.net:8444', '--space', 'pilot', '--canvas-control');
+  upgrade();
+  assert.equal(upgrade().unchanged, true);
+  assert.equal(run(cli, 'doctor').profile, 'canvas-control');
+  assert.throws(() => run(cli, 'focus', 't'), /--canvas/);
+  for (const command of ['prepare', 'submit'])
+    assert.throws(() => run(cli, command, 'id'), /does not grant planning edits/);
+  run(installer, '--rollback');
+  assert.equal(run(cli, 'doctor').profile, 'read-only');
+  assert.throws(() => run(cli, 'focus', 't'), /Read-only/);
+});

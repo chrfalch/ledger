@@ -28,7 +28,7 @@ scan for another tab, broadcast, or retry a remembered number without its
 identity. Changing a selection never wakes an agent. A number grants no new
 permissions. Confirm the current space before acting on selected tasks.
 
-On a planning-enabled client, only on explicit request, use `open SPACE`,
+With `canvas-control` or `selected-planning`, only on explicit request, use `open SPACE`,
 `focus ID`, `highlight ID`, `select ID...` (replace) or `deselect`. Verify
 the new space with `status` before another action. Read-only clients can
 remember an address and inspect its selection.
@@ -78,7 +78,7 @@ to copy JSON. On cancel stop. On success link the returned task URL.
 Drafts expire after 15 minutes. After a lost reply retry only the same draft
 ID. On conflict check the current task and selection before discussing a new
 draft. Never substitute a fresh command for an unconfirmed operation. On a
-read-only profile or a denied request explain the limitation and stop.
+read-only or canvas-control profile or a denied request explain the limitation and stop.
 Never change selection to qualify an edit, switch endpoints or expose signing keys.
 
 

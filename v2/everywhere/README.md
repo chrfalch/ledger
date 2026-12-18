@@ -1,4 +1,4 @@
-# Ledger Everywhere 0.7.0
+# Ledger Everywhere 0.7.1
 
 The pilot gives agents an on-demand canvas reader and a short skill.
 M5 Pro 1 keeps the database. No checkout, secret, background service,
@@ -10,8 +10,8 @@ Use Node 22+ on a trusted operator account with Tailscale access to the
 canvas. From this directory, package the release with
 
 ```sh
-COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.7.0.tgz install.mjs client.mjs spaces.mjs skill/SKILL.md README.md PILOT.md
-shasum -a 256 ledger-everywhere-0.7.0.tgz
+COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.7.1.tgz install.mjs client.mjs spaces.mjs skill/SKILL.md README.md PILOT.md
+shasum -a 256 ledger-everywhere-0.7.1.tgz
 ```
 
 Transfer the archive privately. Compare its SHA-256 with the approved
@@ -61,7 +61,10 @@ hub returns `no-data`. It cannot establish zero usage.
 ## Boundaries
 
 Commands and examples are in the [skill](skill/SKILL.md). The default profile uses
-GET only. Neither profile follows redirects. Tailscale Serve supplies the operator's
+GET only. Append `--canvas-control` to the install command for addressed
+`open`, `focus`, `highlight`, `select` and `deselect` commands. This profile
+requires no signing key and refuses `prepare` and `submit`. Check the
+profile with `ledger-v2 doctor`. No profile follows redirects. Tailscale Serve supplies the operator's
 identity. Reads may target any space visible to the trusted account.
 They cannot restrict other tools available to the same account. Deploy
 only to accounts already trusted to use the canvas. There is no proof of

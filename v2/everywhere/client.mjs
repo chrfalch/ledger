@@ -77,7 +77,7 @@ function preference(root, origin, env) {
   return join(root, 'canvas-defaults', digest);
 }
 
-export async function dispatch(origin, defaultSpace, args, root, writable, env = process.env) {
+export async function dispatch(origin, defaultSpace, args, root, profile, env = process.env) {
   const explicit = args[0] === '--canvas';
   const ref = explicit ? args[1] : undefined;
   if (explicit) args = args.slice(2);
@@ -109,8 +109,10 @@ export async function dispatch(origin, defaultSpace, args, root, writable, env =
     try { renameSync(temp, file); } finally { rmSync(temp, { force: true }); }
     return { ...canvas, reference: pin(canvas) };
   }
-  if (!writable && (controls.includes(action) || ['prepare', 'submit'].includes(action)))
+  if (controls.includes(action) && !['canvas-control', 'selected-planning'].includes(profile))
     throw Error('Read-only installation');
+  if (['prepare', 'submit'].includes(action) && profile !== 'selected-planning')
+    throw Error(profile === 'canvas-control' ? 'Canvas control does not grant planning edits' : 'Read-only installation');
   let canvas;
   if (explicit || scoped.includes(action) || controls.includes(action)) {
     let address = explicit ? ref : env.LEDGER_CANVAS;
@@ -149,7 +151,7 @@ export async function dispatch(origin, defaultSpace, args, root, writable, env =
 }
 
 export async function run(origin, space, args, canvas) {
-  if (args[0] === '--canvas') return dispatch(origin, space, args, undefined, false, {});
+  if (args[0] === '--canvas') return dispatch(origin, space, args, undefined, 'read-only', {});
   if (scoped.includes(args[0]) && !canvas) throw Error('Expected --canvas NUMBER');
   if (args[0] === 'status' && args.length === 1) return { ...canvas, reference: pin(canvas) };
   const [action, arg, taskId, title] = args;

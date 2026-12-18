@@ -194,10 +194,10 @@ test('conversation defaults route only addressed commands, fence reuse and never
   const { server, url } = await startFixtureServer(store, '.', 0);
   t.after(() => { server.close(); });
   const env = { T3CODE_THREAD_ID: 'one', CODEX_THREAD_ID: 'two' };
-  const call = (args: string[], context: Record<string, string> = env, write = false) =>
-    dispatch(url, 'second', args, root, write, context);
+  const call = (args: string[], context: Record<string, string> = env, profile = 'read-only') =>
+    dispatch(url, 'second', args, root, profile, context);
   for (const command of ['selected', 'selected-changes', 'propose', 'prepare', 'submit', 'open', 'focus', 'highlight', 'select', 'deselect'])
-    await assert.rejects(call([command], env, true), /--canvas/);
+    await assert.rejects(call([command], env, 'selected-planning'), /--canvas/);
   await assert.rejects(call(['use-canvas', '001'], {}), /conversation/);
   const status = await call(['use-canvas', '001']);
   assert.equal(status.reference, '1@' + a.identity);
@@ -212,18 +212,22 @@ test('conversation defaults route only addressed commands, fence reuse and never
   assert.equal((await call(['status'], { ...env, LEDGER_CANVAS: '2@' + b.identity })).number, 2);
   for (const cmd of ['focus', 'highlight', 'open', 'select', 'deselect'])
     await assert.rejects(call([cmd, 't']), /Read-only/);
-  await call(['select', 't'], env, true);
-  assert.equal((await call(['selected'])).selected[0].id, 't');
-  assert.deepEqual((await call(['--canvas', '2', 'selected'])).selected, []);
-  for (const action of ['focus', 'highlight', 'open']) {
-    const result = await call([action, action === 'open' ? 'Choice second' : 't'], env, true);
-    const cue = JSON.parse(result.cue);
-    assert.equal(cue.action, action);
-    assert.equal(cue.space, action === 'open' ? 'second' : 'first');
+  for (const action of ['prepare', 'submit'])
+    await assert.rejects(call([action], env, 'canvas-control'), /does not grant planning edits/);
+  for (const profile of ['canvas-control', 'selected-planning']) {
+    await call(['select', 't'], env, profile);
+    assert.equal((await call(['selected'])).selected[0].id, 't');
+    assert.deepEqual((await call(['--canvas', '2', 'selected'])).selected, []);
+    for (const action of ['focus', 'highlight', 'open']) {
+      const result = await call([action, action === 'open' ? 'Choice second' : 't'], env, profile);
+      const cue = JSON.parse(result.cue);
+      assert.equal(cue.action, action);
+      assert.equal(cue.space, action === 'open' ? 'second' : 'first');
+    }
+    assert.deepEqual(store.canvases.read(b.number), b);
+    await call(['deselect'], env, profile);
+    assert.deepEqual((await call(['selected'])).selected, []);
   }
-  assert.deepEqual(store.canvases.read(b.number), b);
-  await call(['deselect'], env, true);
-  assert.deepEqual((await call(['selected'])).selected, []);
   await call(['forget-canvas']);
   await assert.rejects(call(['status']), /--canvas/);
   assert.deepEqual(await call(['--canvas', status.reference, 'status']), {
