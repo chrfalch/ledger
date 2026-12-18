@@ -50,6 +50,12 @@ supports A through D. Use the [release instructions](../v2/everywhere/README.md)
   revision guards and retry the same receipt after a lost reply. Keep new
   independent roots and cross-space placement changes on the trusted host.
 
+- [Canvas addressing](https://mac-mini-m5-pro-1.tail0e98ab.ts.net:8444/#ledger-v2?task=item-2d791f50c4f8e36fcd1e0b5c5fc3318c)
+  isolates two tabs on the same space. Verify reload, duplication, mobile
+  selection, one-tab navigation, inactivity, number reuse and stale drafts.
+  Keep targeting optional for ordinary task reads and mandatory for view
+  commands and selection. Require no harness-specific connection.
+
 ### A · Everyday Ledger
 
 - **E7** starts from the [E6 trial](../v2/continuation/trial/README.md).

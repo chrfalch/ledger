@@ -1,3 +1,4 @@
+import { CanvasNumber } from './AgentSelection';
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { nextChoice, type ThemeChoice } from '../../web/src/theme.ts';
 import { useTheme } from '../../web/src/theme.tsx';
@@ -421,6 +422,7 @@ export function TopBar({
             <CaretIcon className="space-caret" />
           </button>
         </h1>
+        <CanvasNumber />
 
         {space && (
           <button

@@ -814,7 +814,7 @@ try {
           revision: 1, position: { x: 980, y: 1460 + i * 300 }, folded: false, bookmarked: false });
       }
       const before = store.view(spaceId);
-      const viewer = await page.evaluate(() => localStorage.getItem('ledger.v2.viewer')!);
+      const viewer = await page.evaluate(() => sessionStorage.getItem('ledger.v2.canvas')!);
       store.preferences(spaceId, viewer, { states: ['planned'], collapsed: false, camera: { x: 17, y: 50, zoom: 0.93 } });
       await button('Refresh').click();
       await spaces.click();
@@ -971,8 +971,9 @@ try {
       await page.reload();
       await ready();
       assert.deepEqual(positions(), after);
+      const number = (await page.locator('.canvas-number[data-number]').getAttribute('data-number'))!;
       const cue = (action: string, id: string) => execFileSync(process.execPath, [
-        '--import', 'tsx', 'v2/client/local.ts', join(directory, 'planning.sqlite'), spaceId, action, id,
+        '--import', 'tsx', 'v2/client/local.ts', join(directory, 'planning.sqlite'), spaceId, '--canvas', number, action, id,
       ]);
       const pulse = (id: string, count: number) => page.waitForFunction(([id, count]) =>
         document.querySelector(`[data-id="${id}"] .card`)?.getAnimations().some(a =>
@@ -1114,7 +1115,7 @@ try {
         return Array.from(document.querySelectorAll('.card')).every(c => c.getBoundingClientRect().bottom <= board.bottom);
       });
       execFileSync(process.execPath, [
-        '--import', 'tsx', 'v2/client/local.ts', join(directory, 'planning.sqlite'), spaceId, 'open', 'Canvas workshop',
+        '--import', 'tsx', 'v2/client/local.ts', join(directory, 'planning.sqlite'), spaceId, '--canvas', (await page.locator('.canvas-number[data-number]').getAttribute('data-number'))!, 'open', 'Canvas workshop',
       ]);
       await page.waitForFunction(() => document.querySelector('h1')?.textContent === 'Canvas workshop' && location.hash.startsWith('#canvas'));
       await spaces.click();

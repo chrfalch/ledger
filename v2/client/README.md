@@ -105,8 +105,7 @@ exec "/path/to/node" "$HOME/Library/Application Support/Ledger-v2-canvas/plan.mj
   "$HOME/Library/Application Support/Ledger-v2-canvas/data/planning.sqlite" ledger-v2 "$@"
 ```
 
-Existing commands (`list`, `show ID`, `activity`, `apply JSON`, `report JSON`,
-`highlight ID`, `focus ID`) continue to work unchanged. To work across
+Existing commands (`list`, `show ID`, `activity`, `apply JSON`, `report JSON`) continue to work unchanged. To work across
 arbitrary spaces without changing the wrapper:
 
 - `"$plan" spaces` lists all spaces with IDs, titles, revisions, item counts
@@ -173,6 +172,20 @@ repository root:
 
 ### Selected task follow-up
 
+The three digits in the toolbar address one tab. When the operator says
+“use canvas 042”, run `use-canvas 042`. This remembers the exact tab for
+this conversation on this machine. Use `status` on demand to recover the
+target after a context reset and `forget-canvas` to clear it. A one-off
+`--canvas 017 selected` leaves the default unchanged. Without a stable
+conversation ID, pass `--canvas NUMBER` each time. For a sequence use
+`--canvas NUMBER@UUID` with the reference returned by `status`.
+
+Require a target for selection, selected changes, proposals and view commands.
+If missing, unavailable or reassigned, ask for the visible number. Never guess,
+scan for another tab, broadcast, or retry a remembered number without its
+identity. Changing a selection never wakes an agent. A number grants no new
+permissions. Confirm the current space before acting on selected tasks.
+
 Use the trusted host wrapper with the exact space and task IDs.
 `selected` returns the original `itemId` and `task` for zero or one task
 and ordered `itemIds` and `tasks` for multiple tasks. Replace the complete
@@ -180,6 +193,7 @@ selection with `select ID [ID ...] --revision N` or clear it with
 `deselect --revision N`. Never retry a stale edit without checking the new set.
 
 ```sh
+"$plan" use-canvas 042
 "$plan" --space canvas selected
 "$plan" --space canvas selected-changes
 ```
@@ -195,7 +209,7 @@ the displayed selection. For example, after handling PR observation 12
 for task keyboard in revision 7, the command would be
 
 ```sh
-"$plan" --space canvas handled '{"space":"canvas","revision":7,"task":"keyboard","events":[{"source":"pr","cursor":12}]}'
+"$plan" --space canvas handled '{"space":"canvas","canvasIdentity":"<returned UUID>","revision":7,"task":"keyboard","events":[{"source":"pr","cursor":12}]}'
 ```
 
 This records a separate receipt in `handled.sqlite`. It never marks seen,

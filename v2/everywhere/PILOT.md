@@ -15,7 +15,7 @@ canvas access only. It supplies no proof of agent identity or work ownership.
   task's dated report, parent restrictions and outstanding questions. Check
   against the canvas. Keep this answer key out of both sessions.
 - [ ] Check `recap`, `find 'Ledger Everywhere'`, `show everywhere`,
-  `selected` and `activity` with the same executable. Verify task links
+  `--canvas NUMBER selected` using the visible number and `activity` with the same executable. Verify task links
   and selection. Activity order alone cannot establish a calendar date.
 
 ## Two independent runs

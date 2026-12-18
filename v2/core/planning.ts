@@ -1,3 +1,4 @@
+import { CanvasRegistry } from './canvas-registry.js';
 import { validateProposal, validateScope, type TreeProposal, type Proposal } from './proposal.js';
 import { description, validateLink, type Description } from './description.js';
 import { parentProgress } from './parent-progress.js';
@@ -438,11 +439,16 @@ export class PlanningStore {
     return this.#transaction(() => this.#record(command));
   }
 
+  get canvases() { return new CanvasRegistry(this.#db); }
+
   #checkProposal(p: Proposal | TreeProposal, replay: boolean) {
-    const selection = this.agentSelections(p.spaceId);
+    let selection;
+    try { selection = this.canvases.read(p.canvasNumber); }
+    catch { throw Error('Stale revision for proposal'); }
     const placement = this.getPlacement(p.spaceId, p.taskId);
     const task = this.get(p.taskId);
-    if (!selection || selection.revision !== p.selectionRevision || !selection.itemIds.includes(p.taskId) ||
+    if (selection.identity !== p.canvasIdentity || selection.spaceId !== p.spaceId ||
+        selection.revision !== p.selectionRevision || !selection.itemIds.includes(p.taskId) ||
         this.listSpaces().find(space => space.id === p.spaceId)?.revision !== p.spaceRevision ||
         !placement || 'removed' in placement || placement.revision !== p.placementRevision ||
         task?.kind !== 'task' || (!replay && task.revision !== p.itemRevision)) {

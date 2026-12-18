@@ -1,3 +1,8 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { dirname, join } from 'node:path';
+import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { resolveArgs, resolveSpace } from './spaces.mjs';
+
 // Dependency-free pilot client. Configuration is validated by the launcher.
 function check(ok) {
   if (!ok) throw Error('Incompatible canvas response');
@@ -5,15 +10,16 @@ function check(ok) {
 
 const validId = value => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(value);
 
-async function get(url) {
+async function get(url, options) {
   let response;
   try {
-    response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(10000) });
+    response = await fetch(url, { ...options, redirect: 'error', signal: AbortSignal.timeout(10000) });
   } catch (cause) {
-    throw Error('Cannot reach canvas. Check Tailscale, TLS and the configured URL. Redirects are disabled.', { cause });
+    throw Error('Cannot confirm canvas request. Check Tailscale, TLS and the configured URL. Redirects are disabled.', { cause });
   }
   if (!response.ok) {
     const hint = [401, 403].includes(response.status) ? ' Check the authorised Tailscale login.'
+      : response.status === 404 && url.includes('/api/canvases/') ? ' Check that the numbered canvas is open and the target exists.'
       : response.status === 404 ? ' Check the configured space and canvas version.' : '';
     throw Error('Canvas HTTP ' + response.status + '.' + hint);
   }
@@ -45,7 +51,107 @@ function usageSummary(data) {
   return summary;
 }
 
-export async function run(origin, space, args) {
+const scoped = ['selected', 'selected-changes', 'prepare', 'submit', 'propose', 'status'];
+const controls = ['open', 'focus', 'highlight', 'select', 'deselect'];
+const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
+const pin = canvas => canvas.number + '@' + canvas.identity;
+
+async function lookup(origin, ref, requirePin = false) {
+  const match = /^(\d{1,3})(?:@([^@]+))?$/.exec(ref ?? '');
+  if (!match || !Number(match[1]) || ((requirePin || match[2]) && !uuid.test(match[2])))
+    throw Error('Expected --canvas NUMBER or a pinned NUMBER@UUID');
+  const number = Number(match[1]);
+  const canvas = await get(origin + '/api/canvases/' + number);
+  check(canvas?.number === number && uuid.test(canvas.identity) && validId(canvas.spaceId) &&
+    Number.isSafeInteger(canvas.revision) && canvas.revision >= 0 && Array.isArray(canvas.itemIds) &&
+    canvas.itemIds.length <= 50 && canvas.itemIds.every(validId) && new Set(canvas.itemIds).size === canvas.itemIds.length);
+  if (match[2] && canvas.identity !== match[2]) throw Error('Canvas number reassigned. Ask for the current canvas.');
+  return canvas;
+}
+
+// The conversation ID routes commands only. It grants no permissions.
+function preference(root, origin, env) {
+  const provider = ['T3CODE_THREAD_ID', 'CODEX_THREAD_ID'].find(key => env[key]?.trim());
+  if (!provider) return;
+  const digest = createHash('sha256').update(JSON.stringify([origin, provider, env[provider]])).digest('hex');
+  return join(root, 'canvas-defaults', digest);
+}
+
+export async function dispatch(origin, defaultSpace, args, root, writable, env = process.env) {
+  const explicit = args[0] === '--canvas';
+  const ref = explicit ? args[1] : undefined;
+  if (explicit) args = args.slice(2);
+  if (args.includes('--canvas') || !args.length || (explicit && args.includes('--space')))
+    throw Error('Expected --canvas NUMBER COMMAND or --space SPACE COMMAND');
+  const resolved = await resolveArgs(origin, defaultSpace, args);
+  if ('result' in resolved) {
+    if (explicit) throw Error('Use spaces without --canvas');
+    return resolved.result;
+  }
+  const spaceOverride = args[0] === '--space';
+  args = resolved.args;
+  const [action, target] = args;
+  if (action === 'use-canvas' || action === 'forget-canvas') {
+    if (explicit || spaceOverride || args.length !== (action === 'use-canvas' ? 2 : 1))
+      throw Error('Expected use-canvas NUMBER or forget-canvas');
+    const file = preference(root, origin, env);
+    if (!file) throw Error('No conversation ID. Supply --canvas NUMBER for each command.');
+    if (action === 'forget-canvas') {
+      rmSync(file, { force: true });
+      return { forgotten: true };
+    }
+    const canvas = await lookup(origin, target);
+    const dir = dirname(file);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    if (!lstatSync(dir).isDirectory()) throw Error('Invalid canvas defaults directory');
+    const temp = file + '.' + randomUUID();
+    writeFileSync(temp, pin(canvas), { flag: 'wx', mode: 0o600 });
+    try { renameSync(temp, file); } finally { rmSync(temp, { force: true }); }
+    return { ...canvas, reference: pin(canvas) };
+  }
+  if (!writable && (controls.includes(action) || ['prepare', 'submit'].includes(action)))
+    throw Error('Read-only installation');
+  let canvas;
+  if (explicit || scoped.includes(action) || controls.includes(action)) {
+    let address = explicit ? ref : env.LEDGER_CANVAS;
+    if (!explicit && address === undefined) {
+      const file = preference(root, origin, env);
+      if (file && lstatSync(file, { throwIfNoEntry: false })?.isFile()) address = readFileSync(file, 'utf8').trim();
+    }
+    canvas = await lookup(origin, address, !explicit);
+    if (spaceOverride && canvas.spaceId !== resolved.space) throw Error('Canvas is showing a different space');
+  }
+  const space = canvas?.spaceId ?? resolved.space;
+  if (controls.includes(action)) {
+    const { identity, spaceId, revision, number } = canvas;
+    const payload = { identity, spaceId };
+    if (action === 'select' || action === 'deselect') {
+      const ids = args.slice(1);
+      if ((action === 'select') !== !!ids.length || ids.length > 50 || !ids.every(validId) || new Set(ids).size !== ids.length)
+        throw Error('Expected select ID... or deselect');
+      Object.assign(payload, { revision, itemIds: ids });
+    } else {
+      if (args.length !== 2 || (action !== 'open' && !validId(target))) throw Error('Expected a single target');
+      payload.action = action;
+      payload.target = action === 'open' ? await resolveSpace(origin, target) : target;
+    }
+    return get(origin + '/api/canvases/' + number, {
+      method: 'POST', headers: { origin, 'content-type': 'application/json', 'x-ledger-fixture': '1' },
+      body: JSON.stringify(payload),
+    });
+  }
+  if (action === 'prepare' || action === 'submit') {
+    if (action === 'prepare' && args.length === 4 && args[3] === '-' &&
+        ['create-tree', 'update-tree'].includes(args[1])) args[3] = readFileSync(0, 'utf8');
+    return planning(origin, space, args, root, canvas);
+  }
+  return run(origin, space, args, canvas);
+}
+
+export async function run(origin, space, args, canvas) {
+  if (args[0] === '--canvas') return dispatch(origin, space, args, undefined, false, {});
+  if (scoped.includes(args[0]) && !canvas) throw Error('Expected --canvas NUMBER');
+  if (args[0] === 'status' && args.length === 1) return { ...canvas, reference: pin(canvas) };
   const [action, arg, taskId, title] = args;
   const tree = action === 'propose' && args.length === 4 && validId(taskId)
     && ['create-tree', 'update-tree'].includes(arg);
@@ -134,9 +240,9 @@ export async function run(origin, space, args) {
     return { ...header, total: matches.length, matches: matches.slice(0, 20).map(summary) };
   }
   if (action === 'selected' || action === 'selected-changes' || proposing) {
-    const selection = await get(base + '/agent-selection');
-    const ids = selection?.itemIds ?? (selection?.itemId === null ? [] : [selection?.itemId]);
-    check(Number.isSafeInteger(selection?.revision) && Array.isArray(ids) && ids.every(validId));
+    const selection = await lookup(origin, pin(canvas), true);
+    if (selection.spaceId !== space || selection.revision !== canvas.revision) throw Error('Selection changed during read. Retry selected.');
+    const ids = selection.itemIds;
     if (action === 'selected-changes') {
       check(ids.length <= 50 && new Set(ids).size === ids.length);
       if (arg && !ids.includes(arg)) throw Error('Task is not selected');
@@ -156,9 +262,8 @@ export async function run(origin, space, args) {
         const [work, pr] = await Promise.all([history('work'), history('pr')]);
         tasks.push({ task: id, title: entry.item.title, url: link(id), work, pr });
       }
-      const latest = await get(base + '/agent-selection');
-      const after = latest?.itemIds ?? (latest?.itemId === null ? [] : [latest?.itemId]);
-      if (latest?.revision !== selection.revision || JSON.stringify(after) !== JSON.stringify(ids))
+      const latest = await lookup(origin, pin(canvas), true);
+      if (latest.spaceId !== space || latest.revision !== selection.revision || JSON.stringify(latest.itemIds) !== JSON.stringify(ids))
         throw Error('Selection changed during read. Retry selected-changes.');
       return { ...header, revision: selection.revision, tasks, remaining: targets.slice(5),
         scope: 'Recorded updates including seen items, newest first per source. No live GitHub refresh.' };
@@ -169,7 +274,7 @@ export async function run(origin, space, args) {
       const revisions = { spaceRevision: view.space.revision, selectionRevision: selection.revision,
         placementRevision: entry.placement?.revision, itemRevision: entry.item.revision };
       check(Object.values(revisions).every(n => Number.isSafeInteger(n) && n > 0));
-      const guard = { operation: crypto.randomUUID(), taskId, spaceId: space, ...revisions,
+      const guard = { canvasNumber: selection.number, canvasIdentity: selection.identity, operation: crypto.randomUUID(), taskId, spaceId: space, ...revisions,
         expiresAt: Date.now() + 15 * 60_000 };
       const command = tree ? { ...guard, action: arg, input }
         : { ...guard, action: 'apply-proposal', kind: arg, title };
@@ -189,10 +294,10 @@ export async function run(origin, space, args) {
 
 // The agent passes an immutable draft ID between turns. A lost acknowledgement
 // must retry the same operation, never regenerate it from the latest revision.
-export async function planning(origin, space, args, root) {
-  const { createHash, createPrivateKey, createPublicKey, sign } = await import('node:crypto');
-  const { lstatSync, readFileSync, writeFileSync, mkdirSync, readdirSync, unlinkSync } = await import('node:fs');
-  const { join } = await import('node:path');
+export async function planning(origin, space, args, root, canvas) {
+  if (!canvas || canvas.spaceId !== space) throw Error('Missing or mismatched canvas');
+  const { createPrivateKey, createPublicKey, sign } = await import('node:crypto');
+  const { readdirSync, unlinkSync } = await import('node:fs');
   const hash = bytes => createHash('sha256').update(bytes).digest('hex');
   const keyFile = join(root, 'planning-key.pem');
   const info = lstatSync(keyFile);
@@ -206,7 +311,7 @@ export async function planning(origin, space, args, root) {
   if (!lstatSync(dir).isDirectory()) throw Error('Invalid draft directory');
   const valid = id => /^[a-f0-9]{64}$/.test(id);
   if (args[0] === 'prepare') {
-    const command = await run(origin, space, ['propose', ...args.slice(1)]);
+    const command = await run(origin, space, ['propose', ...args.slice(1)], canvas);
     const body = JSON.stringify(['ledger-planning-v1', origin, command]);
     const draft = hash(body);
     for (const file of readdirSync(dir)) {
@@ -222,6 +327,7 @@ export async function planning(origin, space, args, root) {
   if (hash(body) !== id) throw Error('Draft changed');
   const [tag, host, command] = JSON.parse(body);
   if (tag !== 'ledger-planning-v1' || host !== origin || command.spaceId !== space ||
+      command.canvasIdentity !== canvas.identity || command.canvasNumber !== canvas.number ||
       !['apply-proposal', 'create-tree', 'update-tree'].includes(command.action) || command.expiresAt <= Date.now()) throw Error('Expired or mismatched draft');
   let response;
   try {

@@ -158,6 +158,20 @@ question nor authorises work.
 
 ### Agent selection
 
+The three digits in the toolbar address one tab. When the operator says
+“use canvas 042”, run `use-canvas 042`. This remembers the exact tab for
+this conversation on this machine. Use `status` on demand to recover the
+target after a context reset and `forget-canvas` to clear it. A one-off
+`--canvas 017 selected` leaves the default unchanged. Without a stable
+conversation ID, pass `--canvas NUMBER` each time. For a sequence use
+`--canvas NUMBER@UUID` with the reference returned by `status`.
+
+Require a target for selection, selected changes, proposals and view commands.
+If missing, unavailable or reassigned, ask for the visible number. Never guess,
+scan for another tab, broadcast, or retry a remembered number without its
+identity. Changing a selection never wakes an agent. A number grants no new
+permissions. Confirm the current space before acting on selected tasks.
+
 When asked about the selected tasks in a known space, use
 `"$plan" --space SPACE selected`. Zero or one task uses `itemId` and `task`
 (null if empty). Multiple tasks use ordered `itemIds` and `tasks`.
@@ -173,9 +187,9 @@ the operator's request. Selection and reading confer no authority.
 
 Only after authorised follow-up succeeds, record exact completed events
 using `"$plan" --space SPACE handled JSON` with the returned space,
-selection revision, task ID and events reduced to source and cursor.
+canvasIdentity, selection revision, task ID and events reduced to source and cursor.
 An example payload is
-`{"space":"canvas","revision":7,"task":"keyboard","events":[{"source":"work","cursor":12}]}`.
+`{"space":"canvas","canvasIdentity":"<returned UUID>","revision":7,"task":"keyboard","events":[{"source":"work","cursor":12}]}`.
 This never answers a question or marks it seen. Never mark events handled
 merely because you read them. Do not retry against a changed selection.
 
@@ -299,14 +313,10 @@ formats.
 
 ## Point to a canvas task
 
-On the trusted host use `"$plan" [--space SPACE] highlight ID_OR_NAME` to point
-out a card or parent. Use `"$plan" [--space SPACE] focus ID_OR_NAME` only for an
-explicit request to move the operator's view, and `"$plan" open [SPACE]` (or
-`--space SPACE open`) only for an explicit request to switch idle open canvas
-views to another space. Verify the target with `show`, `tree` or `spaces` first.
-Keep including the task or space link. Item cues go to open views of that space,
-`open` cues go to idle visible views on other spaces, and cues expire in ten
-seconds and may be missed. The latest cue replaces the previous one.
+Use the addressed tab only. Run `"$plan" highlight ID` to point out a card,
+`"$plan" focus ID` to move the view or `"$plan" open SPACE` to switch spaces
+on explicit request. Verify the target and include a link. Cues expire after
+15 seconds and can be missed. Check `status` before relying on a switch.
 
 ## Install or update on the trusted host
 

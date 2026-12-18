@@ -24,31 +24,30 @@ async function setup(t: TestContext) {
 
 test('explicit agent selection is independent of layout and cannot overwrite a newer choice', async t => {
   const { get, post, store } = await setup(t);
-  const path = '/api/spaces/canvas/agent-selection';
+  const registration = { session: 'a'.repeat(32), spaceId: 'canvas' };
   const before = store.view('canvas');
-  const edit = { itemId: 'shared-layout', revision: 0 };
-  assert.deepEqual(await (await get(path)).json(), { itemId: null, revision: 0 });
+  const { identity, number } = await (await post('/api/canvases', registration)).json();
+  const path = '/api/canvases/' + number;
+  const target = { identity, spaceId: 'canvas' };
+  const edit = { ...target, itemIds: ['shared-layout'], revision: 0 };
   assert.equal((await post(path, edit, '0')).status, 403);
-  for (const body of [{ ...edit, extra: true }, { ...edit, revision: -1 }, { ...edit, itemId: 'baseline' },
-    { ...edit, itemId: 'inbox' }, { revision: 0 }]) assert.equal((await post(path, body)).status, 400);
-  assert.deepEqual(await (await post(path, edit)).json(), { itemId: 'shared-layout', revision: 1 });
-  assert.equal((await post(path, { revision: 0, itemId: null })).status, 409);
-  assert.deepEqual(await (await get('/api/spaces/release/agent-selection')).json(), { itemId: null, revision: 0 });
-  assert.equal((await get('/api/spaces/gone/agent-selection')).status, 404);
-  store.agentSelection('canvas', { itemId: 'keyboard', revision: 1 });
-  assert.deepEqual(await (await get(path)).json(), { itemId: 'keyboard', revision: 2 });
-  assert.deepEqual(await (await post(path, { itemId: null, revision: 2 })).json(), { itemId: null, revision: 3 });
-  const pair = { itemIds: ['keyboard', 'shared-layout'], revision: 3 };
-  const both = { ...pair, itemId: null, revision: 4 };
+  for (const body of [{ ...edit, extra: true }, { ...edit, revision: -1 }, { ...edit, itemIds: ['baseline'] },
+    { ...edit, itemIds: ['inbox'] }, { ...target, revision: 0 }]) assert.equal((await post(path, body)).status, 400);
+  const expected = { ...target, number, cue: null };
+  assert.deepEqual(await (await post(path, edit)).json(), { ...expected, itemIds: ['shared-layout'], revision: 1 });
+  assert.equal((await post(path, { ...target, revision: 0, itemIds: [] })).status, 409);
+  store.canvases.sync(registration.session, 'canvas', { itemIds: ['keyboard'], revision: 1 });
+  assert.deepEqual(await (await get(path)).json(), { ...expected, itemIds: ['keyboard'], revision: 2 });
+  const pair = { ...target, itemIds: ['keyboard', 'shared-layout'], revision: 2 };
+  const both = { ...expected, ...pair, revision: 3 };
   assert.deepEqual(await (await post(path, pair)).json(), both);
-  assert.deepEqual(await (await get(path)).json(), both);
   assert.equal((await post(path, pair)).status, 409);
-  assert.equal((await post(path, { revision: 4, itemId: null })).status, 409);
   for (const itemIds of [['keyboard','keyboard'], ['keyboard','baseline'], [null], ['inbox']]) {
-    assert.equal((await post(path, { revision: 4, itemIds })).status, 400);
+    assert.equal((await post(path, { ...target, revision: 3, itemIds })).status, 400);
   }
   assert.deepEqual(await (await get(path)).json(), both);
-  assert.deepEqual(await (await post(path, { revision: 4, itemIds: [] })).json(), { revision: 5, itemId: null });
+  assert.deepEqual(await (await post(path, { ...target, revision: 3, itemIds: [] })).json(), { ...expected, revision: 4, itemIds: [] });
+  assert.equal((await post('/api/spaces/canvas/agent-selection', { itemId: 'keyboard', revision: 0 })).status, 404);
   assert.deepEqual(store.view('canvas'), before);
 });
 

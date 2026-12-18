@@ -8,8 +8,10 @@ function fixture(kind: Proposal['kind']) {
   const store = PlanningStore.memory();
   store.apply({ action: 'create-space', operation: 'space', spaceId: 's', title: 'Space' });
   store.createAndPlace({ action: 'create', operation: 'task', id: 't', kind: 'task', title: 'Initial' }, 's', 'place');
-  store.agentSelections('s', { revision: 0, itemIds: ['t'] });
+  const canvas = store.canvases.sync('a'.repeat(32), 's');
+  store.canvases.sync('a'.repeat(32), 's', { revision: 0, itemIds: ['t'] });
   const p: Proposal = { action: 'apply-proposal', kind, operation: crypto.randomUUID(), taskId: 't',
+    canvasNumber: canvas.number, canvasIdentity: canvas.identity,
     spaceId: 's', selectionRevision: 1, placementRevision: 1, itemRevision: 1, spaceRevision: 1,
     title: 'Updated', expiresAt: Date.now() + 900000 };
   return { store, p, apply: (patch: Partial<Proposal> = {}) => applyFixtureCommand(store, { ...p, ...patch }) };
@@ -33,10 +35,10 @@ test('invalid, expired, stale and deselected proposals have no effect', t => {
   const original = store.view('s');
   for (const patch of [{ expiresAt: Date.now() }, { title: 'bad\u202e' }, { title: 'a\nb' },
     { title: 'x'.repeat(241) }, { taskId: 'x' }, { spaceRevision: 2 }, { placementRevision: 2 },
-    { itemRevision: 2 }, { selectionRevision: 2 }, { extra: 'ignored' }]) assert.throws(() => apply(patch));
-  store.agentSelections('s', { revision: 1, itemIds: [] });
+    { canvasIdentity: '00000000-0000-4000-8000-000000000000' }, { itemRevision: 2 }, { selectionRevision: 2 }, { extra: 'ignored' }]) assert.throws(() => apply(patch));
+  store.canvases.sync('a'.repeat(32), 's', { revision: 1, itemIds: [] });
   assert.throws(() => apply(), /Stale/);
-  store.agentSelections('s', { revision: 2, itemIds: ['t'] });
+  store.canvases.sync('a'.repeat(32), 's', { revision: 2, itemIds: ['t'] });
   assert.throws(() => apply(), /Stale/);
   assert.deepEqual(store.view('s'), original);
 });

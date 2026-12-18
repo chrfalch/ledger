@@ -22,9 +22,12 @@ try {
     const path = new URL(request.url()).pathname;
     if (path === '/api/spaces') return route.fulfill({ json: store.listSpaces() });
     if (path === '/api/spaces/s') return route.fulfill({ json: store.view('s') });
-    if (path === '/api/spaces/s/agent-selection') {
-      if (request.method() === 'POST') {
-        const body = request.postDataJSON();
+    if (path === '/api/canvases') {
+      assert.equal(request.method(), 'POST');
+      const { session, spaceId, ...body } = request.postDataJSON();
+      assert.match(session, /^[0-9a-f]{32}$/);
+      assert.equal(spaceId, 's');
+      if ('revision' in body) {
         writes.push([request.headers()['x-ledger-fixture'], body]);
         if (writes.length === 2) {
           current = { revision: 3, itemIds: ['other'] };
@@ -32,7 +35,7 @@ try {
         }
         current = { revision: current.revision + 1, itemIds: body.itemIds };
       }
-      return route.fulfill({ json: current });
+      return route.fulfill({ json: { ...current, spaceId, number: 42, identity: 'fixture', cue: null } });
     }
     if (path === '/' || path.startsWith('/assets/')) {
       return route.fulfill({ path: (process.env.CANVAS_DIST ?? 'v2/canvas/dist') + (path === '/' ? '/index.html' : path) });
@@ -41,6 +44,7 @@ try {
   });
   const url = 'https://fixture.invalid/#s?task=task';
   await page.goto(url);
+  await page.locator('.canvas-number[data-number="042"]').waitFor();
   const dialog = page.getByRole('dialog');
   const badge = page.locator('.agent-badge');
   const selected = page.locator('.card[data-agent-selected]');

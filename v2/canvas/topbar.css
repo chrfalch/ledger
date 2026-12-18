@@ -585,3 +585,21 @@ dialog.topbar-sheet::backdrop {
 
 /* Keep the count column aligned when the current space changes. */
 .space-option:not([aria-current="true"]) .overlay-check { visibility: hidden; }
+
+.canvas-number {
+  flex: none;
+  min-width: 3ch;
+  padding: 3px 5px;
+  font: 600 12px/1.2 ui-monospace, monospace;
+  text-align: center;
+  color: var(--muted);
+  background: var(--muted-bg);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  cursor: help;
+}
+@media (max-width: 380px) {
+  .canvas-number { padding-inline: 2px; }
+  .topbar .bookmarks-trigger { padding-inline: 0; }
+  .topbar .topbar-count { display: none; }
+}

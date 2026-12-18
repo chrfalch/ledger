@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
-import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -334,6 +334,8 @@ test('bundled plan.mjs stays compatible with existing plan wrapper across arbitr
     'ledger-v2',
     'p-def',
   );
+  store.canvases.sync('a'.repeat(32), 'alpha-space');
+  store.canvases.sync('b'.repeat(32), 'beta-space');
   store.close();
 
   // Bundle v2/client/local.ts exactly as documented in install/update instructions.
@@ -357,7 +359,7 @@ test('bundled plan.mjs stays compatible with existing plan wrapper across arbitr
   await chmod(wrapperPath, 0o700);
 
   const runWrapper = async (args: string[], opts?: { env?: Record<string, string>; input?: string }) => {
-    const env = { ...process.env, ...opts?.env };
+    const env = { ...process.env, HOME: dir, T3CODE_THREAD_ID: 'one', ...opts?.env };
     if (opts?.input !== undefined) {
       const stdout = execFileSync(wrapperPath, args, { encoding: 'utf8', env, input: opts.input });
       return JSON.parse(stdout);
@@ -411,38 +413,18 @@ test('bundled plan.mjs stays compatible with existing plan wrapper across arbitr
   assert.equal(createdViaStdin.space.id, 'beta-space');
   assert.equal(createdViaStdin.tree.children[0].title, 'Beta child via stdin');
 
-  // Attention cue works across arbitrary spaces and resolves by name.
-  const cue = await runWrapper(['--space', 'Alpha Ops', 'highlight', 'Upgrade trusted CLI']);
-  assert.equal(cue.space, 'alpha-space');
-  assert.equal(cue.action, 'highlight');
-  assert.equal(cue.id, 'task-cli');
-  const savedCue = JSON.parse(await readFile(dbPath + '.attention', 'utf8'));
-  assert.equal(savedCue.id, 'task-cli');
-  assert.equal(savedCue.space, 'alpha-space');
-
-  // Space open cue works via positional name, --space, and default space, and rejects ambiguous dual targeting.
-  const openByName = await runWrapper(
-    ['open', 'Alpha Ops'],
-    { env: { LEDGER_V2_CANVAS_URL: 'https://mac-mini.ts.net:8444/' } },
-  );
-  assert.equal(openByName.action, 'open');
-  assert.equal(openByName.space, 'alpha-space');
-  assert.equal(openByName.title, 'Alpha Ops');
-  assert.equal(openByName.link.url, 'https://mac-mini.ts.net:8444/#alpha-space');
-  assert.equal(JSON.parse(await readFile(dbPath + '.attention', 'utf8')).space, 'alpha-space');
-
-  const openByFlag = await runWrapper(['--space', 'beta-space', 'open']);
-  assert.equal(openByFlag.action, 'open');
-  assert.equal(openByFlag.space, 'beta-space');
-  assert.equal(JSON.parse(await readFile(dbPath + '.attention', 'utf8')).space, 'beta-space');
-
-  const openDefault = await runWrapper(['open']);
-  assert.equal(openDefault.space, 'ledger-v2');
-
-  await assert.rejects(
-    runWrapper(['--space', 'beta-space', 'open', 'alpha-space']),
-    /Specify either --space or a single space argument/,
-  );
+  await assert.rejects(runWrapper(['highlight', 'task-cli']), /--canvas/);
+  const pinned = await runWrapper(['use-canvas', '001']);
+  const cue = await runWrapper(['highlight', 'Upgrade trusted CLI']);
+  assert.equal(JSON.parse(cue.cue).id, 'task-cli');
+  assert.equal((await runWrapper(['--canvas', '2', 'status'])).cue, null);
+  assert.equal((await runWrapper(['status'])).reference, pinned.reference);
+  await assert.rejects(runWrapper(['selected'], { env: { T3CODE_THREAD_ID: 'two' } }), /--canvas/);
+  await assert.rejects(runWrapper(['--canvas', '2@' + pinned.identity, 'selected']), /reassigned/);
+  const opened = await runWrapper(['open', 'beta-space']);
+  assert.equal(JSON.parse(opened.cue).space, 'beta-space');
+  await runWrapper(['forget-canvas']);
+  await assert.rejects(runWrapper(['selected']), /--canvas/);
 
   // --help exits 0 without touching DB.
   const { stdout: helpOut } = await execFileAsync(wrapperPath, ['--help']);
@@ -616,12 +598,13 @@ test('trusted CLI reads only the explicitly selected task and requires guarded u
   const file = join(dir, 'fixture.db');
   const store = PlanningStore.create(file);
   seedMultiSpace(store);
+  store.canvases.sync('a'.repeat(32), 'alpha-space');
   store.close();
-  const run = (...args: string[]) => runLocal([file, 'alpha-space', ...args]);
+  const run = (...args: string[]) => runLocal([file, 'alpha-space', '--canvas', '1', ...args]);
   assert.deepEqual(run('selected'), { data: { revision: 0, itemId: null, task: null } });
   assert.throws(() => run('select', 'task-cli'), /--revision/);
   for (const id of ['idea-notes', 'beta-root', 'Upgrade trusted CLI', 'unknown']) {
-    assert.throws(() => run('select', id, '--revision', '0'), /placed/);
+    assert.throws(() => run('select', id, '--revision', '0'), /unavailable|Invalid canvas selection/);
   }
   const shown = run('show', 'task-cli');
   assert.ok('data' in shown);
@@ -636,10 +619,12 @@ test('selected-changes survives seeing, scopes tasks and guards exact follow-up 
   const { postNotice, see } = await import('../follow/work.js');
   const dir = await mkdtemp(join(tmpdir(), 'selection-events-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  openFixture(dir).close();
+  const fixture = openFixture(dir);
+  fixture.canvases.sync('a'.repeat(32), 'canvas');
+  fixture.close();
   const file = join(dir, 'work-inbox.sqlite');
   const run = (...args: string[]) => {
-    const result = runLocal([join(dir, 'planning.sqlite'), 'canvas', ...args]);
+    const result = runLocal([join(dir, 'planning.sqlite'), 'canvas', '--canvas', '1', ...args]);
     if (!('data' in result)) throw Error('Expected data');
     return JSON.parse(JSON.stringify(result.data));
   };
@@ -652,7 +637,7 @@ test('selected-changes survives seeing, scopes tasks and guards exact follow-up 
   assert.deepEqual(run('selected').itemIds, ['shared-layout','keyboard']);
   const history = run('selected-changes');
   assert.deepEqual(history.tasks.map((t: { events: { seen: boolean }[] }) => t.events[0].seen), [true,false]);
-  const receipt = { task: 'shared-layout', space: 'canvas', revision: history.revision, events: [{ source: 'work', cursor: 1 }] };
+  const receipt = { canvasIdentity: history.canvasIdentity, task: 'shared-layout', space: 'canvas', revision: history.revision, events: [{ source: 'work', cursor: 1 }] };
   assert.throws(() => run('handled', JSON.stringify({ ...receipt, task: 'keyboard' })), /Unknown task event/);
   assert.equal(run('handled', JSON.stringify(receipt)).handled, 1);
   assert.equal(run('selected-changes').tasks[0].events[0].handled, true);

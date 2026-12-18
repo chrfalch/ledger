@@ -25,8 +25,8 @@ const describe = (error: unknown) => error instanceof Error ? error.message : 'R
 
 function App() {
   const preferences = useRef<{ space: string; value: import('../core/preferences').Preferences } | null>(null);
-  const [{ spaces, view, viewTag, cue }, setData] = useState<Awaited<ReturnType<typeof load>>>({
-    spaces: [], view: undefined, viewTag: undefined, cue: undefined,
+  const [{ spaces, view, viewTag }, setData] = useState<Awaited<ReturnType<typeof load>>>({
+    spaces: [], view: undefined, viewTag: undefined,
   });
   const [panel, setPanel] = useState<Panel | { type: 'activity' } | { type: 'machines' }>();
   const activityButton = useRef<HTMLButtonElement>(null);
@@ -72,7 +72,24 @@ function App() {
   const navigating = useRef(false);
   const currentHash = useRef('');
   const dirty = useRef(false);
-  const seenCue = useRef<string | null | undefined>(undefined);
+  const [cue, setCue] = useState<string>();
+  const seenCue = useRef<string>(undefined);
+  function receiveCue(value: string) {
+    if (disabled || gesturing || dirty.current || (modalOpen && panel.type !== 'details')) return;
+    try {
+      const { nonce, action, space: target, id } = JSON.parse(value);
+      if (typeof nonce !== 'string' || !nonce || nonce === seenCue.current) return;
+      const key = 'ledger.v2.lastCue';
+      try { if (sessionStorage.getItem(key) === nonce) return; } catch { /* Memory only. */ }
+      seenCue.current = nonce;
+      try { sessionStorage.setItem(key, nonce); } catch { /* Memory only. */ }
+      if (action === 'open' && typeof target === 'string' && target !== space?.id && spaces.some(s => s.id === target)) {
+        void refresh(target, undefined, undefined, undefined, 'agent');
+      } else if ((action === 'highlight' || action === 'focus') && target === space?.id && typeof id === 'string') {
+        setCue(value);
+      }
+    } catch { /* Ignore malformed hints. */ }
+  }
   useEffect(() => { dirty.current = false; }, [panel]);
   function recordLayout(filterLayout: FilterLayout) {
     const active = preferences.current;
@@ -90,7 +107,7 @@ function App() {
     savePreferences(space.id, active.value);
   }
 
-  async function refresh(id?: string, focus?: string, keepDetails?: string, linked?: string, route?: ReturnType<typeof readRoute>) {
+  async function refresh(id?: string, focus?: string, keepDetails?: string, linked?: string, route?: ReturnType<typeof readRoute> | 'agent') {
     if (drawerOpen && id === space?.id) setPanel(undefined);
     setBusy(true);
     setProblem(undefined);
@@ -99,7 +116,8 @@ function App() {
       const nextSpace = snapshot.view?.space.id;
       const switching = nextSpace !== space?.id;
       const saved = switching && nextSpace ? await loadPreferences(nextSpace) : undefined;
-      if (route && route.space !== readRoute().space) return;
+      // Input may have arrived while the addressed space was loading.
+      if (route === 'agent' ? dirty.current || document.hidden : route && route.space !== readRoute().space) return;
       if (linked !== undefined) {
         if (snapshot.view && snapshot.view.space.id === id && snapshot.view.entries.some(e => e.item.id === linked)) {
           open(linked);
@@ -110,7 +128,6 @@ function App() {
         }
       }
       setData(snapshot);
-      seenCue.current = snapshot.cue;
       if (!keepDetails || !snapshot.view?.entries.some(e => e.item.id === keepDetails)) setPanel(undefined);
       if (switching) {
         setLive(false);
@@ -198,7 +215,6 @@ function App() {
         const next = await load(space?.id, signal);
         if (signal.aborted || document.hidden) return;
         if (panel?.type === 'details') {
-          seenCue.current = next.cue;
           // Refresh only coordinator notes. Drafts and their revision guards
           // must stay attached to the version that the operator opened.
           const updates = next.view?.entries.find(e => e.item.id === panel.id)?.updates;
@@ -209,20 +225,7 @@ function App() {
           });
           return;
         }
-        if (next.cue && next.cue !== seenCue.current) {
-          seenCue.current = next.cue;
-          if (!dirty.current) {
-            try {
-              const parsed = JSON.parse(next.cue) as { action?: unknown; space?: unknown };
-              if (parsed.action === 'open' && typeof parsed.space === 'string' &&
-                  parsed.space !== space?.id && next.spaces.some(s => s.id === parsed.space)) {
-                void refresh(parsed.space);
-                return;
-              }
-            } catch { /* Ignore malformed hints. */ }
-          }
-        }
-        if (next.cue !== cue || next.viewTag !== viewTag || JSON.stringify(next.spaces) !== JSON.stringify(spaces)) {
+        if (next.viewTag !== viewTag || JSON.stringify(next.spaces) !== JSON.stringify(spaces)) {
           setData(next);
         }
       } catch {
@@ -236,7 +239,7 @@ function App() {
       controller.abort();
       clearTimeout(timer);
     };
-  }, [disabled, panel, gesturing, space?.id, viewTag, spaces, cue]);
+  }, [disabled, panel, gesturing, space?.id, viewTag, spaces]);
 
   async function save(commands: FixtureCommand[]) {
     setBusy(true);
@@ -261,7 +264,6 @@ function App() {
         try {
           const latest = await load(space?.id);
           setData(latest);
-          seenCue.current = latest.cue;
           const current = latest.view?.entries.find(e => e.item.id === selected?.item.id);
           if (selected && !current) setPanel(undefined);
           if (panel?.type === 'row' && panel.rowId &&
@@ -293,7 +295,7 @@ function App() {
   return (
     <div onInputCapture={event => { if ((event.target as Element).closest('dialog:not(.topbar-sheet)')) dirty.current = true; }} className="app" aria-busy={busy}>
       <ChangeProvider view={view}>
-      <AgentSelection primary={primary} spaceId={space?.id}>
+      <AgentSelection onCue={receiveCue} primary={primary} spaceId={space?.id}>
       <main>
         <TopBar
           spaces={spaces}

@@ -1,11 +1,13 @@
 import { createContext, useContext, useEffect, useImperativeHandle, useRef, type Ref, useState, type ReactNode } from 'react';
 import type { SpaceView } from '../core/planning.js';
+import type { CanvasSnapshot } from '../core/canvas-registry.js';
+import { canvasSession } from './navigation';
 import { Icon } from './icons';
 
 const limit = 50;
 type Selection = { revision: number; itemIds: string[] };
 type Controls = {
-  current?: Selection;
+  current?: CanvasSnapshot;
   multiple: boolean;
   setMultiple: (value: boolean) => void;
   pending: boolean;
@@ -15,33 +17,44 @@ type Controls = {
 };
 const Context = createContext<Controls>({ multiple: false, setMultiple: () => {}, pending: false, toggle: () => {}, select: () => {} });
 
-async function requestSelection(path: string, controller: AbortController, write?: Selection): Promise<Selection | null> {
-  const response = await fetch(path, {
+async function requestSelection(spaceId: string, controller: AbortController, write?: Selection): Promise<CanvasSnapshot | null> {
+  const session = await canvasSession;
+  const response = await fetch('/api/canvases', {
     cache: 'no-store',
     signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
-    ...(write && {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Ledger-Fixture': '1' },
-      body: JSON.stringify(write),
-    }),
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Ledger-Fixture': '1' },
+    body: JSON.stringify({ session, spaceId, ...write }),
   });
   if (write && response.status === 409) return null;
   if (!response.ok) throw new Error();
   const data = await response.json();
-  if (!Number.isSafeInteger(data?.revision) || data.revision < 0) throw new Error();
-  // Normalize the legacy empty and single-task shapes before editing the set.
-  const ids = data.itemIds === undefined ? (data.itemId === null ? [] : [data.itemId]) : data.itemIds;
+  if (!Number.isSafeInteger(data?.revision) || data.revision < 0 || data.spaceId !== spaceId ||
+      !Number.isInteger(data.number) || data.number < 1 || data.number > 999 ||
+      typeof data.identity !== 'string' || !data.identity || (data.cue !== null && typeof data.cue !== 'string')) throw new Error();
+  const ids = data.itemIds;
   if (!Array.isArray(ids) || ids.length > limit || new Set(ids).size !== ids.length ||
       !ids.every(id => typeof id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(id))) throw new Error();
-  return { revision: data.revision, itemIds: ids };
+  return data;
 }
 
-export function AgentSelection({ spaceId, children, primary }: {
+export function CanvasNumber() {
+  const { current } = useContext(Context);
+  const number = current?.number.toString().padStart(3, '0');
+  const label = number ? 'Canvas ' + number : 'Canvas address unavailable';
+  return <span className="canvas-number" data-number={number} aria-label={label}
+    title={number ? label + ' · Give this number to your agent to target this tab.' : label}>{number ?? '—'}</span>;
+}
+
+export function AgentSelection({ spaceId, children, primary, onCue }: {
+  onCue: (cue: string) => void;
   spaceId?: string; children: ReactNode; primary: Ref<(id: string) => void>;
 }) {
   const [multiple, setMultiple] = useState(false);
-  const path = spaceId && '/api/spaces/' + encodeURIComponent(spaceId) + '/agent-selection';
-  const [state, setState] = useState<{ path?: string; current?: Selection; message?: string; pending: boolean }>({ path, pending: false });
+  const path = spaceId;
+  const receive = useRef(onCue);
+  receive.current = onCue;
+  const [state, setState] = useState<{ path?: string; current?: CanvasSnapshot; message?: string; pending: boolean }>({ path, pending: false });
   // Reset before rendering a different space without remounting the board.
   if (path !== state.path) setState({ path, pending: false });
   const request = useRef<AbortController | null>(null);
@@ -60,11 +73,12 @@ export function AgentSelection({ spaceId, children, primary }: {
       const controller = request.current = new AbortController();
       try {
         const next = await requestSelection(path, controller);
-        if (next && !controller.signal.aborted) setState(old =>
-          old.path === path && old.current?.revision === next.revision
-            ? old : { path, current: next, pending: false });
+        if (!next || controller.signal.aborted) return;
+        setState(old => old.path === path && old.current?.identity === next.identity && old.current.revision === next.revision
+          ? old : { path, current: next, pending: false });
+        if (next.cue && !document.hidden) receive.current(next.cue);
       } catch {
-        // Older servers may lack this endpoint. Preserve the last confirmed selection.
+        if (!controller.signal.aborted) setState({ path, pending: false });
       } finally {
         if (request.current === controller) request.current = null;
       }
@@ -132,7 +146,7 @@ export function AgentSelection({ spaceId, children, primary }: {
       } while (queued.current.length);
     } catch {
       if (!controller.signal.aborted) queued.current = [];
-      if (!controller.signal.aborted) setState({ path, current: next, pending: false, message: 'Could not confirm selection. Try again.' });
+      if (!controller.signal.aborted) setState({ path, pending: false, message: 'Could not confirm selection. Try again.' });
     } finally {
       if (request.current === controller) request.current = null;
     }
@@ -142,7 +156,7 @@ export function AgentSelection({ spaceId, children, primary }: {
 
 export function useAgentSelection(id: string) {
   const { current, toggle, multiple } = useContext(Context);
-  return { multiple, selectionRevision: current?.revision, agentSelected: current?.itemIds.includes(id) ?? false, toggle: () => toggle(id) };
+  return { multiple, canvasNumber: current?.number, canvasIdentity: current?.identity, selectionRevision: current?.revision, agentSelected: current?.itemIds.includes(id) ?? false, toggle: () => toggle(id) };
 }
 
 export function SelectForAgent({ id }: { id: string }) {

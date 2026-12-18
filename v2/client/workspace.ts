@@ -2,7 +2,8 @@ import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { recent, handle } from '../follow/recent.js';
 import { PlanningStore } from '../core/planning.js';
-import { signal, signalSpace } from '../server/attention.js';
+import { canvasTarget, reference } from './canvas.js';
+import type { CanvasSnapshot } from '../core/canvas-registry.js';
 import { applyFixtureCommand, type FixtureCommand } from '../server/commands.js';
 import {
   assertNoLaunchAction,
@@ -34,6 +35,7 @@ export {
 } from './tree.js';
 
 export type WorkspaceOptions = {
+  canvas?: CanvasSnapshot;
   canvasUrl?: string;
   limit?: number;
   before?: number;
@@ -47,6 +49,7 @@ export const localUsage = `Usage:
 
 Options:
   --space, -s SPACE     Target space by ID or title (overrides wrapper default)
+  --canvas NUMBER       Target a single tab (also accepts NUMBER@UUID)
   --canvas-url URL      Base canvas URL for full copyable links (or LEDGER_V2_CANVAS_URL)
   --limit N             Activity page size (1-100, activity only)
   --before SEQ          Activity cursor sequence (activity only)
@@ -59,6 +62,9 @@ Commands (planning only — no task launches or execution):
   show ID_OR_NAME       Inspect one item by ID or unambiguous title
   tree [ID_OR_NAME]     Inspect the space forest or a task subtree with revisions and links
   link ID_OR_NAME       Print copyable task links for an item (and direct children)
+  use-canvas NUMBER     Remember this tab for this conversation
+  forget-canvas         Remove the conversation default
+  status                Check the addressed canvas and its pinned reference
   selected              Inspect the agent selection and its revision (initially 0)
   selected-changes       Inspect recent updates on selected tasks, including seen updates
   handled JSON|-         Record completed follow-up for specific selected events
@@ -69,9 +75,9 @@ Commands (planning only — no task launches or execution):
   update-tree JSON|-    Apply revision-guarded tree edits (pre-validated, replay-safe)
   apply JSON|-          Apply one low-level planning command
   report JSON|-         Record a space-scoped coordinator observation
-  open [SPACE]          Switch idle open canvas views to a space (explicit request only)
-  highlight ID_OR_NAME  Pulse an item on open canvas views of the target space
-  focus ID_OR_NAME      Move open canvas views to an item (explicit request only)`;
+  open [SPACE]          Switch the addressed canvas to a space (explicit request only)
+  highlight ID_OR_NAME  Pulse an item on the addressed canvas
+  focus ID_OR_NAME      Move the addressed canvas to an item (explicit request only)`;
 
 function parseJsonObject(raw: string, label: string) {
   const parsed = JSON.parse(raw);
@@ -82,6 +88,13 @@ function parseJsonObject(raw: string, label: string) {
 }
 
 // Convenience for a trusted local operator. The OS account can access the entire lab.
+function currentSelection(store: PlanningStore, canvas: CanvasSnapshot | undefined, spaceId: string) {
+  if (!canvas) throw Error('Specify --canvas NUMBER');
+  const current = store.canvases.read(canvas.number);
+  if (current.identity !== canvas.identity || current.spaceId !== spaceId) throw Error('Stale canvas target');
+  return current;
+}
+
 export function workspace(
   store: PlanningStore,
   spaceRef: string,
@@ -156,6 +169,7 @@ export function workspace(
 
   const space = resolveSpace(store, spaceRef);
   if (action === 'selected' || action === 'select' || action === 'deselect') {
+    const canvas = currentSelection(store, options.canvas, space.id);
     if (action === 'select' && !arg) throw Error('Expected an exact task ID');
     if (action !== 'select' && arg !== undefined) throw Error(`Unexpected argument for ${action}`);
     const inspect = ({ revision, itemIds }: { revision: number; itemIds: string[] }) => {
@@ -171,14 +185,14 @@ export function workspace(
         : { revision, itemIds, tasks };
     };
     if (action === 'selected') {
-      const result = inspect(store.agentSelections(space.id)!);
-      if (result.revision !== store.agentSelections(space.id)!.revision) throw Error('Selection changed, read selected again');
+      const result = inspect(canvas);
+      if (result.revision !== currentSelection(store, canvas, space.id).revision) throw Error('Selection changed, read selected again');
       return result;
     }
     const { revision } = options;
     if (revision === undefined) throw Error('Expected --revision for agent selection');
     const itemIds = arg ? options.selectionIds ?? [arg] : [];
-    return store.writeBatch(() => inspect(store.agentSelections(space.id, { revision, itemIds })!));
+    return store.writeBatch(() => inspect(store.canvases.send(canvas.number, { identity: canvas.identity, spaceId: space.id, revision, itemIds })));
   }
   const view = store.view(space.id)!;
   const exactEntry = (id: string) => {
@@ -278,6 +292,7 @@ export function runLocal(
   }
 
   let spaceOverride: string | undefined;
+  let canvasRef: string | undefined;
   let canvasUrlFlag: string | undefined;
   let limit: number | undefined;
   let before: number | undefined;
@@ -299,6 +314,12 @@ export function runLocal(
       const value = token.startsWith('--space=') ? token.slice('--space='.length) : rest[++i];
       if (value === undefined || !value.trim()) throw Error('Expected a space ID or name after --space');
       spaceOverride = value;
+      continue;
+    }
+    if (!stopFlags && (token === '--canvas' || token.startsWith('--canvas='))) {
+      if (canvasRef !== undefined) throw Error('Duplicate --canvas');
+      canvasRef = token === '--canvas' ? rest[++i] : token.slice(9);
+      if (!canvasRef) throw Error('Expected --canvas NUMBER');
       continue;
     }
     if (!stopFlags && (token === '--canvas-url' || token.startsWith('--canvas-url='))) {
@@ -347,11 +368,11 @@ export function runLocal(
   }
 
   const canvasUrl = normalizeCanvasUrl(canvasUrlFlag ?? env.LEDGER_V2_CANVAS_URL);
-  const targetSpace = spaceOverride ?? defaultSpace;
+  let targetSpace = spaceOverride ?? defaultSpace;
 
-  const noArgActions = new Set(['spaces', 'list', 'activity', 'selected', 'selected-changes', 'deselect']);
+  const noArgActions = new Set(['status', 'forget-canvas', 'spaces', 'list', 'activity', 'selected', 'selected-changes', 'deselect']);
   const oneArgActions = new Set([
-    'find', 'show', 'link', 'apply', 'create-tree', 'update-tree', 'report', 'highlight', 'focus', 'handled',
+    'use-canvas', 'find', 'show', 'link', 'apply', 'create-tree', 'update-tree', 'report', 'highlight', 'focus', 'handled',
   ]);
   const jsonActions = new Set(['handled', 'apply', 'create-tree', 'update-tree', 'report']);
 
@@ -378,8 +399,20 @@ export function runLocal(
     arg = readStdin();
   }
 
-  const store = action === 'selected-changes' || action === 'selected' ? PlanningStore.openReadOnly(file) : PlanningStore.open(file);
+  const store = ['selected-changes', 'selected', 'status', 'use-canvas', 'forget-canvas'].includes(action) ? PlanningStore.openReadOnly(file) : PlanningStore.open(file);
   try {
+    const routing = canvasTarget(store.canvases, canvasUrl ? new URL(canvasUrl).origin : file, env);
+    if (action === 'use-canvas' || action === 'forget-canvas') {
+      if (canvasRef || spaceOverride) throw Error('Unexpected targeting option');
+      return { data: routing.remember(arg) };
+    }
+    const addressed = ['status', 'selected', 'selected-changes', 'handled', 'select', 'deselect', 'open', 'focus', 'highlight'];
+    const canvas = canvasRef || addressed.includes(action) ? routing.lookup(canvasRef) : undefined;
+    if (canvas && action !== 'open') {
+      if (spaceOverride && resolveSpace(store, spaceOverride).id !== canvas.spaceId) throw Error('Canvas is showing a different space');
+      targetSpace = canvas.spaceId;
+      if (action === 'status') return { data: { ...canvas, reference: reference(canvas) } };
+    }
     if (action === 'selected-changes' || action === 'handled') {
       const space = resolveSpace(store, targetSpace ?? '');
       const directory = dirname(file);
@@ -388,22 +421,22 @@ export function runLocal(
       if (action === 'handled') {
         const input = parseJsonObject(arg, action);
         return { data: store.writeBatch(() => {
-          const selection = store.agentSelections(space.id)!;
+          const selection = currentSelection(store, canvas, space.id);
           if (input.space !== space.id || input.revision !== selection.revision ||
-              !selection.itemIds.includes(input.task) || Object.keys(input).length !== 4) {
+              !selection.itemIds.includes(input.task) || input.canvasIdentity !== selection.identity || Object.keys(input).length !== 5) {
             throw Error('Expected the current selection revision, space, selected task and exact events');
           }
           return handle(sources, space.id, input.task, input.events);
         }) };
       }
-      const { revision, itemIds } = store.agentSelections(space.id)!;
+      const { revision, itemIds } = currentSelection(store, canvas, space.id);
       const tasks = itemIds.map(task => {
         const title = store.get(task)!.title;
         return { task, title, link: formatTaskLink(space.id, task, title, canvasUrl),
           events: recent(sources, space.id, task) };
       });
-      if (revision !== store.agentSelections(space.id)!.revision) throw Error('Selection changed, read selected-changes again');
-      return { data: { space: space.id, revision, tasks } };
+      if (revision !== currentSelection(store, canvas, space.id).revision) throw Error('Selection changed, read selected-changes again');
+      return { data: { space: space.id, canvasIdentity: canvas!.identity, revision, tasks } };
     }
     if (action === 'open') {
       if (spaceOverride !== undefined && arg !== undefined) {
@@ -414,7 +447,8 @@ export function runLocal(
       const space = resolveSpace(store, ref);
       return {
         data: {
-          ...signalSpace(file + '.attention', space),
+          ...store.canvases.send(canvas!.number, { identity: canvas!.identity, spaceId: canvas!.spaceId, action, target: space.id }),
+          action, space: space.id,
           title: space.title,
           link: formatSpaceLink(space, canvasUrl),
         },
@@ -425,10 +459,12 @@ export function runLocal(
       const space = resolveSpace(store, targetSpace);
       const view = store.view(space.id)!;
       const entry = resolveItem(view, arg);
-      return { data: signal(file + '.attention', view, action, entry.item.id) };
+      return { data: { ...store.canvases.send(canvas!.number, {
+        identity: canvas!.identity, spaceId: space.id, action, target: entry.item.id,
+      }), action, space: space.id, id: entry.item.id } };
     }
     return {
-      data: workspace(store, targetSpace ?? '', action, arg, { canvasUrl, limit, before, revision, selectionIds: args }),
+      data: workspace(store, targetSpace ?? '', action, arg, { canvas, canvasUrl, limit, before, revision, selectionIds: args }),
     };
   } finally {
     store.close();

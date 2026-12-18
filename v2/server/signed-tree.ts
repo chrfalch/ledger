@@ -4,7 +4,7 @@ import type { TreeProposal } from '../core/proposal.js';
 
 export function applySignedTree(store: PlanningStore, proposal: TreeProposal) {
   const { action, taskId, spaceId, spaceRevision, itemRevision, input } = proposal;
-  if (Object.keys(proposal).length !== 10 || !input || typeof input !== 'object' || Array.isArray(input))
+  if (Object.keys(proposal).length !== 12 || !input || typeof input !== 'object' || Array.isArray(input))
     throw Error('Invalid tree proposal');
   const guarded = { operation: 'signed-' + proposal.operation, spaceId, spaceRevision };
   try {

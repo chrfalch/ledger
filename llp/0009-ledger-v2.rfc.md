@@ -114,7 +114,14 @@ displayed snapshot. Preserve later arrivals even during a clear or retry.
 Seeing an update never answers a question, resolves a wait, approves a
 change or starts work. Retain outstanding decisions and task history.
 Agents can retrieve changed tasks and targeted details on request.
-Persist a revisioned selection per space, separate from the open sheet.
+Persist a revisioned selection per numbered canvas tab in its current space.
+Keep view preferences per tab and space. A space switch clears selection.
+The operator supplies a toolbar number. Scope routing to a command or save
+the exact canvas identity per conversation. Support multiple callers and
+no permanent agent connection. A stale, missing or recycled address must
+never redirect commands. Selection changes alone trigger no agent action.
+Keep shared task data live. Protect signed edits with the canvas identity,
+active space, selection and task revisions in addition to the grant.
 Reading selected tasks includes recent updates already seen. Record
 completed follow-up separately for exact task and event pairs. A handled
 receipt cannot substitute for a decision, an answer, or execution evidence.

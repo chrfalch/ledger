@@ -6,7 +6,7 @@ import { pending, see, type Notice } from '../follow/work.js';
 import { readInbox, markRead } from './pr-inbox.js';
 import { validPreferences } from '../core/preferences.js';
 import { readWorktree } from '../worktrees/report.js';
-import { attentionHeader } from './attention.js';
+import { CanvasError } from '../core/canvas-registry.js';
 import { createHash } from 'node:crypto';
 import { open, readFile, realpath } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
@@ -125,13 +125,8 @@ function taskUsage(file: string | undefined, taskId: string) {
   }
 }
 
-function selectionResponse(value: { revision: number; itemIds: string[] }) {
-  return value.itemIds.length > 1 ? { ...value, itemId: null }
-    : { revision: value.revision, itemId: value.itemIds[0] ?? null };
-}
-
 export async function startFixtureServer(store: PlanningStore, staticRoot: string, port = 0,
-  serve?: { host: string; login: string }, fleetFile?: string, timelines?: string, attentionFile?: string, worktrees?: string,
+  serve?: { host: string; login: string }, fleetFile?: string, timelines?: string, _attentionFile?: string, worktrees?: string,
   meterFile?: string, inboxFile?: string, workFile?: string, handledFile?: string, grantFile?: string) {
   if (serve && (!/^[a-z0-9.-]+\.ts\.net:[1-9][0-9]{0,4}$/.test(serve.host) || !serve.login.trim())) {
     throw Error('Expected Tailscale Serve hostname with port and login');
@@ -141,7 +136,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
     response.setHeader('X-Content-Type-Options', 'nosniff');
     void handle(request, response).catch((error: unknown) => {
       response.setHeader('Connection', 'close');
-      if (error instanceof RequestError) json(response, error.status, { error: error.message });
+      if (error instanceof RequestError || error instanceof CanvasError) json(response, error.status, { error: error.message });
       else json(response, 500, { error: 'Fixture server error' });
     });
   });
@@ -165,7 +160,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
     const path = request.url ?? '';
     const proposals = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/proposals$/.exec(path);
     const preferences = /^\/api\/preferences\/([a-zA-Z0-9_-]{1,128})$/.exec(path);
-    const selection = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/agent-selection$/.exec(path);
+    const canvas = /^\/api\/canvases(?:\/([0-9]{1,3}))?$/.exec(path);
     function visible({ space, task }: Pick<Notice, 'space' | 'task'>) {
       const placement = store.getPlacement(space, task);
       return !!placement && !('removed' in placement) && store.get(task)?.kind === 'task';
@@ -175,11 +170,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       throw new RequestError(400, 'Invalid viewer');
     }
     if (request.method === 'GET') {
-      if (selection) {
-        const result = store.agentSelections(selection[1]);
-        if (!result) throw new RequestError(404, 'Unknown space');
-        return json(response, 200, selectionResponse(result));
-      }
+      if (canvas?.[1]) return json(response, 200, store.canvases.read(Number(canvas[1])));
       const log = /^\/api\/spaces\/([A-Za-z0-9_-]{1,128})\/diagnostics$/.exec(path);
       if (log) {
         const result = diagnostics({ store, inboxFile, workFile }, log[1]);
@@ -230,8 +221,6 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       if (space) {
         const view = store.view(space[1]);
         if (!view) throw new RequestError(404, 'Unknown space');
-        const cue = attentionFile && attentionHeader(attentionFile, view, store.listSpaces());
-        if (cue) response.setHeader('X-Ledger-Attention', cue);
         response.setHeader('X-Ledger-View', viewTag(view));
         return json(response, 200, view);
       }
@@ -308,7 +297,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       }
       return serveStatic(path, staticRoot, response);
     }
-    if (request.method !== 'POST' || (path !== '/api/changes/seen' && path !== '/api/commands' && path !== '/api/arrange' && path !== '/api/work-inbox/read' && path !== '/api/pr-inbox/read' && !selection && !preferences && !proposals)) throw new RequestError(404, 'Not found');
+    if (request.method !== 'POST' || (path !== '/api/changes/seen' && path !== '/api/commands' && path !== '/api/arrange' && path !== '/api/work-inbox/read' && path !== '/api/pr-inbox/read' && !canvas && !preferences && !proposals)) throw new RequestError(404, 'Not found');
     if (!proposals && (request.headersDistinct['x-ledger-key'] || request.headersDistinct['x-ledger-signature'])) {
       throw new RequestError(403, 'Expected signed proposal route');
     }
@@ -327,28 +316,15 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
         throw new RequestError(503, 'Could not mark changes seen');
       }
     }
-    if (selection) {
-      const { revision, itemId, itemIds } = command as unknown as Record<string, unknown>;
-      const valid = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(v);
-      const multi = Array.isArray(itemIds) && itemIds.length <= 50 && itemIds.every(valid);
-      if (Object.keys(command).length !== 2 || typeof revision !== 'number' ||
-          !Number.isSafeInteger(revision) || revision < 0 || !(multi || itemId === null || valid(itemId)))
-        throw new RequestError(400, 'Expected task IDs and selection revision');
-      let result;
-      try {
-        if (multi) {
-          const saved = store.agentSelections(selection[1], { revision, itemIds });
-          if (saved) result = selectionResponse(saved);
-        } else {
-          result = store.agentSelection(selection[1], { revision, itemId: valid(itemId) ? itemId : null });
-        }
-      } catch (error) {
-        if (!(error instanceof Error) || 'code' in error) throw error;
-        if (error.message.startsWith('Stale revision')) throw new RequestError(409, 'Stale revision');
-        throw new RequestError(400, 'Task unavailable in this space');
-      }
-      if (!result) throw new RequestError(404, 'Unknown space');
-      return json(response, 200, result);
+    if (canvas) {
+      if (canvas[1]) return json(response, 200, store.canvases.send(Number(canvas[1]), command));
+      const { session, spaceId, ...rest } = command as unknown as Record<string, unknown>;
+      const fields = Object.keys(rest);
+      if (typeof session !== 'string' || typeof spaceId !== 'string' ||
+          (fields.length && (fields.length !== 2 || !('revision' in rest) || !('itemIds' in rest))))
+        throw new RequestError(400, 'Invalid canvas registration');
+      return json(response, 200, store.canvases.sync(session, spaceId,
+        fields.length ? rest as { revision: number; itemIds: string[] } : undefined));
     }
     if (path === '/api/pr-inbox/read' || path === '/api/work-inbox/read') {
       if (Object.keys(command).length !== 1 || !('cursor' in command) ||

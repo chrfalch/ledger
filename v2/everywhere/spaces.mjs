@@ -33,10 +33,16 @@ export async function resolveArgs(origin, defaultSpace, args) {
   if (args[0] !== '--space' || !ref || !args[2] || args[2] === 'spaces' || args.lastIndexOf('--space') !== 0)
     throw Error('Expected --space ID_OR_TITLE COMMAND before command arguments');
 
+  return { space: await resolveSpace(origin, ref), args: args.slice(2) };
+}
+
+export async function resolveSpace(origin, name) {
+  const ref = name.trim();
+  if (!ref) throw Error('Expected a space ID or title');
   const spaces = await directory(origin);
   const exact = spaces.find(space => space.id === ref);
   const matches = exact ? [exact] : spaces.filter(space => space.title.trim().toLowerCase() === ref.toLowerCase());
   if (!matches.length) throw Error('Unknown space. Use spaces to list available IDs.');
   if (matches.length > 1) throw Error('Ambiguous space. Choose an ID from ' + matches.map(m => m.id).join(', '));
-  return { space: matches[0].id, args: args.slice(2) };
+  return matches[0].id;
 }

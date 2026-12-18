@@ -185,7 +185,7 @@ last open task or idea if still placed there. Explicit task links take
 precedence. Closing the sheet clears the remembered selection. The canvas ignores legacy view
 parameters. Pan, zoom, state filters, related-task focus and the
 active Machines drawer are stored in SQLite per space and
-browser. The browser holds a random viewer key in local storage. This key
+tab. The browser holds a random key in session storage. This key
 is a preference partition only and grants no permissions. Blocking storage
 limits the key to the current page. Settings load when entering a space,
 so updates from another open tab cannot move your view during polling.
@@ -240,7 +240,15 @@ choose **Select more** on the Agent badge, tap cards and press **Done**.
 The sheet edits one task.
 The canvas shows the selected count and marks each selected card. Remove one
 task in its sheet or clear the whole selection from the canvas badge. Up to
-50 tasks per space are shared across viewers and survive restarts.
+50 tasks can be selected in this tab. Changing spaces clears its selection.
+
+Give the agent the toolbar number, for example “Use canvas 042”. The
+[CLI](everywhere/README.md#address-one-tab) remembers a conversation target
+where available. Opening another tab creates an independent address. Reload
+retains it with session storage and Web Locks. The server considers a tab
+unavailable after 20 seconds without a browser update. Bring it back into
+view to resume. After 24 hours offline its number may be reused. A saved
+reference rejects a replacement tab, even with the same number.
 
 Ask an agent to inspect changes on those tasks. The trusted [planning CLI](client/README.md#selected-task-follow-up)
 can retrieve updates even after the red badges clear. A selection conveys

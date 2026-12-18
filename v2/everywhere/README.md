@@ -1,4 +1,4 @@
-# Ledger Everywhere 0.6.0
+# Ledger Everywhere 0.7.0
 
 The pilot gives agents an on-demand canvas reader and a short skill.
 M5 Pro 1 keeps the database. No checkout, secret, background service,
@@ -10,8 +10,8 @@ Use Node 22+ on a trusted operator account with Tailscale access to the
 canvas. From this directory, package the release with
 
 ```sh
-COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.6.0.tgz install.mjs client.mjs spaces.mjs skill/SKILL.md README.md PILOT.md
-shasum -a 256 ledger-everywhere-0.6.0.tgz
+COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.7.0.tgz install.mjs client.mjs spaces.mjs skill/SKILL.md README.md PILOT.md
+shasum -a 256 ledger-everywhere-0.7.0.tgz
 ```
 
 Transfer the archive privately. Compare its SHA-256 with the approved
@@ -99,6 +99,27 @@ A key identifies an installation, not a particular conversation or human.
 Chat confirmation is a skill instruction. The existing operator canvas
 route remains available to the trusted account. This grants no execution role.
 
+## Address one tab
+
+The three digits in the toolbar address one tab. When the operator says
+“use canvas 042”, run `use-canvas 042`. This remembers the exact tab for
+this conversation on this machine. Use `status` on demand to recover the
+target after a context reset and `forget-canvas` to clear it. A one-off
+`--canvas 017 selected` leaves the default unchanged. Without a stable
+conversation ID, pass `--canvas NUMBER` each time. For a sequence use
+`--canvas NUMBER@UUID` with the reference returned by `status`.
+
+Require a target for selection, selected changes, proposals and view commands.
+If missing, unavailable or reassigned, ask for the visible number. Never guess,
+scan for another tab, broadcast, or retry a remembered number without its
+identity. Changing a selection never wakes an agent. A number grants no new
+permissions. Confirm the current space before acting on selected tasks.
+
+Conversation defaults use T3CODE_THREAD_ID or CODEX_THREAD_ID and an
+origin-scoped private file. LEDGER_CANVAS accepts a pinned NUMBER@UUID.
+An explicit flag takes precedence. Regular space queries keep the installed
+default unless the caller explicitly supplies a space or canvas.
+
 ## Follow up on a selection
 
 `ledger-v2 selected-changes` reads up to three recent work and three PR
@@ -110,7 +131,7 @@ includes seen updates, and neither acknowledges changes nor contacts GitHub.
 ## Space switching and tree batches
 
 Run `ledger-v2 spaces` to discover IDs. For example,
-`ledger-v2 --space 'Canvas workshop' selected` reads that space once.
+`ledger-v2 --space 'Canvas workshop' recap` reads that space once.
 Exact IDs take precedence over unique full titles. An unknown or ambiguous
 name fails without changing the default. Use `tree ID` for a scoped view.
 

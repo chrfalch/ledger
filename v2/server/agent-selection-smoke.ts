@@ -21,10 +21,13 @@ const browser = await chromium.launch();
 try {
   const page = await browser.newPage();
   page.setDefaultTimeout(6000);
-  const cli = (...args: string[]) => JSON.parse(execFileSync(process.execPath, [
-    '--import', 'tsx', 'v2/client/local.ts', join(dir, 'planning.sqlite'), 'canvas', ...args,
-  ], { encoding: 'utf8' }));
+  const number = async (tab: typeof page) => (await tab.locator('.canvas-number[data-number]').getAttribute('data-number'))!;
   await page.goto(url + '/#canvas?task=shared-layout');
+  const desktop = await number(page);
+  const target = (address: string, ...args: string[]) => JSON.parse(execFileSync(process.execPath, [
+    '--import', 'tsx', 'v2/client/local.ts', join(dir, 'planning.sqlite'), 'canvas', '--canvas', address, ...args,
+  ], { encoding: 'utf8' }));
+  const cli = (...args: string[]) => target(desktop, ...args);
   const select = page.getByRole('button', { name: 'Select for agent' });
   await select.waitFor();
   assert.equal(cli('selected').itemId, null);
@@ -45,6 +48,7 @@ try {
   await page.getByRole('button', { name: 'Done', exact: true }).click();
   await page.goto(url + '/#canvas?task=keyboard');
   await page.reload();
+  assert.equal(await number(page), desktop);
   await page.getByRole('button', { name: 'Remove from agent selection' }).waitFor();
   assert.equal(await marker.count(), 2);
   assert.equal(await page.locator('.sheet #heading').first().innerText(), 'Add keyboard navigation between canvas cards');
@@ -77,21 +81,28 @@ try {
   const phone = await browser.newPage({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
   phone.setDefaultTimeout(6000);
   await phone.goto(url + '/#canvas');
+  const mobile = await number(phone);
+  assert.notEqual(desktop, mobile);
+  assert.equal(target(mobile, 'selected').itemId, null);
   await phone.getByRole('button', { name: 'Fit to view' }).tap();
   await phone.locator('#card-keyboard').tap();
   await phone.getByRole('dialog').getByRole('button', { name: 'Clear agent selection' }).waitFor();
-  await marker.locator('#card-keyboard').waitFor();
-  assert.equal(cli('selected').itemId, 'keyboard');
+  assert.equal(target(mobile, 'selected').itemId, 'keyboard');
+  assert.equal(cli('selected').itemId, 'shared-layout');
   await phone.keyboard.press('Escape');
   await phone.getByRole('button', { name: 'Select more' }).tap();
   await phone.locator('#card-shared-layout').tap();
   await phone.getByText('2 tasks selected').waitFor();
   await phone.getByRole('button', { name: 'Done', exact: true }).tap();
-  await page.getByText('2 tasks selected').waitFor();
-  await page.getByRole('button', { name: 'Clear all selected tasks' }).click();
-  await marker.first().waitFor({ state: 'detached' });
+  assert.deepEqual(target(mobile, 'selected').itemIds, ['keyboard','shared-layout']);
+  await phone.getByRole('button', { name: 'Clear all selected tasks' }).tap();
   await phone.locator('.agent-badge').waitFor({ state: 'detached' });
-  assert.equal(cli('selected').itemId, null);
+  assert.equal(target(mobile, 'selected').itemId, null);
+  assert.equal(cli('selected').itemId, 'shared-layout');
+  cli('open', 'release');
+  await page.waitForURL('**/#release');
+  assert.equal(await number(page), desktop);
+  assert.equal(new URL(phone.url()).hash, '#canvas');
 } finally {
   await browser.close();
   server.close();

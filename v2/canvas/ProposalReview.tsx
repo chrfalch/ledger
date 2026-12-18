@@ -7,7 +7,7 @@ export function ProposalReview({ entry, space, save, disabled }: {
   entry: SpaceView['entries'][number]; space: SpaceView['space'];
   save: (commands: Proposal[]) => Promise<boolean>; disabled: boolean;
 }) {
-  const { agentSelected, selectionRevision } = useAgentSelection(entry.item.id);
+  const { agentSelected, selectionRevision, canvasNumber, canvasIdentity } = useAgentSelection(entry.item.id);
   const [draft, setDraft] = useState('');
   const [done, setDone] = useState(false);
   if (!agentSelected) return null;
@@ -16,6 +16,7 @@ export function ProposalReview({ entry, space, save, disabled }: {
   if (draft.trim()) {
     try {
       const p = validateProposal(JSON.parse(draft));
+      if (p.canvasNumber !== canvasNumber || p.canvasIdentity !== canvasIdentity) throw Error('This proposal belongs to another canvas.');
       if (p.spaceId !== space.id || p.taskId !== entry.item.id) throw Error('This proposal belongs to another task or space.');
       if (p.spaceRevision !== space.revision || p.selectionRevision !== selectionRevision ||
           p.itemRevision !== entry.item.revision || p.placementRevision !== entry.placement.revision)

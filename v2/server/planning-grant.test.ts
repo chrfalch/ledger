@@ -14,7 +14,8 @@ async function fixture(t: TestContext) {
   t.after(() => { store.close(); rmSync(directory, { recursive: true, force: true }); });
   store.apply({ action: 'create-space', operation: 'space', spaceId: 's', title: 'Space' });
   store.createAndPlace({ action: 'create', operation: 'task', id: 't', kind: 'task', title: 'Initial' }, 's', 'place');
-  store.agentSelections('s', { revision: 0, itemIds: ['t'] });
+  const canvas = store.canvases.sync('a'.repeat(32), 's');
+  store.canvases.sync('a'.repeat(32), 's', { revision: 0, itemIds: ['t'] });
   const { server, url } = await startFixtureServer(store, directory, 0, undefined, undefined, undefined,
     undefined, undefined, undefined, undefined, undefined, undefined, file);
   t.after(() => { server.close(); });
@@ -23,6 +24,7 @@ async function fixture(t: TestContext) {
   const grant = { spaceId: 's', publicKey: publicKey.export({ type: 'spki', format: 'pem' }), expiresAt: Date.now() + 60000 };
   const allow = (patch = {}) => writeFileSync(file, JSON.stringify({ [id]: { ...grant, ...patch } }));
   const command = { action: 'apply-proposal', kind: 'child', operation: randomUUID(), taskId: 't',
+    canvasNumber: canvas.number, canvasIdentity: canvas.identity,
     spaceId: 's', selectionRevision: 1, placementRevision: 1, itemRevision: 1, spaceRevision: 1,
     title: 'Child', expiresAt: Date.now() + 900000 };
   const signature = (value: unknown = command, origin = url) =>
@@ -72,7 +74,7 @@ test('signature binds exact edit, origin and space and permits only selected-tas
   assert.equal(await post(command, {}, '/api/commands'), 403);
   const other = { ...command, action: 'launch' };
   assert.equal(await post({ command: other }, { 'x-ledger-signature': signature(other) }), 403);
-  store.agentSelections('s', { revision: 1, itemIds: [] });
+  store.canvases.sync('a'.repeat(32), 's', { revision: 1, itemIds: [] });
   assert.equal(await post(), 409);
   assert.deepEqual(store.view('s'), before);
 });
@@ -109,7 +111,7 @@ test('tree grants bind nested creation, descendant changes and exact retries to 
   allow({ tree: false });
   assert.equal(await submit(change), 403);
   allow({ tree: true });
-  store.agentSelections('s', { revision: 1, itemIds: [] });
+  store.canvases.sync('a'.repeat(32), 's', { revision: 1, itemIds: [] });
   assert.equal(await submit(change), 409);
 });
 

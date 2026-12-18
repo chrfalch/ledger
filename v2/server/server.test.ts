@@ -447,7 +447,7 @@ test('fleet GET rereads a fixed file and exposes only validated machine and deli
   assert.deepEqual(await (await fetch(path)).json(), empty);
 });
 
-test('space open attention cues are emitted only to other known spaces while fresh', async t => {
+test('legacy attention files cannot broadcast open or highlight to any canvas', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'ledger-attention-test-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const store = openFixture(directory);
@@ -460,22 +460,13 @@ test('space open attention cues are emitted only to other known spaces while fre
   const release = spaces.find(s => s.id === 'release')!;
   const header = async (spaceId: string) => (await fetch(`${url}/api/spaces/${spaceId}`)).headers.get('x-ledger-attention');
 
-  const cue = signalSpace(attentionFile, canvas);
-  assert.deepEqual(JSON.parse((await header(release.id))!), { action: 'open', space: canvas.id, nonce: cue.nonce });
+  signalSpace(attentionFile, canvas);
+  assert.equal(await header(release.id), null);
   assert.equal(await header(canvas.id), null);
-
-  await writeFile(attentionFile, JSON.stringify({ ...cue, space: 'missing' }));
-  assert.equal(await header(release.id), null);
-
-  await writeFile(attentionFile, JSON.stringify({ ...cue, at: Date.now() - 10_000 }));
-  assert.equal(await header(release.id), null);
-
   const canvasView = store.view(canvas.id)!;
-  const itemCue = signal(attentionFile, canvasView, 'highlight', canvasView.entries[0].item.id);
+  signal(attentionFile, canvasView, 'highlight', canvasView.entries[0].item.id);
   assert.equal(await header(release.id), null);
-  assert.deepEqual(JSON.parse((await header(canvas.id))!), {
-    action: 'highlight', id: canvasView.entries[0].item.id, nonce: itemCue.nonce,
-  });
+  assert.equal(await header(canvas.id), null);
 });
 
 test('HTTP reparent strips description, returns 409 on stale revision and 400 on cycles without leaking unplaced tasks', async t => {

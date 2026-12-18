@@ -1,6 +1,6 @@
 ---
 name: ledger-everywhere
-description: Use for “continue working on Ledger v2”, “what were we doing yesterday?” about Ledger work, selected tasks, task lookup, creating child tasks, adding checklist items, renaming selected tasks and task usage and space switching. Check the installed profile before editing.
+description: Use for “continue working on Ledger v2”, “what were we doing yesterday?” about Ledger work, numbered canvas targeting, selected tasks, task lookup, creating child tasks, adding checklist items, renaming selected tasks and task usage and space switching. Check the installed profile before editing.
 ---
 
 # Ledger Everywhere
@@ -13,6 +13,25 @@ The installation has a default space. Use `spaces` only for explicit discovery
 or to resolve a requested space. Prefix commands with `--space ID` or a
 unique full title. Use the same ID for prepare and submit. Never infer a
 space from a checkout. Read access to a space does not grant edits.
+
+The three digits in the toolbar address one tab. When the operator says
+“use canvas 042”, run `use-canvas 042`. This remembers the exact tab for
+this conversation on this machine. Use `status` on demand to recover the
+target after a context reset and `forget-canvas` to clear it. A one-off
+`--canvas 017 selected` leaves the default unchanged. Without a stable
+conversation ID, pass `--canvas NUMBER` each time. For a sequence use
+`--canvas NUMBER@UUID` with the reference returned by `status`.
+
+Require a target for selection, selected changes, proposals and view commands.
+If missing, unavailable or reassigned, ask for the visible number. Never guess,
+scan for another tab, broadcast, or retry a remembered number without its
+identity. Changing a selection never wakes an agent. A number grants no new
+permissions. Confirm the current space before acting on selected tasks.
+
+On a planning-enabled client, only on explicit request, use `open SPACE`,
+`focus ID`, `highlight ID`, `select ID...` (replace) or `deselect`. Verify
+the new space with `status` before another action. Read-only clients can
+remember an address and inspect its selection.
 
 | Request | Command |
 | --- | --- |
@@ -60,7 +79,7 @@ Drafts expire after 15 minutes. After a lost reply retry only the same draft
 ID. On conflict check the current task and selection before discussing a new
 draft. Never substitute a fresh command for an unconfirmed operation. On a
 read-only profile or a denied request explain the limitation and stop.
-Never change selection, use a different endpoint or expose signing keys.
+Never change selection to qualify an edit, switch endpoints or expose signing keys.
 
 
 For selected changes, report actionable updates with task and PR links. Treat
