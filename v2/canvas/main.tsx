@@ -7,6 +7,7 @@ import { createRoot } from 'react-dom/client';
 import type { FixtureCommand } from '../server/commands.js';
 import { load, Rejected, send } from './api';
 import { RemovalFade } from './RemovalFade';
+import { Diagnostics } from './Diagnostics';
 import { Activity } from './Activity';
 import { visibleTaskIds } from '../core/visibility.js';
 import { Canvas, cardState, cardStates, type StateFilter } from './Canvas';
@@ -31,6 +32,7 @@ function App() {
   const machinesButton = useRef<HTMLButtonElement>(null);
   const overflowButton = useRef<HTMLButtonElement>(null);
   const machinesOpen = panel?.type === 'machines';
+  const [live, setLive] = useState(false);
   const activityOpen = panel?.type === 'activity';
   const drawerOpen = activityOpen || machinesOpen;
   const modalOpen = !!panel && !drawerOpen;
@@ -98,6 +100,7 @@ function App() {
       seenCue.current = snapshot.cue;
       if (!keepDetails || !snapshot.view?.entries.some(e => e.item.id === keepDetails)) setPanel(undefined);
       if (switching) {
+        setLive(false);
         const value = saved ?? { collapsed: false, states: [...cardStates] };
         preferences.current = saved === undefined || !nextSpace ? null : { space: nextSpace, value };
         setFilter(cardStates.filter(s => value.states.includes(s)));
@@ -105,7 +108,7 @@ function App() {
         // Only resume on entry. Following history back to the bare current
         // space dismisses the sheet. A specific link always wins, even if stale.
         if (linked === undefined) {
-          if (value.panel) setPanel({ type: value.panel });
+          if (value.panel === 'machines') setPanel({ type: value.panel });
           else if (value.selected && snapshot.view?.entries.some(e => e.item.id === value.selected)) {
             open(value.selected, false);
           }
@@ -134,7 +137,7 @@ function App() {
 
   useEffect(() => { followLink(); }, []);
   const detailId = panel?.type === 'details' ? selected?.item.id : undefined;
-  const drawer = drawerOpen ? panel.type : undefined;
+  const drawer = machinesOpen ? panel.type : undefined;
   useEffect(() => {
     if (!space) return;
     const restoring = navigating.current;
@@ -293,7 +296,7 @@ function App() {
           modalOpen={modalOpen}
           drawerOpen={drawerOpen}
           machinesOpen={machinesOpen}
-          activityOpen={activityOpen}
+          activityOpen={live || activityOpen}
           machinesButton={machinesButton}
           activityButton={activityButton}
           overflowButton={overflowButton}
@@ -304,7 +307,7 @@ function App() {
           onFilterChange={next => { setRestored({ epoch: restored.epoch }); setRelated(undefined); setFilter(next); }}
           onRefresh={() => refresh(space?.id)}
           onToggleMachines={() => setPanel(machinesOpen ? undefined : { type: 'machines' })}
-          onToggleActivity={() => setPanel(activityOpen ? undefined : { type: 'activity' })}
+          onToggleActivity={() => { setPanel(undefined); setLive(!live && !activityOpen); }}
           onAddItem={kind => setPanel({ type: 'add', kind })}
         />
         {(!panel || drawerOpen) && notice}
@@ -312,14 +315,6 @@ function App() {
           if (drawerOpen && event.target === event.currentTarget) setPanel(undefined);
         }}>
           {machinesOpen && <Machines close={() => { setPanel(undefined); (machinesButton.current ?? overflowButton.current)?.focus(); }} />}
-          {activityOpen && view && viewTag && <Activity key={viewTag} view={view} viewTag={viewTag}
-            close={() => { setPanel(undefined); (activityButton.current ?? overflowButton.current)?.focus(); }}
-            refresh={() => refresh(view.space.id)}
-            jump={id => {
-              setPanel(undefined);
-              jump.current?.(id);
-              requestAnimationFrame(() => document.getElementById('card-' + id)?.focus({ preventScroll: true }));
-            }} />}
           <div className="board" ref={board} inert={drawerOpen}>
             <AgentBadge entries={entries} />
             {space && <RemovalFade key={space.id} entries={entries} />}
@@ -336,6 +331,23 @@ function App() {
               </div>}
           </div>
         </div>
+        {activityOpen && view && viewTag && <Activity showLog={() => { setPanel(undefined); setLive(true); }} key={viewTag} view={view} viewTag={viewTag}
+          close={() => { setPanel(undefined); (activityButton.current ?? overflowButton.current)?.focus(); }}
+          refresh={() => refresh(view.space.id)}
+          jump={id => {
+            setPanel(undefined);
+            jump.current?.(id);
+            requestAnimationFrame(() => document.getElementById('card-' + id)?.focus({ preventScroll: true }));
+          }} />}
+        {live && space && <Diagnostics key={space.id} space={space.id}
+          close={() => { setLive(false); (activityButton.current ?? overflowButton.current)?.focus(); }}
+          history={() => { setLive(false); setPanel({ type: 'activity' }); }}
+          inspect={id => {
+            if (!entries.some(e => e.item.id === id)) return false;
+            open(id, false);
+            return true;
+          }}
+          covered={!!panel} />}
       </main>
       {panel && !drawerOpen && <Sheet key={selected?.item.id} panel={panel} view={view} entry={selected} disabled={disabled}
         notice={notice} explicit={explicit}

@@ -1,0 +1,33 @@
+main > .drawer.activity, .diagnostics {
+  position: static; width: 100%; min-height: 0; flex: 0 0 min(34dvh, 400px);
+  border: 0; border-top: 1px solid var(--border); box-shadow: none;
+}
+main > .drawer.activity { flex-basis: min(48dvh, 480px); overflow: auto; }
+main > .activity header { padding: 5px 14px; gap: 8px; min-height: 46px; }
+main > .activity header > div { margin-right: auto; }
+main > .activity header h2 { font-size: 14px; }
+main > .activity .activity-controls { padding: 5px 14px; flex-direction: row; flex-wrap: wrap; align-items: center; }
+main > .activity .drawer-body { min-height: 80px; }
+.diagnostics {
+  color-scheme: dark; background: #10141b; color: #d7dfec; display: flex; flex-direction: column;
+  font: 12px/1.65 ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.log-tools { display: flex; align-items: center; gap: 8px; padding: 5px 12px; background: #1a202b; border-bottom: 1px solid #303847; }
+.log-tools strong { color: #79e2bf; white-space: nowrap; }
+.log-tools button { background: transparent; color: #d7dfec; font: 500 12px system-ui; padding: 5px; white-space: nowrap; min-height: 30px; }
+.log-tools button:hover { background: #333c4b; }
+.log-tools input { width: min(240px, 30vw); min-width: 0; margin-left: auto; color: inherit; font: inherit; background: #10141b; border: 1px solid #404a59; padding: 3px 7px; }
+.log-lines { overflow: auto; overscroll-behavior: contain; padding: 6px 12px; }
+.log-line { display: grid; grid-template-columns: 10ch 6ch 1fr; overflow-wrap: anywhere; padding: 2px 0; }
+.log-line:hover { background: #1c2431; }
+.log-line > span { color: #9caac0; }
+.log-line b { color: #bbc2ff; }
+.log-line [data-source=PR], .diagnostics [role=status] { color: #ffd08b; }
+.log-line [data-source=Agent], .log-line [data-source=Work] { color: #79e2bf; }
+.log-line div > a { margin-left: 1ch; color: #8dcaff; text-underline-offset: 3px; }
+@media (max-width: 600px) {
+  .log-tools { gap: 3px; padding: 3px 6px; }
+  .log-tools button { min-height: 38px; }
+  .log-line { grid-template-columns: 10ch 1fr; }
+  .log-line div { grid-column: 1 / -1; }
+}

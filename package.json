@@ -21,7 +21,7 @@
     "typecheck:v2": "tsc -p v2 --noEmit && tsc -p v2/canvas --noEmit",
     "build:v2": "vite build v2/canvas",
     "canvas:v2": "npm run build:v2 && tsx v2/server/main.ts",
-    "smoke:v2": "npm run build:v2 && tsx v2/canvas/layout-smoke.tsx && tsx v2/canvas/smoke.ts && tsx v2/server/canvas-smoke.ts && tsx v2/canvas/share-smoke.ts && tsx v2/canvas/description-smoke.ts && tsx v2/canvas/worktree-smoke.ts"
+    "smoke:v2": "npm run build:v2 && tsx v2/canvas/layout-smoke.tsx && tsx v2/canvas/smoke.ts && tsx v2/server/canvas-smoke.ts && tsx v2/canvas/share-smoke.ts && tsx v2/canvas/description-smoke.ts && tsx v2/canvas/worktree-smoke.ts && tsx v2/canvas/diagnostics-smoke.ts && tsx v2/canvas/pr-inbox-smoke.ts"
   },
   "dependencies": {
     "@clack/prompts": "^1.8.1",

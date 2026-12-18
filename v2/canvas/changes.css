@@ -36,7 +36,7 @@
   background: var(--surface);
   border: 1px solid var(--border);
 }
-.space-updates summary { padding: 8px 12px; cursor: pointer; font-size: 13px; }
+.mark-error { position: absolute; right: 8px; top: 100%; background: var(--surface); color: var(--danger); padding: 8px; }
 .whats-new {
   background: var(--muted-bg);
   border-radius: 10px;
@@ -100,3 +100,8 @@
 .changed-children button > span { min-width: 0; overflow-wrap: anywhere; }
 
 @media (pointer: coarse) { .card > button.change-dot::after { inset: -11px; } }
+
+.update-history summary { font-weight: 600; cursor: pointer; }
+.update-history select { margin: 10px 0; max-width: 100%; }
+.update-entry { border-top: 1px solid var(--border); padding: 10px 0; }
+.update-entry small { display: block; margin-top: 4px; color: var(--muted); }

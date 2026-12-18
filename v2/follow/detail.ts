@@ -7,7 +7,7 @@ import type { Notice } from './work.js';
 export type PullReference = { label: string; state?: Observation['state']; draft?: boolean };
 export type Detail = PullReference & {
   text: string; url?: string; kind?: Notice['kind'] | 'observe' | 'gap' | 'reconnect';
-  answered?: boolean; handled?: boolean; head?: string; checks?: string;
+  observedAt?: number; answered?: boolean; handled?: boolean; head?: string; checks?: string;
   changes?: string[]; reviewStates?: string[];
 };
 export type EventRef = { source: 'pr' | 'work'; cursor: number };
@@ -41,6 +41,7 @@ export function pullDetail(n: Record<string, SQLOutputValue>): Projected {
   const reviewStates = !r.changes && kind !== 'gap' ? o?.reviewStates : r.changedReviews;
   return { source: 'pr', cursor: Number(n.cursor), digest: fingerprint(kind, n.body),
     detail: { label, kind, text, url: parseReference(label).url,
+      ...((r.gapAt ?? o?.at) !== undefined && { observedAt: r.gapAt ?? o?.at }),
       ...(o && { state: o.state, head: o.head.slice(0,8), checks: o.checks,
         ...(o.draft !== undefined && { draft: o.draft }) }),
       ...(r.changes && { changes: r.changes }), ...(reviewStates && { reviewStates }) } };

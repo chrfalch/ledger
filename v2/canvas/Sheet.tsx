@@ -1,3 +1,4 @@
+import { UpdateHistory } from './UpdateHistory';
 import { PullLink, WhatsNew } from './Changes';
 import { SelectForAgent } from './AgentSelection';
 import { Usage } from './Usage';
@@ -305,6 +306,7 @@ export function Sheet({ panel, view, entry, close, disabled, save, notice, share
         {details && item?.kind === 'task' && space && <WhatsNew key={space.id + ':' + item.id}
           space={space.id} task={item.id} automatic={explicit} entries={view!.entries}
           visit={id => { if (canLeaveTask()) visit(id); }} />}
+        {details && item?.kind === 'task' && space && <UpdateHistory space={space.id} task={item.id} />}
         {item && !details && <div className={item.kind}>
           <span className="kind"><Icon name={item.kind} />{item.kind}</span>
           <h3>{row?.title ?? item.title}</h3>

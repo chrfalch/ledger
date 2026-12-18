@@ -134,7 +134,7 @@ try {
       await child.waitFor();
       await edge.waitFor({ state: 'attached' });
       await card.getByTitle(/Open child/).click();
-      await page.getByRole('dialog').getByText('Completed').waitFor();
+      await page.getByRole('dialog').getByText('Completed', { exact: true }).waitFor();
       const historyRegion = page.getByRole('region', { name: 'History' });
       await historyRegion.getByText('Created as task').waitFor();
       assert.deepEqual(await historyRegion.locator('li .rev').allTextContents(), ['r1']);
@@ -471,6 +471,7 @@ try {
       const events = store.activity('canvas')!.entries;
       assert.ok(events.length > 12);
       await toggle.press('Enter');
+      await button('Plan history').click();
       await button('Load older').waitFor();
       assert.equal(await rows.count(), 12);
       assert.equal(await rows.first().locator('strong').innerText(), task);
@@ -499,6 +500,7 @@ try {
       await saveElsewhere(events[12].sequence);
       await other.close();
       await toggle.press('Enter');
+      await button('Plan history').click();
       await button('Load older').waitFor();
       assert.equal(await boundary.count(), 0);
       assert.equal(await badges.count(), 12);
@@ -518,6 +520,7 @@ try {
       assert.ok(await toggle.evaluate(el => el === document.activeElement));
 
       await toggle.click();
+      await button('Plan history').click();
       await button('Load older').waitFor();
       const placement = store.getPlacement('canvas', 'shared-layout')!;
       assert.ok(!('removed' in placement));
@@ -530,6 +533,7 @@ try {
       await button('Refresh canvas').click();
       await card.getByTitle('Unfold').waitFor();
       await toggle.click();
+      await button('Plan history').click();
       await rows.first().waitFor();
       assert.doesNotMatch(await activity.innerText(), /Promoted subtask to child task|Added prerequisite\s+Test on a smaller screen/);
       assert.equal(await badges.count(), 0);
@@ -544,6 +548,7 @@ try {
       await page.emulateMedia({ colorScheme: 'dark' });
       await button('More options').click();
       await toggle.press('Enter');
+      await button('Plan history').click();
       await activity.getByText('Promoted idea to task').waitFor();
       assert.equal(await checkpoint('release'), null);
       const releaseSequence = store.activity('release')!.entries[0].sequence;
@@ -576,6 +581,7 @@ try {
       assert.match(await spaces.innerText(), /v2 release planning/);
       await button('More options').click();
       await toggle.click();
+      await button('Plan history').click();
       await rows.first().getByText('Promoted subtask to child task').waitFor();
       assert.equal(await rows.filter({ hasText: 'Promoted subtask to child task' }).count(), 1);
       assert.match(await rows.first().innerText(), /Run CI/);

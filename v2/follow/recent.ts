@@ -43,34 +43,54 @@ export function applyHandled(path: string, task: string, rows: Projected[]) {
 
 // Cursors belong to independent journals. Work notices have no timestamps,
 // so report newest first within each source without inferring a global order.
-function candidates(s: Sources, space: string, task: string, limit: number, exact?: EventRef[]) {
+type HistorySources = Pick<Sources, 'store'> & Partial<Omit<Sources, 'store'>>;
+export type Journal = 'work' | 'pr' | 'questions' | 'conversations';
+function candidates(s: HistorySources, space: string, task: string, limit: number, exact?: EventRef[],
+  journal?: Journal, before?: number) {
   if (!placed(s.store, space, task)) throw Error('Unknown task in space');
   const rows: Candidate[] = [];
   const ids = (source: EventRef['source']) => exact?.filter(e => e.source === source).map(e => e.cursor);
   const work = ids('work');
-  if (!work || work.length) access(s.workFile, 'read', db => {
+  if (s.workFile && journal !== 'pr' && (!work || work.length)) access(s.workFile, 'read', db => {
+    const filter = journal === 'questions' ? " AND kind='question' AND answer IS NULL" :
+      journal === 'conversations' ? " AND kind IN ('question','instruction')" : '';
     const sql = `SELECT cursor,id,space,kind,message,seen,answer IS NULL AS unanswered
-      FROM notices WHERE task=? ${work ? 'AND cursor IN (SELECT value FROM json_each(?))' : ''}
+      FROM notices WHERE task=?${filter} ${before ? 'AND cursor < ?' : ''} ${work ? 'AND cursor IN (SELECT value FROM json_each(?))' : ''}
       ORDER BY cursor DESC`;
-    for (const n of db.prepare(sql).iterate(task, ...(work ? [JSON.stringify(work)] : []))) {
+    for (const n of db.prepare(sql).iterate(task, ...(before ? [before] : []), ...(work ? [JSON.stringify(work)] : []))) {
       if (!placed(s.store, String(n.space), task)) continue;
       rows.push({ ...workDetail(n), seen: !!n.seen, ...(n.kind === 'question' && { noticeId: String(n.id) }) });
       if (rows.length >= limit) break;
     }
   });
   const pr = ids('pr');
-  if (!pr || pr.length) database(s.inboxFile, false, db => {
+  if (s.inboxFile && (!journal || journal === 'pr') && (!pr || pr.length)) database(s.inboxFile, false, db => {
     const sql = `SELECT c.cursor,c.kind,c.body, EXISTS(SELECT 1 FROM github_reads r
         WHERE r.cursor=c.cursor AND r.reader IN ('operator',?)) AS seen
       FROM github_changes c WHERE c.kind IN ('observe','gap','reconnect')
         AND EXISTS(SELECT 1 FROM json_each(c.body,'$.tasks') WHERE value=?)
-        ${pr ? 'AND c.cursor IN (SELECT value FROM json_each(?))' : ''}
+        ${before ? 'AND c.cursor < ?' : ''} ${pr ? 'AND c.cursor IN (SELECT value FROM json_each(?))' : ''}
       ORDER BY c.cursor DESC LIMIT ?`;
-    for (const n of db.prepare(sql).iterate('task:' + task, task, ...(pr ? [JSON.stringify(pr)] : []), limit)) {
+    for (const n of db.prepare(sql).iterate('task:' + task, task, ...(before ? [before] : []), ...(pr ? [JSON.stringify(pr)] : []), limit)) {
       rows.push({ ...pullDetail(n), seen: !!n.seen });
     }
   });
   return rows;
+}
+
+// Page one journal at a time. Filter before limiting so an old open question
+// remains discoverable even after many newer notices. Keep private IDs internal.
+export function historyPage(s: HistorySources, space: string, task: string, journal: Journal, before?: number) {
+  if (!['work', 'pr', 'questions', 'conversations'].includes(journal) ||
+      (before !== undefined && (!Number.isSafeInteger(before) || before < 1))) throw Error('Invalid history query');
+  const rows = candidates(s, space, task, 21, undefined, journal, before);
+  const more = rows.length > 20;
+  if (more) rows.pop();
+  if (s.handledFile) applyHandled(s.handledFile, task, rows);
+  return {
+    items: rows.map(({ cursor, detail, seen }) => ({ cursor, seen, ...detail })),
+    before: more ? rows.at(-1)!.cursor : null,
+  };
 }
 
 export function recent(s: Sources, space: string, task: string, limit = 20): RecentEvent[] {

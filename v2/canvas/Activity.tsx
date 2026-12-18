@@ -39,12 +39,13 @@ function describe(event: ActivityEntry, current: string, related?: string): [str
 
 type Feed = ActivityPage & { status: 'loading' | 'ready' | 'error' | 'stale' };
 
-export function Activity({ view, viewTag, close, jump, refresh }: {
+export function Activity({ view, viewTag, close, jump, refresh, showLog }: {
   view: SpaceView;
   viewTag: string;
   close: () => void;
   jump: (id: string) => void;
   refresh: () => void;
+  showLog: () => void;
 }) {
   const cards = useMemo(() => {
     const visible = visibleTaskIds(view.entries);
@@ -171,6 +172,7 @@ export function Activity({ view, viewTag, close, jump, refresh }: {
         <h2 id="activity-heading">Space activity</h2>
         <p>Visible cards · Newest first</p>
       </div>
+      <button className="secondary" onClick={showLog}>Live log</button>
       <button autoFocus title="Close activity" onClick={close}><Icon name="close" /></button>
     </header>
     <div className="activity-controls">

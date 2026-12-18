@@ -73,26 +73,26 @@ export function ChangeProvider({ view, children }: { view?: SpaceView; children:
   return <Context.Provider value={{ references, spaces, marked, failed, clear }}>{children}</Context.Provider>;
 }
 
-export function SpaceUpdates({ space, entries, visit }: {
-  space: string; entries: SpaceView['entries']; visit: (task: string) => void;
-}) {
+export function SpaceUpdates({ space, compact = false }: { space: SpaceView['space']; compact?: boolean }) {
   const { spaces, clear, failed } = useChanges();
-  const group = spaces.find(g => g.space === space);
+  const group = spaces.find(g => g.space === space.id);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
-  if (failed) return <p role="status">Changes temporarily unavailable</p>;
-  if (!group) return null;
-  return <div className="space-updates">
-    <button type="button" className="overlay-item" disabled={busy} onClick={async () => {
-      setBusy(true);
-      try { await clear(group); setError(false); } catch { setError(true); } finally { setBusy(false); }
-    }}>Mark all as seen in this space</button>
-    {error && <p role="alert">Could not mark changes seen.</p>}
-    <details><summary>Changed tasks ({group.items.length})</summary>
-      {group.items.map(({ task }) => <button key={task} type="button" className="overlay-item"
-        onClick={() => visit(task)}>{entries.find(e => e.item.id === task)?.item.title ?? task}</button>)}
-    </details>
-  </div>;
+  if (!group && !failed) return null;
+  const label = failed ? 'Changes temporarily unavailable' : 'Mark all as seen in ' + space.title;
+  return <>
+    <button type="button" className={compact ? 'overlay-item' : 'topbar-btn mark-space'}
+      aria-label={label} title={label} disabled={busy || failed} onClick={async () => {
+        if (!group) return;
+        setBusy(true);
+        try { await clear(group); setError(false); } catch { setError(true); } finally { setBusy(false); }
+      }}>
+      <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+        strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m2 12 5 5L18 6M11 16l2 2L23 8"/></svg>
+      {compact && <span className="overlay-item-label">{label}</span>}
+    </button>
+    {error && <span className="mark-error" role="alert">Could not mark changes seen.</span>}
+  </>;
 }
 
 export function PullLink({ url, icon, fallback }: { url: string; icon?: boolean; fallback?: ReactNode }) {

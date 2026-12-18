@@ -1,4 +1,5 @@
-import { changes, clearChanges } from './changes.js';
+import { historyPage, type Journal } from '../follow/recent.js';
+import { changes, clearChanges, diagnostics } from './changes.js';
 import { pending, see, type Notice } from '../follow/work.js';
 import { readInbox, markRead } from './pr-inbox.js';
 import { validPreferences } from '../core/preferences.js';
@@ -162,7 +163,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
     const path = request.url ?? '';
     const preferences = /^\/api\/preferences\/([a-zA-Z0-9_-]{1,128})$/.exec(path);
     const selection = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/agent-selection$/.exec(path);
-    function visible({ space, task }: Notice) {
+    function visible({ space, task }: Pick<Notice, 'space' | 'task'>) {
       const placement = store.getPlacement(space, task);
       return !!placement && !('removed' in placement) && store.get(task)?.kind === 'task';
     }
@@ -175,6 +176,22 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
         const result = store.agentSelections(selection[1]);
         if (!result) throw new RequestError(404, 'Unknown space');
         return json(response, 200, selectionResponse(result));
+      }
+      const log = /^\/api\/spaces\/([A-Za-z0-9_-]{1,128})\/diagnostics$/.exec(path);
+      if (log) {
+        const result = diagnostics({ store, inboxFile, workFile }, log[1]);
+        if (!result) throw new RequestError(404, 'Unknown space');
+        return json(response, 200, result);
+      }
+      const updates = /^\/api\/spaces\/([A-Za-z0-9_-]{1,128})\/items\/([A-Za-z0-9_-]{1,128})\/updates\/(work|pr|questions|conversations)(?:\?before=([1-9][0-9]*))?$/.exec(path);
+      if (updates) {
+        const [, space, task, journal, cursor] = updates;
+        if (!visible({ space, task })) throw new RequestError(404, 'Unknown task');
+        const before = cursor ? Number(cursor) : undefined;
+        if (cursor && !Number.isSafeInteger(before)) throw new RequestError(400, 'Invalid update cursor');
+        try {
+          return json(response, 200, historyPage({ store, inboxFile, workFile, handledFile }, space, task, journal as Journal, before));
+        } catch { throw new RequestError(503, 'Task updates unavailable'); }
       }
       const changed = /^\/api\/changes(?:\/([A-Za-z0-9_-]+)\/([A-Za-z0-9_-]+))?$/.exec(path);
       if (changed) {

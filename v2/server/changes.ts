@@ -105,3 +105,77 @@ export function clearChanges({ store, inboxFile, workFile }: Sources, input: unk
   }
   return { seen: true };
 }
+
+// A bounded, read-only view of this space. Never return raw journal payloads,
+// standalone watches, unrelated task IDs or the contents of private answers.
+export type LogLine = {
+  key: string; source: 'Plan' | 'Space' | 'Agent' | 'Work' | 'PR';
+  at?: number; sequence?: number; text: string; tasks: { id: string; title: string }[];
+  pull?: import('../follow/detail.js').Detail;
+};
+
+export function diagnostics({ store, inboxFile, workFile }: Sources, space: string) {
+  const snapshot = store.activitySnapshot(space);
+  if (!snapshot) return;
+  const { cards, edits, spaceEvents } = snapshot;
+  const titles = new Map(cards.map(({ item }) => [item.id, item.title]));
+  const tasks = (...ids: string[]) => ids.filter(id => titles.has(id)).map(id => ({ id, title: titles.get(id)! }));
+  const scope = JSON.stringify(cards.filter(e => e.item.kind === 'task').map(e => e.item.id));
+  const lines: LogLine[] = [];
+  for (const event of edits) {
+    const related = 'parentId' in event ? [event.parentId] : 'childId' in event ? [event.childId] :
+      'dependsOn' in event ? [event.dependsOn] : [];
+    const action = event.action.replaceAll('-', ' ');
+    const detail = 'completed' in event ? ' · ' + event.title + (event.completed ? ' (done)' : ' (open)') :
+      'title' in event ? ' · ' + event.title : '';
+    lines.push({ key: 'edit-' + event.sequence, source: 'Plan', sequence: event.sequence,
+      text: action + ' · r' + event.revision + detail, tasks: tasks(event.itemId, ...related) });
+  }
+  for (const row of spaceEvents) {
+    lines.push({ key: 'space-' + row.sequence, source: 'Space', sequence: Number(row.sequence),
+      text: String(row.action).replaceAll('-', ' ') + ' · r' + row.revision, tasks: tasks(String(row.item ?? '')) });
+  }
+  lines.sort((a,b) => a.sequence! - b.sequence!);
+  const unavailable: string[] = [];
+  try {
+    if (workFile) access(workFile, 'read', db => {
+      const rows = db.prepare(`SELECT cursor,task,kind,message,answer IS NOT NULL AS answered FROM notices
+        WHERE space=? AND task IN (SELECT value FROM json_each(?)) ORDER BY cursor DESC LIMIT 60`).all(space, scope);
+      for (const row of rows.reverse()) lines.push({ key: 'notice-' + row.cursor + '-' + row.answered,
+        source: 'Work', sequence: Number(row.cursor), tasks: tasks(String(row.task)),
+        text: row.kind + (row.answered ? ' (answered)' : '') + ' · ' + row.message });
+    });
+  } catch { unavailable.push('Work'); }
+  const timed: LogLine[] = [];
+  for (const { item, updates } of cards) for (const u of updates ?? []) {
+    timed.push({ key: 'report-' + item.id + '-' + u.revision, source: 'Agent', at: u.at,
+      text: u.agent + ' · ' + u.stage + ' · ' + u.note, tasks: tasks(item.id) });
+  }
+  try {
+    pulls(inboxFile, false, db => {
+      const recorded = new Set<string>();
+      const rows = db.prepare(`SELECT cursor,kind,body FROM github_changes
+        WHERE kind IN ('observe','gap','reconnect') AND EXISTS
+        (SELECT 1 FROM json_each(body,'$.tasks') WHERE value IN (SELECT value FROM json_each(?)))
+        ORDER BY cursor DESC LIMIT 60`).all(scope);
+      for (const row of rows.reverse()) {
+        const pull = pullDetail(row).detail;
+        recorded.add(pull.label + '@' + pull.observedAt);
+        timed.push({ key: 'pr-' + row.cursor, source: 'PR', at: pull.observedAt, pull,
+          text: pull.text, tasks: tasks(...JSON.parse(String(row.body)).tasks) });
+      }
+      // Unchanged polls advance the latest observation without emitting a notification.
+      for (const record of new FollowStore(db, false).list()) {
+        const refs = tasks(...record.tasks);
+        if (!refs.length) continue;
+        const pull = pullDetail({ body: JSON.stringify(record), kind: record.gapAt === null ? 'observe' : 'gap', cursor: 0 }).detail;
+        const key = pull.label + '@' + pull.observedAt;
+        if (recorded.has(key)) continue;
+        timed.push({ key: 'latest-' + key, source: 'PR', at: pull.observedAt, pull, tasks: refs,
+          text: record.gapAt !== null ? 'Observation gap' : !record.observation ? 'Awaiting first check' :
+            'Last checked · ' + pull.head + ' · Checks ' + pull.checks });
+      }
+    });
+  } catch { unavailable.push('PR'); }
+  return { lines: lines.concat(timed.sort((a,b) => (a.at ?? 0) - (b.at ?? 0)).slice(-120)), unavailable };
+}

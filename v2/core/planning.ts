@@ -752,6 +752,22 @@ export class PlanningStore {
     });
   }
 
+  activitySnapshot(spaceId: string) {
+    return this.#transaction(() => {
+      const view = this.view(spaceId);
+      if (!view) return;
+      const visible = visibleTaskIds(view.entries);
+      const cards = view.entries.filter(e => e.item.kind === 'idea' || visible.has(e.item.id));
+      const spaceEvents = this.#db.prepare(`
+        SELECT sequence, item, revision, json_extract(request, '$.action') AS action FROM events
+        WHERE space=? AND (item IS NULL OR item IN (SELECT value FROM json_each(?))
+          OR json_extract(request, '$.action')='remove-placement')
+        ORDER BY sequence DESC LIMIT 60
+      `).all(spaceId, JSON.stringify(cards.map(e => e.item.id)));
+      return { cards, spaceEvents, edits: this.activity(spaceId, { limit: 100 })!.entries };
+    }, 'read');
+  }
+
   activity(spaceId: string, { before, limit = 50 }: ActivityQuery = {}): ActivityPage | undefined {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw Error('Invalid activity limit');
     if (before !== undefined && (!Number.isSafeInteger(before) || before < 1)) throw Error('Invalid activity cursor');

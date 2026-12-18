@@ -7,7 +7,7 @@ import test, { type TestContext } from 'node:test';
 import { openFixture } from '../server/fixture.js';
 import { answerNotice, pending, postNotice, see } from './work.js';
 import { FollowStore } from './store.js';
-import { handle, recent } from './recent.js';
+import { handle, recent, historyPage } from './recent.js';
 
 function setup(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), 'recent-'));
@@ -77,4 +77,24 @@ test('PR history uses per-task receipts, excludes standalone PRs, caps each jour
   const sister = recent(s, 'canvas', 'keyboard');
   assert.deepEqual(sister.map(e => [e.seen,e.handled]), [[true,false],[true,false]]);
   assert.throws(() => handle({ ...s, handledFile: s.workFile }, 'canvas', task, [pr]), /dedicated/);
+});
+
+test('history filters before paging and never returns private IDs or answers', t => {
+  const s = setup(t);
+  postNotice(s.workFile, question);
+  see(s.workFile, 1, () => true);
+  for (let i = 0; i < 25; i++) postNotice(s.workFile, { ...question, id: 'private-' + i, kind: 'ready' });
+  const first = historyPage(s, 'canvas', task, 'work');
+  assert.equal(first.items.length, 20);
+  assert.equal(first.before, 7);
+  const second = historyPage(s, 'canvas', task, 'work', first.before!);
+  assert.deepEqual(second.items.map(i => i.cursor), [6,5,4,3,2,1]);
+  assert.equal(second.before, null);
+  assert.equal(historyPage(s, 'canvas', task, 'questions').items[0].seen, true);
+  answerNotice(s.workFile, question.id, 'private reply');
+  assert.equal(historyPage(s, 'canvas', task, 'questions').items.length, 0);
+  const conversation = historyPage(s, 'canvas', task, 'conversations');
+  assert.equal(conversation.items[0].answered, true);
+  assert.doesNotMatch(JSON.stringify([conversation, first]), /private|noticeId|digest/);
+  assert.throws(() => historyPage(s, 'canvas', task, 'work', -1));
 });

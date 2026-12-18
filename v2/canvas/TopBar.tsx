@@ -462,6 +462,7 @@ export function TopBar({
       </div>
 
       <div className="topbar-end">
+        {!compact && space && <SpaceUpdates key={space.id} space={space} />}
         {space && (
           <div className="topbar-search">
             <Search
@@ -543,11 +544,11 @@ export function TopBar({
           aria-expanded={openMenu === 'overflow'}
           aria-label="More options"
           title="More options"
-          data-active={compact && drawerOpen ? 'true' : undefined}
+          data-active={compact && (drawerOpen || activityOpen) ? 'true' : undefined}
           onClick={() => toggle('overflow')}
         >
           <MoreIcon />
-          {compact && drawerOpen && <span className="filter-dot" aria-hidden="true" />}
+          {compact && (drawerOpen || activityOpen) && <span className="filter-dot" aria-hidden="true" />}
         </button>
       </div>
 
@@ -561,10 +562,6 @@ export function TopBar({
           triggerRef={spaceTrigger}
           onClose={restore => closeMenu('spaces', restore)}
         >
-          {space && <SpaceUpdates space={space.id} entries={entries} visit={id => {
-            closeMenu('spaces', false);
-            onVisit(id);
-          }} />}
           {spaces.length > 0 ? (
             <div className="overlay-list" role="group" aria-label="Spaces">
               {spaces.map(item => {
@@ -730,6 +727,7 @@ export function TopBar({
           {compact && (
             <>
               <div className="overlay-list">
+                {space && <SpaceUpdates key={space.id} space={space} compact />}
                 <button
                   type="button"
                   className="overlay-item"

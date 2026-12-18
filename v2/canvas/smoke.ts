@@ -199,6 +199,7 @@ try {
   await button('Confirm removal').click();
   await button('Add an idea or task').waitFor();
   await button('Activity').press('Enter');
+  await button('Plan history').click();
   await page.getByText('Could not load activity.').waitFor();
   const mark = button('Mark as checked');
   assert.ok(!await mark.count() || await mark.isDisabled());
@@ -324,7 +325,7 @@ try {
   assert.equal(await parent.getByRole('checkbox').count(), 0);
   assert.equal(await parent.getByTitle('Promote to child task').count(), 0);
   await parent.getByTitle(/Open child/).click();
-  await dialog.getByText('Completed').waitFor();
+  await dialog.getByText('Completed', { exact: true }).waitFor();
   assert.equal(await dialog.getByRole('link').getAttribute('href'), link);
   await historyRegion.getByText('Created as task').waitFor();
   assert.deepEqual(await historyRegion.locator('li .rev').allTextContents(), ['r1']);
@@ -340,6 +341,7 @@ try {
   }));
   await button('More options').click();
   await button('Activity').click();
+  await button('Plan history').click();
   const activity = page.getByRole('complementary', { name: 'Space activity' });
   await activity.getByText('Promoted subtask to child task').waitFor();
   assert.doesNotMatch(await activity.innerText(), /example\.invalid|https?:/);
@@ -725,6 +727,7 @@ try {
   for (const width of [320, 680, 681, 768, 1080, 390]) {
     await page.setViewportSize({ width, height: 1080 });
     const header = page.locator('main > header');
+    await page.waitForFunction(() => !!document.querySelector(".topbar .refresh") === (innerWidth > 820));
     assert.ok(await header.evaluate(el => el.scrollWidth <= el.clientWidth &&
       el.getBoundingClientRect().height <= 50), `Single row at ${width}px`);
     for (const trigger of [spaces, bookmarks, button('Search tasks'), button('Add item')]) {

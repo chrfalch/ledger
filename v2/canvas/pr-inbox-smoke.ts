@@ -82,6 +82,11 @@ try {
   await page.waitForResponse(r => r.url().endsWith('/changes/seen') && r.ok()).catch(() => {
     assert.equal(pending(file).unread, 1);
   });
+  await page.locator('.update-history summary').click();
+  await page.getByLabel('Update history filter').selectOption('questions');
+  await page.locator('.update-history').getByText('Which branch?').waitFor();
+  await page.getByLabel('Update history filter').selectOption('pr');
+  await page.locator('.update-history').getByText('Changes requested').waitFor();
   assert.equal(pending(file).questions, 2);
   await page.keyboard.press('Escape');
   await page.setViewportSize({ width: 375, height: 730 });
@@ -89,7 +94,10 @@ try {
   await checkAlignment();
   await page.locator('.space-option[aria-current=true] .change-dot').filter({ hasText: /^1/ }).waitFor();
   const cleared = page.waitForResponse(r => r.url().endsWith('/changes/seen') && r.ok());
-  await page.getByRole('button', { name: 'Mark all as seen in this space' }).click();
+  assert.equal(await page.locator('.spaces-overlay').getByText(/Changed tasks|Mark all/).count(), 0);
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'More options' }).click();
+  await page.getByRole('button', { name: 'Mark all as seen in ' + store.view('canvas')!.space.title }).click();
   await cleared;
   await page.keyboard.press('Escape');
   await menu.locator('.change-dot').waitFor({ state: 'detached' });

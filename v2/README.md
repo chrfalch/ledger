@@ -32,7 +32,21 @@ the selected item's recorded revisions (`revision`, `kind`, `title`) from
 promotion changes without timestamps, unsupported events or linked
 origin/attachment fields.
 
-Open **Activity** in the toolbar for the newest recorded changes to
+Open **Activity** in the toolbar for the current space’s live log. On narrow
+screens, use **More options**. The bottom panel starts closed. While open
+and visible, it reads local journals every two seconds. Filter by task,
+agent, PR or text, and use **Pause scroll** to read earlier lines. Task
+links open details without acknowledging updates. PR links open GitHub.
+The panel never initiates a remote check.
+
+`GET /api/spaces/:spaceId/diagnostics` returns a bounded snapshot of visible
+plan edits, placements, progress, notices, recorded PR changes and latest
+check results. Untimed rows show journal sequence numbers. After the initial
+snapshot, new lines appear in discovery order. Unchanged checks replace the
+previous latest result. This log is for inspection and does not guarantee
+a complete audit trail.
+
+Choose **Plan history** for the newest recorded changes to
 visible cards. Each entry uses the card's current name. Earlier names
 and subtask details come from the recorded change. Select a change to
 center and focus its card, or press Escape to close the panel. **Load older**
@@ -46,8 +60,8 @@ The server accepts a limit of 1–100 (default 50) and a positive safe
 integer cursor. Invalid, duplicate or unknown parameters return HTTP 400.
 An unknown space returns 404. The canvas echoes the space GET's
 `X-Ledger-View` header on each page request. A mismatch returns 409,
-clears the list and offers a canvas refresh. There is no background polling.
-The journal supplies order only. Activity omits timestamps, links, layout
+clears the list and offers a canvas refresh. Plan history pauses polling.
+The planning journal supplies order only. Plan history omits timestamps, links, layout
 edits and execution events.
 
 **Add item** creates an idea or task and places it in the active space
@@ -166,7 +180,7 @@ Forward navigate spaces and task sheets. Returning to a space restores its
 last open task or idea if still placed there. Explicit task links take
 precedence. Closing the sheet clears the remembered selection. The canvas ignores legacy view
 parameters. Pan, zoom, state filters, related-task focus and the
-active Activity or Machines drawer are stored in SQLite per space and
+active Machines drawer are stored in SQLite per space and
 browser. The browser holds a random viewer key in local storage. This key
 is a preference partition only and grants no permissions. Blocking storage
 limits the key to the current page. Settings load when entering a space,
@@ -228,8 +242,10 @@ intent only. It does not start work, grant access or approve changes.
 ### On-demand follow-up and usage
 
 A red dot on the space chooser indicates unseen changes. Each space counts
-distinct affected tasks. Open the chooser to list changed tasks in the
-current space, including filtered ones, or mark the space seen. Folded
+distinct affected tasks. To acknowledge all changes in the current space,
+use the double check in the toolbar or **More options** on narrow screens.
+**Past updates** in task details includes earlier PR and work notices,
+unanswered questions and conversations, even after acknowledgement. Folded
 parents signal updates inside. Opening a task displays **What’s new** and
 marks that snapshot seen. Shared placements use one receipt per task.
 Questions still require an answer.
