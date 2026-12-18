@@ -1,3 +1,4 @@
+import { validPreferences } from '../core/preferences.js';
 import { readWorktree } from '../worktrees/report.js';
 import { attentionHeader } from './attention.js';
 import { createHash } from 'node:crypto';
@@ -126,7 +127,17 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       throw new RequestError(403, 'Invalid host or origin');
     }
     const path = request.url ?? '';
+    const preferences = /^\/api\/preferences\/([a-zA-Z0-9_-]{1,128})$/.exec(path);
+    const viewer = request.headers['x-ledger-viewer'];
+    if (preferences && (typeof viewer !== 'string' || !/^[a-f0-9]{32}$/.test(viewer))) {
+      throw new RequestError(400, 'Invalid viewer');
+    }
     if (request.method === 'GET') {
+      if (preferences) {
+        const value = store.preferences(preferences[1], String(viewer));
+        if (value === undefined) throw new RequestError(404, 'Unknown space');
+        return json(response, 200, value);
+      }
       if (path === '/api/fleet') {
         const fleet = await readFleet(fleetFile).catch(() => { throw new RequestError(503, 'Machine feed unavailable'); });
         return json(response, 200, fleet);
@@ -205,7 +216,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       }
       return serveStatic(path, staticRoot, response);
     }
-    if (request.method !== 'POST' || (path !== '/api/commands' && path !== '/api/arrange')) throw new RequestError(404, 'Not found');
+    if (request.method !== 'POST' || (path !== '/api/commands' && path !== '/api/arrange' && !preferences)) throw new RequestError(404, 'Not found');
     const fixture = request.headersDistinct['x-ledger-fixture'];
     if (fixture?.length !== 1 || fixture[0] !== '1') throw new RequestError(403, 'Expected fixture header');
     const contentType = request.headersDistinct['content-type'];
@@ -214,6 +225,12 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
     }
     const arrangement = path === '/api/arrange';
     const command = await readCommand(request, arrangement);
+    if (preferences) {
+      if (!validPreferences(command)) throw new RequestError(400, 'Invalid view preferences');
+      const result = store.preferences(preferences[1], String(viewer), command);
+      if (!result) throw new RequestError(404, 'Unknown space');
+      return json(response, 200, result);
+    }
     if (arrangement !== (command.action === 'arrange')) throw new RequestError(400, 'Wrong command route');
     let result;
     try {

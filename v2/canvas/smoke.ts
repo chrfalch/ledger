@@ -105,6 +105,7 @@ try {
     return route.abort();
   });
 
+  const spaces = page.getByRole('button', { name: /^Space(?:s|:|$)/ });
   const button = (name: string) => page.getByRole('button', { name, exact: true });
   const card = page.locator('[data-id="navigation"]');
   const ready = () => page.locator('[aria-busy=false]').first().waitFor();
@@ -114,10 +115,14 @@ try {
   await card.waitFor();
   await card.getByTitle('Bookmark').click();
   await card.getByTitle('Remove bookmark').waitFor();
-  const sidebarBookmark = page.locator('.bookmarks .nav-row svg').first();
-  assert.equal(await sidebarBookmark.locator('path').getAttribute('d'),
+  const bookmarks = page.getByRole('button', { name: /^Bookmarks/ });
+  await bookmarks.click();
+  const bookmarkIcon = page.locator('.bookmarks-list .bookmark-option svg').first();
+  assert.equal(await bookmarkIcon.locator('path').getAttribute('d'),
     await card.getByTitle('Remove bookmark').locator('path').getAttribute('d'));
-  assert.equal(await sidebarBookmark.evaluate(el => getComputedStyle(el).fill === getComputedStyle(el).color), true);
+  assert.equal(await bookmarkIcon.evaluate(el => getComputedStyle(el).fill === getComputedStyle(el).color), true);
+  await page.keyboard.press('Escape');
+  await bookmarks.and(page.locator(':focus')).waitFor();
   const percent = page.locator('output');
   const initial = await percent.textContent();
   await button('Zoom out').click();
@@ -153,6 +158,7 @@ try {
     return { x: matrix.e, y: matrix.f };
   });
   assert.ok(Math.abs(rendered.x - moved.position.x) < 0.01 && Math.abs(rendered.y - moved.position.y) < 0.01);
+  await spaces.click();
   await button('Research').click();
   await card.getByTitle('Bookmark').waitFor();
   await card.getByTitle('Fold', { exact: true }).waitFor();
@@ -167,7 +173,9 @@ try {
   await historyRegion.getByText('Explore a compact sidebar').waitFor();
   await page.getByLabel('Title', { exact: true }).fill('My change');
   store.apply({ action: 'rename', id: 'navigation', operation: 'remote', title: 'Newer title', revision: 1 });
-  await expectPollingPaused();
+  // Details still poll coordinator notes, while the draft retains its original revision.
+  await page.clock.fastForward(3000);
+  assert.equal(await page.getByLabel('Title', { exact: true }).inputValue(), 'My change');
   await button('Save name').click();
   await page.getByText(/Stale revision/).waitFor();
   assert.equal(await page.locator('dialog h3').textContent(), 'Newer title');
@@ -217,24 +225,28 @@ try {
   assert.equal(store.view('research')!.entries.length, 1);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.emulateMedia({ colorScheme: 'dark' });
-  await page.getByLabel('Space', { exact: true }).selectOption('design');
+  await spaces.click();
+  await button('Design studio').click();
   await card.waitFor();
   const first = (await page.locator('.card').first().boundingBox())!;
   assert.ok(first.width > 220 && first.x >= 0 && first.x + first.width <= 390);
-  await page.getByLabel('Bookmarks', { exact: true }).selectOption('navigation');
+  await bookmarks.click();
+  await page.getByRole('dialog', { name: 'Bookmarks' }).getByRole('button', { name: 'My change' }).click();
   await button('Close').click();
   const focused = (await card.boundingBox())!;
   assert.ok(focused.x >= 0 && focused.x + focused.width <= 390);
+  await spaces.click();
   await button('New space').click();
   await page.getByLabel('Space name').fill('New plan');
   await button('Create space').click();
-  await page.getByRole('heading', { name: 'New plan' }).waitFor();
+  await page.getByRole('button', { name: 'Space: New plan' }).waitFor();
+  await spaces.click();
   await button('Rename space').click();
   await page.getByLabel('Space name').fill('Updated plan');
   await button('Save name').click();
-  await page.getByRole('heading', { name: 'Updated plan' }).waitFor();
+  await page.getByRole('button', { name: 'Space: Updated plan' }).waitFor();
   await page.reload();
-  await page.getByRole('heading', { name: 'Updated plan' }).waitFor();
+  await page.getByRole('button', { name: 'Space: Updated plan' }).waitFor();
 
   // Edit a shared task. Only the new child's active space gets a placement.
   const parentId = store.view('research')!.entries[0].item.id;
@@ -244,7 +256,8 @@ try {
   const dialog = page.getByRole('dialog');
   const title = dialog.getByLabel('Title', { exact: true });
   const link = 'https://example.invalid/plan';
-  await page.getByLabel('Space', { exact: true }).selectOption('research');
+  await spaces.click();
+  await button('Research').click();
   await parent.getByText('Add subtask').click();
   await title.fill('Check spacing');
   await dialog.getByLabel('Link (optional)').fill('https://example.invalid/draft');
@@ -323,6 +336,7 @@ try {
     configurable: true,
     get() { throw new DOMException('Blocked', 'SecurityError'); },
   }));
+  await button('More options').click();
   await button('Activity').click();
   const activity = page.getByRole('complementary', { name: 'Space activity' });
   await activity.getByText('Promoted subtask to child task').waitFor();
@@ -354,6 +368,7 @@ try {
   assert.equal(await edge.count(), 0);
   assert.equal(await child.count(), 0);
   assert.equal(await parent.locator('.row').count(), 0);
+  await spaces.click();
   await button('Design studio').click();
   await parent.getByText('Outside space').waitFor();
   assert.equal(await child.count(), 0);
@@ -361,6 +376,7 @@ try {
   assert.equal(await parent.getByTitle('Promote to child task').count(), 0);
   assert.deepEqual(store.getPlacement('design', parentId), other);
   assert.equal(store.getPlacement('design', promotion.childId), undefined);
+  await spaces.click();
   await button('Research').click();
   await parent.getByTitle('Unfold').click();
   await edge.waitFor({ state: 'attached' });
@@ -482,6 +498,7 @@ try {
 
   await button('Refresh').click();
   await ready();
+  await spaces.click();
   await button('State review').click();
   await node('st-blocked').waitFor();
 
@@ -703,12 +720,30 @@ try {
 
   // Phone viewport (390x844, both themes): folded & unfolded cards fit cleanly with no overflow.
   await page.setViewportSize({ width: 390, height: 844 });
-  const mainHeight = () => page.locator('main').evaluate(el => el.clientHeight);
-  const expandedHeight = await mainHeight();
-  await button('Close sidebar').click();
-  assert.ok(await mainHeight() > expandedHeight);
-  await button('Open sidebar').click();
-  assert.equal(await mainHeight(), expandedHeight);
+  for (const width of [320, 680, 681, 768, 1080, 390]) {
+    await page.setViewportSize({ width, height: 1080 });
+    const header = page.locator('main > header');
+    assert.ok(await header.evaluate(el => el.scrollWidth <= el.clientWidth &&
+      el.getBoundingClientRect().height <= 50), `Single row at ${width}px`);
+    for (const trigger of [spaces, bookmarks, button('Search tasks'), button('Add item')]) {
+      const bounds = await trigger.boundingBox();
+      assert.ok(bounds && bounds.width > 0 && bounds.x >= 0 && bounds.x + bounds.width <= width,
+        `Navigation must fit at ${width}px`);
+    }
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  const graph = page.locator('.react-flow');
+  const bounds = await graph.boundingBox();
+  assert.equal(bounds?.width, 390);
+  await spaces.click();
+  await button('New space').waitFor();
+  await page.keyboard.press('End');
+  await button('Rename space').and(page.locator(':focus')).waitFor();
+  await page.keyboard.press('Home');
+  await page.locator('.space-option').first().and(page.locator(':focus')).waitFor();
+  assert.deepEqual(await graph.boundingBox(), bounds);
+  await page.keyboard.press('Escape');
+  await spaces.and(page.locator(':focus')).waitFor();
   await filter.click();
   const popup = await picker.boundingBox();
   assert.ok(popup && popup.x >= 0 && popup.x + popup.width <= 390 && popup.y + popup.height <= 844);

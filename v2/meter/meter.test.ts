@@ -511,6 +511,7 @@ test('tracks missing-cost coverage, observed-vs-estimated separation, and offlin
     assert.equal(report.coverage.unuploadedOfflineGaps.length, 1);
     assert.deepEqual(report.coverage.labels, [
       'unknown-price',
+      'unmetered-attempt',
       'missing-usage',
       'unuploaded-offline-gap',
       'failed-attempt',

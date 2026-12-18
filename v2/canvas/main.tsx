@@ -1,107 +1,37 @@
-import { cameraValue, readRoute } from './navigation';
+import { loadPreferences, readRoute, savePreferences } from './navigation';
 import type { Viewport } from '@xyflow/react';
 import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { FixtureCommand } from '../server/commands.js';
 import { load, Rejected, send } from './api';
-import { ThemeSwitch } from '../../web/src/theme.tsx';
 import { RemovalFade } from './RemovalFade';
 import { Activity } from './Activity';
-import { Search } from './Search';
 import { visibleTaskIds } from '../core/visibility.js';
 import { Canvas, cardState, cardStates, type StateFilter } from './Canvas';
 import { Icon } from './icons';
 import { Machines } from './Machines';
 import { ShareItem } from './ShareItem';
 import { Sheet, type Panel } from './Sheet';
+import { TopBar } from './TopBar';
 import '@xyflow/react/dist/style.css';
 import './styles.css';
 
 type Problem = { message: string; retry?: () => void };
 const describe = (error: unknown) => error instanceof Error ? error.message : 'Request failed';
 
-const stateTitle = (state: string) => state[0].toUpperCase() + state.slice(1);
-
-function StatePicker({ value, change, disabled }: {
-  value: StateFilter; change: (next: StateFilter) => void; disabled: boolean;
-}) {
-  const [open, setOpen] = useState(false);
-  const picker = useRef<HTMLDivElement>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
-  const hidden = cardStates.filter(state => !value.includes(state));
-  const summary = !hidden.length ? 'All states' : hidden.length === 1 ? 'Except ' + stateTitle(hidden[0])
-    : value.length === 1 ? stateTitle(value[0]) : value.length + ' of ' + cardStates.length;
-
-  useEffect(() => {
-    if (!open) return;
-    const dismiss = (event: Event) => {
-      if (!picker.current?.contains(event.target as Node)) setOpen(false);
-    };
-    document.addEventListener('pointerdown', dismiss);
-    document.addEventListener('focusin', dismiss);
-    return () => {
-      document.removeEventListener('pointerdown', dismiss);
-      document.removeEventListener('focusin', dismiss);
-    };
-  }, [open]);
-
-  function close() {
-    setOpen(false);
-    trigger.current?.focus();
-  }
-
-  return <div className="state-filter" ref={picker} onKeyDown={e => {
-    if (e.key === 'Escape' && open) { e.preventDefault(); close(); }
-  }}>
-    Task state
-    <button className="state-trigger" ref={trigger} disabled={disabled} aria-expanded={open}
-      aria-label={'Task state: ' + summary} onClick={() => setOpen(!open)}>{summary} ▾</button>
-    {open && <fieldset disabled={disabled}>
-      <legend className="sr-only">Visible states</legend>
-      <div>
-        <button onClick={() => change(cardStates)}>Select all</button>
-        <button onClick={() => change([])}>Select none</button>
-      </div>
-      {cardStates.map(state => <label key={state}>
-        <input type="checkbox" checked={value.includes(state)} onChange={e =>
-          change(cardStates.filter(s => s === state ? e.target.checked : value.includes(s)))} />
-        {stateTitle(state)}
-      </label>)}
-    </fieldset>}
-    <button disabled={!hidden.length || disabled} aria-label="Clear task state filter"
-      onClick={() => { change(cardStates); close(); }}>Clear</button>
-  </div>;
-}
-
 function App() {
-  const [collapsed, setCollapsed] = useState(() => {
-    try { return localStorage.getItem('ledger.v2.sidebar') === 'closed'; }
-    catch { return false; }
-  });
-  const sidebarButton = useRef<HTMLButtonElement>(null);
-  const sidebarLabel = collapsed ? 'Open sidebar' : 'Close sidebar';
-  const sidebarToggle = (
-    <button ref={sidebarButton} aria-label={sidebarLabel} title={sidebarLabel} aria-controls="planning-sidebar"
-      aria-expanded={!collapsed} onClick={() => {
-        setCollapsed(value => !value);
-        requestAnimationFrame(() => sidebarButton.current?.focus({ preventScroll: true }));
-      }}>
-      <Icon name="sidebar" />
-    </button>
-  );
-  useEffect(() => {
-    try { localStorage.setItem('ledger.v2.sidebar', collapsed ? 'closed' : 'open'); }
-    catch { /* The toggle still works when device storage is unavailable. */ }
-  }, [collapsed]);
+  const preferences = useRef<{ space: string; value: import('../core/preferences').Preferences } | null>(null);
   const [{ spaces, view, viewTag, cue }, setData] = useState<Awaited<ReturnType<typeof load>>>({
     spaces: [], view: undefined, viewTag: undefined, cue: undefined,
   });
   const [panel, setPanel] = useState<Panel | { type: 'activity' } | { type: 'machines' }>();
   const activityButton = useRef<HTMLButtonElement>(null);
   const machinesButton = useRef<HTMLButtonElement>(null);
+  const overflowButton = useRef<HTMLButtonElement>(null);
   const machinesOpen = panel?.type === 'machines';
   const activityOpen = panel?.type === 'activity';
   const drawerOpen = activityOpen || machinesOpen;
+  const modalOpen = !!panel && !drawerOpen;
   const board = useRef<HTMLDivElement>(null);
   const jump = useRef<(id: string) => void>(null);
   const [filter, setFilter] = useState<StateFilter>(cardStates);
@@ -131,21 +61,23 @@ function App() {
   useEffect(() => { dirty.current = false; }, [panel]);
   function recordCamera(camera: Viewport) {
     if (navigating.current || location.hash !== currentHash.current || !space) return;
-    const { params } = readRoute();
-    params.set('view', cameraValue(camera));
-    const hash = '#' + space.id + '?' + params;
-    if (hash !== currentHash.current) {
-      history.replaceState(null, '', hash);
-      currentHash.current = hash;
-    }
+    const active = preferences.current;
+    if (!active || active.space !== space.id) return;
+    const old = active.value.camera;
+    if (old && old.x === camera.x && old.y === camera.y && old.zoom === camera.zoom) return;
+    active.value = { ...active.value, camera };
+    savePreferences(space.id, active.value);
   }
 
   async function refresh(id?: string, focus?: string, keepDetails?: string, linked?: string, route?: ReturnType<typeof readRoute>) {
-    if (drawerOpen) setPanel(undefined);
+    if (drawerOpen && id === space?.id) setPanel(undefined);
     setBusy(true);
     setProblem(undefined);
     try {
       const snapshot = await load(linked === undefined ? id : undefined);
+      const nextSpace = snapshot.view?.space.id;
+      const switching = nextSpace !== space?.id;
+      const saved = switching && nextSpace ? await loadPreferences(nextSpace) : undefined;
       if (route && route.space !== readRoute().space) return;
       if (linked !== undefined) {
         if (snapshot.view && snapshot.view.space.id === id && snapshot.view.entries.some(e => e.item.id === linked)) {
@@ -158,26 +90,19 @@ function App() {
       }
       setData(snapshot);
       seenCue.current = snapshot.cue;
-      // Only switch spaces or focus a local creation by remounting React Flow.
-      if (focus || snapshot.view?.space.id !== space?.id) {
+      if (!keepDetails || !snapshot.view?.entries.some(e => e.item.id === keepDetails)) setPanel(undefined);
+      if (switching) {
+        const value = saved ?? { collapsed: false, states: [...cardStates] };
+        preferences.current = saved === undefined || !nextSpace ? null : { space: nextSpace, value };
+        setFilter(cardStates.filter(s => value.states.includes(s)));
+        setRelated(snapshot.view?.entries.find(e => e.item.id === value.related)?.item.id);
+        if (!linked && value.panel) setPanel({ type: value.panel });
+        setFocusId(focus);
+        setRestored(prev => ({ epoch: prev.epoch + 1, camera: value.camera }));
+      } else if (focus && !route) {
         setRelated(undefined);
         setFilter(cardStates);
         setFocusId(focus);
-      }
-      if (!keepDetails || !snapshot.view?.entries.some(e => e.item.id === keepDetails)) setPanel(undefined);
-      if (route) {
-        const params = route.params;
-        const states = params.get('states')?.split(',');
-        setFilter(states && (states[0] === '' || states.some(v => cardStates.some(s => s === v)))
-          ? cardStates.filter(s => states.includes(s)) : cardStates);
-        const target = params.get('related');
-        setRelated(snapshot.view?.entries.find(e => e.item.id === target)?.item.id);
-        if (params.has('sidebar')) setCollapsed(params.get('sidebar') === 'closed');
-        const drawer = params.get('panel');
-        if (!linked && (drawer === 'machines' || drawer === 'activity')) setPanel({ type: drawer });
-        setFocusId(keepDetails);
-        setRestored(prev => ({ epoch: prev.epoch + 1, camera: route.camera }));
-      } else if (focus || snapshot.view?.space.id !== space?.id) {
         setRestored(prev => ({ epoch: prev.epoch }));
       }
     } catch (error) {
@@ -190,7 +115,7 @@ function App() {
   function followLink() {
     const route = readRoute();
     navigating.current = true;
-    const linked = route.params.get('task') ?? undefined;
+    const linked = route.task;
     void refresh(linked === undefined ? undefined : route.space, undefined, undefined, linked, route);
   }
 
@@ -201,22 +126,24 @@ function App() {
     if (!space) return;
     const restoring = navigating.current;
     navigating.current = false;
-    const old = readRoute();
-    const params = new URLSearchParams();
-    if (detailId) params.set('task', detailId);
-    if (filter.length !== cardStates.length) params.set('states', filter.join(','));
-    if (related) params.set('related', related);
-    if (drawer) params.set('panel', drawer);
-    params.set('sidebar', collapsed ? 'closed' : 'open');
-    const sameGraph = old.space === space.id && old.params.get('related') === params.get('related');
-    if (sameGraph && old.camera) params.set('view', cameraValue(old.camera));
-    const hash = '#' + space.id + '?' + params;
+    const hash = '#' + space.id + (detailId ? '?task=' + encodeURIComponent(detailId) : '');
     if (location.hash !== hash) {
       if (restoring || !currentHash.current) history.replaceState(null, '', hash);
       else history.pushState(null, '', hash);
     }
     currentHash.current = hash;
-  }, [space?.id, detailId, filter, collapsed, related, drawer, restored.epoch]);
+  }, [space?.id, detailId, restored.epoch]);
+
+  useEffect(() => {
+    const active = preferences.current;
+    if (!active || active.space !== space?.id) return;
+    const old = active.value;
+    const changedGraph = old.related !== related || old.states.join() !== filter.join();
+    if (!changedGraph && old.panel === drawer) return;
+    active.value = { collapsed: old.collapsed, states: [...filter], related, panel: drawer,
+      camera: old.related !== related ? undefined : old.camera };
+    savePreferences(active.space, active.value);
+  }, [space?.id, filter, related, drawer]);
 
   useEffect(() => {
     function navigate() {
@@ -334,80 +261,44 @@ function App() {
   </div> : hidden && <p role="status">{hidden}</p>;
 
   return (
-    <div onInputCapture={event => { if ((event.target as Element).closest('dialog')) dirty.current = true; }} className="app" data-collapsed={collapsed} aria-busy={busy}>
-      <nav aria-label="Planning" id="planning-sidebar" hidden={collapsed}>
-        <div className="brand">
-          <svg width="25" height="25" viewBox="0 0 28 28" aria-hidden="true">
-            <rect width="28" height="28" rx="7" fill="#4f46e5" />
-            <path d="M8 6v15h13M13 6v10h8" fill="none" stroke="white" strokeWidth="2.5" />
-          </svg>
-          Ledger
-          <ThemeSwitch />
-          {!collapsed && sidebarToggle}
-        </div>
-        <section>
-          <div className="section-title">
-            <h2>Spaces</h2>
-            <select aria-label="Space" disabled={disabled || !space} value={space?.id ?? ''}
-              onChange={event => refresh(event.target.value)}>
-              {spaces.map(s => <option key={s.id} value={s.id}>{s.title}</option>)}
-            </select>
-            <button aria-label="New space" title="New space" disabled={disabled} onClick={() => setPanel({ type: 'create-space' })}><Icon name="add" /></button>
-          </div>
-          {spaces.map(s => <button className="nav-row" key={s.id} disabled={disabled}
-            aria-current={space?.id === s.id} onClick={() => refresh(s.id)}>
-            <Icon name="space" /><span>{s.title}</span>
-          </button>)}
-        </section>
-        <section className="bookmarks">
-          <h2>Bookmarks</h2>
-          {bookmarks.map(({ item }) => <button key={item.id} className={`nav-row ${item.kind}`} disabled={disabled}
-            onClick={() => visit(item.id)}><Icon name="bookmark" /><span>{item.title}</span></button>)}
-          {!bookmarks.length && <p>Bookmark a card to find it here.</p>}
-          <select aria-label="Bookmarks" value="" disabled={disabled || !bookmarks.length}
-            onChange={event => visit(event.target.value)}>
-            <option value="" disabled>Bookmarks ({bookmarks.length})</option>
-            {bookmarks.map(({ item }) => <option key={item.id} value={item.id}>{item.title}</option>)}
-          </select>
-        </section>
-        <small>Synthetic fixture</small>
-      </nav>
+    <div onInputCapture={event => { if ((event.target as Element).closest('dialog:not(.topbar-sheet)')) dirty.current = true; }} className="app" aria-busy={busy}>
       <main>
-        <header>
-          {collapsed && sidebarToggle}
-          <h1>{space?.title ?? 'Planning canvas'}</h1>
-          {space && <>
-            <button aria-label="Rename space" title="Rename space" disabled={disabled} onClick={() => setPanel({ type: 'rename-space' })}><Icon name="edit" /></button>
-            <div className="counts">
-              <span className="idea"><Icon name="idea" />{ideas} {ideas === 1 ? 'idea' : 'ideas'}</span>
-              <span className="task"><Icon name="task" />{entries.length - ideas} {entries.length - ideas === 1 ? 'task' : 'tasks'}</span>
-            </div>
-          </>}
-          <button className="refresh" aria-label="Refresh" title="Refresh" disabled={busy} onClick={() => refresh(space?.id)}><Icon name="refresh" /></button>
-          <button ref={machinesButton} className="drawer-toggle" title="Machines" aria-label="Machines"
-            aria-expanded={machinesOpen} disabled={disabled}
-            onClick={() => setPanel(machinesOpen ? undefined : { type: 'machines' })}>
-            <Icon name="machines" /><span>Machines</span>
-          </button>
-          {space && <Search key={space.id} entries={entries} onPick={visit}
-            disabled={disabled || gesturing || !!panel} />}
-          {space && <button ref={activityButton} className="drawer-toggle" title="Activity" aria-label="Activity"
-            aria-expanded={activityOpen} disabled={disabled || !viewTag}
-            onClick={() => setPanel(activityOpen ? undefined : { type: 'activity' })}>
-            <Icon name="activity" /><span>Activity</span>
-          </button>}
-          {space && <button className="primary" disabled={disabled} onClick={() => setPanel({ type: 'add' })}><Icon name="add" />Add item</button>}
-        </header>
-        {entries.length > 0 && <div className="legend">
-          <StatePicker key={space?.id} value={filter} change={next => { setRestored({ epoch: restored.epoch }); setRelated(undefined); setFilter(next); }} disabled={disabled || gesturing || drawerOpen} />
-        </div>}
+        <TopBar
+          spaces={spaces}
+          space={space}
+          entries={entries}
+          bookmarks={bookmarks}
+          ideas={ideas}
+          viewTag={viewTag}
+          filter={filter}
+          busy={busy}
+          disabled={disabled}
+          gesturing={gesturing}
+          panelOpen={!!panel}
+          modalOpen={modalOpen}
+          drawerOpen={drawerOpen}
+          machinesOpen={machinesOpen}
+          activityOpen={activityOpen}
+          machinesButton={machinesButton}
+          activityButton={activityButton}
+          overflowButton={overflowButton}
+          onSelectSpace={id => refresh(id)}
+          onCreateSpace={() => setPanel({ type: 'create-space' })}
+          onRenameSpace={() => setPanel({ type: 'rename-space' })}
+          onVisit={visit}
+          onFilterChange={next => { setRestored({ epoch: restored.epoch }); setRelated(undefined); setFilter(next); }}
+          onRefresh={() => refresh(space?.id)}
+          onToggleMachines={() => setPanel(machinesOpen ? undefined : { type: 'machines' })}
+          onToggleActivity={() => setPanel(activityOpen ? undefined : { type: 'activity' })}
+          onAddItem={() => setPanel({ type: 'add' })}
+        />
         {(!panel || drawerOpen) && notice}
         <div className="surface" onClick={event => {
           if (drawerOpen && event.target === event.currentTarget) setPanel(undefined);
         }}>
-          {machinesOpen && <Machines close={() => { setPanel(undefined); machinesButton.current?.focus(); }} />}
+          {machinesOpen && <Machines close={() => { setPanel(undefined); (machinesButton.current ?? overflowButton.current)?.focus(); }} />}
           {activityOpen && view && viewTag && <Activity key={viewTag} view={view} viewTag={viewTag}
-            close={() => { setPanel(undefined); activityButton.current?.focus(); }}
+            close={() => { setPanel(undefined); (activityButton.current ?? overflowButton.current)?.focus(); }}
             refresh={() => refresh(view.space.id)}
             jump={id => {
               setPanel(undefined);

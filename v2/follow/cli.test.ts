@@ -1,0 +1,32 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { FollowStore, type Followed } from './store.js';
+import { run } from './cli.js';
+
+test('explicit reads only, standalone and linked, offline recovery, identity guard and local unfollow', async t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  const store = new FollowStore(db);
+  const target = 'owner/Example#42';
+  const ref = { repoId: 'repo1', repo: 'owner/example', number: 42 };
+  const observation = { at: 1, head: 'a'.repeat(40), state: 'open' as const, checks: 'PENDING', reviews: 'a', comments: 'b' };
+  let calls = 0;
+  const read = async () => { calls++; return { ref, observation }; };
+  await run(store, ['follow', target], read);
+  await run(store, ['follow', target, 'task'], read);
+  const cursor = store.changes().cursor;
+  await run(store, ['check', target], read);
+  assert.deepEqual(await run(store, ['changes', String(cursor)], read), { cursor, events: [] });
+  await assert.rejects(run(store, ['check', target], async () => { throw Error('offline'); }), /offline/);
+  await assert.rejects(run(store, ['check', target], async () => ({ ref: { ...ref, repoId: 'other' }, observation })), /identity/);
+  assert.ok(store.get(ref)?.gapAt);
+  observation.at = Date.now() + 100;
+  await run(store, ['check', target], read);
+  assert.deepEqual(store.changes(cursor).events.map(e => e.kind), ['gap', 'reconnect']);
+  await run(store, ['unfollow', target, 'task'], read);
+  assert.equal((await run(store, ['list'], read) as Followed[])[0].standalone, true);
+  await run(store, ['unfollow', target], read);
+  await assert.rejects(run(store, ['check', target], read), /not followed/);
+  assert.equal(calls, 4);
+});

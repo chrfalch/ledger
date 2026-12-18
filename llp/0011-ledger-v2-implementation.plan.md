@@ -1,4 +1,4 @@
-# LLP 0011: Building Ledger v2 alongside v1
+# LLP 0011: Ledger v2 development and qualification
 
 **Type:** Plan
 **Status:** Draft
@@ -6,10 +6,88 @@
 **Updated:** 2026-12-18
 **Related:** LLP 0002, LLP 0008, LLP 0009, LLP 0010
 
+## Development roadmap
+
+Use the four parent tasks in **Ledger v2 development** for current priorities.
+Read A through D as the default order of investment. These letters do not
+create dependencies, grant permission or require finishing a whole tree
+before an independent task can proceed. Keep UI work parallel. A task on
+another space or a successful fixture is insufficient evidence of delivery.
+
+The stable parent IDs are `roadmap-A` through `roadmap-D`. Existing E cards
+keep their IDs and history. A dotted number such as D.1 means a roadmap
+child (`roadmap-D1`). Undotted D1, C1 and other pilot codes below retain
+their original meanings. Keep the experiments as evidence and link to them
+from current tasks instead of reopening a completed rehearsal.
+
+### A · Everyday Ledger
+
+- **E7** starts from the [E6 trial](../v2/continuation/trial/README.md).
+  Resume a real task from a fresh conversation without coaching. Verify
+  inherited restrictions, missing information and the next safe action.
+  A recap must leave execution idle.
+- **E8** relays a change across a parent with Expo and React Native
+  deliveries. Verify one owner, acknowledgement, unanswered questions,
+  operator-selected succession and rejection of writes by the former owner.
+- **A.3** offers Quick Work, handles cancellation, isolates the build and
+  asks before turning a small fix into tracked work. Offer E9 separately.
+- **E11** qualifies stock React Native CI inputs and a full iOS build.
+  Check checkout-local outputs and preview cleanup before approval. See
+  [current build coverage](../v2/worktrees/README.md).
+
+Keep pre-thread placement advice available as a later experiment.
+The existing recommendation card is linked from A and D.1. No harness
+adapter is required for ordinary planning.
+
+### B · Follow-up and waiting
+
+- **E9** follows one standalone PR and one linked PR through changed heads,
+  checks, reviews, duplicate events, disconnect and closure without merge.
+  Test unfollow, fresh and stale observations, and zero idle agent calls.
+- **B.2** exposes cross-project inbox counts and targeted reads. Test that
+  marking something seen cannot answer, publish, start or merge anything.
+- **B.3** joins decisions, delivery evidence and plan changes in the
+  timeline. Reconstruct an earlier wait and show which answer released it.
+- **E10** asks before removing a clean, reproducible checkout. Verify a
+  pushed pin, stopped writers, retained evidence and safe reconstruction.
+  Keep local-only changes, uncertain files and explicit retention overrides.
+
+### C · Metering and workflow improvement
+
+- **C.1** collects real worker usage, including delegates and failed
+  attempts. Reconcile final messages after interrupted uploads and resets.
+- **C.2** reports task and tree totals from a second device with the worker
+  offline. Separate unknowns, estimates, observed usage and quota.
+- **C.3** suggests a scoped procedure with conversational sign-off. Exercise
+  Expo and React Native variants, cancellation, revision change and rollback.
+- **C.4** compares matched outcomes, effort and review findings using
+  [the measurement rules](#clean-context-trial-and-measurement). Turn a
+  recurring correction into a reviewable proposal. No automatic learning
+  or savings claim from incomplete observations.
+
+### D · Distributed execution
+
+| Child | Production evidence still needed | Earlier work |
+|---|---|---|
+| D.1 Scheduling | Fresh eligibility, fair capacity recovery and enforced budgets under contention | R1, O2 |
+| D.2 Subscriptions | Verified bindings, one reservation across hosts and session pinning on real targets | R2b |
+| D.3 Remote pickup | Authenticated arrival after a lost response without a second launch | W1a, R2 |
+| D.4 Continuation | One applied answer and a fenced checkpoint across reset and takeover | O1, W1b for optional wake |
+| D.5 Access | Enrolment, scoped reads, browser confinement and live revocation | P1, S1, C2 |
+| D.6 Recovery | Restore acknowledged work after hub loss with an offline worker | R2a, M1 |
+| D.7 Draft and retirement | One combined review, recoverable publication and approved distributed cleanup | D2a |
+| D.8 Protected delivery | Independent forge enforcement for each mode or keep that mode disabled | D1, D2b |
+
+**Later work.** Voice capture, visual attachments, prototypes and Kanban
+stay on the separate visual planning backlog. Use the one-time migration
+procedure only for requested legacy data. Preserve the v1 backups. Removing
+v1 integrations did not import those records or qualify production routes.
+
 ## Everyday work after the second interview
 
-The next milestone is **E6 · Pick up and continue work from any agent**.
-It replaces the proposed canvas Start control. The operator asks an
+**E6 · Pick up and continue work from any agent** established a local,
+instructed read-only trial. Unaided recovery and savings remain open.
+The everyday path replaces the proposed canvas Start control. The operator asks an
 agent to act. Opening a project, reading a plan or checking the inbox
 must leave execution idle. Apply the everyday contract in
 [LLP 0009](0009-ledger-v2.rfc.md#everyday-contract).
@@ -305,7 +383,7 @@ private migration manifest outside the stores being replaced.
    isolation. Present remaining gaps and rollback evidence to the operator.
 4. Follow LLP 0009 steps 6–8 for the switch. Stop on changed inputs or
    missing evidence. After interruption, verify the last recorded result
-   before resuming. Leave v1 authoritative until the approved switch.
+   before resuming. Preserve the source snapshot and keep staged data separate until approval.
 
 ### Joining the R2 experiments
 

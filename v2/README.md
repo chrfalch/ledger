@@ -154,15 +154,22 @@ The canvas also shifts overlapping rows for display without writing the
 adjusted positions back on load. Choose **Auto layout** again to regroup. The grid width depends on the available area
 and card sizes. Positions save together across devices. Cards stay draggable.
 Zooming or resizing never rearranges the board. Choose **Auto layout** again to
-recalculate or **Fit to view** to adjust zoom only. Scroll in either direction to pan. Hold Ctrl or Command (⌘) and scroll up or down to zoom at the pointer. Use the theme
-switch beside Ledger to cycle through System, Light and Dark.
+recalculate or **Fit to view** to adjust zoom only. Scroll in either direction to pan. Hold Ctrl or Command (⌘) and scroll up or down to zoom at the pointer.
 
-Copy the address bar URL to share the current space, camera (pan and zoom),
-state filters, sidebar, related-task focus and open task or drawer. Back and
-Forward revisit those views. Camera movements replace the current history
-entry so that a wheel gesture does not add dozens of steps. The URL points
-to live data. It carries neither a snapshot of the cards nor editing drafts.
-The shorter `#SPACE?task=ITEM` links still work.
+Use the space title in the top bar to switch, create or rename spaces. The
+bookmark button lists saved cards in the current space. Opening either list
+leaves the graph in place. On narrow screens, More options holds the theme switch,
+Refresh, Machines and Activity.
+
+Share a space with `#SPACE` or a task with `#SPACE?task=ITEM`. Back and
+Forward navigate spaces and task sheets. The canvas ignores legacy view
+parameters. Pan, zoom, state filters, related-task focus and the
+active Activity or Machines drawer are stored in SQLite per space and
+browser. The browser holds a random viewer key in local storage. This key
+is a preference partition only and grants no permissions. Blocking storage
+limits the key to the current page. Settings load when entering a space,
+so updates from another open tab cannot move your view during polling.
+Manual positions, folds and bookmarks stay shared on the space's placements.
 
 Zooming keeps card details and inline rows visible. Fold cards to hide their
 details. Links follow smooth curves and fade behind parent containers.
