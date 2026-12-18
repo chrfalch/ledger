@@ -410,6 +410,21 @@ try {
   assert.equal(await edge.count(), 1);
   await page.waitForFunction(() => document.querySelector('.arrange:enabled'));
   await page.locator('.stage-heading').filter({ hasText: /planned/i }).waitFor();
+  // A remote addition and removal must not remount the filtered graph.
+  const graphPose = () => page.evaluate(() => [
+    document.querySelector<HTMLElement>('.react-flow__viewport')!.style.transform,
+    ...Array.from(document.querySelectorAll<HTMLElement>('.react-flow__node:not([data-id="extra"])'), n => n.style.transform),
+  ]);
+  await page.waitForTimeout(400);
+  const pose = await graphPose();
+  store.createAndPlace({ action: 'create', operation: 'add-extra', id: 'extra', kind: 'task', title: 'Extra' }, 'research', 'place-extra');
+  await button('Refresh').click();
+  await node('extra').waitFor();
+  assert.deepEqual(await graphPose(), pose);
+  store.apply({ action: 'remove-placement', operation: 'remove-extra', itemId: 'extra', spaceId: 'research', revision: 1 });
+  await button('Refresh').click();
+  await node('extra').waitFor({ state: 'detached' });
+  assert.deepEqual(await graphPose(), pose);
   await button('Auto layout').click();
   await page.waitForFunction(() => document.querySelector('.arrange:enabled'));
   assert.equal(commands.length, beforeFilter);

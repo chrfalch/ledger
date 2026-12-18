@@ -93,3 +93,13 @@ for (const [zoom, columns] of [[2, 2], [1, 4], [.5, 8]]) {
   assert.equal(band.span, columns * 320 - 56);
   assert.equal(band.height, Math.max(...placed.map(c => c.position.y + c.height)));
 }
+
+import { anchorCards } from './groups';
+const pinned = [box('a'), { ...box('b'), position: { x: 320, y: 0 } }];
+const afterAdd = anchorCards(pinned, [box('new'), box('a'), box('b')]);
+assert.deepEqual(afterAdd.map(c => c.position), [{ x: 0, y: 204 }, ...pinned.map(c => c.position)]);
+assert.deepEqual(anchorCards(afterAdd, [box('b')])[0].position, pinned[1].position);
+const shifted = box('b');
+shifted.entry.placement.position = { x: 900, y: 440 };
+assert.deepEqual(anchorCards(pinned, [shifted])[0].position, shifted.entry.placement.position);
+assert.deepEqual(anchorCards(pinned, [shifted], true)[0].position, pinned[1].position);

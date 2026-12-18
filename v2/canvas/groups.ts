@@ -131,3 +131,54 @@ export function accommodate(cards: CardBox[], compact: boolean) {
   }
   return result;
 }
+
+// Keep the last displayed coordinates in this view, including unsaved fallback
+// positions. Only a deliberate change of saved coordinates moves a survivor.
+export function anchorCards(previous: CardBox[], proposed: CardBox[], preview = false) {
+  if (!previous.length) return proposed;
+  const prior = new Map(previous.map(c => [c.entry.item.id, c]));
+  const unfolding = new Set<string>();
+  // Unfolding restores that whole branch, including enclosing frames.
+  if (!preview) for (const { entry: { item, placement } } of proposed) {
+    if (placement.folded || !prior.get(item.id)?.entry.placement.folded) continue;
+    for (let id: string | undefined = item.id; id; id = prior.get(id)?.entry.item.parentId)
+      unfolding.add(id);
+  }
+  const fixed: CardBox[] = [];
+  const incoming: CardBox[] = [];
+  for (const card of proposed) {
+    const old = prior.get(card.entry.item.id);
+    const { id, parentId } = card.entry.item;
+    if (unfolding.has(id) || (parentId && unfolding.has(parentId))) {
+      unfolding.add(id);
+      fixed.push(card);
+      continue;
+    }
+    const saved = card.entry.placement.position;
+    const before = old?.entry.placement.position;
+    if (!preview && saved && (saved.x !== before?.x || saved.y !== before?.y))
+      fixed.push({ ...card, position: saved });
+    else if (old) fixed.push({ ...card, position: old.position });
+    else incoming.push(card);
+  }
+  const positions = new Map(fixed.map(c => [c.entry.item.id, c.position]));
+  if (incoming.length) {
+    const { boxes, owner } = frames(fixed);
+    const taken = fixed.filter(c => !owner.has(c.entry.item.id)).map(c => ({
+      ...c.position, width: boxes.get(c.entry.item.id)?.width ?? width,
+      height: boxes.get(c.entry.item.id)?.height ?? c.height,
+    }));
+    for (const card of incoming) {
+      const { x } = card.position;
+      let { y } = card.position;
+      taken.sort((a, b) => a.y - b.y);
+      for (const r of taken) {
+        if (x < r.x + r.width + 12 && x + width + 12 > r.x && y < r.y + r.height + 12 && y + card.height + 12 > r.y)
+          y = r.y + r.height + 40;
+      }
+      taken.push({ x, y, width, height: card.height });
+      positions.set(card.entry.item.id, { x, y });
+    }
+  }
+  return proposed.map(c => ({ ...c, position: positions.get(c.entry.item.id)! }));
+}

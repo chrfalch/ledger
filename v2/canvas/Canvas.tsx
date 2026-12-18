@@ -3,13 +3,13 @@ import {
   Background, BaseEdge, getBezierPath, Handle, MarkerType, Position as Side, ReactFlow,
   useReactFlow, useUpdateNodeInternals, useViewport, type Viewport, type Edge, type EdgeProps, type Node, type NodeProps,
 } from '@xyflow/react';
-import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import type { Position, SpaceView } from '../core/planning.js';
 import type { FixtureCommand } from '../server/commands.js';
 import { promoteRow, update, uuid } from './api';
 import { expandedHeight, layout, width } from './layout';
 import { stageHeadings, type StageHeading } from './headings';
-import { accommodate, boundary, frames } from './groups';
+import { accommodate, anchorCards, boundary, frames, type CardBox } from './groups';
 import { useAttention, usePlacementMotion } from './attention';
 import { Icon } from './icons';
 
@@ -264,6 +264,14 @@ function Zoom({ recordCamera, restored, readFromTop, temporary, related, clearRe
   );
 }
 
+function useAnchors(cards: CardBox[], key: string, preview = false) {
+  const last = useRef<{ key: string; cards: CardBox[] } | undefined>(undefined);
+  const result = useMemo(() => key && last.current?.key === key
+    ? anchorCards(last.current.cards, cards, preview) : cards, [cards, key, preview]);
+  useLayoutEffect(() => { last.current = { key, cards: result }; }, [key, result]);
+  return result;
+}
+
 export function Canvas({ camera, recordCamera, cue, related, clearRelated, board, entries, filter, focusId, jump, setGesturing, ...actions }: Actions & {
   related?: string; clearRelated: () => void;
   board: RefObject<HTMLDivElement | null>;
@@ -299,8 +307,8 @@ export function Canvas({ camera, recordCamera, cue, related, clearRelated, board
     .map(e => e.item.id)));
   const autoFold = (e: Entry) => initiallyFolded.has(e.item.id) && cardState(e) === 'verified'
     && !e.placement.folded && !e.rows?.some(r => r.childId);
-  const allCards = useMemo(() => accommodate(layout(entries, compact).map(c =>
-    autoFold(c.entry) ? { ...c, height: 52 } : c), compact), [entries, compact, initiallyFolded]);
+  const allCards = useAnchors(useMemo(() => accommodate(layout(entries, compact).map(c =>
+    autoFold(c.entry) ? { ...c, height: 52 } : c), compact), [entries, compact, initiallyFolded]), 'board');
   const active = useRef(false);
   useEffect(() => {
     active.current = true;
@@ -355,9 +363,8 @@ export function Canvas({ camera, recordCamera, cue, related, clearRelated, board
     [allCards, filter, filtered, focus]);
   const [retry, setRetry] = useState(0);
   const [preview, setPreview] = useState<{ key: string; points?: Map<string, Position> }>();
-  // Ignore polling updates that do not affect geometry, preserving manual zoom and pan.
-  const key = filtered && !focus && subset.length ? JSON.stringify([retry, filter, subset.map(({ entry: e, height }) =>
-    [e.item.id, e.item.parentId, e.dependencyIds, cardState(e), height, e.rows?.map(r => r.childId)])]) : '';
+  // Repack on an explicit filter change or Auto layout, never on a poll.
+  const key = filtered && !focus && subset.length ? JSON.stringify([retry, filter]) : '';
   useEffect(() => {
     if (!key || !board.current) {
       setPreview(undefined);
@@ -377,11 +384,13 @@ export function Canvas({ camera, recordCamera, cue, related, clearRelated, board
     return () => { cancelled = true; };
   }, [key, board, worldWidth]);
   const points = preview?.key === key ? preview.points : undefined;
-  const cards = useMemo(() => points ? subset.map(c => ({
+  const projected = useMemo(() => points ? subset.map(c => ({
     ...c, position: points.get(c.entry.item.id) ?? c.position,
   })) : subset, [subset, points]);
+  const anchored = useAnchors(projected, points ? key : '', true);
+  const cards = points ? anchored : projected;
   const { boxes, owner } = useMemo(() => frames(cards), [cards]);
-  const matches = useMemo(() => {
+  const neighborsView = useMemo(() => {
     if (!focus) return cards;
     // Temporarily expand direct relatives, including children of a folded card.
     // Keep real placements for edits such as bookmarking while focused.
@@ -394,6 +403,8 @@ export function Canvas({ camera, recordCamera, cue, related, clearRelated, board
       position: { x: i % cols * 320, y: Math.floor(i / cols) * 350 },
     }));
   }, [cards, entries, filter, focus, related, compact]);
+  const relatedCards = useAnchors(neighborsView, focus?.item.id ?? '', true);
+  const matches = focus ? relatedCards : cards;
   usePlacementMotion(entries, board, localMove, !!drag || filtered || !!focus || actions.busy);
   const headings = focus ? new Map<string, StageHeading>() : stageHeadings(cards, boxes, owner);
   function shifted(id: string, position: Position, move = drag) {
