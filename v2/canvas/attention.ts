@@ -1,5 +1,5 @@
 import { displayStage } from '../core/parent-progress.js';
-import { useEffect, useRef, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
 import type { SpaceView } from '../core/planning.js';
 
 type Entries = SpaceView['entries'];
@@ -60,4 +60,28 @@ export function useAttention(entries: Entries, cue: string | null | undefined,
     }
     for (const [card, count] of pulses) pulse(card, count, reduced);
   }, [entries, cue, board, focus]);
+}
+
+
+// React Flow positions the node at the saved destination. Animate the offset
+// in graph coordinates so zoom never changes the distance or triggers layout.
+export function usePlacementMotion(entries: Entries, board: RefObject<HTMLDivElement | null>, localMove: RefObject<boolean>, paused: boolean) {
+  const previous = useRef(entries);
+  useLayoutEffect(() => {
+    const before = previous.current;
+    previous.current = entries;
+    if (before === entries) return;
+    const local = localMove.current;
+    localMove.current = false;
+    if (!board.current || local || paused || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const origins = new Map(before.map(e => [e.item.id, e.placement.position]));
+    const nodes = new Map(Array.from(board.current.querySelectorAll<HTMLElement>('.react-flow__node[data-id]'),
+      node => [node.dataset.id, node]));
+    for (const { item, placement } of entries) {
+      const from = origins.get(item.id), to = placement.position, node = nodes.get(item.id);
+      if (!from || !to || !node || (from.x === to.x && from.y === to.y)) continue;
+      node.animate([{ translate: `${from.x - to.x}px ${from.y - to.y}px` }, { translate: '0px 0px' }],
+        { id: 'placement', duration: 360, easing: 'cubic-bezier(.2,.7,.25,1)' });
+    }
+  }, [entries, board, localMove, paused]);
 }

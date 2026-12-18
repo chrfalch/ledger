@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
 import { layered } from './layered';
+import { stages } from './groups';
+
+const looseCards = stages.map((id, band) => ({ id, band, height: 164 }));
+assert.equal((await layered(looseCards, 1200, 800)).size, stages.length);
 
 // A long chain should use both dimensions and keep adjacent links short.
 const chain = Array.from({ length: 12 }, (_, i) => ({

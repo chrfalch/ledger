@@ -178,6 +178,23 @@ header {
   --wash: var(--surface);
   border-style: dashed;
 }
+.card.state-deferred {
+  --area: var(--grey);
+  --wash: var(--surface-muted);
+  box-shadow: none;
+}
+.chip.report.Deferred {
+  --pill-bg: var(--surface);
+  --pill-fg: var(--text);
+  border: 1px solid var(--border-strong);
+}
+.chip.report.Deferred::before {
+  border: 0;
+  border-radius: 0;
+  background: linear-gradient(to right, currentColor 2px, transparent 2px 5px, currentColor 5px);
+  width: 7px;
+  height: 8px;
+}
 .card.state-verified {
   --area: var(--green);
   --wash: var(--surface-muted);

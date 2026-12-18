@@ -93,7 +93,7 @@ export async function layered(vertices: Vertex[], w: number, h: number) {
   }
   const children = vertices.filter(v => linked.has(v.id)).map(({ id }) => ({ id, height: width, width }));
   const loose = vertices.filter(v => !linked.has(v.id));
-  const bands = [0, 1, 2, 3, 4, 5].map(b => loose.filter(v => v.band === b)).filter(b => b.length);
+  const bands = stages.map((_, b) => loose.filter(v => v.band === b)).filter(b => b.length);
   const widths = new Map(vertices.map(v => [v.id, v.width ?? width]));
   let best = -Infinity;
   let positions = new Map<string, Position>();

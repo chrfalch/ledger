@@ -4,7 +4,7 @@ import { width } from './layout.js';
 
 type Entry = SpaceView['entries'][number];
 export type CardBox = { entry: Entry; position: Position; height: number };
-export const stages = ['Verified', 'Working', 'Review', 'Planned', 'Blocked', 'Ideas'];
+export const stages = ['Verified', 'Working', 'Review', 'Planned', 'Blocked', 'Deferred', 'Ideas'];
 export function stage(entry: Entry) {
   return stages.indexOf(entry.item.kind === 'idea' ? 'Ideas' : displayStage(entry) ?? 'Planned');
 }

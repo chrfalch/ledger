@@ -806,6 +806,12 @@ try {
       await pulse('first', 3);
       await page.waitForFunction(old => document.querySelector<HTMLElement>('.react-flow__viewport')!.style.transform !== old, originalCamera);
       assert.deepEqual(store.activity(spaceId), activity);
+      const moves = store.view(spaceId)!.entries.map(({ placement }) => ({
+        ...placement, position: { ...placement.position!, x: placement.position!.x + 80 },
+      }));
+      store.arrange('remote-shift', spaceId, moves);
+      await page.waitForFunction(() => document.querySelector('[data-id="group"]')?.getAnimations()
+        .some(a => a.id === 'placement'));
       store.report({ itemId: 'second', spaceId, revision: 0, agent: 'Test', stage: 'Verified', note: 'Checked' });
       await pulse('second', 2);
       store.report({ itemId: 'second', spaceId, revision: 1, agent: 'Test', stage: 'Verified', note: 'Checked again' });
@@ -818,6 +824,13 @@ try {
       await frame.getByTitle('Fold', { exact: true }).click();
       await second.waitFor({ state: 'detached' });
       await page.emulateMedia({ reducedMotion: 'reduce' });
+      const group = page.locator('[data-id="group"]');
+      const shifted = await group.evaluate(el => el.style.transform);
+      store.arrange('remote-return', spaceId, store.view(spaceId)!.entries.map(({ placement }, i) => ({
+        ...placement, position: after[i],
+      })));
+      await page.waitForFunction(old => document.querySelector<HTMLElement>('[data-id="group"]')!.style.transform !== old, shifted);
+      assert.equal(await group.evaluate(el => el.getAnimations().some(a => a.id === 'placement')), false);
       cue('highlight', 'second');
       await pulse('group', 1);
       await page.emulateMedia({ reducedMotion: 'no-preference' });

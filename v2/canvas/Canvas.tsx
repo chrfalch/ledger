@@ -10,7 +10,7 @@ import { promoteRow, update, uuid } from './api';
 import { expandedHeight, layout, width } from './layout';
 import { stageHeadings, type StageHeading } from './headings';
 import { accommodate, boundary, frames } from './groups';
-import { useAttention } from './attention';
+import { useAttention, usePlacementMotion } from './attention';
 import { Icon } from './icons';
 
 type Entry = SpaceView['entries'][number];
@@ -23,7 +23,7 @@ type Actions = {
 };
 type CardNode = Node<Entry & Actions & { titles: Map<string, string>; group?: number; heading?: StageHeading; autoFolded?: boolean; expand?: () => void; focused?: boolean }, 'card'>;
 
-export const cardStates = ['idea', 'planned', 'working', 'review', 'blocked', 'verified'] as const;
+export const cardStates = ['idea', 'planned', 'working', 'review', 'blocked', 'deferred', 'verified'] as const;
 type CardState = typeof cardStates[number];
 export type StateFilter = readonly CardState[];
 
@@ -37,6 +37,7 @@ const stageState: Record<NonNullable<Entry['updates']>[number]['stage'], CardSta
   Working: 'working',
   Review: 'review',
   Blocked: 'blocked',
+  Deferred: 'deferred',
   Verified: 'verified',
 };
 
@@ -309,6 +310,7 @@ export function Canvas({ camera, recordCamera, cue, related, clearRelated, board
   const [failed, setFailed] = useState(false);
   const [worldWidth, setWorldWidth] = useState(0);
   const [refit, setRefit] = useState(0);
+  const localMove = useRef(false);
   type Arrangement = Extract<FixtureCommand, { action: 'arrange' }>;
   const spaceId = entries[0].placement.spaceId;
   async function arrange(zoom: number) {
@@ -332,8 +334,9 @@ export function Canvas({ camera, recordCamera, cue, related, clearRelated, board
         moves.push({ ...common, revision: p.revision, position });
       }
       if (moves.length) {
+        localMove.current = true;
         const saved = await actions.save([{ action: 'arrange', operation: uuid(), spaceId, moves }]);
-        if (!saved) return;
+        if (!saved) { localMove.current = false; return; }
       }
       setRefit(n => n + 1);
     } catch {
@@ -391,6 +394,7 @@ export function Canvas({ camera, recordCamera, cue, related, clearRelated, board
       position: { x: i % cols * 320, y: Math.floor(i / cols) * 350 },
     }));
   }, [cards, entries, filter, focus, related, compact]);
+  usePlacementMotion(entries, board, localMove, !!drag || filtered || !!focus || actions.busy);
   const headings = focus ? new Map<string, StageHeading>() : stageHeadings(cards, boxes, owner);
   function shifted(id: string, position: Position, move = drag) {
     if (!move) return position;
