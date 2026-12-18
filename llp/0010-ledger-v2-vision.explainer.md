@@ -6,7 +6,7 @@
 **Author:** Codex, from the operator interview
 **Date:** 2026-12-16
 **Updated:** 2026-12-18
-**Related:** LLP 0001, LLP 0002, LLP 0004, LLP 0005, LLP 0006, LLP 0008, LLP 0009, LLP 0011
+**Related:** LLP 0001, LLP 0002, LLP 0004, LLP 0005, LLP 0006, LLP 0008, LLP 0009, LLP 0011, LLP 0012
 
 ## What comes first
 
@@ -25,8 +25,8 @@ orders the work by the benefit to the operator.
    what changed on a PR and release resources safely while waiting.
 3. **C · Metering and workflow improvement.** See what the work cost and
    teach the agent a better procedure. Review a suggestion before using it.
-4. **D · Distributed execution.** Qualify scheduling, subscription allocation,
-   recovery and delivery independently before trusting them with real work.
+4. **D · Distributed coordination.** Reserve work across machines, keep
+   one owner and recover an interrupted handoff without duplicating work.
 
 The canvas supports all four. Agents include direct task links in progress
 updates. Other people's additions and removals leave my view in place.
@@ -193,8 +193,13 @@ experience before designing special mobile arrangements.
 
 ## Launch and authority
 
-Show the resolved defaults in conversation before launch and allow changes within policy.
-Keep routine placement automatic. The operator should be able to say
+Under [LLP 0012](0012-agent-owned-execution.decision.md), I can ask
+Claude to coordinate Codex workers, reverse the roles, or use another
+agent. Ledger provides the same task record and reservation checks in
+each case. The agent uses the tools it already has. If those tools cannot
+delegate, it can still plan and tell me what remains pending.
+
+Show the resolved defaults before launch and allow changes within policy. The operator should be able to say
 “Use one agent for up to an hour” on a research child or “Prioritise mobile
 until Monday” without programming a scheduler.
 
@@ -203,7 +208,7 @@ until Monday” without programming a scheduler.
 | Eligible machines, agents, concurrency and account weighting | Ledger applies configured capabilities, available capacity, subscriptions and task constraints. |
 | Delivery permissions and identity | The operator defines repository policy and approves exceptions explicitly. |
 | Scope, goals, budget, priority and permission to reshape the tree | The operator and planning agent agree these per task. |
-| Scheduling and recovery | Ledger tracks prerequisites, reserves capacity, retries known deferrals and records when the parent needs to act. An uncertain launch holds its claim until reconciled. |
+| Scheduling and recovery | Ledger records readiness, reservations and uncertainty. The active orchestrator delegates and checks the outcome. An ambiguous attempt retains its claim. |
 | Breakdown, changes of approach and delivery shape | The parent chooses within the agreed scope and repository rules. |
 | Questions | The parent handles what it can. Escalate decisions beyond its authority with options and a recommendation. |
 
@@ -220,7 +225,7 @@ revocation. Changing machines, accounts or context cannot widen it.
 Preserve the working habits that motivated Ledger in the first place.
 
 - **Iterate.** Plan, implement, test, review, fix and review again.
-  Keep specialised agents, hooks and gates. Record decisions, attempts,
+  Use specialised agents where available. Keep required checks. Record decisions, attempts,
   evidence and the next action as work happens. At a useful checkpoint,
   save progress and continue from the task in a fresh context. A crash should lead back to the same work.
 - **Persist proportionately.** Try inexpensive fixes and pursue well

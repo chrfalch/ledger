@@ -6,7 +6,7 @@
 **Author:** Codex
 **Date:** 2026-12-15
 **Updated:** 2026-12-18
-**Related:** LLP 0000, LLP 0001, LLP 0002, LLP 0003, LLP 0004, LLP 0005, LLP 0006, LLP 0008, LLP 0010, LLP 0011
+**Related:** LLP 0000, LLP 0001, LLP 0002, LLP 0003, LLP 0004, LLP 0005, LLP 0006, LLP 0008, LLP 0010, LLP 0011, LLP 0012
 
 ## Proposal
 
@@ -15,10 +15,12 @@ the visualiser runs the task service and the message board. One database
 transaction records a decision, its history and what each worker owes.
 Git remains the home of source code and an optional export of Ledger data.
 
-Rebuild the part of Ledger that decides **where work runs, who owns it
-and how agents communicate**. Keep the task records, worktrees, workflow
-rules and tools people use. Run the new decision logic alongside the old
-one on recorded inputs before giving it permission to start a thread.
+[LLP 0012](0012-agent-owned-execution.decision.md) governs execution.
+Ledger owns the shared record and validates reservations. The authorised
+orchestrator chooses work and uses its own tools to delegate and recover.
+Earlier proposals for Ledger to run sessions, dispatch, wake or retry
+workers are retained as experiments only. Their safety requirements
+still apply to equivalent real effects.
 
 **Continue a task tree from any compatible agent.** In the first
 everyday version an agent pulls context on demand through the CLI or
@@ -50,9 +52,8 @@ still requires valid ownership, scope, budget and permissions. New work
 requires explicit direction. Surface changes on the affected tasks at check-in.
 Defer push notifications and automated wake helpers.
 
-The T3 pilot below and later browser-start, launch, queue and wake
-experiments qualify specific optional routes. Their automatic dispatch
-and timing requirements apply only when those routes are enabled.
+The T3 pilot and browser-start, launch, queue and wake experiments
+document earlier designs. They are outside the active delivery path.
 Keep every applicable safety gate for real effects. Unsupported proof
 disables the protected operation. The everyday path confers no exception
 to production identity, isolation, durability or migration requirements.
@@ -191,7 +192,7 @@ pilot proves delivery to an inbox. Thread execution needs separate proof.
 
 ## Trusted fleet experiment
 
-Try the hybrid design first on one disposable Ledger feature with two
+This historical trial used a disposable Ledger feature with two
 opted-in machines. [LLP 0011](0011-ledger-v2-implementation.plan.md)
 defines the four workstreams. This experiment asks whether a real T3
 parent and child can finish scoped work while Ledger keeps the plan
@@ -274,8 +275,9 @@ surface or a T3-specific task schema.
 **Ship v2 when people can complete work more reliably and with less
 intervention than in v1.** Compare each operation against v1 on the same
 machines, tasks, permissions and failure scenarios. Record the starting
-revision and adapter versions. Use the acceptance matrix below as the
-minimum safety and compatibility contract.
+revision and adapter versions. Apply the acceptance matrix to the
+capabilities being shipped.
+Legacy launch and wake benchmarks do not gate everyday coordination.
 
 | User outcome | Compare in both versions |
 |---|---|
@@ -804,30 +806,22 @@ report why if any proof is missing or the branch advances.
 ## Architecture
 
 ```text
-   CLI         visualiser       T3 MCP      agent hooks
-    |              |              |            |
-    +--------- authenticated operations -------+
-                       |
-            ledger serve on the hub
-         policy, placement and task handlers
-                       |
-               one SQLite database
-     tasks · claims · decisions · history · work
-                       |
-            assigned work and receipts
-             +---------+---------+
-             |                   |
-          worker A          worker B
-          local T3          local T3
-          Git checkout      Git checkout
+ operator → orchestrator → native delegation tools → workers
+                 |                                     |
+                 +------ authenticated operations -----+
+                                     |
+ canvas and CLI → Ledger hub → reservations, decisions, evidence
+                                     |
+                               local SQLite
 ```
 
-Only the hub service opens the shared database, on local disk. No
-network filesystem, peer database replication or direct CLI writes.
-Even on the hub, a worker uses the authenticated API. The browser can
-close without stopping the service. Workers connect out, fetch outstanding
-operations and report their outcomes. A notification prompts a fetch.
-A lost notification cannot lose work.
+Only the hub service opens the production database on local disk. Keep
+network filesystems, peer database replicas and direct CLI writes out of
+the production store.
+Orchestrators and workers pull scoped state and report outcomes. The
+browser can close without stopping the service. Ledger records intent
+before delegation and holds uncertain attempts for reconciliation.
+It never invokes a harness as a side effect of recording a reservation.
 
 This supersedes the split between Git task authority and board SQLite
 in LLP 0008 for shared v2 deployments. Its isolated inbox pilot can
@@ -842,9 +836,9 @@ into a second queue. Inbox notes stay separate from executable operations.
 |---|---|
 | Authenticated operator | Confirm protected choices, enrol or revoke workers, approve execution and cleanup under the applicable policy. |
 | CLI, browser, MCP or hook | Submit a typed request with its authenticated user or session context. A local process has no implicit approval rights. |
-| Hub task service | Resolve identities, evaluate placement and readiness, consume grants, issue assignments, change ownership, reconcile completion and run wrap-up. |
+| Hub task service | Validate identities, readiness, grants and ownership. Reserve resources and reconcile reported outcomes. |
 | Enrolled worker | Report its own capabilities and execution evidence. Claim only a current assignment for its installation. Prepare the checkout, select the local account and execute the authorised effect. |
-| Verified parent thread | Drive the autonomous loop and answer permitted questions. Manual CLI callers use the same hub readiness and wrap-up decisions. |
+| Authorised orchestrator | Choose eligible work, delegate through native tools, verify outcomes and answer permitted questions within scope. |
 
 Trust the hub service and its protected host, database and signing keys.
 Keep those resources outside worker and agent access. Isolate the hub
@@ -979,6 +973,12 @@ only a fully reconciled store. If the old writer cannot be excluded, stay
 read-only.
 
 ## A complete start
+
+**Historical execution protocol.** The launch, pickup, automatic recovery
+and wake mechanisms below describe the earlier managed service. For new
+work use [one handoff](0012-agent-owned-execution.decision.md#one-handoff).
+Keep the rules for idempotency, ownership, resource limits, worktrees,
+questions and approvals wherever the same effects remain possible.
 
 Use one typed operation for an existing task, a new task or a child.
 The caller supplies a stable operation ID, task identity or creation
@@ -1434,7 +1434,7 @@ scanning, write guards and operator-only command handling.
 
 ## Build and decide in stages
 
-These stages qualify production execution and cutover. The everyday
+These stages describe the original execution and cutover experiments. The everyday
 pull workflow has its own [handover trial](0011-ledger-v2-implementation.plan.md#clean-context-trial-and-measurement).
 A passing trial does not qualify an optional launch route or vice versa.
 
@@ -1540,6 +1540,10 @@ from the pre-cutover Git snapshot after v2 has accepted writes.
 
 Use [LLP 0002](0002-test-suite-design.rfc.md) for the split between
 deterministic in-process cases and real process, store and adapter tests.
+Apply [LLP 0012](0012-agent-owned-execution.decision.md#evidence-for-adoption)
+to the current handoff. Rows specific to browser launch, harness session
+creation and automatic wakes are historical comparisons. Retain tests for
+lost replies, exclusive claims, evidence, consent and recovery.
 
 | Contract | Evidence required |
 |---|---|
@@ -1548,7 +1552,7 @@ deterministic in-process cases and real process, store and adapter tests.
 | Caller identity | Approve from a verified terminal without T3. Repeat from a model with identical flags and environment, a forged parent and a replaced session. Reject privileged requests and replay without fresh authority. |
 | Refusal replay | Lose a terminal refusal, fix the settings and retry the original ID after restart. Require the original refusal and no task. A fresh ID may proceed. Separately verify a deferred operation resumes once. |
 | Child merge authority | Lower a named child's autonomy to PR-only after parent consent. Separately change its recorded PR or branch. No automatic merge may dispatch. |
-| Capacity recovery | Race autonomous parents and queue waiters with distinct priorities (including an expired priority boost) and equal-priority waiters. Restart the hub and release a slot before and after waiter registration. Verify highest active priority admits first with ties broken strictly by enqueue order, starting once without browser activity, preemption, reconnect or another dependency change. |
+| Capacity recovery | Race autonomous parents and queue waiters with distinct priorities (including an expired priority boost) and equal-priority waiters. Restart the hub and release a slot before and after waiter registration. Verify highest active priority admits first with ties broken strictly by enqueue order, granting one reservation on the next authorised request. Capacity returning by itself must never start work. |
 | Parent completion | For merged and stack modes keep a delivered child and leave the parent unarchived. A consumer of the parent waits through a green stack and starts once after verified delivery and wrap-up in either order. |
 | Dependency identity | Import missing, ambiguous and archived targets with explicit `completed`, `abandoned` and `unknown` terminal outcomes. Exercise creation, alias change, revival and slug reuse. Verify only `completed` satisfies edges, `abandoned` and `unknown` block until operator resolution, plus cycle rejection, stable bindings and automatic reevaluation. |
 | Squash cleanup | Squash the parent and delete the integration ref. Verify dry-run and actual removal of an included unchanged child branch. Advance its tip after approval or remove proof and verify retention. |
@@ -1572,7 +1576,7 @@ deterministic in-process cases and real process, store and adapter tests.
 | Integration ownership | Race first children, pre-create an unrelated branch, reuse a slug and inject a manual fast-forward. Only the reserved ref and authorised tip chain can proceed. |
 | Forge capability | Exercise direct and queued routes against the actual forge before expanding the design. Require merge-time evidence and rejection of base changes even with the same head. |
 | Private answer | Exclude free text from history, crash after acceptance, expire the application grant and purge board bodies. Recover the identical answer once without reopening voting or leaking it to another worker. |
-| Parent resume | Rerun an idle parent from the browser, lose the reply, open a question and replace the parent thread. Verify one processed wake, no accidental answer and no new launch. |
+| Parent resume | Read an idle tree from a fresh agent. Preserve pending questions and the original owner. Require explicit succession, reject stale writes and confirm zero automatic wakes. |
 | Parent archive | Disconnect the parent owner during remote retirement, replay archive acknowledgements and reconnect. Verify one child mark and report per archive revision in the archived parent. |
 | Independent deliveries | Merge two children concurrently, keep a merged lower stack child and revoke automatic consent. Verify independent completions and sync without retirement, and no unauthorised merge. |
 | Migration | Rehearse a frozen import, rejected legacy write, offline owner, forward recovery and reverse export. Check all task links and evidence with no concurrent authorities. |
@@ -1603,8 +1607,8 @@ deterministic in-process cases and real process, store and adapter tests.
 
 ## Decisions before production
 
-- Can the deployed T3 adapters enforce the permissions, origin and runtime
-  settings required for each route? Defer cutover for stores requiring unsupported routes.
+- Can the chosen native tools prove the permissions, origin and runtime
+  limits required for each protected action? Hold unsupported actions.
 - Can the intended forge enforce and prove the approved merge at execution?
   Until demonstrated, keep protected merge disabled.
 - Has the fleet demonstrated safe operation during a hub outage and a

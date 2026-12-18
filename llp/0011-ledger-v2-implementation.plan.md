@@ -4,9 +4,15 @@
 **Status:** Draft
 **Date:** 2026-12-16
 **Updated:** 2026-12-18
-**Related:** LLP 0002, LLP 0008, LLP 0009, LLP 0010
+**Related:** LLP 0002, LLP 0008, LLP 0009, LLP 0010, LLP 0012
 
 ## Development roadmap
+
+[LLP 0012](0012-agent-owned-execution.decision.md) assigns delegation and
+session control to the orchestrator. Ledger records intent, validates
+reservations and reconciles evidence. Earlier experiments below do not
+require a launch adapter, session manager, wake service or automatic
+retry loop for v2. Keep their safety checks for applicable actions.
 
 Use the four parent tasks in **Ledger v2 development** for current priorities.
 Read A through D as the default order of investment. These letters do not
@@ -32,8 +38,8 @@ supports A through D. Use the [release instructions](../v2/everywhere/README.md)
 - EW.5 qualifies fresh Codex and Claude sessions on M5 Pro 2 using the
   [same prompts and evidence](../v2/everywhere/PILOT.md). A successful
   HTTP request alone cannot qualify skill discovery or continuation.
-- EW.6 separately gates edits and execution on identity, scope,
-  revocation and revision checks. Operator access grants no agent role.
+- EW.6 verifies scoped planning edits, revocation and revision checks.
+  Confirm that a planning grant cannot start work or approve delivery.
   The trusted M5 Pro 2 planning pilot may sign a rename, checklist addition
   or child creation for an explicitly selected task in its granted space.
   Carry out clear instructions directly. Resolve ambiguity and obtain any
@@ -78,7 +84,7 @@ supports A through D. Use the [release instructions](../v2/everywhere/README.md)
   Check checkout-local outputs and preview cleanup before approval. See
   [current build coverage](../v2/worktrees/README.md).
 
-Keep pre-thread placement advice available as a later experiment.
+Keep placement advice separate from the agent’s decision to delegate.
 The existing recommendation card is linked from A and D.1. No harness
 adapter is required for ordinary planning. The orchestrator can use any
 harness. Keep provider probes optional and separate from scheduling.
@@ -127,14 +133,21 @@ Missing usage leaves an attributed attempt with unknown coverage.
   recurring correction into a reviewable proposal. No automatic learning
   or savings claim from incomplete observations.
 
-### D · Distributed execution
+### D · Distributed coordination
+
+Test E8 ownership first, then D.1–D.3 together with two independent
+agents competing for the last slot. Interrupt one native handoff before
+its receipt. Recover the same outcome or retain one unresolved claim.
+Repeat after a parent restart with no harness integration. D.4 covers
+continuation on request. D.5–D.8 retain their independent safety gates.
+Keep the existing task IDs and links to the original experiments.
 
 | Child | Production evidence still needed | Earlier work |
 |---|---|---|
-| D.1 Scheduling | Fresh eligibility, fair capacity recovery and enforced budgets under contention | R1, O2 |
-| D.2 Subscriptions | Verified bindings, one reservation across hosts and session pinning on real targets | R2b |
-| D.3 Remote pickup | Authenticated arrival after a lost response without a second launch | W1a, R2 |
-| D.4 Continuation | One applied answer and a fenced checkpoint across reset and takeover | O1, W1b for optional wake |
+| D.1 Reservations | Fair readiness and atomic claims under contention, with fresh budgets and no dispatch on capacity return | R1, O2 |
+| D.2 Subscriptions | Verify the actual worker binding, reserve once across hosts and require authorised handoff to a fresh session | R2b |
+| D.3 Delegation receipts | One recorded intent, authenticated outcome or visible hold after a lost reply, no duplicate delegation | W1a, R2 |
+| D.4 Continuation | One applied answer and a fenced checkpoint across reset and takeover without automatic wake | O1 |
 | D.5 Access | Enrolment, scoped reads, browser confinement and live revocation | P1, S1, C2 |
 | D.6 Recovery | Restore acknowledged work after hub loss with an offline worker | R2a, M1 |
 | D.7 Draft and retirement | One combined review, recoverable publication and approved distributed cleanup | D2a |
@@ -205,9 +218,9 @@ experiments separately after evaluating that trial.
    overrides, ignored local files and unpushed changes that prevent
    release. Existing build cleanup alone cannot demonstrate this.
 
-Keep T1–T4 as the trusted T3 example. The later R2 canvas race, W1
-launch and wake proofs, isolated selection and protected delivery routes
-retain their separate gates. They do not block the first two steps.
+Keep T1–T4 as a trusted T3 example. Retire the R2 browser Start race
+and W1 launch and wake proofs from the active backlog. Keep isolated
+selection and protected delivery checks independent.
 Defer push, unattended wake services, automatic PR discovery and
 personal ranking. Keep workflow suggestions conversational and reversible.
 No workstream here authorises migration or a new live execution route.
@@ -390,9 +403,10 @@ A local commit does not mark the feature merged or satisfy R2 or O1.
 |---|---|---|
 | E6 | Local planning fixture | Complete the qualitative handover gate above. Evaluate savings separately. |
 
-The following table tracks the original pilot and optional production
-routes. R2 browser starts and W1 wake tests qualify only those routes.
-They are outside E6.
+The following table and subsequent module notes preserve the original
+pilot dependencies for interpreting past results. Use the development
+roadmap above for active work. Historical W1 and R2 launch dependencies
+do not gate coordination, planning, usage reporting or PR observation.
 
 | ID | Needs | Work and exit test |
 |---|---|---|
