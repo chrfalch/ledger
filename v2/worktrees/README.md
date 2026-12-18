@@ -187,3 +187,19 @@ checked with aapt. HelloWorld passed CLI cleanup. Expo passed receipt
 verification and reclamation after running the native library step separately
 on the completed output. These trials cover packaging and output cleanup
 only. Stock React Native CI inputs and a full iOS app build remain unverified.
+
+## E11 · Inspect stock HelloWorld build inputs
+
+Run this read-only inventory from Ledger before spending time on a build.
+Supply the React Native checkout and optionally its CI staging directory
+(default `/tmp`). The expected file layout comes from `94aee19ac970`.
+
+```sh
+DEVELOPER_DIR="$(xcode-select -p)" node --import tsx v2/worktrees/preflight.ts ~/work/react/react-native
+```
+
+Check the missing list for the chosen target. The Android check uses
+ANDROID_HOME or ANDROID_SDK_ROOT. SwiftPM and CocoaPods use different
+artifact sets. File presence cannot establish provenance or compatibility.
+The result always leaves buildVerified false. Run the actual isolated build
+and inspect the output receipt separately before asking to clean up.

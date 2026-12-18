@@ -10,6 +10,56 @@ function count(value: unknown): number {
   return value;
 }
 
+function validateScope(attribution: Attribution) {
+  const { sessionId, taskId, runId, attemptId, workflowVersion, installation } = attribution;
+  for (const id of [sessionId, taskId, runId, attemptId, workflowVersion, installation]) requireId(id);
+  for (const id of [attribution.parentTaskId, attribution.delegateRole]) if (id !== undefined) requireId(id);
+  if (taskId === attribution.parentTaskId) throw Error('Invalid attribution');
+}
+
+function totals(total: Record<string, unknown>) {
+  const input = count(total.input_tokens);
+  const output = count(total.output_tokens);
+  const cached = count(total.cached_input_tokens);
+  // Cached input and reasoning output are already included in their respective totals.
+  if (cached > input || count(total.total_tokens) !== input + output ||
+      (total.reasoning_output_tokens !== undefined && count(total.reasoning_output_tokens) > output)) throw Error();
+  return { input_tokens: input, output_tokens: output, cached_input_tokens: cached };
+}
+
+function snapshot(attribution: Attribution, observedAt: number, usage?: ReturnType<typeof totals>) {
+  return extractUsageRecord({
+    provider: 'openai', transcriptId: attribution.sessionId, messageId: 'codex-cumulative', model: 'codex-session',
+    observedAt, attribution, usage: usage ?? null, isFinal: false,
+  });
+}
+
+function fields(value: unknown, allowed: string[]): asserts value is Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value) ||
+      Object.keys(value).some(key => !allowed.includes(key))) throw Error('Unexpected fields');
+}
+
+// One metadata-only snapshot from a trusted caller. No transcript stream,
+// provider account data, arbitrary text or implicit task/session discovery.
+async function readPacket(scope: Attribution) {
+  validateScope(scope);
+  fields(scope, ['sessionId','installation','taskId','parentTaskId','attemptId','runId','delegateRole','workflowVersion']);
+  let bytes = 0;
+  const chunks: Buffer[] = [];
+  for await (const chunk of process.stdin) {
+    bytes += chunk.length;
+    if (bytes > 8192) throw Error('Oversized usage snapshot');
+    chunks.push(chunk);
+  }
+  const packet: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)));
+  fields(packet, ['type','sessionId','timestamp','total_token_usage']);
+  if (packet.type !== 'token_count' || packet.sessionId !== scope.sessionId ||
+      typeof packet.timestamp !== 'number') throw Error('Invalid usage snapshot');
+  const total = packet.total_token_usage;
+  fields(total, ['input_tokens','output_tokens','cached_input_tokens','reasoning_output_tokens','total_tokens']);
+  return snapshot(scope, parseTimestampMs(packet.timestamp), totals(total));
+}
+
 /**
  * Import a single explicitly attributed Codex rollout, starting at session_meta.
  * Only suitable when the entire session belongs to one attempt. Re-read the
@@ -20,10 +70,9 @@ function count(value: unknown): number {
  * CLI: node --import tsx v2/meter/codex.ts FILE JOURNAL ATTRIBUTION_JSON
  */
 export async function importCodex(file: string, journal: LocalMeterJournal, attribution: Attribution) {
-  const { sessionId, taskId, runId, attemptId, workflowVersion, installation } = attribution;
-  for (const id of [sessionId, taskId, runId, attemptId, workflowVersion, installation]) requireId(id);
-  for (const id of [attribution.parentTaskId, attribution.delegateRole]) if (id !== undefined) requireId(id);
-  if (installation !== journal.installation || taskId === attribution.parentTaskId) throw Error('Invalid attribution');
+  validateScope(attribution);
+  const { sessionId } = attribution;
+  if (attribution.installation !== journal.installation) throw Error('Invalid attribution');
   const counts = { lines: 0, skipped: 0, malformed: 0, mismatched: 0, missing: 0, repeated: 0,
     inserted: 0, updated: 0, duplicate: 0 };
   let header = false;
@@ -59,12 +108,7 @@ export async function importCodex(file: string, journal: LocalMeterJournal, attr
           continue;
         }
         if (!total) throw Error();
-        const input = count(total.input_tokens);
-        const output = count(total.output_tokens);
-        const cached = count(total.cached_input_tokens);
-        // Cached input and reasoning output are already included in their respective totals.
-        if (cached > input || count(total.total_tokens) !== input + output ||
-            (total.reasoning_output_tokens !== undefined && count(total.reasoning_output_tokens) > output)) throw Error();
+        const { input_tokens: input, output_tokens: output, cached_input_tokens: cached } = totals(total);
         if (usage) {
           if (output < usage.output_tokens || cached < usage.cached_input_tokens ||
               input - cached < usage.input_tokens - usage.cached_input_tokens) throw Error();
@@ -83,10 +127,7 @@ export async function importCodex(file: string, journal: LocalMeterJournal, attr
   if (!header) counts.mismatched++;
   if (!usage) counts.missing++;
   if (counts.mismatched || counts.malformed || observedAt === undefined) return counts;
-  const record = extractUsageRecord({
-    provider: 'openai', transcriptId: sessionId, messageId: 'codex-cumulative', model: 'codex-session',
-    observedAt, attribution, usage: usage ?? null, isFinal: false,
-  });
+  const record = snapshot(attribution, observedAt, usage);
   counts[journal.recordUsage(record, { pinAttribution: true })]++;
   return counts;
 }
@@ -96,11 +137,17 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     if (!file || !db || db === ':memory:' || !scope || extra.length) throw Error();
     const attribution: Attribution = JSON.parse(scope);
+    const packet = file === '--snapshot' ? await readPacket(attribution) : undefined;
     const journal = LocalMeterJournal.open(db, attribution.installation);
     try {
-      const result = await importCodex(file, journal, attribution);
-      console.log(JSON.stringify(result));
-      if (result.malformed || result.mismatched || result.missing) process.exitCode = 2;
+      if (packet) {
+        const status = journal.recordUsage(packet, { pinAttribution: true });
+        console.log(JSON.stringify({ status }));
+      } else {
+        const result = await importCodex(file, journal, attribution);
+        console.log(JSON.stringify(result));
+        if (result.malformed || result.mismatched || result.missing) process.exitCode = 2;
+      }
     } finally {
       journal.close();
     }

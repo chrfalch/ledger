@@ -128,3 +128,31 @@ label must fit 48 characters. Only matching names are published. No file
 contents, paths or remote URLs are sent. Node identifies the reporter
 runtime. Xcode means xcodebuild returned a version. Other installed Node
 versions, SDK readiness, clean worktrees and forge permissions are unverified.
+
+## D.1 · On-demand Codex placement advice
+
+From the repository root, run the same ranking used by the canvas.
+
+```sh
+node --import tsx v2/placement/advice-cli.ts fleet.json repo.chrfalch.ledger runtime.node26
+```
+
+Exit 0 returns all tied best matches, 2 means no match and 1 means invalid
+input. A missing report, a reading older than 60 seconds, unknown load or
+unverified quota cannot win. An empty fleet has no candidates. Never add
+percentages across machines. Two workers can share the same subscription.
+
+For an explicit one-time comparison without a running hub, sample each
+trusted host locally, replacing the label and absolute path as appropriate.
+
+```sh
+LEDGER_CHECKOUTS='{"chrfalch/ledger":"/Users/agent/work/ledger"}' \
+  node --import tsx v2/telemetry/demo.ts --machine m5-1
+```
+
+Place the returned rows in a temporary JSON object with a `machines` array
+and an empty `events` array. Keep the observation times intact. Use that
+file for advice only and leave the authoritative fleet file untouched.
+The label, clock and readings are supplied by the caller. This is no proof
+of installation identity, disk capacity, budget or a reserved account.
+It never admits, starts or moves work.

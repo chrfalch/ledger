@@ -22,6 +22,26 @@ unknown. Counter resets, malformed events and session mismatches prevent
 import. Exit 2 means check the input, including missing usage. No files
 are discovered automatically and nothing is uploaded by this command.
 
+### Metadata-only Codex snapshot
+
+If a trusted runtime already supplies cumulative counters, pass a single
+JSON object (up to 8 KiB) on stdin. This example uses synthetic counters.
+
+```sh
+node --import tsx v2/meter/codex.ts --snapshot ./outbox.sqlite \
+  '{"installation":"worker-1","taskId":"t1","runId":"r1","attemptId":"a1","sessionId":"s1","workflowVersion":"v1"}' <<'JSON'
+{"type":"token_count","sessionId":"s1","timestamp":1796083200000,"total_token_usage":{"input_tokens":10,"cached_input_tokens":7,"output_tokens":3,"total_tokens":13}}
+JSON
+```
+
+Supply Unix milliseconds and the same rollout ID as the file importer.
+Cache reads count toward input and optional reasoning tokens toward output.
+Unexpected fields, mismatched sessions and inconsistent counters fail.
+The snapshot shares the file importer's identity, replay and coverage rules.
+Use one worker journal for that session. Only the caller can confirm that
+the entire cumulative session belongs to this attempt. Never infer totals
+from a thread ID or quota. No startup hook, discovery or upload is involved.
+
 ## C.1 · Import one Claude Code session
 
 Use a trusted regular JSONL file containing one session for one attempt. Supply the

@@ -339,6 +339,15 @@ export function compareUsageSnapshot(
   if (existing.usageStatus !== incoming.usageStatus) {
     return incoming.usageStatus === 'observed' ? 'replace' : 'keep';
   }
+  // A session total can advance only if all of its cumulative counters agree
+  // on direction. An older complete prefix is still a safe replay.
+  if (existing.provider === 'openai' && existing.messageId === 'codex-cumulative' && existing.model === 'codex-session') {
+    const fields = ['input', 'output', 'cacheRead'] as const;
+    if (fields.some(key => incoming.usage[key] < existing.usage[key]) &&
+        fields.some(key => incoming.usage[key] > existing.usage[key])) {
+      throw Error('Conflicting cumulative usage');
+    }
+  }
   // Within the same finality, higher stream sequence wins.
   if (incoming.streamSeq !== existing.streamSeq) {
     return incoming.streamSeq > existing.streamSeq ? 'replace' : 'keep';

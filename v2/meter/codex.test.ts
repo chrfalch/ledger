@@ -85,3 +85,58 @@ test('explicit CLI keeps private content and malformed lines out of output and d
   assert.ok(!(invalid.stdout + invalid.stderr).includes(marker));
   assert.ok(!readFileSync(db).includes(marker));
 });
+
+const packet = { type: 'token_count', sessionId: 's1', timestamp: Date.parse(timestamp),
+  total_token_usage: { input_tokens: 10, output_tokens: 3, cached_input_tokens: 7, total_tokens: 13 } };
+
+function ingest(db: string, input: string, attribution = scope) {
+  return spawnSync(process.execPath, ['--import', 'tsx', join(import.meta.dirname, 'codex.ts'),
+    '--snapshot', db, JSON.stringify(attribution)], { encoding: 'utf8', input });
+}
+
+test('metadata-only input pins one task and shares its cumulative identity with rollout import', async t => {
+  const { db, write, file } = fixture(t);
+  const run = (data: object, expected: string) => {
+    const result = ingest(db, JSON.stringify(data));
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout), { status: expected });
+  };
+  run(packet, 'inserted');
+  run(packet, 'duplicate');
+  assert.equal(ingest(db, JSON.stringify({ ...packet, total_token_usage: {
+    ...packet.total_token_usage, input_tokens: 18, output_tokens: 1, total_tokens: 19 } })).status, 1);
+  assert.equal(ingest(db, JSON.stringify(packet), { ...scope, taskId: 'other' }).status, 1);
+  const hub = HubMeterStore.memory();
+  t.after(() => hub.close());
+  const transport = createInProcessTransport(hub);
+  async function drain() {
+    const local = LocalMeterJournal.open(db, scope.installation);
+    try {
+      write(header, sample());
+      assert.equal((await importCodex(file, local, scope)).duplicate, 1);
+      await local.uploadPending(transport);
+    } finally { local.close(); }
+  }
+  await drain();
+  assert.equal(hub.report('t1').observed.totalTokens, 13);
+  run({ ...packet, timestamp: packet.timestamp + 1,
+    total_token_usage: { ...packet.total_token_usage, input_tokens: 18, total_tokens: 21 } }, 'updated');
+  await drain();
+  assert.equal(hub.report('t1').observed.totalTokens, 21);
+  assert.equal(hub.report('other').observed.totalTokens, 0);
+  assert.notEqual(hub.report('t1').coverage.status, 'complete');
+});
+
+test('reject mixed, oversized and malformed input before opening the journal', t => {
+  const { db } = fixture(t);
+  const raw = JSON.stringify(packet);
+  for (const input of [raw + '\n' + raw, marker, ' '.repeat(8192) + raw,
+    JSON.stringify({ ...packet, sessionId: 'other' }), JSON.stringify({ ...packet, text: marker }),
+    JSON.stringify({ ...packet, total_token_usage: { ...packet.total_token_usage, private: marker } }),
+    JSON.stringify({ ...packet, total_token_usage: { ...packet.total_token_usage, total_tokens: 3 } })]) {
+    const result = ingest(db, input);
+    assert.equal(result.status, 1);
+    assert.ok(!(result.stdout + result.stderr).includes(marker));
+  }
+  assert.throws(() => readFileSync(db), { code: 'ENOENT' });
+});
