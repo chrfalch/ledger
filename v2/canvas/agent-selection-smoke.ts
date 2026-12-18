@@ -60,7 +60,10 @@ try {
   await badge.getByText('2 tasks selected').waitFor();
   assert.equal(await selected.count(), 2);
   await page.locator('#card-task').click();
-  await dialog.getByRole('button', { name: 'Remove from agent selection' }).click();
+  await dialog.getByRole('button', { name: 'Clear agent selection' }).waitFor();
+  await badge.getByText('task', { exact: true }).waitFor();
+  await page.keyboard.press('Escape');
+  await page.locator('#card-other').click();
   await badge.getByText('other', { exact: true }).waitFor();
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: /^Task state:/ }).click();
@@ -74,8 +77,9 @@ try {
     ['1', { itemIds: ['task'], revision: 0 }],
     ['1', { itemIds: ['task'], revision: 2 }],
     ['1', { itemIds: ['other', 'task'], revision: 3 }],
-    ['1', { itemIds: ['other'], revision: 4 }],
-    ['1', { itemIds: [], revision: 5 }],
+    ['1', { itemIds: ['task'], revision: 4 }],
+    ['1', { itemIds: ['other'], revision: 5 }],
+    ['1', { itemIds: [], revision: 6 }],
   ]);
   assert.deepEqual(errors, []);
 } finally {

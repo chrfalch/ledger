@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useImperativeHandle, useRef, type Ref, useState, type ReactNode } from 'react';
 import type { SpaceView } from '../core/planning.js';
 import { Icon } from './icons';
 
@@ -6,12 +6,14 @@ const limit = 50;
 type Selection = { revision: number; itemIds: string[] };
 type Controls = {
   current?: Selection;
+  multiple: boolean;
+  setMultiple: (value: boolean) => void;
   pending: boolean;
   message?: string;
   toggle: (id: string) => void;
   select: (itemIds: string[]) => void;
 };
-const Context = createContext<Controls>({ pending: false, toggle: () => {}, select: () => {} });
+const Context = createContext<Controls>({ multiple: false, setMultiple: () => {}, pending: false, toggle: () => {}, select: () => {} });
 
 async function requestSelection(path: string, controller: AbortController, write?: Selection): Promise<Selection | null> {
   const response = await fetch(path, {
@@ -34,16 +36,24 @@ async function requestSelection(path: string, controller: AbortController, write
   return { revision: data.revision, itemIds: ids };
 }
 
-export function AgentSelection({ spaceId, children }: { spaceId?: string; children: ReactNode }) {
+export function AgentSelection({ spaceId, children, primary }: {
+  spaceId?: string; children: ReactNode; primary: Ref<(id: string) => void>;
+}) {
+  const [multiple, setMultiple] = useState(false);
   const path = spaceId && '/api/spaces/' + encodeURIComponent(spaceId) + '/agent-selection';
   const [state, setState] = useState<{ path?: string; current?: Selection; message?: string; pending: boolean }>({ path, pending: false });
   // Reset before rendering a different space without remounting the board.
   if (path !== state.path) setState({ path, pending: false });
   const request = useRef<AbortController | null>(null);
   const { current, pending } = state;
-  const queued = useRef<string[]>([]);
+  const queued = useRef<(string | string[])[]>([]);
+  useImperativeHandle(primary, () => id => {
+    setMultiple(false);
+    select([id]);
+  });
 
   useEffect(() => {
+    setMultiple(false);
     if (!path) return;
     async function poll() {
       if (!path || document.hidden || request.current) return;
@@ -71,30 +81,40 @@ export function AgentSelection({ spaceId, children }: { spaceId?: string; childr
     };
   }, [path]);
 
-  function toggle(id: string) {
-    if (!current) {
-      setState(old => ({ ...old, message: 'Selection unavailable. Try again.' }));
-      return;
-    }
-    queued.current.push(id);
-    if (!pending) void select(current.itemIds);
-  }
+  useEffect(() => {
+    if (!current?.itemIds.length) setMultiple(false);
+  }, [current]);
 
-  async function select(itemIds: string[]) {
-    if (!path || !current || pending) return;
+  function toggle(id: string) { enqueue(id); }
+  function select(ids: string[]) { enqueue(ids); }
+
+  // Queue user gestures, never route restoration or polling. A replacement
+  // supersedes earlier toggles, including while the initial read is in flight.
+  async function enqueue(change: string | string[]) {
+    if (!path) return;
+    queued.current.push(change);
+    if (pending) return;
     request.current?.abort();
     const controller = request.current = new AbortController();
     setState({ path, current, pending: true });
+    let next = current;
     try {
-      let next = current;
+      next ??= await requestSelection(path, controller) ?? undefined;
+      if (controller.signal.aborted || !next) return;
       do {
-        for (const id of queued.current.splice(0)) {
-          if (itemIds.includes(id)) itemIds = itemIds.filter(task => task !== id);
-          else if (itemIds.length < limit) itemIds = [...itemIds, id];
+        let itemIds = next.itemIds;
+        for (const gesture of queued.current.splice(0)) {
+          if (Array.isArray(gesture)) itemIds = gesture;
+          else if (itemIds.includes(gesture)) itemIds = itemIds.filter(task => task !== gesture);
+          else if (itemIds.length < limit) itemIds = [...itemIds, gesture];
           else {
             setState({ path, current: next, pending: false, message: 'Selection full. Remove a task first.' });
             return;
           }
+        }
+        if (itemIds.length === next.itemIds.length && itemIds.every((id, i) => id === next!.itemIds[i])) {
+          setState({ path, current: next, pending: false });
+          return;
         }
         const saved = await requestSelection(path, controller, { itemIds, revision: next.revision });
         if (controller.signal.aborted) return;
@@ -112,17 +132,17 @@ export function AgentSelection({ spaceId, children }: { spaceId?: string; childr
       } while (queued.current.length);
     } catch {
       if (!controller.signal.aborted) queued.current = [];
-      if (!controller.signal.aborted) setState({ path, current, pending: false, message: 'Could not confirm selection. Try again.' });
+      if (!controller.signal.aborted) setState({ path, current: next, pending: false, message: 'Could not confirm selection. Try again.' });
     } finally {
       if (request.current === controller) request.current = null;
     }
   }
-  return <Context.Provider value={{ ...state, select, toggle }}>{children}</Context.Provider>;
+  return <Context.Provider value={{ ...state, select, toggle, multiple: multiple && !!current?.itemIds.length, setMultiple }}>{children}</Context.Provider>;
 }
 
 export function useAgentSelection(id: string) {
-  const { current, toggle } = useContext(Context);
-  return { selectionRevision: current?.revision, agentSelected: current?.itemIds.includes(id) ?? false, toggle: () => toggle(id) };
+  const { current, toggle, multiple } = useContext(Context);
+  return { multiple, selectionRevision: current?.revision, agentSelected: current?.itemIds.includes(id) ?? false, toggle: () => toggle(id) };
 }
 
 export function SelectForAgent({ id }: { id: string }) {
@@ -144,7 +164,7 @@ export function SelectForAgent({ id }: { id: string }) {
 }
 
 export function AgentBadge({ entries }: Pick<SpaceView, 'entries'>) {
-  const { current, pending, select, message } = useContext(Context);
+  const { current, pending, select, message, multiple, setMultiple } = useContext(Context);
   const ids = current?.itemIds;
   if (!ids?.length) return message ? <div className="agent-badge" role="status">{message}</div> : null;
   const titles = new Map(entries.map(({ item }) => [item.id, item.title]));
@@ -153,8 +173,10 @@ export function AgentBadge({ entries }: Pick<SpaceView, 'entries'>) {
   return <div className="agent-badge">
     <strong>Agent</strong>
     <span role="status" title={title}>{ids.length === 1 ? title : ids.length + ' tasks selected'}</span>
+    <button type="button" aria-pressed={multiple} onClick={() => setMultiple(!multiple)}
+      title="Tap tasks to add or remove them without opening details">{multiple ? 'Done' : 'Select more'}</button>
     <button type="button" disabled={pending} aria-label={clearLabel} title={clearLabel}
-      onClick={() => select([])}><Icon name="close" /></button>
+      onClick={() => { setMultiple(false); select([]); }}><Icon name="close" /></button>
     {message && <small role="status">{message}</small>}
   </div>;
 }

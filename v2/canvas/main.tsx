@@ -57,9 +57,15 @@ function App() {
     setPanel({ type: 'details', id });
   };
 
+  const primary = useRef<(id: string) => void>(null);
+  function openTask(id: string) {
+    if (entries.some(e => e.item.id === id && e.item.kind === 'task')) primary.current?.(id);
+    open(id);
+  }
+
   function visit(id: string) {
     jump.current?.(id);
-    open(id);
+    openTask(id);
   }
 
   const [restored, setRestored] = useState<{ epoch: number; camera?: Viewport; filterLayout?: FilterLayout }>({ epoch: 0 });
@@ -287,7 +293,7 @@ function App() {
   return (
     <div onInputCapture={event => { if ((event.target as Element).closest('dialog:not(.topbar-sheet)')) dirty.current = true; }} className="app" aria-busy={busy}>
       <ChangeProvider view={view}>
-      <AgentSelection spaceId={space?.id}>
+      <AgentSelection primary={primary} spaceId={space?.id}>
       <main>
         <TopBar
           spaces={spaces}
@@ -328,7 +334,7 @@ function App() {
             {space && <RemovalFade key={space.id} entries={entries} />}
             {entries.length ? <Canvas filterLayout={restored.filterLayout} recordLayout={recordLayout} camera={restored.camera} recordCamera={recordCamera} cue={cue} related={related} clearRelated={() => setRelated(undefined)} filter={filter} board={board} key={space!.id + ':' + focusId + ':' + restored.epoch} entries={entries} focusId={focusId} jump={jump}
               setGesturing={setGesturing}
-              busy={disabled} open={open} save={save} visit={visit}
+              busy={disabled} open={openTask} save={save} visit={visit}
               editRow={(id, rowId) => setPanel({ type: 'row', id, rowId })} /> :
               <div className="empty">
                 <Icon name="space" />

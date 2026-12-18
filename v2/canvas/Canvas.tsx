@@ -103,7 +103,7 @@ function Card({ positionAbsoluteX, data, id, height, width: cardWidth }: NodePro
   if (data.hiddenChildren) summaryParts.push(data.hiddenChildren.tooltip);
   if (checklist.length) summaryParts.push(`${done} of ${checklist.length} subtasks checked`);
   if (needs > 0) summaryParts.push(`${needs} ${needs === 1 ? 'prerequisite' : 'prerequisites'}`);
-  const { agentSelected, toggle } = useAgentSelection(item.id);
+  const { agentSelected, toggle, multiple } = useAgentSelection(item.id);
   if (agentSelected) summaryParts.push('Selected for agent');
   const affected = useChanges().marked.get(item.id);
   const changed = folded ? affected?.length : Number(affected?.includes(item.id) ?? false);
@@ -130,7 +130,7 @@ function Card({ positionAbsoluteX, data, id, height, width: cardWidth }: NodePro
       <Handle id="prerequisite" type="source" position={Side.Right} isConnectable={false} />
       <button id={'card-' + item.id} className="content" disabled={busy}
         aria-description={item.kind === 'task' ? 'Shift-click to toggle agent selection' : undefined}
-        onClick={event => event.shiftKey && item.kind === 'task' ? toggle() : open(item.id)}
+        onClick={event => (multiple || event.shiftKey) && item.kind === 'task' ? toggle() : open(item.id)}
         title={latest ? `${item.title}\n${latest.stage} · ${latest.agent}: ${latest.note}` : item.title}>
         {!folded && !data.group && <code>{item.id}</code>}
         <strong>{item.title}</strong>

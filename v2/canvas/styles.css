@@ -693,10 +693,10 @@ main { --dependency: light-dark(#a04409, #fbbf77); }
   bottom: 20px;
   z-index: 5;
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
   align-items: center;
   column-gap: 8px;
-  max-width: min(310px, 100% - 32px);
+  max-width: min(400px, 100% - 32px);
   padding: 2px 2px 2px 12px;
   background: var(--surface);
   border: 1px solid var(--accent);
@@ -708,4 +708,5 @@ main { --dependency: light-dark(#a04409, #fbbf77); }
 .agent-badge small { grid-column: 1 / -1; padding: 0 6px 4px 0; }
 @media (max-width: 800px) {
   .agent-badge { bottom: 72px; }
+  .agent-badge button { min-height: 44px; min-width: 44px; }
 }

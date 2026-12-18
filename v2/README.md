@@ -233,8 +233,11 @@ to the space URL. The link carries no credentials or permission grants.
 
 ### Choose tasks for an agent
 
-Shift-click task titles to toggle selection without opening details. On touch,
-open each task and choose **Select for agent**. The sheet edits one task.
+Opening a task from the graph selects it for agents and replaces the previous
+selection. Closing the sheet keeps it. Opening a link or restoring a saved
+sheet leaves selection alone. Shift-click to toggle individual tasks, or
+choose **Select more** on the Agent badge, tap cards and press **Done**.
+The sheet edits one task.
 The canvas shows the selected count and marks each selected card. Remove one
 task in its sheet or clear the whole selection from the canvas badge. Up to
 50 tasks per space are shared across viewers and survive restarts.
