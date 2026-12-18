@@ -224,10 +224,14 @@ first. A selection conveys intent only and grants no execution authority.
 
 ### On-demand follow-up and usage
 
-**More options → PR inbox** reads cached observations from
+**More options → Inbox** reads cached observations from
 `pr-inbox.sqlite` in the fixture directory. Use the [follow CLI](follow/README.md)
 with this file to follow or check PRs. Receipts use the shared single-user
 reader `operator`. Opening an entry has no GitHub side effects.
+
+The same panel reads [task notices](follow/README.md#task-notices) from
+`work-inbox.sqlite` on demand across spaces. A read question stays visible
+until answered. Discuss answers with the agent. No background wake or dispatch.
 
 Expand **Usage** on a task to read `meter-hub.sqlite` in the same directory.
 Tree totals include descendants across spaces. The HTTP view omits attempt

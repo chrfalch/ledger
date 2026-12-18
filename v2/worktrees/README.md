@@ -55,12 +55,30 @@ size before `worktree clean NAME APPROVAL`. These values come from status.
 Every rebuild invalidates previous consent. Unexpected changes, missing
 receipts or interruptions require inspection. Never force removal.
 
-Separately run `worktree preview` and ask before `worktree retire DIGEST`.
-Retirement checks the exact branch tip on origin, preserves the local
-branch and rejects dirty, ignored or unknown files. Use open to restore
-the checkout at its retained pin. Digests bind a reviewed plan to the
-command. The trusted caller must obtain actual consent. No unattended
-pruning, system-wide hooks or background jobs are installed.
+## E10 · Release and restore an idle checkout
+
+To retain a checkout, use Git's own override
+`git -C "$repo" worktree lock --reason "keep for review" CHECKOUT_PATH`.
+The worker never clears that lock.
+
+1. Stop writers, including editors and detached builds. Keep them stopped
+   throughout review and release. Save evidence outside the checkout.
+2. Run `worktree preview`. It checks the exact branch tip on origin, build
+   receipts, Git locks, dirty, untracked and ignored files. Uncertain states
+   such as hidden index changes and submodules block release.
+3. Show the operator the path, branch, owner, machine, SHA and removal
+   action. Only on explicit approval of this preview and independent
+   confirmation of writer shutdown run `worktree retire DIGEST --writers-stopped`.
+   The command repeats the checks under the cooperative lock. The digest
+   identifies the plan. The trusted caller supplies the actual consent.
+4. Run `worktree open` with the original owner, slug and full SHA to
+   reconstruct from the retained local branch, even if origin has advanced.
+   A moved local branch requires inspection. Keep the main repository
+   and its state directory intact. The per-task record under
+   `.claude/worktrees/.state` preserves the latest approval digest, SHA and
+   timestamp through restoration. A new release requires a fresh preview.
+
+No unattended pruning, system-wide hooks or background jobs are installed.
 
 # E5 · Trusted worktree trials
 

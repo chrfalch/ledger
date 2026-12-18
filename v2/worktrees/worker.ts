@@ -56,7 +56,10 @@ function readRecord({file, identity}: Location) {
   const record = JSON.parse(readFileSync(file, 'utf8'))
   check(!record.transferredTo, 'checkout transferred to another writer')
   check(JSON.stringify(record.identity) === JSON.stringify(identity), 'owner, machine or task drift')
-  return record as {identity: Location['identity']; gitDir?: string; preparing?: boolean; retained?: boolean; transferredTo?: unknown}
+  return record as {
+    identity: Location['identity']; gitDir?: string; preparing?: boolean; retained?: boolean
+    lastApproval?: {digest: string; sha: string; at: string}; transferredTo?: unknown
+  }
 }
 
 function verify({repo, identity}: Location, record: ReturnType<typeof readRecord>, expectedHead: string) {
@@ -164,7 +167,7 @@ function prepare(loc: Location) {
   check(stat(join(path, '.git'))?.isFile(), 'partial checkout')
   const gitDir = git(path, 'rev-parse', '--absolute-git-dir')
   check(!verify(loc, {identity, gitDir}, sha).dirty, 'interrupted checkout is dirty')
-  publish(loc, {identity, gitDir})
+  publish(loc, {identity, gitDir, lastApproval: record.lastApproval})
 }
 
 type Work<T> = (s: ReturnType<typeof status>) => T | Promise<T>

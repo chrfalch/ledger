@@ -25,9 +25,9 @@ export function readInbox(file: string | undefined, after: number) {
   return access(file, false, store => {
     const { cursor, items } = store.inbox(reader, after, 25);
     return { ...store.unread(reader), cursor, items: items.map(item => {
-      const observation = store.item(reader, item.cursor).record.observation;
+      const { observation, changes } = store.item(reader, item.cursor).record;
       return {
-        cursor: item.cursor, url: item.url, kind: item.kind, at: item.at,
+        changes, cursor: item.cursor, url: item.url, kind: item.kind, at: item.at,
         state: observation?.state ?? null, head: observation?.head ?? null,
         checks: observation?.checks ?? null, tasks: item.tasks,
       };

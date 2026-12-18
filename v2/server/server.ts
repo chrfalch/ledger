@@ -1,3 +1,4 @@
+import { pending, see, type Notice } from '../follow/work.js';
 import { readInbox, markRead } from './pr-inbox.js';
 import { validPreferences } from '../core/preferences.js';
 import { readWorktree } from '../worktrees/report.js';
@@ -122,7 +123,7 @@ function taskUsage(file: string | undefined, taskId: string) {
 
 export async function startFixtureServer(store: PlanningStore, staticRoot: string, port = 0,
   serve?: { host: string; login: string }, fleetFile?: string, timelines?: string, attentionFile?: string, worktrees?: string,
-  meterFile?: string, inboxFile?: string) {
+  meterFile?: string, inboxFile?: string, workFile?: string) {
   if (serve && (!/^[a-z0-9.-]+\.ts\.net:[1-9][0-9]{0,4}$/.test(serve.host) || !serve.login.trim())) {
     throw Error('Expected Tailscale Serve hostname with port and login');
   }
@@ -155,6 +156,10 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
     const path = request.url ?? '';
     const preferences = /^\/api\/preferences\/([a-zA-Z0-9_-]{1,128})$/.exec(path);
     const selection = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/agent-selection$/.exec(path);
+    function visible({ space, task }: Notice) {
+      const placement = store.getPlacement(space, task);
+      return !!placement && !('removed' in placement) && store.get(task)?.kind === 'task';
+    }
     const viewer = request.headers['x-ledger-viewer'];
     if (preferences && (typeof viewer !== 'string' || !/^[a-f0-9]{32}$/.test(viewer))) {
       throw new RequestError(400, 'Invalid viewer');
@@ -164,6 +169,13 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
         const result = store.agentSelection(selection[1]);
         if (!result) throw new RequestError(404, 'Unknown space');
         return json(response, 200, result);
+      }
+      const notices = /^\/api\/work-inbox(?:\?after=(0|[1-9][0-9]*))?$/.exec(path);
+      if (notices) {
+        const after = Number(notices[1] ?? 0);
+        if (!Number.isSafeInteger(after)) throw new RequestError(400, 'Invalid inbox cursor');
+        try { return json(response, 200, pending(workFile, after, visible)); }
+        catch { throw new RequestError(503, 'Task inbox unavailable'); }
       }
       const inbox = /^\/api\/pr-inbox(?:\?after=(0|[1-9][0-9]*))?$/.exec(path);
       if (inbox) {
@@ -264,7 +276,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       }
       return serveStatic(path, staticRoot, response);
     }
-    if (request.method !== 'POST' || (path !== '/api/commands' && path !== '/api/arrange' && path !== '/api/pr-inbox/read' && !selection && !preferences)) throw new RequestError(404, 'Not found');
+    if (request.method !== 'POST' || (path !== '/api/commands' && path !== '/api/arrange' && path !== '/api/work-inbox/read' && path !== '/api/pr-inbox/read' && !selection && !preferences)) throw new RequestError(404, 'Not found');
     const fixture = request.headersDistinct['x-ledger-fixture'];
     if (fixture?.length !== 1 || fixture[0] !== '1') throw new RequestError(403, 'Expected fixture header');
     const contentType = request.headersDistinct['content-type'];
@@ -289,12 +301,12 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       if (!result) throw new RequestError(404, 'Unknown space');
       return json(response, 200, result);
     }
-    if (path === '/api/pr-inbox/read') {
+    if (path === '/api/pr-inbox/read' || path === '/api/work-inbox/read') {
       if (Object.keys(command).length !== 1 || !('cursor' in command) ||
           typeof command.cursor !== 'number' || !Number.isSafeInteger(command.cursor) || command.cursor <= 0)
         throw new RequestError(400, 'Expected one inbox cursor');
       let receipt;
-      try { receipt = markRead(inboxFile, command.cursor); }
+      try { receipt = path === '/api/work-inbox/read' ? see(workFile, command.cursor, visible) : markRead(inboxFile, command.cursor); }
       catch { throw new RequestError(503, 'PR inbox unavailable'); }
       if (!receipt) throw new RequestError(404, 'Unknown inbox entry');
       return json(response, 200, receipt);

@@ -10,6 +10,7 @@ type Update = {
   at: number;
   state: 'open' | 'closed' | 'merged' | null;
   head: string | null;
+  changes?: string[];
   checks: string | null;
   tasks: string[];
 };
@@ -90,7 +91,8 @@ function PullLink({ url }: { url: string }) {
 
 const labels = { observe: 'Updated', gap: 'Observation gap', reconnect: 'Reconnected' };
 
-export function PrInbox({ inbox, entries, disabled, onVisit }: {
+export function PrInbox({ inbox, dismiss, entries, disabled, onVisit }: {
+  dismiss: () => void;
   inbox: ReturnType<typeof usePrInbox>;
   entries: SpaceView['entries'];
   disabled: boolean;
@@ -101,6 +103,8 @@ export function PrInbox({ inbox, entries, disabled, onVisit }: {
   const tasks = new Map(entries.filter(({ item }) => item.kind === 'task').map(({ item }) => [item.id, item.title]));
   return (
     <>
+      <TaskUpdates dismiss={dismiss} />
+      <strong>Pull requests</strong>
       <p ref={summary} tabIndex={-1} className="pr-summary" role="status">
         {page ? page.unread + ' unread' : busy && 'Loading updates…'}
       </p>
@@ -109,7 +113,7 @@ export function PrInbox({ inbox, entries, disabled, onVisit }: {
       {page?.items.map(update => (
         <article key={update.cursor}>
           <strong><PullLink url={update.url} /></strong>
-          <p>{labels[update.kind]}{update.state && (update.kind === 'gap' ? ' · Last known ' : ' · ') + update.state}</p>
+          <p>{labels[update.kind]}{update.changes?.length ? ' · ' + update.changes.join(', ') : ''}{update.state && (update.kind === 'gap' ? ' · Last known ' : ' · ') + update.state}</p>
           {update.head && <code title={update.head}>{update.head.slice(0, 8)}</code>}
           {update.checks && <p>Checks · {update.checks}</p>}
           <small>Recorded {new Date(update.at).toLocaleString()}</small>
@@ -132,4 +136,53 @@ export function PrInbox({ inbox, entries, disabled, onVisit }: {
       )}
     </>
   );
+}
+
+type TaskPage = {
+  unread: number; questions: number; total: number; cursor: number;
+  items: { cursor: number; space: string; task: string; kind: string; message: string; seen: number }[];
+};
+
+function TaskUpdates({ dismiss }: { dismiss: () => void }) {
+  const [page, setPage] = useState<TaskPage>();
+  const [error, setError] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const session = useRef<AbortController | null>(null);
+  async function load(previous?: TaskPage, mark?: number) {
+    const signal = session.current!.signal;
+    setBusy(true);
+    setError(false);
+    try {
+      if (mark) await request('/api/work-inbox/read', signal, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Ledger-Fixture': '1' },
+        body: JSON.stringify({ cursor: mark }),
+      });
+      const result: TaskPage = await request('/api/work-inbox?after=' + (previous?.cursor ?? 0), signal);
+      if (!signal.aborted) setPage({ ...result, items: [...(previous?.items ?? []), ...result.items] });
+    } catch {
+      if (!signal.aborted) setError(true);
+    } finally {
+      if (!signal.aborted) setBusy(false);
+    }
+  }
+  useEffect(() => {
+    const controller = new AbortController();
+    session.current = controller;
+    void load();
+    return () => controller.abort();
+  }, []);
+  if (error) return <p role="alert">Task updates unavailable. <button onClick={() => void load()}>Retry</button></p>;
+  if (!page?.total) return null;
+  return <section>
+    <strong>Tasks · {page.unread} unread · {page.questions} unanswered</strong>
+    {page.items.map(n => <article key={n.cursor}>
+      <strong>{n.kind === 'question' ? 'Question' : n.kind === 'ready' ? 'Ready' : 'Instruction'}</strong>
+      <p>{n.message}</p>
+      <div className="pr-actions">
+        <a onClick={dismiss} href={'#' + encodeURIComponent(n.space) + '?task=' + encodeURIComponent(n.task)}>{n.space} / {n.task}</a>
+        {!n.seen && <button disabled={busy} onClick={() => void load(undefined, n.cursor)}>Mark read</button>}
+      </div>
+    </article>)}
+    {page.items.length < page.total && <button disabled={busy} onClick={() => void load(page)}>More tasks</button>}
+  </section>;
 }

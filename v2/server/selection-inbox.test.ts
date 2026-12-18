@@ -1,3 +1,4 @@
+import { postNotice, answerNotice, pending } from '../follow/work.js';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -12,13 +13,13 @@ async function setup(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), 'ledger-view-'));
   const store = openFixture(dir);
   const file = join(dir, 'pr-inbox.sqlite');
-  const { server, url } = await startFixtureServer(store, dir, 0, undefined, undefined, undefined, undefined, undefined, undefined, file);
+  const { server, url } = await startFixtureServer(store, dir, 0, undefined, undefined, undefined, undefined, undefined, undefined, file, join(dir, 'work-inbox.sqlite'));
   t.after(() => { server.close(); store.close(); rmSync(dir, { recursive: true, force: true }); });
   const get = (path: string) => fetch(url + path);
   const post = (path: string, data: unknown, marker = '1') => fetch(url + path, {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Ledger-Fixture': marker }, body: JSON.stringify(data),
   });
-  return { get, post, store, file };
+  return { get, post, store, file, work: join(dir, 'work-inbox.sqlite') };
 }
 
 test('explicit agent selection is independent of layout and cannot overwrite a newer choice', async t => {
@@ -63,5 +64,39 @@ test('PR inbox serves only summaries, and a read receipt changes no PR state', a
   assert.equal((await (await get(path)).json()).unread, 0);
   assert.deepEqual(store.get(ref), before);
   assert.equal(store.unread('other').unread, 1);
+  store.observe(ref, { ...before!.observation!, at: 2, reviews: 'changed', head: 'b'.repeat(40) });
+  assert.deepEqual((await (await get(path)).json()).items[0].changes, ['head', 'reviews']);
   db.close();
+});
+
+test('task inbox keeps read and answered independent through retries, hiding absent placements', async t => {
+  const { get, post, work, store } = await setup(t);
+  const path = '/api/work-inbox';
+  const read = path + '/read';
+  const page = async () => (await get(path)).json();
+  assert.equal((await page()).total, 0);
+  const n = { id: 'one', space: 'canvas', task: 'keyboard', kind: 'question', message: 'Which branch?' } as const;
+  const entry = postNotice(work, n)!;
+  assert.deepEqual(postNotice(work, n), entry);
+  assert.throws(() => postNotice(work, { ...n, message: 'Changed' }));
+  postNotice(work, { ...n, id: 'hidden', space: 'release' });
+  assert.equal((await page()).unread, 1);
+  assert.equal((await post(read, entry, '0')).status, 403);
+  assert.equal((await post(read, { ...entry, answer: 'yes' })).status, 400);
+  for (let i = 0; i < 2; i++) assert.equal((await post(read, entry)).status, 200);
+  assert.equal((await page()).unread, 0);
+  assert.equal((await page()).questions, 1);
+  for (let i = 0; i < 2; i++) answerNotice(work, n.id, 'main');
+  assert.throws(() => answerNotice(work, n.id, 'other'));
+  assert.equal((await page()).total, 0);
+  postNotice(work, { ...n, id: 'second' });
+  answerNotice(work, 'second', 'private answer');
+  assert.equal((await page()).unread, 1);
+  assert.equal((await page()).questions, 0);
+  assert.doesNotMatch(JSON.stringify(await page()), /private answer/);
+  for (let i = 0; i < 26; i++) postNotice(work, { ...n, id: 'item' + i, kind: i ? 'instruction' : 'ready' });
+  assert.equal((await page()).items.length, 25);
+  assert.equal((await (await get(path + '?after=' + (await page()).cursor)).json()).items.length, 2);
+  assert.equal(pending(work).total, 28);
+  assert.equal(store.get('keyboard')?.revision, 1);
 });

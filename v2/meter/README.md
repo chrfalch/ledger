@@ -30,6 +30,34 @@ npx tsx --test v2/meter/*.test.ts
 npm run typecheck:v2
 ```
 
+### Drain the worker journal
+
+Choose one trusted Hub destination per journal. These are alternative commands.
+The uploader drains **all** pending usage and events for the installation.
+It requires an existing journal and can create the Hub file in a private
+directory. The journal tracks acknowledgements independently of destination,
+so switching Hubs will leave previously acknowledged rows behind.
+
+```sh
+node --import tsx v2/meter/upload.ts local ./outbox.sqlite worker-1 ./hub.sqlite
+node --import tsx v2/meter/upload.ts ssh ./outbox.sqlite worker-1 meter-host /srv/ledger /srv/private/hub.sqlite /usr/local/bin/node
+```
+
+For SSH, provision the trusted host key in known_hosts first and configure
+noninteractive login. Use absolute remote paths and a compatible checkout
+with dependencies installed. The last argument defaults to `node` on the
+remote PATH. SSH authenticates the host and account. Use only with trusted
+workers since they supply their own installation and attribution. The CLI
+disables agent forwarding and passes structured batches to the remote
+`receive` command on stdin. Credentials and transcript files stay local.
+
+Success prints JSON counts of acknowledged usage rows, events and batches
+(up to 256 records each). These include replays. A zero count can mean
+there was nothing pending, in which case SSH does not connect. On exit 1,
+retry against the same Hub. If a reply was lost after commit, the Hub
+deduplicates the replay. An acknowledgement confirms a Hub SQLite commit
+only. It does not guarantee an off-host backup or complete input coverage.
+
 ## C.2 · Read task and tree usage on demand
 
 On a device with a trusted existing HubMeterStore file or consistent SQLite
@@ -84,14 +112,14 @@ detect records absent from the snapshot unless a gap was recorded.
 
 1. **Live transcript extraction & hook ingestion**: No real local transcript tailer/scanner
    is wired yet. Claude JSONL supports explicit file import. Other providers use synthetic inputs.
-2. **Authenticated network transport & off-host recovery barrier**: `createInProcessTransport`
-   is a local test seam. Production R2 requires authenticated worker-to-hub upload over the
-   network and hub acknowledgement gated on the encrypted off-host recovery journal barrier.
+2. **Worker authorization & off-host recovery barrier**: Production R2 still requires
+   binding each installation to an authenticated principal and gating acknowledgement
+   on the encrypted off-host recovery journal barrier.
 3. **Live provider enforcement & runtime integration**: Budget decisions are pure evaluations;
    wiring them into admission, checkpoint-bound continuation, and real provider-enforced token
    caps remains part of R2/O1 execution integration.
 4. **Pricing table coverage**: Models without entries in `tools/models.json` (currently
    OpenAI/Codex and Google/Gemini subscription models) are explicitly labeled `unknown-price`
    and excluded from observed USD cost until priced or covered by separate quota telemetry.
-5. **Remote reporting**: The CLI needs local access to a hub database. An authenticated
-   remote reporting route and canvas sheet remain open.
+5. **Remote reporting**: The CLI needs local access to a hub database. The canvas task sheet can
+   read summaries from the local hub. Independent remote CLI reporting remains open.

@@ -10,6 +10,7 @@ export type Observation = {
   checks: string; reviews: string; comments: string;
 };
 export type Followed = Ref & {
+  changes?: string[];
   standalone: boolean; tasks: string[]; active: boolean;
   observation: Observation | null; gapAt: number | null;
 };
@@ -114,7 +115,14 @@ export class FollowStore {
       if (body !== before) {
         this.db.prepare('INSERT INTO github_follows VALUES (?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body')
           .run(identity, body);
-        if (kind) this.db.prepare('INSERT INTO github_changes(kind,body) VALUES (?,?)').run(kind, body);
+        if (kind) {
+          const old = decode(before).observation;
+          const fields = ['head', 'state', 'checks', 'reviews', 'comments'] as const;
+          const changes = (kind === 'observe' || kind === 'reconnect') && old
+            ? fields.filter(key => old[key] !== record.observation?.[key]) : undefined;
+          this.db.prepare('INSERT INTO github_changes(kind,body) VALUES (?,?)')
+            .run(kind, JSON.stringify({ ...record, changes }));
+        }
       }
       this.db.exec('COMMIT');
       return record;

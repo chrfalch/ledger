@@ -692,7 +692,7 @@ export function TopBar({
 
       {openMenu === 'inbox' && (
         <TopBarOverlay
-          title="PR inbox"
+          title="Inbox"
           subtitle="Cached updates · Loaded on demand"
           className="pr-inbox"
           align="end"
@@ -700,7 +700,7 @@ export function TopBar({
           triggerRef={overflowButton}
           onClose={restore => closeMenu('inbox', restore)}
         >
-          <PrInbox inbox={inbox} entries={entries} disabled={disabled} onVisit={id => {
+          <PrInbox dismiss={() => closeMenu('inbox', false)} inbox={inbox} entries={entries} disabled={disabled} onVisit={id => {
             closeMenu('inbox', false);
             onVisit(id);
           }} />
@@ -770,7 +770,7 @@ export function TopBar({
           )}
           <button type="button" className="overlay-item" aria-haspopup="dialog" onClick={() => toggle('inbox')}>
             <Icon name="branch" />
-            <span className="overlay-item-label">PR inbox</span>
+            <span className="overlay-item-label">Inbox</span>
           </button>
           <div className="fixture-notice" role="note">
             <span className="fixture-badge">v2</span>

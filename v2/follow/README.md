@@ -45,3 +45,26 @@ leaves it unread. Only mark-read records a receipt for that reader and
 cursor, including across restarts. Repeating it is safe. It sends no reply,
 takes no PR action and leaves the change stream intact. Reader names are
 local labels, not access controls. All four commands work offline on demand.
+
+## Task notices
+
+Use a dedicated `work-inbox.sqlite` beside the planning database on the
+trusted canvas host. A local agent can post a concise question, instruction
+or ready notice for the operator. Use a stable ID and retry the same payload.
+This is a manual handoff. No scheduler, agent, or PR action runs on receipt.
+
+```sh
+work_inbox() { node --import tsx v2/follow/work-cli.ts "$directory/work-inbox.sqlite" "$@"; }
+echo '{"id":"review-17","space":"canvas","task":"keyboard","kind":"question","message":"Which branch?"}' | work_inbox post
+work_inbox count
+work_inbox pending
+work_inbox show review-17
+```
+
+Use `pending CURSOR` for the next 25 results. The trusted CLI sees all records.
+The canvas shows only notices with an active task placement in the given space.
+Mark read there to dismiss a ready notice or instruction. An unanswered
+question remains pending. Only after the operator gives an explicit answer,
+pass that text on stdin to `work_inbox answer review-17`. A different second
+answer is rejected. A recorded answer grants no execution rights. Omit
+secrets and private content. Anyone with local file access can write answers.
