@@ -1,6 +1,6 @@
 # E8 · One owner across repositories
 
-This is a trusted local rehearsal with a separate disposable SQLite file per
+The original unsigned CLI is a trusted local rehearsal with a separate disposable SQLite file per
 parent. Use synthetic text only. Actor names simulate identities. Anyone
 with file access can act as the operator. There is no authentication,
 execution, remote delivery, answer submission or connection to live tasks.
@@ -69,3 +69,65 @@ The wrapper assumes a trusted coordinator controls the owner file and
 validates task membership. The file lock cannot authenticate a remote caller
 or prevent direct use of the lower-level synthetic journal. Real identity,
 transport and lost-machine recovery remain separate qualification steps.
+
+## Signed E8 rehearsal
+
+[LLP 0012](../../llp/0012-agent-owned-execution.decision.md) keeps the
+orchestrator independent of the harness. The signed path uses a separate
+database schema. It trusts a hub-controlled roster of distinct Ed25519
+session keys. It never accepts the old CLI's actor name as authentication.
+The tree root, random incarnation, hub key, actor, operation, expiry,
+generation, revision and edit travel together. The hub rechecks enrolment
+under its SQLite lock and signs a receipt bound to the request. A read
+uses a new request and never transfers ownership.
+
+Run `node --import tsx --test v2/ownership/*.test.ts` to exercise the
+handover, including an isolated CLI exchange with an empty environment.
+To build a standalone Node 26 client and receiver, run
+`node_modules/.bin/esbuild v2/ownership/portable.ts --bundle --platform=node --format=esm --outfile=owner.mjs`.
+Keep the following files in separate private directories on their respective
+hosts. Use only synthetic instructions and a trusted confidential transfer
+channel. Signatures do not encrypt the content.
+
+1. Each participant runs `node owner.mjs key session.pem` locally. The
+   hub separately generates `hub.pem`. Exchange only public keys through
+   an independently authenticated channel. Use a fresh session key for
+   each actor and never give the operator key to an agent.
+2. The trusted test host prepares a roster of the form below and runs
+   `node owner.mjs init tree.db hub.pem roster.json > address.json`.
+   Distribute only the pinned address to clients. Never share the database.
+3. A client creates a read with
+   `node owner.mjs request address.json helper session.pem > request.json`.
+   Transfer the request to the hub, run
+   `node owner.mjs receive tree.db hub.pem roster.json request.json > reply.json`
+   and return the reply. The client runs
+   `node owner.mjs inspect address.json request.json reply.json`.
+4. For an edit append the path of an edit file to the request command.
+   Use the most recent revision and generation. For example, a relay can
+   use `{"revision":1,"generation":1,"action":"relay","args":["*","Check both releases"]}`.
+   The owner reads, acknowledges with `ack` and the instruction number,
+   then uses `ask` or `outcome` with that number and a short message.
+   Retry the exact packet after a lost reply within two minutes. After
+   expiry read again and check the original effect before doing anything.
+   A receipt is a snapshot, never a permit.
+
+```json
+{
+  "root": "mobile",
+  "owner": "parent",
+  "repositories": ["expo/expo", "facebook/react-native"],
+  "members": {
+    "parent": "PUBLIC_SPKI_DER_BASE64",
+    "helper": "ANOTHER_PUBLIC_KEY",
+    "operator": "SEPARATE_TEST_OPERATOR_KEY"
+  }
+}
+```
+
+The hub checks the roster for revocation on every request. Removing a
+key prevents future access. New keys require a fresh trial. The receiver
+cannot attest human presence. It refuses loss declarations, succession
+and decision references. Those require a separate trusted verifier in
+the library, simulated only in tests. Session signatures prove key
+possession, not human approval or runtime identity. No live ownership,
+planning grant, checkout, delivery or process is changed by this trial.

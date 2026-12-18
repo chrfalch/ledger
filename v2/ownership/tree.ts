@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { closeSync, openSync, lstatSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 
-type Event = { incarnation?: string; revision: number; actor: string; generation: number; action: string; args: string[] };
+export type Event = { incarnation?: string; revision: number; actor: string; generation: number; action: string; args: string[] };
 type Instruction = { relay: Event; acknowledgements: Event[]; outcome?: Event };
 type Question = { asked: Event; decision?: Event };
 type Tree = {
@@ -16,7 +16,7 @@ function check(ok: unknown, message: string): asserts ok {
   if (!ok) throw Error(message);
 }
 
-function project(events: Event[]) {
+export function project(events: Event[]) {
   const start = events[0];
   check(start?.action === 'init', 'Expected an ownership trial');
   const [root, owner, ...repositories] = start.args;
@@ -79,6 +79,12 @@ function transition(tree: Tree, e: Event) {
   tree.revision = e.revision;
 }
 
+export function checkSetup(root: string, owner: string, repos: string[]) {
+  check(id(root), 'Expected a tree ID');
+  check(id(owner) && !['operator', 'init', 'show'].includes(owner) && repos.length && new Set(repos).size === repos.length &&
+      repos.every(repo => /^[a-z0-9-]+\/[a-z0-9._-]+$/.test(repo)), 'Expected owner and distinct owner/repo names');
+}
+
 // One private, synthetic fixture per parent. Actor names model roles on the
 // trusted host. No command grants access to a checkout or execution service.
 export function ownership(file: string, root: string, ...command: string[]) {
@@ -86,8 +92,7 @@ export function ownership(file: string, root: string, ...command: string[]) {
   check(id(root) && file && file !== ':memory:', 'Expected database path and tree ID');
   if (verb === 'init') {
     const [owner, ...repos] = rest;
-    check(id(owner) && !['operator', 'init', 'show'].includes(owner) && repos.length && new Set(repos).size === repos.length &&
-      repos.every(repo => /^[a-z0-9-]+\/[a-z0-9._-]+$/.test(repo)), 'Expected owner and distinct owner/repo names');
+    checkSetup(root, owner, repos);
     closeSync(openSync(file, 'wx', 0o600));
   }
   check(lstatSync(file).isFile(), 'Expected a regular trial database');
