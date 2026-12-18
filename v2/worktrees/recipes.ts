@@ -1,5 +1,6 @@
 // These commands execute trusted project code (including wrappers and plugins).
 // The caller owns the worktree lock and supplies a verified private output directory.
+import { randomUUID } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { existsSync, lstatSync, readFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -29,7 +30,9 @@ export function runRecipe(cwd: string, output: string, tool: string, args: strin
       return run('xcodebuild', '-scheme', first,
         ...(destination ? ['-destination', destination] : []),
         ...(configuration ? ['-configuration', configuration] : []),
-        '-derivedDataPath', output, 'build')
+        // Even with TMPDIR set, Xcode otherwise writes failure diagnostics
+        // to the user's system temp folder. Each bundle needs a new path.
+        '-derivedDataPath', output, '-resultBundlePath', join(output, randomUUID() + '.xcresult'), 'build')
     }
     case 'swiftpm':
       validate(/^(debug|release)$/)

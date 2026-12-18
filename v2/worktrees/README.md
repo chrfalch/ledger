@@ -107,3 +107,27 @@ Git bundles can contain full history. Never send one to an untrusted host.
 A partial destination needs inspection. There is no automatic rollback.
 
 Run `node --import tsx --test v2/worktrees/*.test.ts` for isolated checks.
+
+### Expo and React Native component trial
+
+On M5-1, disposable local clones with no remote and separate task checkouts
+passed these recipes (project, tool and arguments after `build`):
+
+- Expo `5dd9abec88d4`, Quick Work, Xcode 27.2, iOS Simulator arm64.
+  Both `packages/expo-json-utils xcode expo-json-utils 'platform=iOS Simulator,name=iPhone 17' Debug`
+  and `packages/expo-structured-headers xcode expo-structured-headers 'platform=iOS Simulator,name=iPhone 17' Debug`
+  produced object files and rebuilt using the existing output paths.
+- React Native `94aee19ac970`, tracked task, JDK 17, Gradle 9.4.1.
+  `packages/gradle-plugin gradle :react-native-gradle-plugin:jar` produced
+  the plugin and shared JARs. A second run after reclamation with
+  `GRADLE_OPTS=-Dorg.gradle.caching=false` executed all six actionable tasks.
+  The trial used a private copy of the wrapper distribution and Gradle caches.
+
+ScreenInspector failed package resolution because its Swift tools 5.5
+manifest uses the 5.7 iOS v16 API. This exposed Xcode writing diagnostics
+outside TMPDIR. Each invocation now gets a fresh -resultBundlePath under
+the managed output. Result bundles accumulate until approved cleanup.
+The failing case and both successful builds produced managed bundles.
+The final cleanup removed 47,276,741 logical bytes across five outputs.
+Both checkouts passed retirement preview. This covers native components,
+not full apps, signing, Android SDK builds or cross-machine deployment.

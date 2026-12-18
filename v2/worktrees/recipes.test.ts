@@ -38,8 +38,13 @@ printf '%s\\n' "$PWD" "$TMPDIR" "$@" > "$TMPDIR/../args"
   const destination = 'platform=iOS Simulator,name=iPhone 17'
   runRecipe(cwd, output, 'xcode', ['My App', destination, 'Debug'])
   const argv = () => readFileSync(join(output, 'args'), 'utf8').trim().split('\n')
+  const bundle = argv().at(-2)!
+  assert.match(bundle.slice(output.length), /^\/[a-f0-9-]{36}\.xcresult$/)
+  assert.ok(bundle.startsWith(output))
   assert.deepEqual(argv(), [cwd, join(output, 'tmp'), '-scheme', 'My App', '-destination',
-    destination, '-configuration', 'Debug', '-derivedDataPath', output, 'build'])
+    destination, '-configuration', 'Debug', '-derivedDataPath', output, '-resultBundlePath', bundle, 'build'])
+  runRecipe(cwd, output, 'xcode', ['My App', destination, 'Debug'])
+  assert.notEqual(argv().at(-2), bundle)
   writeFileSync(join(cwd, 'gradlew'), capture + 'exit 7\n', { mode: 0o700 })
   assert.throws(() => runRecipe(cwd, output, 'gradle', [':app:assembleDebug']), /failed.*7/)
   assert.deepEqual(argv(), [cwd, join(output, 'tmp'), '--no-daemon', '--project-cache-dir',
