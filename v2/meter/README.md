@@ -30,6 +30,28 @@ npx tsx --test v2/meter/*.test.ts
 npm run typecheck:v2
 ```
 
+## C.2 · Read task and tree usage on demand
+
+On a device with a trusted existing HubMeterStore file or consistent SQLite
+backup, run the following command. The worker may be offline.
+
+```sh
+node --import tsx v2/meter/usage.ts ./hub.sqlite t1
+```
+
+The CLI reads one snapshot without creating a database, uploading or contacting
+workers. JSON includes the task alone and the tree including that task. Never
+add these totals together. Each scope separates observed tokens from estimates.
+USD subtotals apply only to priced tokens and are null without priced tokens.
+Check coverage and labels for missing records, failed attempts and pricing gaps.
+Quota is unknown. A task without observations reports unavailable coverage.
+
+Elapsed milliseconds span the earliest and latest stored observations or
+event boundaries, including idle time. Active milliseconds count the union of
+closed attempt and session intervals. Zero active time can mean no recorded
+intervals. Neither measure extrapolates to the current time. The report cannot
+detect records absent from the snapshot unless a gap was recorded.
+
 ## Modules
 
 - [`extract.ts`](extract.ts): Extracts structured usage records from synthetic Anthropic,
@@ -71,5 +93,5 @@ npm run typecheck:v2
 4. **Pricing table coverage**: Models without entries in `tools/models.json` (currently
    OpenAI/Codex and Google/Gemini subscription models) are explicitly labeled `unknown-price`
    and excluded from observed USD cost until priced or covered by separate quota telemetry.
-5. **Canvas / CLI reporting surface**: No HTTP route, CLI subcommand, or canvas sheet reads
-   `HubMeterStore` yet.
+5. **Remote reporting**: The CLI needs local access to a hub database. An authenticated
+   remote reporting route and canvas sheet remain open.

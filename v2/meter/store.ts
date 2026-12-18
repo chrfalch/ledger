@@ -722,6 +722,23 @@ export class HubMeterStore {
     return new HubMeterStore(openSqlite(filePath, 'meter_hub_v1', HUB_SCHEMA));
   }
 
+  /** Both scopes see one SQLite snapshot, even if a worker uploads mid-report. */
+  static readReports(filePath: string, taskId: string) {
+    if (!filePath || filePath === ':memory:') throw new Error('Expected an existing hub file');
+    const db = new DatabaseSync(filePath, { readOnly: true });
+    try {
+      db.exec('BEGIN');
+      db.prepare('SELECT 1 FROM meter_hub_v1 LIMIT 1').get();
+      const hub = new HubMeterStore(db);
+      return {
+        task: hub.report(taskId, { includeTree: false }),
+        tree: hub.report(taskId, { includeTree: true }),
+      };
+    } finally {
+      db.close();
+    }
+  }
+
   close(): void {
     this.#db.close();
   }
