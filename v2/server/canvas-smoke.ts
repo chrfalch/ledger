@@ -737,7 +737,22 @@ try {
       await button('Refresh').click();
       await spaces.click();
       await button('Wrap test').click();
+      let resume!: () => void;
+      const held = new Promise<void>(resolve => { resume = resolve; });
+      await page.route('**/api/arrange', async route => {
+        await held;
+        await route.continue();
+      }, { times: 1 });
+      const saving = page.waitForRequest('**/api/arrange');
       await button('Auto layout').click();
+      await saving;
+      try {
+        const working = button('Arranging…');
+        assert.ok(await working.isDisabled());
+        assert.equal(await working.getAttribute('aria-busy'), 'true');
+        assert.ok(await working.locator('.layout-spinner').isVisible());
+      } finally { resume(); }
+      await button('Auto layout').waitFor();
       await page.waitForFunction(() => document.querySelector('.arrange:enabled'));
       assert.equal(await button('Undo layout').count(), 0);
       const outline = await page.locator('.stage-heading').evaluate(el => {

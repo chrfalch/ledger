@@ -543,6 +543,14 @@ main { --dependency: light-dark(#a04409, #fbbf77); }
   .drawer-body { padding-bottom: max(18px, env(safe-area-inset-bottom)); }
 }
 .zoom .arrange { width: auto; padding: 0 9px; font-size: 12px; white-space: nowrap; }
+.zoom .arrange[aria-busy] { min-width: 106px; gap: 5px; }
+.zoom .arrange[aria-busy=true] { cursor: progress; color: var(--accent); background: var(--muted-bg); }
+.layout-spinner {
+  width: 12px; height: 12px; border: 2px solid currentColor; border-right-color: transparent;
+  border-radius: 50%; animation: layout-spin 750ms linear infinite;
+}
+@keyframes layout-spin { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) { .layout-spinner { animation: none; } }
 .zoom .arrange[aria-pressed=true] { color: var(--accent); background: var(--muted-bg); }
 
 /* React Flow disables pointer events on non-draggable, non-connectable nodes. */

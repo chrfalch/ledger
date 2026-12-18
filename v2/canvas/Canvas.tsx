@@ -193,12 +193,22 @@ function anchors(from: CardNode, to: CardNode) {
     : { sourceHandle: 'up', targetHandle: 'below' };
 }
 
-function Zoom({ recordCamera, restored, readFromTop, temporary, related, clearRelated, arrange, busy, failed, refit, hidden }: {
+// Give the busy indicator a paint before a cached layout module starts work.
+async function loadLayout() {
+  const [layout] = await Promise.all([
+    import('./layered'),
+    new Promise<void>(resolve => requestAnimationFrame(() => setTimeout(resolve, 0))),
+  ]);
+  return layout;
+}
+
+function Zoom({ recordCamera, restored, readFromTop, temporary, related, clearRelated, arrange, disabled, arranging, failed, refit, hidden }: {
   related?: string; clearRelated: () => void;
-  recordCamera: (camera: Viewport) => void; restored: boolean; readFromTop: boolean; temporary: boolean; arrange: (zoom: number) => void; busy: boolean; failed: boolean; refit: number; hidden?: boolean;
+  recordCamera: (camera: Viewport) => void; restored: boolean; readFromTop: boolean; temporary: boolean; arrange: (zoom: number) => void; disabled: boolean; arranging: boolean; failed: boolean; refit: number; hidden?: boolean;
 }) {
   const { x, y, zoom } = useViewport();
   const [fitted, setFitted] = useState(0);
+  const working = arranging || fitted !== refit;
   const report = useRef(recordCamera);
   useEffect(() => { report.current = recordCamera; });
   useLayoutEffect(() => {
@@ -307,9 +317,10 @@ function Zoom({ recordCamera, restored, readFromTop, temporary, related, clearRe
       <output>{Math.round(zoom * 100)}%</output>
       <button aria-label="Zoom in" title="Zoom in" onClick={() => zoomIn()}><Icon name="add" /></button>
       {related ? <button className="arrange" onClick={clearRelated}>Back to graph</button> :
-      <button className="arrange"  disabled={busy || fitted !== refit} onClick={() => arrange(getViewport().zoom)}
+      <button className="arrange" aria-busy={working} disabled={disabled || working} onClick={() => arrange(getViewport().zoom)}
         title={temporary ? 'Arrange matching cards for this view only' : 'Arrange visible cards to fit this window and save their positions'}>
-        {failed ? 'Retry layout' : 'Auto layout'}
+        {working && <span className="layout-spinner" aria-hidden="true" />}
+        <span aria-live="polite">{working ? 'Arranging…' : failed ? 'Retry layout' : 'Auto layout'}</span>
       </button>}
       <button aria-label="Fit to view" title="Fit to view" onClick={() => fitView(refit ? autoFit : fit)}><Icon name="fit" /></button>
     </div>
@@ -381,7 +392,7 @@ export function Canvas({ camera, recordCamera, filterLayout, recordLayout, cue, 
     setGesturing(true);
     try {
       const { x, top, bottom } = autoFit.padding;
-      const { arrangeTree } = await import('./layered');
+      const { arrangeTree } = await loadLayout();
       const available = Math.max(width, (element.clientWidth - 2 * x) / zoom);
       const positions = await arrangeTree(cards, available, Math.max(1, element.clientHeight - top - bottom));
       if (!active.current || !board.current?.contains(element)) return;
@@ -464,7 +475,7 @@ export function Canvas({ camera, recordCamera, filterLayout, recordLayout, cue, 
     const { clientHeight } = board.current;
     const { top, bottom } = autoFit.padding;
     let cancelled = false;
-    void import('./layered').then(({ arrangeTree }) =>
+    void loadLayout().then(({ arrangeTree }) =>
       arrangeTree(subset, activeRequest.worldWidth, Math.max(1, clientHeight - top - bottom))
     ).then(points => {
       if (cancelled) return;
@@ -632,7 +643,7 @@ export function Canvas({ camera, recordCamera, filterLayout, recordLayout, cue, 
         const available = Math.max(width, ((board.current?.clientWidth ?? width) - 2 * autoFit.padding.x) / zoom);
         setPreviewRequest(current => ({ id: (current?.id ?? 0) + 1, filterKey, worldWidth: available }));
       } : arrange}
-        refit={refit} busy={!!key && preview?.key !== key || pending || actions.busy}
+        refit={refit} disabled={actions.busy} arranging={pending || (!!key && preview?.key !== key)}
         failed={filtered ? preview?.key === key && !points : failed} temporary={filtered} hidden={!nodes.length} />
     </ReactFlow>
   );
