@@ -54,16 +54,19 @@ try {
   assert.equal(store.getPlacement('source', 'example')?.revision, 1);
   assert.equal(await share.count(), 0);
 
+  const spaces = page.getByRole('button', { name: /^Space(?:s|:|$)/ });
   const click = (name: string) => page.getByRole('button', { name, exact: true }).click();
   await click('Close');
+  await spaces.click();
   await click('New space');
   await page.getByLabel('Space name').fill('New plan');
   await click('Create space');
-  await page.getByRole('heading', { name: 'New plan' }).waitFor();
+  await page.getByRole('button', { name: 'Space: New plan' }).waitFor();
+  await spaces.click();
   await click('Rename space');
   await page.getByLabel('Space name').fill('Updated plan');
   await click('Save name');
-  await page.getByRole('heading', { name: 'Updated plan' }).waitFor();
+  await page.getByRole('button', { name: 'Space: Updated plan' }).waitFor();
   assert.equal(store.listSpaces().find(space => space.title === 'Updated plan')?.revision, 2);
 } finally {
   await browser.close();

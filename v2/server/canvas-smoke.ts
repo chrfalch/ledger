@@ -58,6 +58,7 @@ try {
   const rowTitle = 'Test on a smaller screen';
   const child = page.locator('.card strong').filter({ hasText: rowTitle });
   const edge = page.locator('.react-flow__edge-path');
+  const spaces = page.getByRole('button', { name: /^Space(?:s|:|$)/ });
   const button = (name: string) => page.getByRole('button', { name, exact: true });
   const ready = () => page.locator('.app[aria-busy=false]').waitFor();
 
@@ -136,6 +137,7 @@ try {
       assert.deepEqual(await historyRegion.locator('li .rev').allTextContents(), ['r1']);
       assert.doesNotMatch(await historyRegion.innerText(), /shared-layout|Completed/);
       await button('Close').click();
+      await spaces.click();
       await button('v2 release planning').click();
       await card.getByTitle('Remove bookmark').waitFor();
       await card.getByTitle('Fold', { exact: true }).waitFor();
@@ -351,6 +353,7 @@ try {
       assert.equal(store.getDependency('shared-layout', 'keyboard'), undefined);
       await dependency.waitFor({ state: 'attached' });
       await button('Close').click();
+      await spaces.click();
       await button('v2 release planning').click();
       await card.getByTitle('Remove bookmark').waitFor();
       assert.equal(await dependency.count(), 0);
@@ -473,12 +476,14 @@ try {
       assert.equal(await badges.count(), 0);
       await reset.waitFor();
       assert.equal(await boundary.count(), 0);
+      await spaces.click();
       await button('v2 release planning').click();
       await activity.waitFor({ state: 'detached' });
       await card.getByTitle('Remove bookmark').waitFor();
 
       await page.setViewportSize({ width: 360, height: 640 });
       await page.emulateMedia({ colorScheme: 'dark' });
+      await button('More options').click();
       await toggle.press('Enter');
       await activity.getByText('Promoted idea to task').waitFor();
       assert.equal(await checkpoint('release'), null);
@@ -509,7 +514,8 @@ try {
       await plan([...args, 'verify', 'release', 'shared-layout', '--row', 'ci', '--child', 'ci-task']);
       await page.locator('[data-id="ci-task"] strong').filter({ hasText: 'Run CI' }).waitFor();
       assert.equal(await viewport(), before);
-      assert.equal(await page.getByLabel('Space', { exact: true }).inputValue(), 'release');
+      assert.match(await spaces.innerText(), /v2 release planning/);
+      await button('More options').click();
       await toggle.click();
       await rows.first().getByText('Promoted subtask to child task').waitFor();
       assert.equal(await rows.filter({ hasText: 'Promoted subtask to child task' }).count(), 1);
@@ -535,6 +541,7 @@ try {
       assert.equal(await badges.count(), 0);
       assert.equal(await checkpoint('release'), null);
       assert.equal(await checkpoint('canvas'), String(events[0].sequence));
+      await page.setViewportSize({ width: 1280, height: 800 });
     });
     await run(async store => {
       await ready();
@@ -661,6 +668,7 @@ try {
         store.createAndPlace({ action: 'create', id, title: id, kind: 'task', operation: id }, spaceId, 'place-' + id);
       }
       await button('Refresh').click();
+      await spaces.click();
       await button('Wrap test').click();
       await button('Auto layout').click();
       await page.waitForFunction(() => document.querySelector('.arrange:enabled'));
@@ -703,8 +711,10 @@ try {
       await page.waitForTimeout(200);
       await page.reload();
       await button('Task state: Except Verified').waitFor();
+      await spaces.click();
       await button('Canvas workshop').click();
       await button('Task state: All states').waitFor();
+      await spaces.click();
       await button('Wrap test').click();
       await button('Task state: Except Verified').waitFor();
       assert.equal(new URL(page.url()).hash, '#wrap');
@@ -722,6 +732,7 @@ try {
         store.report({ itemId: id, spaceId, revision: 0, agent: 'Test', stage: 'Verified', note: 'Checked' });
       }
       await button('Refresh').click();
+      await spaces.click();
       await button('Container progress').click();
       await button('Auto layout').click();
       await page.waitForFunction(() => document.querySelector('.arrange:enabled'));
@@ -749,6 +760,7 @@ try {
           childId: id, revision: 1, operation: 'child-' + id }, spaceId, 'place-' + id);
       }
       await button('Refresh').click();
+      await spaces.click();
       await button('Nested tasks').click();
       await button('Auto layout').click();
       const frame = page.locator('.card.nest');
@@ -782,16 +794,22 @@ try {
       await frame.getByRole('checkbox', { name: 'inline' }).waitFor();
       assert.equal(await titleSize(), originalSize);
       const headingSize = await frame.locator('.stage-heading').evaluate(el => parseFloat(getComputedStyle(el).fontSize));
-      const mainWidth = () => page.locator('main').evaluate(el => el.clientWidth);
-      const originalWidth = await mainWidth();
-      await page.locator('#planning-sidebar .theme-switch + button[aria-label="Close sidebar"]').click();
-      await page.locator('main header button[aria-label="Open sidebar"]').waitFor();
-      assert.ok(await mainWidth() > originalWidth);
-      assert.equal(await button('Open sidebar').getAttribute('aria-expanded'), 'false');
+      const graph = page.locator('.react-flow');
+      const graphBounds = await graph.boundingBox();
+      assert.equal(graphBounds?.width, page.viewportSize()!.width);
+      const transform = () => page.locator('.react-flow__viewport').evaluate(el => el.style.transform);
+      const initialView = await transform();
+      for (const trigger of [spaces, page.getByRole('button', { name: /^Bookmarks/ })]) {
+        await trigger.press('Enter');
+        assert.equal(await trigger.getAttribute('aria-expanded'), 'true');
+        assert.deepEqual(await graph.boundingBox(), graphBounds);
+        await page.keyboard.press('Escape');
+        assert.equal(await trigger.getAttribute('aria-expanded'), 'false');
+        await trigger.and(page.locator(':focus')).waitFor();
+        assert.equal(await transform(), initialView);
+      }
       await page.reload();
       await ready();
-      await button('Open sidebar').click();
-      assert.equal(await mainWidth(), originalWidth);
       assert.deepEqual(positions(), after);
       const cue = (action: string, id: string) => execFileSync(process.execPath, [
         '--import', 'tsx', 'v2/client/local.ts', join(directory, 'planning.sqlite'), spaceId, action, id,
@@ -883,6 +901,7 @@ try {
       }
       await ready();
       await button('Refresh').click();
+      await spaces.click();
       await button('Vertical').click();
       await page.locator('[data-id="vertical-0"]').waitFor();
       await button('Auto layout').click();

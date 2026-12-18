@@ -76,52 +76,12 @@ button.danger:hover:enabled { background: color-mix(in srgb, var(--danger) 9%, t
 .task { --kind: var(--teal); }
 :is(.idea, .task) svg { color: var(--kind); }
 
-.app { display: grid; grid-template-columns: 226px minmax(0, 1fr); height: 100dvh; }
-nav, main { display: flex; flex-direction: column; min-height: 0; }
-nav { overflow: auto; background: var(--surface); border-right: 1px solid var(--border); }
-.brand {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  flex: none;
-  height: 64px;
-  padding: 0 12px 0 21px;
-  color: var(--accent);
-  font-size: 18px;
-  font-weight: 800;
-  letter-spacing: -0.03em;
-}
+.app { display: flex; flex-direction: column; height: 100dvh; }
+main { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 section { padding: 9px 12px 20px; }
-.section-title { display: flex; align-items: center; justify-content: space-between; }
-nav h2 {
-  color: var(--muted);
-  text-transform: uppercase;
-  font-size: 10.5px;
-  font-weight: 650;
-  letter-spacing: 0.09em;
-  padding: 8px 10px;
-}
-nav select { display: none; }
-.nav-row {
-  width: 100%;
-  justify-content: flex-start;
-  color: var(--text);
-  gap: 10px;
-  margin-top: 2px;
-  padding: 9px 10px;
-}
-.nav-row span, h1, .card code, .folded strong { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
-.nav-row[aria-current=true], .nav-row[aria-current=true]:enabled:hover {
-  color: var(--accent);
-  font-weight: 650;
-  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
-}
-.bookmarks { border-top: 1px solid var(--border); padding-top: 17px; }
-.bookmarks p { font-size: 12px; padding: 4px 10px; }
-nav small { margin: auto 20px 17px; font-size: 12px; }
-nav small::before { content: 'v2'; background: var(--muted-bg); padding: 2px 6px; border-radius: 5px; margin-right: 6px; font-weight: 600; }
+h1, .card code, .folded strong { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
 
-header {
+.sheet header, .drawer header {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -130,9 +90,6 @@ header {
   min-height: 64px;
   border-bottom: 1px solid var(--border);
 }
-.counts, .counts span { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
-.counts { border-left: 1px solid var(--border); padding-left: 16px; margin-left: 4px; gap: 16px; color: var(--muted); font-size: 12px; }
-.refresh { margin-left: auto; margin-right: 6px; }
 .surface { flex: 1; min-height: 0; position: relative; }
 .empty { height: 100%; display: grid; justify-items: center; align-content: center; gap: 16px; }
 .empty > svg { width: 36px; height: 36px; color: var(--accent); }
@@ -221,14 +178,13 @@ header {
 .card-actions { display: flex; position: absolute; top: 6px; right: 6px; }
 .card-actions svg { color: currentColor; }
 .card-actions button[aria-pressed=true] svg { color: var(--area); }
-.card-actions button[aria-pressed=true] svg, .bookmarks .nav-row svg { fill: currentColor; }
+.card-actions button[aria-pressed=true] svg { fill: currentColor; }
 .card :is(.card-actions button, .subtasks button):hover:enabled,
 .card .row a:hover {
   background: color-mix(in srgb, var(--text) 7%, transparent);
 }
 :root[data-theme="light"] { color-scheme: light; }
 :root[data-theme="dark"] { color-scheme: dark; }
-.theme-switch { margin-left: auto; }
 .chips { display: flex; align-items: center; gap: 5px; margin-top: auto; width: 100%; min-width: 0; }
 .chip {
   display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px;
@@ -350,20 +306,8 @@ dd { text-align: right; overflow-wrap: anywhere; }
 [role=alert] span { margin-right: auto; }
 [role=alert] button { color: inherit; }
 
-@media (max-width: 860px) {
-  .counts { display: none; }
-}
 @media (max-width: 680px) {
-  .app { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
-  nav { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); align-items: center; padding: 8px 12px; gap: 6px; border-right: 0; border-bottom: 1px solid var(--border); }
-  .brand { height: 32px; padding: 0; gap: 5px; font-size: 16px; }
-  .brand > svg { width: 21px; }
-  nav small { grid-area: 1 / 2; margin: 0; justify-self: end; }
-  nav h2, .nav-row, .bookmarks p { display: none; }
-  section, .bookmarks { border: 0; padding: 0; }
-  nav select { display: block; width: 100%; padding: 7px; text-overflow: ellipsis; }
-  header { min-height: 52px; padding: 0 12px; gap: 2px; }
-  .legend { padding: 6px 12px; font-size: 11.5px; }
+  .sheet header, .drawer header { min-height: 52px; padding: 0 12px; gap: 2px; }
   .zoom { left: 12px; bottom: 12px; max-width: calc(100% - 24px); }
   input { font-size: 16px; }
   dialog { margin: auto 0 0; width: 100%; height: auto; max-height: 92dvh; border-radius: 18px 18px 0 0; }
@@ -391,29 +335,6 @@ dd { text-align: right; overflow-wrap: anywhere; }
 .sheet a { color: var(--accent); }
 
 main { --dependency: light-dark(#a04409, #fbbf77); }
-.legend { display: flex; align-items: center; gap: 6px; }
-.legend {
-  flex-wrap: wrap;
-  gap: 4px 16px;
-  padding: 7px 16px;
-  color: var(--muted);
-  font-size: 12px;
-  background: var(--surface);
-  border-bottom: 1px solid var(--border);
-}
-.state-filter { position: relative; display: flex; align-items: center; gap: 6px; color: var(--text); }
-.state-filter fieldset {
-  position: absolute; top: calc(100% + 4px); left: 0; z-index: 12;
-  min-width: 204px; max-height: 50dvh; overflow: auto; margin: 0; padding: 6px;
-  border: 1px solid var(--border-strong); border-radius: 10px; background: var(--surface); box-shadow: var(--shadow);
-}
-.state-filter fieldset div { display: flex; justify-content: space-between; border-bottom: 1px solid var(--border); }
-.state-filter label { display: flex; align-items: center; min-height: 36px; padding: 0 8px; border-radius: 6px; cursor: pointer; }
-.state-filter label:hover { background: var(--muted-bg); }
-.state-filter input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
-.state-filter .state-trigger { color: var(--text); border: 1px solid var(--border-strong); }
-.state-filter button:disabled { opacity: 0.55; }
-.state-filter button { width: auto; padding: 0 8px; color: var(--accent); }
 .dependency .react-flow__edge-path { stroke: var(--dependency); stroke-dasharray: 6 4; }
 .react-flow__edge-interaction { cursor: pointer; vector-effect: non-scaling-stroke; }
 @media (pointer: coarse) { .react-flow__edge-interaction { stroke-width: 28px; } }
@@ -440,11 +361,6 @@ main { --dependency: light-dark(#a04409, #fbbf77); }
 .history-error { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--danger); }
 .history-error span { overflow-wrap: anywhere; }
 
-.drawer-toggle { margin-right: 6px; min-height: 35px; padding: 0 10px; color: var(--text); }
-.drawer-toggle[aria-expanded=true], .drawer-toggle[aria-expanded=true]:enabled:hover {
-  color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
-}
 .board { height: 100%; position: relative; }
 .removal-fade { position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: 1; }
 .board[inert] { opacity: 0.55; }
@@ -496,10 +412,6 @@ main { --dependency: light-dark(#a04409, #fbbf77); }
 .activity-copy strong { color: var(--text); font-size: 14px; font-weight: 620; }
 .activity-detail { color: var(--text); padding-left: 9px; border-left: 2px solid var(--dots); }
 .activity-footer { display: grid; gap: 10px; text-align: center; margin: 8px 10px; }
-@media (max-width: 1000px) {
-  .drawer-toggle span { display: none; }
-  .drawer-toggle, .refresh { margin-right: 0; padding: 0 7px; }
-}
 @media (max-width: 680px) {
   .drawer { width: 100%; border: 0; box-shadow: none; }
   .drawer-body { padding-bottom: max(18px, env(safe-area-inset-bottom)); }
@@ -599,9 +511,6 @@ main { --dependency: light-dark(#a04409, #fbbf77); }
   border: 1.5px solid color-mix(in srgb, var(--area) 65%, var(--border-strong)); border-radius: 12px;
   background: transparent; pointer-events: none;
 }
-
-.app[data-collapsed="true"] { grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
-.app nav[hidden] { display: none; }
 
 /* Keep the child count legible beside the compact state symbol. */
 .folded .chips:has(.child-progress) { max-width: 66%; gap: 3px; }

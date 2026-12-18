@@ -154,12 +154,16 @@ The canvas also shifts overlapping rows for display without writing the
 adjusted positions back on load. Choose **Auto layout** again to regroup. The grid width depends on the available area
 and card sizes. Positions save together across devices. Cards stay draggable.
 Zooming or resizing never rearranges the board. Choose **Auto layout** again to
-recalculate or **Fit to view** to adjust zoom only. Scroll in either direction to pan. Hold Ctrl or Command (⌘) and scroll up or down to zoom at the pointer. Use the theme
-switch beside Ledger to cycle through System, Light and Dark.
+recalculate or **Fit to view** to adjust zoom only. Scroll in either direction to pan. Hold Ctrl or Command (⌘) and scroll up or down to zoom at the pointer.
+
+Use the space title in the top bar to switch, create or rename spaces. The
+bookmark button lists saved cards in the current space. Opening either list
+leaves the graph in place. On narrow screens, More options holds the theme switch,
+Refresh, Machines and Activity.
 
 Share a space with `#SPACE` or a task with `#SPACE?task=ITEM`. Back and
 Forward navigate spaces and task sheets. The canvas ignores legacy view
-parameters. Pan, zoom, state filters, sidebar, related-task focus and the
+parameters. Pan, zoom, state filters, related-task focus and the
 active Activity or Machines drawer are stored in SQLite per space and
 browser. The browser holds a random viewer key in local storage. This key
 is a preference partition only and grants no permissions. Blocking storage
