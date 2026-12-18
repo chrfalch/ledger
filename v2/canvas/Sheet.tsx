@@ -59,29 +59,28 @@ function Prerequisites({ entry, entries, disabled, save }: {
     <fieldset className="prerequisites" disabled={disabled}>
       <legend className="prerequisites-caption"><span className="field-caption">
         Prerequisites
-        <FieldHelp label="Prerequisites" text="Add tasks that must be completed before this task can proceed. Choose an existing task from this space." />
+        <FieldHelp label="Prerequisites" text="This task waits for the tasks listed here. Add a visible task from this space. Edits apply across spaces and keep parent links intact." />
       </span></legend>
-      <p>This task waits for its prerequisites. Edits apply across spaces and keep parent links intact.</p>
       <div role="status">
-        {waitingFor.length ? waitingFor.map(({ item }) =>
-          <div className="prerequisite" key={item.id}>
-            <span>{item.title}<code>{item.id}</code></span>
-            <button className="danger" aria-label={`Remove prerequisite ${item.title} (${item.id})`}
-              onClick={() => save([prerequisite('remove-dependency', entry, item.id)])}>Remove</button>
-          </div>) : 'No visible prerequisites.'}
+        {waitingFor.length ? <ul className="prerequisite-list">
+          {waitingFor.map(({ item }) => <li className="prerequisite" key={item.id}>
+            <span>{item.title} <code>{item.id}</code></span>
+            <button aria-label={`Remove prerequisite ${item.title} (${item.id})`} title="Remove prerequisite"
+              onClick={() => save([prerequisite('remove-dependency', entry, item.id)])}><Icon name="close" /></button>
+          </li>)}
+        </ul> : <p>No visible prerequisites.</p>}
       </div>
-      {choices.length > 0 && <>
-        <label>Choose a prerequisite
-          <select value={selected ? choice : ''} onChange={event => setChoice(event.target.value)}>
-            <option value="" disabled>Select a visible task</option>
-            {choices.map(({ item }) => <option key={item.id} value={item.id}>{item.title} · {item.id}</option>)}
-          </select>
-        </label>
-        <button className="secondary" disabled={!selected} onClick={() => {
+      {choices.length > 0 && <div className="prerequisite-add">
+        <select aria-label="Choose a prerequisite" value={selected ? choice : ''}
+          onChange={event => setChoice(event.target.value)}>
+          <option value="" disabled>Select a visible task</option>
+          {choices.map(({ item }) => <option key={item.id} value={item.id}>{item.title} · {item.id}</option>)}
+        </select>
+        <button className="secondary" aria-label="Add prerequisite" disabled={!selected} onClick={() => {
           if (selected) save([prerequisite('add-dependency', entry, selected.item.id)]);
           setChoice('');
-        }}>Add prerequisite</button>
-      </>}
+        }}>Add</button>
+      </div>}
     </fieldset>
   );
 }
