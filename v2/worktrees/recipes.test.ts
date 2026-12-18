@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { linkSync, lstatSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
-import { runRecipe } from './recipes.js'
+import { detachNativeOutputs, runRecipe } from './recipes.js'
 
 function fixture(t: TestContext) {
   const root = mkdtempSync(join(realpathSync(tmpdir()), 'recipe test-'))
@@ -47,7 +47,7 @@ printf '%s\\n' "$PWD" "$TMPDIR" "$@" > "$TMPDIR/../args"
   assert.notEqual(argv().at(-2), bundle)
   writeFileSync(join(cwd, 'gradlew'), capture + 'exit 7\n', { mode: 0o700 })
   assert.throws(() => runRecipe(cwd, output, 'gradle', [':app:assembleDebug']), /failed.*7/)
-  assert.deepEqual(argv(), [cwd, join(output, 'tmp'), '--no-daemon', '--project-cache-dir',
+  assert.deepEqual(argv(), [cwd, join(output, 'tmp'), '--no-daemon', '-Pandroid.builder.sdkDownload=false', '--project-cache-dir',
     join(output, 'project-cache'), '--init-script', join(output, 'output.gradle'), ':app:assembleDebug'])
 })
 
@@ -87,4 +87,66 @@ let package = Package(name: "Fixture", targets: [.executableTarget(name: "Fixtur
   runRecipe(cwd, output, 'swiftpm', [])
   assert.ok(existsSync(join(output, 'debug/Fixture')))
   assert.equal(existsSync(join(cwd, '.build')), false)
+})
+
+test('Gradle preserves the RN settings manifest and isolates included projects', t => {
+  const gradle = process.env.LEDGER_TEST_GRADLE
+  if (!gradle) return t.skip('Set LEDGER_TEST_GRADLE to a local Gradle executable')
+  const { cwd, output } = fixture(t)
+  const home = process.env.GRADLE_USER_HOME
+  t.after(() => {
+    if (home === undefined) delete process.env.GRADLE_USER_HOME
+    else process.env.GRADLE_USER_HOME = home
+  })
+  process.env.GRADLE_USER_HOME = join(cwd, 'private-gradle')
+  symlinkSync(realpathSync(gradle), join(cwd, 'gradlew'))
+  mkdirSync(join(cwd, 'app'))
+  mkdirSync(join(cwd, 'plugin'))
+  writeFileSync(join(cwd, 'settings.gradle'), `
+rootProject.name = 'example'
+include ':app'
+includeBuild 'plugin'
+def manifest = file('build/generated/autolinking/autolinking.json')
+manifest.parentFile.mkdirs()
+manifest.text = '{}'
+`)
+  writeFileSync(join(cwd, 'plugin/settings.gradle'), "rootProject.name = 'plugin'")
+  writeFileSync(join(cwd, 'plugin/build.gradle'), `
+tasks.register('marker') {
+  def folder = layout.buildDirectory.get().asFile
+  doLast { folder.mkdirs(); new File(folder, 'included').text = 'plugin' }
+}
+`)
+  writeFileSync(join(cwd, 'app/build.gradle'), `
+assert rootProject.layout.buildDirectory.file('generated/autolinking/autolinking.json').get().asFile.text == '{}'
+tasks.register('marker') {
+  dependsOn gradle.includedBuild('plugin').task(':marker')
+  def folder = layout.buildDirectory.get().asFile
+  doLast { folder.mkdirs(); new File(folder, 'built').text = 'app' }
+}
+`)
+  runRecipe(cwd, output, 'gradle', [':app:marker'])
+  const root = join(output, 'android/build')
+  assert.equal(readFileSync(join(root, 'app/built'), 'utf8'), 'app')
+  const included = readdirSync(root).find(name => name.startsWith('included-'))
+  assert.ok(included)
+  assert.equal(readFileSync(join(root, included, 'included'), 'utf8'), 'plugin')
+})
+
+test('privatize only Android native outputs without changing their cache or following links', t => {
+  const { cwd, output } = fixture(t)
+  const path = join(output, 'android/build/app/intermediates/cxx/Debug/key/obj/arm64-v8a')
+  mkdirSync(path, { recursive: true })
+  const cache = join(cwd, 'lib.so')
+  const generated = join(path, 'lib.so')
+  writeFileSync(cache, 'shared')
+  linkSync(cache, generated)
+  linkSync(cache, join(output, 'unknown'))
+  symlinkSync(cwd, join(path, 'external'))
+  detachNativeOutputs(output)
+  assert.equal(lstatSync(generated).nlink, 1)
+  assert.equal(lstatSync(cache).nlink, 2)
+  assert.equal(readFileSync(generated, 'utf8'), 'shared')
+  writeFileSync(generated, 'private')
+  assert.equal(readFileSync(cache, 'utf8'), 'shared')
 })

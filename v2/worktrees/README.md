@@ -131,3 +131,41 @@ The failing case and both successful builds produced managed bundles.
 The final cleanup removed 47,276,741 logical bytes across five outputs.
 Both checkouts passed retirement preview. This covers native components,
 not full apps, signing, Android SDK builds or cross-machine deployment.
+
+### Android app build constraints
+
+Gradle uses `android/build` inside the managed output so Expo's Kotlin
+inline-module generator sees an Android directory. Included builds get
+separate directories derived from their canonical project roots. React
+Native settings write the autolinking manifest to the Android project's
+own `build/generated/autolinking` before project evaluation. When present,
+the root project keeps its default build directory so the plugin can read
+that manifest. This directory stays inside the checkout, outside the
+managed output receipt. Inspect any remaining files before retirement.
+
+The launcher passes `-Pandroid.builder.sdkDownload=false`. Preinstall
+the required SDK components. For trials use a disposable GRADLE_USER_HOME.
+An SDK, Gradle cache or dependency install can be shared outside a checkout.
+Changing the generated init script invalidates reuse of older Gradle
+outputs. Review and clean those receipts before rebuilding.
+
+Set LEDGER_TEST_GRADLE to a local Gradle executable to include the
+composite build and autolinking regression test. React Native HelloWorld
+at `94aee19ac970` expects the CI-prepared local Maven distribution and
+Hermes setup. A source checkout alone requests react-android 1000.0.0
+which was unavailable in the trial.
+
+Composite builds detected through includeBuild or Expo autolinking keep
+their own checkout-local .gradle caches. After Gradle exits, the launcher
+copies hard-linked native libraries in Android CXX object directories to
+private files before recording the receipt. Other hard links and symlinks
+still prevent reclamation.
+
+Disposable Android trials produced debug APKs for Expo minimal-tester
+(5dd9abec88d4, workspace plugins transpiled without type checking) and
+React Native HelloWorld (temporary settings using the published 0.89.0-rc.3
+Android dependency and matching plugin). Both package identities were
+checked with aapt. HelloWorld passed CLI cleanup. Expo passed receipt
+verification and reclamation after running the native library step separately
+on the completed output. These trials cover packaging and output cleanup
+only. Stock React Native CI inputs and a full iOS app build remain unverified.
