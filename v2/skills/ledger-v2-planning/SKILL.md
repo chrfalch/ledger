@@ -67,7 +67,11 @@ node --import tsx v2/continuation/main.ts --db "$db" --task "$task" compact --to
 4. **Verify references and gaps.** Reported `gaps` and repository-relative
    `refs` are never opened automatically; verify path, Git revision and section
    against the intended checkout on resume, and flag drift or missing guidance.
-5. **Working memory writes (`edit`, `preview`, `compact`)** read one JSON
+5. **Propose a safe next action.** For every blocker, specify which
+   approval, decision or missing reference to request and from whom.
+   If ownership is unclear, ask the operator. State which actions must
+   wait. A handover alone does not send requests or authorise work.
+6. **Working memory writes (`edit`, `preview`, `compact`)** read one JSON
    object from stdin (schemas and rules in `v2/continuation/memory.md`). Open
    the owning task's index before editing an inherited entry. Use `preview`
    first when retiring entries and stop to cancel; run `compact` only after
