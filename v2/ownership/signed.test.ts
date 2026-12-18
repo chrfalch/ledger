@@ -1,3 +1,6 @@
+import { DatabaseSync } from 'node:sqlite';
+import { ExecutionJournal, FixtureWitness } from '../execution/journal.js';
+import { SubscriptionRegistry } from '../subscriptions/index.js';
 import { once } from 'node:events';
 import { Worker } from 'node:worker_threads';
 import assert from 'node:assert/strict';
@@ -173,4 +176,67 @@ test('choosing an assigned worker as successor cannot convert its own report int
   const [held] = show().handoffs;
   assert.equal(held.intent.operation, operation);
   assert.equal(held.resolution, undefined);
+});
+
+test('signed handoff retains the last subscription slot after lost pickup and parent replacement', t => {
+  const { file, policy, address, keys, submit, edit, approve, show } = fixture(t);
+  const witness = new FixtureWitness(file + '.witness');
+  let db = new DatabaseSync(file + '.journal');
+  t.after(() => db.close());
+  let journal = ExecutionJournal.create(db, witness);
+  let registry = SubscriptionRegistry.create(db);
+  registry.register({ id: 'only', provider: 'test', slots: 1 });
+  const defaults = { provider: 'test', model: 'small', runtime: 'approval-required', policyRevision: 'v1' };
+  const ready = () => ({ kind: 'ready' as const, policyRevision: 'v1', hostLimit: 1, outside: 0, validUntil: Date.now() + 5000 });
+  function register(host: string, task: string, actor: string, generation: number) {
+    const binding = { machine: host, provider: 'test', subscription: 'only', instance: host };
+    registry.bind(binding);
+    registry.report({ ...binding, at: 100, remaining: 80 }, 100);
+    const start = { operation: 'op-' + task, caller: JSON.stringify([address.incarnation, generation, actor]),
+      task, repo: 'expo/expo', host, installation: 'install-' + host, session: 'session-' + task,
+      parentRun: null, provider: null, model: null, runtime: null };
+    journal.register(start, defaults);
+    return start;
+  }
+  const first = register('one', 'a', 'parent', 1);
+  const reserve = (input: typeof first) => journal.reserve(input, ready, connection =>
+    new SubscriptionRegistry(connection).reserveNew({ machine: input.host, provider: 'test',
+      session: input.session, now: 100, maxAgeMs: 10 }));
+  const op = reserve(first);
+  const digest = createHash('sha256').update(JSON.stringify(op)).digest('hex');
+  policy.reserved = (scope, event) => {
+    const current = journal.status(event.operation!, JSON.stringify([scope.incarnation, event.generation, event.actor]));
+    const [task, repo, worker, hash] = event.args;
+    return current.state === 'queued' && current.start.task === task && current.start.repo === repo &&
+      worker === 'worker' && current.start.installation === 'install-one' && !!current.pin && registry.isPinned(current.pin) &&
+      createHash('sha256').update(JSON.stringify(current)).digest('hex') === hash;
+  };
+  const intent = (repo: string) => request(address, 'parent', keys.parent,
+    { revision: 1, generation: 1, action: 'intent', args: ['a', repo, 'worker', digest] }, Date.now(), first.operation);
+  assert.throws(() => submit(intent('facebook/react-native')), /reservation/);
+  const envelope = intent(first.repo);
+  submit(envelope);
+  assert.equal(journal.pickup(first.operation, first.installation, ready).picked, true);
+  db.close(); // Simulate losing the pickup response and restarting both sides.
+  db = new DatabaseSync(file + '.journal');
+  journal = ExecutionJournal.open(db, witness);
+  registry = new SubscriptionRegistry(db);
+  assert.equal(submit(envelope).replay, true);
+  approve(edit('operator', 'lost', 'parent'));
+  approve(edit('operator', 'succeed', 'helper'));
+  const held = show().handoffs[0].intent;
+  assert.equal(held.operation, first.operation);
+  assert.equal(journal.pickup(held.operation!, first.installation, ready).picked, false);
+  const next = register('two', 'b', 'helper', 2);
+  assert.throws(() => reserve(next), /available slots/);
+  assert.equal(registry.isPinned(op.pin!), true);
+  policy.stopped = (_, h, ref) => {
+    const current = journal.status(h.intent.operation!, first.caller);
+    return current.state === 'finished' && current.detail === ref;
+  };
+  const resolve = edit('helper', 'reconcile', '2', 'test-stop');
+  assert.throws(() => submit(resolve), /Independent/);
+  journal.reconcile(first.operation, first.installation, 'finished', 'test-stop', (_, pin) => registry.release(pin));
+  submit(resolve);
+  assert.equal(reserve(next).state, 'queued');
 });
