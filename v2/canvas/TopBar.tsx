@@ -344,7 +344,7 @@ export function TopBar({
   const compact = useMediaQuery('(max-width: 820px)');
   const [openMenu, setOpenMenu] = useState<Menu | null>(null);
   const changes = useChanges();
-  const totalChanged = new Set(changes.spaces.flatMap(g => g.items.map(i => i.task))).size;
+  const changedSpaces = new Set(changes.spaces.filter(g => g.items.length).map(g => g.space));
   const addTrigger = useRef<HTMLButtonElement>(null);
   const spaceTrigger = useRef<HTMLButtonElement>(null);
   const bookmarksTrigger = useRef<HTMLButtonElement>(null);
@@ -412,12 +412,12 @@ export function TopBar({
             aria-haspopup="dialog"
             aria-expanded={openMenu === 'spaces'}
             aria-label={space ? `Space: ${space.title}` : 'Space: None'}
-            aria-description={totalChanged ? totalChanged + ' changed across all spaces' : undefined}
+            aria-description={changedSpaces.size ? 'Unseen changes in one or more spaces' : undefined}
             title={space?.title ?? 'Planning canvas'}
             onClick={() => toggle('spaces')}
           >
             <span className="space-title">{space?.title ?? 'Planning canvas'}</span>
-            {totalChanged > 0 && <span className="change-dot" aria-hidden="true">{totalChanged}</span>}
+            {changedSpaces.size > 0 && <span className="change-dot" aria-hidden="true" />}
             <CaretIcon className="space-caret" />
           </button>
         </h1>
@@ -566,7 +566,7 @@ export function TopBar({
             <div className="overlay-list" role="group" aria-label="Spaces">
               {spaces.map(item => {
                 const current = space?.id === item.id;
-                const count = changes.spaces.find(g => g.space === item.id)?.items.length;
+                const changed = changedSpaces.has(item.id);
                 return (
                   <button
                     key={item.id}
@@ -574,6 +574,7 @@ export function TopBar({
                     className="overlay-item space-option"
                     disabled={disabled}
                     aria-current={current ? 'true' : undefined}
+                    aria-description={changed ? 'Unseen changes' : undefined}
                     title={item.title}
                     onClick={() => {
                       closeMenu('spaces', current);
@@ -582,7 +583,7 @@ export function TopBar({
                   >
                     <Icon name="space" />
                     <span className="overlay-item-label">{item.title}</span>
-                    {count && <span className="change-dot">{count}<span className="sr-only">{count === 1 ? ' changed task' : ' changed tasks'}</span></span>}
+                    {changed && <span className="change-dot" aria-hidden="true" />}
                     <CheckIcon className="overlay-check" />
                   </button>
                 );

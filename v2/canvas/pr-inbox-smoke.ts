@@ -34,7 +34,7 @@ try {
   postNotice(file,{ ...n, id: 'three', task: 'shared-layout' });
   await page.goto(url + '/#canvas');
   const menu = page.locator('.space-trigger');
-  assert.equal(await menu.locator('.change-dot').textContent(), '2');
+  assert.equal(await menu.locator('.change-dot').textContent(), '');
   assert.equal(await page.locator('.card:has(#card-keyboard) > .change-dot').textContent(), '1');
   assert.ok(Math.abs((await menu.locator('.change-dot').boundingBox())!.height - 14) < 0.5);
   const dot = page.locator('.card:has(#card-keyboard) > .change-dot');
@@ -71,9 +71,8 @@ try {
     assert.ok(Math.abs(positions[0] - positions[1]) < 1, 'Reserve the current-space checkmark column');
   };
   await checkAlignment();
-  const count = page.locator('.space-option[aria-current=true] .change-dot');
-  await count.getByText('changed tasks').waitFor();
-  assert.equal(await count.innerText().then(x => parseInt(x)), 2);
+  assert.deepEqual(await page.locator('.space-option .change-dot').allTextContents(), ['', '']);
+  assert.equal(await page.locator('.space-option[aria-current=true]').getAttribute('aria-description'), 'Unseen changes');
   await page.keyboard.press('Escape');
   await page.locator('#card-keyboard').click();
   await page.getByText(/Build ready/).waitFor();
@@ -92,7 +91,7 @@ try {
   await page.setViewportSize({ width: 375, height: 730 });
   await menu.click();
   await checkAlignment();
-  await page.locator('.space-option[aria-current=true] .change-dot').filter({ hasText: /^1/ }).waitFor();
+  await page.locator('.space-option[aria-current=true] .change-dot').waitFor();
   const cleared = page.waitForResponse(r => r.url().endsWith('/changes/seen') && r.ok());
   assert.equal(await page.locator('.spaces-overlay').getByText(/Changed tasks|Mark all/).count(), 0);
   await page.keyboard.press('Escape');
