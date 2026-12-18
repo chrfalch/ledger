@@ -39,12 +39,21 @@ try {
   assert.equal(requests, 0);
   await button('Activity').click();
   await panel.getByText(/Build ready/).waitFor();
+  const line = panel.locator('.log-line').filter({ hasText: 'Build ready' }).first();
+  await line.hover();
+  assert.equal(await line.getAttribute('title'), null);
   assert.doesNotMatch(await panel.innerText(), /Private release|Compare placement/);
   assert.equal(await panel.locator('.pr-reference a').getAttribute('href'), 'https://github.com/demo/release/pull/42');
   pulls.observe(ref, { ...pulls.get(ref)!.observation!, at: 2 });
   store.report({ itemId: 'keyboard', spaceId: 'canvas', revision: 0, stage: 'Working', agent: 'Tester', note: 'Live update' });
   await panel.getByText(/Live update/).waitFor();
   await panel.getByText(/Last checked/).waitFor();
+  assert.ok(await panel.locator('.log-agent svg').count() > 0);
+  for (const source of ['Plan', 'Space']) {
+    const entry = panel.locator('.log-line[data-source=' + source + '] .log-message').first();
+    assert.match(await entry.innerText(), new RegExp('^.+ · ' + source + ' r[0-9]+'));
+  }
+  assert.equal(await panel.locator('[data-source=PR] b, [data-source=Agent] b').count(), 0);
   await panel.getByRole('searchbox').fill('Live update');
   assert.equal(await panel.locator('.log-line').count(), 1);
   await panel.getByRole('link').click();
@@ -68,6 +77,11 @@ try {
   await button('More options').click();
   await button('Activity').click();
   await panel.getByText(/Build ready/).waitFor();
+  await line.hover();
+  const message = line.locator('.log-message');
+  assert.ok(await message.evaluate(el => el.scrollWidth > el.clientWidth && el.clientHeight < 26));
+  assert.match(await line.getAttribute('title') ?? '', /Build ready/);
+  assert.ok((await line.getAttribute('title'))?.includes(await message.locator('a').innerText()));
   assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().bottom <= innerHeight));
   assert.deepEqual(errors, []);
 } finally {

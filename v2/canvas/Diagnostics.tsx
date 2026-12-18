@@ -6,6 +6,19 @@ import './diagnostics.css';
 
 type Feed = { lines: LogLine[]; unavailable: string[] };
 
+function message(row: LogLine) {
+  if (row.source !== 'Plan' && row.source !== 'Space') return row.text;
+  return row.text.replace(/^./, first => first.toUpperCase())
+    .replace(/ · r(?=\d)/, ' · ' + row.source + ' r');
+}
+
+function describeOverflow(row: HTMLDivElement) {
+  const message = row.querySelector('.log-message')!;
+  if (message.scrollWidth > message.clientWidth) {
+    row.title = Array.from(row.children, child => (child as HTMLElement).innerText.trim()).join(' · ');
+  } else row.removeAttribute('title');
+}
+
 export function Diagnostics({ space, history, close, covered, inspect }: {
   space: string; inspect: (task: string) => boolean; history: () => void; close: () => void; covered: boolean;
 }) {
@@ -69,17 +82,21 @@ export function Diagnostics({ space, history, close, covered, inspect }: {
       if (el.scrollHeight - el.clientHeight - el.scrollTop > 12) follow(false);
     }}>
       {!failed && (!rows ? 'Loading…' : !rows.length ? filter ? 'No matching activity.' : 'No activity yet.' : null)}
-      {rows?.map(row => <div className="log-line" key={row.key}>
+      {rows?.map(row => <div className="log-line" key={row.key} data-source={row.source}
+        onMouseEnter={event => describeOverflow(event.currentTarget)}
+        onFocus={event => describeOverflow(event.currentTarget)}>
         <span title={row.at === undefined ? 'Journal sequence' : new Date(row.at).toLocaleString()}>
           {row.at !== undefined ? new Date(row.at).toLocaleTimeString([], { hour12: false }) :
             row.sequence ? '#' + row.sequence : '—'}
         </span>
-        <b data-source={row.source}>{row.source}</b>
-        <div>{row.pull && <PrReference {...row.pull} />} {row.text}
+        <div className="log-message">
+          {row.source === 'Agent' ? <span className="log-agent" role="img" aria-label="Agent"><Icon name="agent" /></span>
+            : row.pull ? <PrReference {...row.pull} /> : row.source === 'Work' && <b>Work</b>}
+          {' '}{message(row)}
           {row.tasks.map(task => <a key={task.id} title={task.id}
             onClick={e => {
               if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && inspect(task.id)) e.preventDefault();
-            }} href={'#' + space + '?task=' + encodeURIComponent(task.id)}>{task.title}</a>)}
+            }} href={'#' + space + '?task=' + encodeURIComponent(task.id)}>{' '}{task.title}</a>)}
         </div>
       </div>)}
     </div>

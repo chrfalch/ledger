@@ -18,16 +18,19 @@ main > .activity .drawer-body { min-height: 80px; }
 .log-tools button:hover { background: #333c4b; }
 .log-tools input { width: min(240px, 30vw); min-width: 0; margin-left: auto; color: inherit; font: inherit; background: #10141b; border: 1px solid #404a59; padding: 3px 7px; }
 .log-lines { overflow: auto; overscroll-behavior: contain; padding: 6px 12px; }
-.log-line { display: grid; grid-template-columns: 10ch 6ch 1fr; overflow-wrap: anywhere; padding: 2px 0; }
+.log-line { display: grid; grid-template-columns: 10ch minmax(0, 1fr); white-space: nowrap; padding: 2px 0; }
+.log-message { overflow-x: auto; scrollbar-width: none; }
+.log-message .pr-reference { white-space: nowrap; max-width: none; }
+.log-message::-webkit-scrollbar { display: none; }
 .log-line:hover { background: #1c2431; }
 .log-line > span { color: #9caac0; }
 .log-line b { color: #bbc2ff; }
-.log-line [data-source=PR], .diagnostics [role=status] { color: #ffd08b; }
-.log-line [data-source=Agent], .log-line [data-source=Work] { color: #79e2bf; }
-.log-line div > a { margin-left: 1ch; color: #8dcaff; text-underline-offset: 3px; }
+.diagnostics [role=status] { color: #ffd08b; }
+.log-agent, .log-line[data-source=Work] b { color: #79e2bf; }
+.log-agent svg { vertical-align: middle; }
+.log-line div > a { color: #8dcaff; text-underline-offset: 3px; }
 @media (max-width: 600px) {
   .log-tools { gap: 3px; padding: 3px 6px; }
   .log-tools button { min-height: 38px; }
-  .log-line { grid-template-columns: 10ch 1fr; }
-  .log-line div { grid-column: 1 / -1; }
+  .log-lines { padding-inline: 6px; }
 }
