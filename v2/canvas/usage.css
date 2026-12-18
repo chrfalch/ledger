@@ -6,12 +6,30 @@
   font-variant-numeric: tabular-nums;
 }
 
-.sheet .usage summary {
-  cursor: pointer;
-  font-size: 13px;
-  font-weight: 650;
-}
+.sheet .usage h4 { margin: 14px 0 6px; font-size: 13px; font-weight: 650; }
+.sheet .usage p { margin: 8px 0 0; color: var(--muted); font-size: inherit; }
+.sheet .usage dl { border-top: 0; padding-top: 0; margin: 0; gap: 0; display: block; }
+.sheet .usage dd { text-align: left; }
+.sheet .usage b { color: var(--text); font-weight: 600; }
 
-.sheet .usage h4 { margin: 12px 0 4px; font-size: 13px; }
-.sheet .usage p { margin: 3px 0; color: var(--muted); font-size: inherit; }
-.sheet .usage strong { color: var(--text); }
+/* Token rows: label, count, then the priced subtotal. The subtotal wraps under the count on a phone. */
+.sheet .usage-tokens > div { display: grid; grid-template-columns: 9ch minmax(0, 1fr); gap: 0 12px; padding: 3px 0; }
+.sheet .usage-tokens dt { color: var(--text); font-weight: 600; }
+.sheet .usage-tokens dd { display: flex; flex-wrap: wrap; gap: 0 20px; color: var(--muted); }
+.sheet .usage-tokens dd span:first-child { flex: 0 1 30ch; }
+
+.sheet dl.usage-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+  gap: 10px 12px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+.sheet .usage-metrics dt { font-size: 11.5px; }
+.sheet .usage-metrics dd { color: var(--text); font-size: 14px; font-weight: 600; }
+.sheet .usage-metrics .bad dd { color: var(--red); }
+.sheet .usage-metrics .warn dd { color: var(--amber); }
+.sheet .usage-metrics .good dd { color: var(--green); }
+.sheet .usage .usage-labels { font-size: 12px; }
+.sheet .usage .usage-labels::first-letter { text-transform: uppercase; }

@@ -64,9 +64,10 @@ try {
   await toggle.click();
   await details.getByText('This task', { exact: true }).waitFor();
   await page.clock.fastForward(15000);
-  const content = await details.innerText();
+  // Metrics render as label and value cells. Compare the text without layout line breaks.
+  const content = (await details.innerText()).replace(/\s+/g, ' ');
   for (const phrase of ['Observed 500 tokens', '30 unpriced', '$0.0123', 'Estimated 90 tokens',
-    'No priced subtotal', 'Elapsed 1m 2s', 'Active 3s', 'Failed 1', 'Cost coverage partial',
+    'No priced subtotal', 'Elapsed 1m 2s', 'Active 3s', 'Failed 1', 'Cost coverage Partial',
     'Missing usage 2', 'Offline gaps 1', 'Task tree (2 tasks', 'Observed 600 tokens']) {
     assert.ok(content.includes(phrase), content);
   }

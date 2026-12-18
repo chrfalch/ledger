@@ -448,11 +448,27 @@ main { --dependency: light-dark(#a04409, #fbbf77); }
 
 .react-flow__edge-interaction { cursor: pointer; vector-effect: non-scaling-stroke; }
 @media (pointer: coarse) { .react-flow__edge-interaction { stroke-width: 28px; } }
-.prerequisites { border-top: 1px solid var(--border); padding-top: 10px; }
-.prerequisites legend { padding: 0 8px 0 0; font-weight: 650; }
-.prerequisites select { width: 100%; text-overflow: ellipsis; }
-.prerequisite { display: flex; align-items: center; justify-content: space-between; gap: 8px; overflow-wrap: anywhere; }
-.prerequisite code { display: block; color: var(--muted); font-size: 11px; }
+/* Status keeps its lists and controls at reading width instead of spanning the task page. */
+.prerequisites, .sheet .reports { max-width: 560px; }
+.prerequisites { gap: 6px; }
+.prerequisites-caption { position: relative; padding: 0; font-weight: 650; }
+.prerequisites .field-caption { justify-content: flex-start; gap: 4px; }
+.prerequisites .field-help { position: static; }
+.prerequisites .field-help [role=tooltip] { left: 0; right: auto; }
+.prerequisite-list { margin: 0; padding: 0; list-style: none; }
+.prerequisite {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  min-height: 36px; border-bottom: 1px solid var(--border); overflow-wrap: anywhere;
+}
+.prerequisite code { display: inline-block; color: var(--muted); font-size: 11px; }
+.prerequisite button { flex: none; }
+.prerequisite button:hover:enabled { background: color-mix(in srgb, var(--danger) 9%, transparent); color: var(--danger); }
+.prerequisite-add { display: flex; gap: 8px; min-width: 0; margin-top: 4px; }
+.prerequisite-add select { flex: 1; width: 0; padding-block: 0; min-height: 35px; text-overflow: ellipsis; }
+@media (pointer: coarse) {
+  .prerequisite { padding-block: 2px; }
+  .prerequisite button, .prerequisite-add :is(select, button) { min-width: 44px; min-height: 44px; }
+}
 .history { border-top: 1px solid var(--border); padding-top: 20px; display: grid; gap: 10px; }
 .history-header { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 .history h4 { margin: 0; font-size: 13px; font-weight: 650; }
@@ -555,24 +571,41 @@ main { --dependency: light-dark(#a04409, #fbbf77); }
 }
 .machines .machine-advice h3 { margin: 0 0 4px; font-size: 12px; color: var(--muted); }
 .machine-advice strong { font-size: 17px; color: var(--accent); }
-.task-placement summary { cursor: pointer; font-weight: 650; }
-.placement-options { margin-top: 14px; }
+/* Run: one rule above each block, shared disclosure rows and a readable measure on wide sheets. */
+.run-section { --run-measure: 720px; grid-template-columns: minmax(0, 1fr); }
+.run-section > details { border-top: 1px solid var(--border); padding-top: 12px; }
+.run-section > details > summary { cursor: pointer; padding: 2px 0; font-size: 13px; font-weight: 650; }
+.run-section > details > :not(summary), .run-section .worktree > dl { max-width: var(--run-measure); }
+@media (max-width: 680px) {
+  .run-section > details, .sheet .run-section > details { padding-top: 4px; }
+  .run-section > details > summary { padding: 9px 0; }
+}
+.placement-options { margin-top: 12px; gap: 14px; font-size: 13px; }
+.placement-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 12px 16px; }
+.placement-field { display: grid; gap: 5px; align-content: start; }
+.placement-field small { font-size: 12px; }
 .placement-options select { width: 100%; }
-.placement-options .tool-option { display: flex; align-items: center; }
+.placement-options .tool-option { display: flex; align-items: center; justify-self: start; min-height: 32px; cursor: pointer; }
+.placement-options .tool-option input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
 .placement-options .machine-advice { margin: 0; overflow-wrap: anywhere; }
 .placement-options p { font-size: 12px; }
 .placement-options .machine-advice p { margin-top: 6px; }
-.start-preview { display: grid; gap: 8px; overflow-wrap: anywhere; min-width: 0; }
-.start-preview h4 { margin: 4px 0 0; }
+.placement-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
+.placement-actions p { flex: 1 1 14rem; }
+.placement-actions p.draft { color: var(--amber); }
+.placement-actions button { margin-left: auto; }
+.start-preview { display: grid; gap: 8px; overflow-wrap: anywhere; min-width: 0; padding: 14px 0 0; border-top: 1px solid var(--border); }
+.start-preview h4 { margin: 4px 0 0; font-size: 13px; font-weight: 650; }
+.start-preview h4:first-child { margin-top: 0; }
 .start-preview pre { white-space: pre-wrap; font: inherit; background: var(--muted-bg); padding: 10px; border-radius: 8px; margin: 0; max-height: 180px; overflow: auto; }
+.start-notes { display: grid; gap: 4px; padding-left: 10px; border-left: 2px solid color-mix(in srgb, var(--amber) 55%, var(--border)); }
 
-.sheet .reports { border-top: 1px solid var(--border); padding: 20px 0 0; display: grid; gap: 10px; }
+.sheet .reports { display: grid; padding: 0; }
 .sheet .reports h4 { margin: 0; font-size: 13px; font-weight: 650; }
-.sheet .reports > div { padding: 10px 0; border-bottom: 1px solid var(--border); }
-.sheet .reports > div:last-child { border-bottom: 0; padding-bottom: 0; }
+.sheet .reports > div { padding: 8px 0; border-bottom: 1px solid var(--border); }
 .sheet .reports .chip.report { margin-left: 0; vertical-align: middle; }
 .sheet .reports time { margin-left: 8px; color: var(--muted); font-size: 11px; vertical-align: middle; }
-.sheet .reports p { margin: 6px 0 0; font-size: 13.5px; color: var(--text); overflow-wrap: anywhere; }
+.sheet .reports p { margin: 4px 0 0; font-size: 13.5px; color: var(--text); overflow-wrap: anywhere; }
 
 .edge-tip {
   position: fixed;

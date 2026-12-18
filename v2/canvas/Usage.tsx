@@ -56,21 +56,46 @@ const usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD',
 
 function Tokens({ label, bucket }: { label: string; bucket: Bucket }) {
   const cost = bucket.pricedSubtotalUsd;
-  return <p><strong>{label}</strong> {bucket.totalTokens.toLocaleString()} tokens
-    {bucket.unpricedTokens > 0 && <> ({bucket.unpricedTokens.toLocaleString()} unpriced)</>}
-    {cost === null ? ' · No priced subtotal' : <> · Priced subtotal {cost > 0 && cost < 0.000001 ? '<$0.000001' : usd.format(cost)}</>}
-  </p>;
+  return <div>
+    <dt>{label}</dt>
+    <dd>
+      <span><b>{bucket.totalTokens.toLocaleString()}</b> tokens
+        {bucket.unpricedTokens > 0 && <> ({bucket.unpricedTokens.toLocaleString()} unpriced)</>}</span>
+      {' '}
+      <span>{cost === null ? 'No priced subtotal' :
+        <>Priced subtotal <b>{cost > 0 && cost < 0.000001 ? '<$0.000001' : usd.format(cost)}</b></>}</span>
+    </dd>
+  </div>;
+}
+
+// A cue marks a count that needs a look. The number itself still carries the meaning.
+function Metric({ label, value, cue }: { label: string; value: string | number; cue?: 'warn' | 'bad' | 'good' }) {
+  return <div className={cue}>
+    <dt>{label}</dt>
+    <dd>{value}</dd>
+  </div>;
 }
 
 function Breakdown({ title, data }: { title: string; data: Summary }) {
+  const coverage = data.costCoverage;
   return <>
     <h4>{title}</h4>
-    <Tokens label="Observed" bucket={data.observed} />
-    <Tokens label="Estimated" bucket={data.estimated} />
-    <p>Elapsed {duration(data.elapsedMs)} · Active {duration(data.activeDurationMs)}</p>
-    <p>Attempts {data.attempts} · Failed {data.failedAttempts} · Unresolved {data.unresolvedAttempts}</p>
-    <p>Cost coverage {data.costCoverage} · Missing usage {data.missingUsageCount} · Offline gaps {data.offlineGaps}</p>
-    {data.labels.length > 0 && <p>{data.labels.map(label => label.replaceAll('-', ' ')).join(' · ')}</p>}
+    <dl className="usage-tokens">
+      <Tokens label="Observed" bucket={data.observed} />
+      <Tokens label="Estimated" bucket={data.estimated} />
+    </dl>
+    <dl className="usage-metrics">
+      <Metric label="Elapsed" value={duration(data.elapsedMs)} />
+      <Metric label="Active" value={duration(data.activeDurationMs)} />
+      <Metric label="Attempts" value={data.attempts} />
+      <Metric label="Failed" value={data.failedAttempts} cue={data.failedAttempts ? 'bad' : undefined} />
+      <Metric label="Unresolved" value={data.unresolvedAttempts} cue={data.unresolvedAttempts ? 'warn' : undefined} />
+      <Metric label="Cost coverage" value={coverage[0].toUpperCase() + coverage.slice(1)}
+        cue={coverage === 'complete' ? 'good' : coverage === 'partial' ? 'warn' : undefined} />
+      <Metric label="Missing usage" value={data.missingUsageCount} cue={data.missingUsageCount ? 'warn' : undefined} />
+      <Metric label="Offline gaps" value={data.offlineGaps} cue={data.offlineGaps ? 'warn' : undefined} />
+    </dl>
+    {data.labels.length > 0 && <p className="usage-labels">{data.labels.map(label => label.replaceAll('-', ' ')).join(' · ')}</p>}
   </>;
 }
 
