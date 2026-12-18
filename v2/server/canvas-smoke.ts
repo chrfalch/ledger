@@ -1001,6 +1001,7 @@ try {
         '--import', 'tsx', 'v2/client/local.ts', join(directory, 'planning.sqlite'), spaceId, 'open', 'Canvas workshop',
       ]);
       await page.waitForFunction(() => document.querySelector('h1')?.textContent === 'Canvas workshop' && location.hash.startsWith('#canvas'));
+      await spaces.click();
       await button('Vertical').click();
       await page.waitForFunction(() => document.querySelector('h1')?.textContent === 'Vertical');
       await page.waitForTimeout(2500);
