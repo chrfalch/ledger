@@ -5,7 +5,7 @@
 **Systems:** ledger CLI, ledger serve, ledger store, ledger mod, ledger-t3 mod, visualiser
 **Author:** Codex
 **Date:** 2026-12-15
-**Updated:** 2026-12-16
+**Updated:** 2026-12-18
 **Related:** LLP 0000, LLP 0001, LLP 0002, LLP 0003, LLP 0004, LLP 0005, LLP 0006, LLP 0008, LLP 0010, LLP 0011
 
 ## Proposal
@@ -20,20 +20,86 @@ and how agents communicate**. Keep the task records, worktrees, workflow
 rules and tools people use. Run the new decision logic alongside the old
 one on recorded inputs before giving it permission to start a thread.
 
-**Ship a multi-task feature from the canvas with T3 alongside it.**
-[LLP 0010](0010-ledger-v2-vision.explainer.md) describes the working model.
-Use T3 for planning, discussion and detailed agent output. Use Ledger for
-structured edits, status, decisions and execution. Open GitHub for PR
-inspection. Measure avoidable handoffs such as copying thread IDs or
-repairing state manually. Keep a separate proof for protected merge
-through Ledger. No built-in chat or full forge client is required.
+**Continue a task tree from any compatible agent.** In the first
+everyday version an agent pulls context on demand through the CLI or
+equivalent MCP tools. The operator initiates work in conversation.
+The canvas supports planning, inspection and decisions. T3 is one
+host for that conversation. [LLP 0010](0010-ledger-v2-vision.explainer.md)
+describes the experience.
 
-A user should be able to open the visualiser on a machine without a
-checkout, choose a task and see which machine will run it and why. If
-they click twice, close the browser or lose the network, they should be
-able to return to that same start and find the work thread or a concrete
-reason why it did not start. A CLI invocation and a parent launching a
-child should follow the same rules.
+### Everyday contract
+
+Keep the core usable without a harness adapter, startup hook, persistent
+thread or launch service. Store stable task, run and operation identities.
+Treat harness links as optional navigation. Agents use their own tools
+for delegation and questions where available. Skills explain the protocol.
+A missing capability leaves the relevant action pending with a reason.
+
+One orchestrator owns a parent tree across repositories, with separate
+delivery rules and credentials for each target. Another session may read
+authorised context and relay an instruction to that owner. Persist the
+instruction, acknowledgement and outcome separately. Recheck changed
+constraints before further effects. If the owner disappears, preserve
+pending work and require the operator to choose a successor. Fence the
+outgoing writer before transfer. Reading a task grants no ownership.
+
+A ready dependency, incoming message or PR change can update durable
+state without inference. A future check-in retrieves pending actions.
+Idle work can remain ready indefinitely. Continuing an authorised run
+still requires valid ownership, scope, budget and permissions. New work
+requires explicit direction. Offer a pull inbox, with push and automated
+wake helpers deferred.
+
+The T3 pilot below and later browser-start, launch, queue and wake
+experiments qualify specific optional routes. Their automatic dispatch
+and timing requirements apply only when those routes are enabled.
+Keep every applicable safety gate for real effects. Unsupported proof
+disables the protected operation. The everyday path confers no exception
+to production identity, isolation, durability or migration requirements.
+
+### Task working memory
+
+Store a bounded, structured current record per task in SQLite alongside
+revision history. Support targeted reads and atomic, revision-checked
+edits with replay-safe operation IDs. Give entries stable identities.
+Include a concise operator summary, goal, constraints, steps, decisions
+with rationale and provenance, rejected alternatives, evidence references,
+open questions and next action. Distinguish observations, inferences and
+operator decisions. Record important changes during planning, even before
+code exists. Keep permission records authoritative outside this text.
+
+Start with v1's 16,000-character budget for the rendered active record.
+Return size and largest sections on request or overflow. Reject oversized
+updates without losing the prior revision. Let the agent propose a
+compaction and ask before retiring material. Keep superseded entries
+retrievable by revision. Preserve active constraints, unresolved questions
+and reasons that still affect implementation. Keep large evidence outside
+the record and load it by reference.
+
+The orchestrator chooses where shared knowledge belongs. Reference an
+existing LLP, section and relevant revision from the parent when it
+already explains the decision. Children pull applicable parent entries
+and keep their own progress. Surface changed or missing references on
+resume. Never silently treat outdated guidance as current.
+
+### Independent PR tracking
+
+Key a tracked PR by forge, repository identity and number. Allow zero
+or more task links. Register or stop tracking explicitly or through an
+agreed workflow. Keep the last observed head, checks, comments, reviews,
+merge or closure and freshness. Deduplicate observations, reconcile on
+reconnect and report gaps. Expose changes since a cursor and current
+state to agents and the visualiser. Reading changes leaves decisions open.
+A closed PR alone cannot satisfy a merge condition. Monitoring grants
+no publishing authority.
+
+On external waits, checkpoint and release idle compute and capacity
+once safe. By default remove reproducible outputs, dependencies and
+the disposable checkout after verifying stopped writers, recoverable
+source, pin and retained evidence. Honour explicit retention requests.
+Preserve dirty, unpushed or uncertain work and flag the reason. Rebuild
+from verified source on resumption. Waiting never authorises destructive
+retirement, branch deletion or loss of local-only material.
 
 This is a proposal for a selective rewrite. It authorises no deployment,
 data conversion, cancellation or removal. The first experiment remains
@@ -305,10 +371,10 @@ required artifacts are retrievable before approval and retirement. If
 upload, integrity or retrieval fails, show the gap and block those steps.
 An offline worker need not reconnect to serve an acknowledged upload.
 
-### Deliver from the canvas alongside T3
+### Follow delivery on the canvas
 
 Create the parent, review or edit the proposed split, set dependencies
-and select a delivery mode. Start the run, answer questions, inspect
+and select a delivery mode. Ask the agent to start the run. Answer questions, inspect
 failures, request corrections and resume eligible work. Show the checks, review findings and exact
 revision before merge. Retain the combined diff and link to the forge at that revision. Bind each
 protected action to the authorised person, run and current revision.
@@ -1050,9 +1116,9 @@ without a trustworthy correlation mechanism.
 
 ### Other operations
 
-- **Quick work** uses a separately authorised `thread.start` with no task.
-  Bind the exact prompt, project, installation and execution settings.
-  `/ledger:go <slug> --new-thread` always takes the task path.
+- **Quick Work** stays outside Ledger. An agent may separately register
+  the resulting PR for follow-up without creating a task.
+
 - **Move** asks the current owner to check the active session and worktree
   and publish a handover. Start at the destination only after the matching
   synced result. A dirty checkout, offline owner or ambiguous result leaves
@@ -1274,6 +1340,10 @@ scanning, write guards and operator-only command handling.
 
 ## Build and decide in stages
 
+These stages qualify production execution and cutover. The everyday
+pull workflow has its own [handover trial](0011-ledger-v2-implementation.plan.md#clean-context-trial-and-measurement).
+A passing trial does not qualify an optional launch route or vice versa.
+
 Each stage has a stop condition. Keep the current implementation usable
 while evaluating the next stage.
 
@@ -1316,8 +1386,8 @@ while evaluating the next stage.
    against v1 before expanding the rewrite.
 5. **Expand in isolation.** Run the LLP 0010 demonstration with a metered
    research child before adding delivery modes. Verify context recovery
-   and an applied answer. Test parent runs, questions, moves, quick
-   work and retirement against the acceptance matrix. Rehearse migration
+   and an applied answer. Test parent runs, questions, moves and
+   retirement against the acceptance matrix. Rehearse migration
    and restore before enabling production writes.
 6. **Cut over an entire isolated store.** For the personal installation,
    an agent coordinates a one-time move when the operator requests it.
@@ -1400,7 +1470,7 @@ deterministic in-process cases and real process, store and adapter tests.
 | Personal identity | Allow draft creation on a feature branch. Reject comments, changed destinations, revoked grants and an account switch after a move. Lose the reply and recover one draft. |
 | Child continuation | Checkpoint a time-boxed ordinary child, clear context and lose the queue or launch reply. Race a duplicate continuation request and a concurrent takeover or open question, expire the deadline before continuation and separately grant an explicit extension. Verify one checkpoint-bound ownership transition, no second task or thread, stale outgoing-generation rejection and deadline enforcement. |
 | Budget and measurement | Race two children under a one-agent cap. Extract usage from local transcripts across a subagent delegate and a context reset, replay duplicate and partial-stream uploads, then take the worker offline after durable upload acknowledgement. Verify a second device reports exact deduplicated usage, one deadline across resets and moves, visible missing-usage and unknown-price labels and a pinned workflow through rollback. |
-| Waiting for review | Reclaim disposable outputs while keeping source, worktree and PR links. Restore dependencies on another eligible host from verified pushed work. Block if local changes are unresolved. |
+| Waiting for review | Reclaim disposable outputs while preserving source and PR links and releasing the clean checkout by default. Restore dependencies on another eligible host from verified pushed work. Block if local changes are unresolved. |
 | Canvas and T3 feature | With a configured fleet, start from a goal, approve the split, run two children in parallel and one dependent child, resolve a question and a failed check, review the combined change, merge and confirm retirement. Plan and discuss in T3. Inspect the PR on the forge if desired. Exercise protected merge in Ledger on a permitted fixture. Record every manual workaround. |
 | History and reconnect | Close the browser during a question. Reopen on another device, find the decision, answer once and see the dependent work resume. Rebuild after board cleanup. Verify historical state, causal links, redaction and no duplicate events or effects. |
 | Atomic mutation | Crash before and after SQLite commit, race two workers and lose the commit response. Verify one decision, grant consumption, event and recoverable assignment or none. |

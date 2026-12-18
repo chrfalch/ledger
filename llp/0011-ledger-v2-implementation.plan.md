@@ -3,9 +3,80 @@
 **Type:** Plan
 **Status:** Draft
 **Date:** 2026-12-16
+**Updated:** 2026-12-18
 **Related:** LLP 0002, LLP 0008, LLP 0009, LLP 0010
 
-## First use
+## Everyday work after the second interview
+
+The next milestone is **E6 · Pick up and continue work from any agent**.
+It replaces the proposed canvas Start control. The operator asks an
+agent to act. Opening a project, reading a plan or checking the inbox
+must leave execution idle. Apply the everyday contract in
+[LLP 0009](0009-ledger-v2.rfc.md#everyday-contract).
+
+### Implementation review and sequence
+
+The planning store already supports shared descriptions and atomic tree
+edits. The lab retains run timelines and the worktree trials provision
+fresh checkouts. These help recovery but do not by themselves reconstruct
+a planning conversation. The machine-note inbox and the lab's T3 handoff
+are separate experiments. Neither proves a general operator inbox or
+portable authorisation.
+
+1. **Working memory.** Extend the planning store and trusted CLI with
+   section reads, add, replace, retire, size check and history. Preserve
+   the existing description as the operator entry point. Test stale
+   writes, replay, overflow, cancelled compaction and retrieval of a
+   superseded rationale. Keep history out of default reads.
+2. **Fresh-session continuation.** Teach the planning skill to retrieve
+   a small index on task intent, then only relevant entries. Test in a
+   plain shell with no T3 variables, hooks, thread or provider service.
+   Keep ordinary conversation and Quick Work free of Ledger reads.
+3. **Ownership and check-in.** Test a second agent relaying a plan change
+   across a multi-repository tree. Require one owner, visible pending
+   instructions, acknowledgement and explicit succession after loss.
+   Show pending decisions on request. An unanswered confirmation, a
+   repeated suggestion or a read must never trigger an effect.
+4. **Follow-up.** Track a standalone PR and a linked PR. Replay duplicate
+   events, offline gaps, a new head and closure without merge. Verify
+   cursor reads, canvas visibility, unfollow and zero agent calls while
+   idle. Rehearse safe checkout release and reconstruction, including
+   retention overrides and an unpushed change that prevents release.
+
+Keep T1–T4 as the trusted T3 example. The later R2 canvas race, W1
+launch and wake proofs, isolated selection and protected delivery routes
+retain their separate gates. They do not block the first two steps.
+Defer push, unattended wake services, automatic PR discovery and
+personal ranking. Keep workflow suggestions conversational and reversible.
+No workstream here authorises migration or a new live execution route.
+
+### Clean-context trial and measurement
+
+Interrupt planning after a decision, a rejected alternative and an open
+question, before any PR exists. Give a fresh agent only the project
+request and access to Ledger and referenced files. Compare its account
+to a withheld checklist of goal, rationale, constraints, remaining
+uncertainty and next action. Repeat after compaction, with a different
+harness where available. Fail if the agent needs the original chat,
+invents an answer, starts work unasked or misses a changed parent rule.
+
+Use [Microsoft FreeHand](https://microsoft.github.io/FreeHand/) as a
+hypothesis to test locally. Give agents small tools, control over what
+they read and a visible meter. Let them choose how to investigate and
+when to propose pruning within the record budget. Keep hard constraints,
+consent and recovery checks independent of agent strategy.
+
+Compare a full briefing with selective retrieval on matched fixtures,
+model, budget and permissions. Measure first-read size, total tokens
+including subsequent lookups, priced cost, elapsed time, bookkeeping,
+operator corrections and checklist accuracy. Include retries and failed
+runs. Show observed usage, estimates and missing coverage separately.
+The [v1 baseline](../docs/freehand-baseline-2026-12.md) covered eleven
+tasks on one machine and missed Codex usage. It cannot establish savings
+for v2. Keep a simpler procedure only if it preserves quality, safety and
+recovery. Record the workflow version and allow rollback.
+
+## First use in the original pilot
 
 Plan Ledger's remaining work on its own canvas. Open a space, create ideas
 and tasks, move and fold branches, and ask a T3 thread to edit a selected

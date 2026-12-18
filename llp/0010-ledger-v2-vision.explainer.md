@@ -5,6 +5,7 @@
 **Systems:** visualiser, ledger CLI, ledger serve, ledger store, ledger-t3 mod
 **Author:** Codex, from the operator interview
 **Date:** 2026-12-16
+**Updated:** 2026-12-18
 **Related:** LLP 0001, LLP 0002, LLP 0004, LLP 0005, LLP 0006, LLP 0008, LLP 0009, LLP 0011
 
 ## A day with Ledger
@@ -24,7 +25,7 @@ when it applied my answer. Other branches kept moving overnight.
 I select a screenshot and a task and ask an agent to interview me about a
 new feature. As we talk, I see the plan take shape. I ask for CI coverage
 and a row appears in the card. I ask to promote the third row and it
-becomes a connected child. I start the research and keep talking about
+becomes a connected child. I ask the agent to start the research and keep talking about
 another idea. Closing the browser leaves the research running.
 
 This is the intended experience. [LLP 0009](0009-ledger-v2.rfc.md) covers
@@ -43,7 +44,7 @@ accounts, machines, agent names or preferred review process.
 Judge v2 by successful work with fewer interruptions, reliable recovery,
 fast tests and understandable decisions. Agents should spend less effort
 finding ready work, reconstructing context and keeping the board current.
-Ledger should supply the next eligible task with its context and reflect
+On request, Ledger should supply the next eligible task with its context and reflect
 execution on the canvas without a second reporting step. The early code reduction estimate
 has served its purpose. Preserve useful v1 behaviour even where a rewrite
 would look simpler on paper.
@@ -68,7 +69,7 @@ silently reparent it. Make a change to an edge a deliberate edit.
 | Backlog task | A commitment to pursue work. Promote an idea with its original context intact. Start separately. |
 | Subtask | A compact row within a card. The parent can do it or delegate it. Promote it when it needs a separate plan. |
 | Child task | A full task with its own progress, dependencies, subtasks and children. |
-| PR | A prominent linked deliverable within a card. Open GitHub for detailed review. |
+| PR | Follow changes independently or link a deliverable to a task. Open GitHub for detailed review. |
 
 Ideas should remain easy to find without crowding the active canvas.
 Support deliberate backlog housekeeping. Avoid automatic promotion,
@@ -80,8 +81,8 @@ to implementation. Keep Kanban available as a secondary view. The current
 dense text list is a low priority. A freeform canvas need not ship all
 these objects before it helps with real work.
 
-Automatic layout wraps at five cards per row or fewer on narrow displays.
-Apply the same limit inside parent groups. Prefer a readable view starting
+On explicit Auto layout, wrap rows to the visible width at the current
+zoom, including inside parent groups. Zooming alone preserves positions. Prefer a readable view starting
 at the top and fitting the available width, even when more work continues
 below the viewport. Keep an explicit control to fit the entire graph.
 
@@ -105,7 +106,32 @@ available so outstanding work remains visible. This default is local to
 the view. Opening a compact card must not change shared placements.
 A report of verification is still separate from task completion.
 
-## Talk in T3, act on the canvas
+## Continue from any agent
+
+Opening a repository or asking a technical question costs no Ledger
+lookup. When I ask to resume a project, show the agent only relevant
+counts and ways to fetch details. For example, three unread items and
+a command to read them. Let the skill guide further reads. I may just
+want yesterday's reasoning repeated. Wait for me to delegate initiative.
+
+I can ask in a new session, on a different machine or through a different
+harness. One orchestrator owns the parent task, even if two React Native
+PRs and one Expo PR make up the feature. Relay my changes to that owner.
+If it is unavailable, let me choose who takes over. I accept that ready
+work may wait until check-in. I can ask what needs attention or open the
+inbox when convenient. No phone alerts needed.
+
+For a small self-contained fix, offer **Quick Work**. With my agreement
+the agent handles it directly, observing repository rules without
+consulting Ledger. Ask about creating a task if the scope grows.
+A PR from that fix can be followed independently of the task graph.
+
+While planning, keep the task ready for a handover. A fresh agent should
+know what we agreed, why we ruled out alternatives and where we stopped.
+Keep the operator summary short. The orchestrator can link to the relevant
+LLPs in the parent and leave the details in the repository.
+
+### T3 as an example
 
 Use the visualiser in T3's integrated browser or alongside T3 in a
 separate browser. In the personal fleet pilot, a selection tells the
@@ -119,9 +145,9 @@ operator chooses what each one sees. The rest of the canvas is off
 limits, including indirectly linked content.
 
 The planning conversation can begin without a task, repo or tree. Pick a
-model, research freely, interview, then create the agreed tasks. Launch a
-separate orchestrator for the feature. The planning thread stays available
-for the next topic. Asking an assistant to look across spaces would need
+model, research freely, interview, then create the agreed tasks. On request,
+the current agent or a separate agent can orchestrate the feature. The
+planning thread stays available for the next topic. Asking an assistant to look across spaces would need
 a separate, explicit selection or grant. Defer global retrieval.
 
 Keep voice, chat, raw output and tool details in T3. The standalone
@@ -131,7 +157,7 @@ experience before designing special mobile arrangements.
 
 ## Launch and authority
 
-Show the resolved defaults before launch and allow changes within policy.
+Show the resolved defaults in conversation before launch and allow changes within policy.
 Keep routine placement automatic. The operator should be able to say
 “Use one agent for up to an hour” on a research child or “Prioritise mobile
 until Monday” without programming a scheduler.
@@ -160,8 +186,7 @@ Preserve the working habits that motivated Ledger in the first place.
 - **Iterate.** Plan, implement, test, review, fix and review again.
   Keep specialised agents, hooks and gates. Record decisions, attempts,
   evidence and the next action as work happens. At a useful checkpoint,
-  save progress, clear context and continue through the existing
-  `/ledger:next` experience. A crash should lead back to the same work.
+  save progress and continue from the task in a fresh context. A crash should lead back to the same work.
 - **Persist proportionately.** Try inexpensive fixes and pursue well
   defined goals. Change approach when repeating a failure. Pause a branch
   when scope, cost or uncertainty grows materially. Explain the blocker
@@ -172,9 +197,9 @@ Preserve the working habits that motivated Ledger in the first place.
   clone and setup. Resume from verified source and saved context. Preserve
   local-only work and prevent competing writers before reassignment.
 - **Wait cheaply.** When a PR is the deliverable, keep the task waiting
-  through review. Reclaim reproducible build files and dependencies while
-  retaining the worktree. Reinstall when feedback arrives. A draft is a
-  useful stopping point. Verified delivery and retirement remain separate.
+  through review. Release compute, reproducible outputs and the clean
+  worktree once work is safely preserved, unless I ask to retain them.
+  Restore on demand. A draft is a useful stopping point. Verified delivery and retirement remain separate.
 - **Leave a useful record.** Put rationale, relevant alternatives and
   verification in the PR for future maintainers. Ledger holds working
   memory and inspectable history. Defer a separate knowledge base.
@@ -189,8 +214,20 @@ Keep detailed transcripts out of the activity log.
 Start new work on request. “Do another round of library triage” can use the
 last round as a starting point. End the round when complete. Monitoring
 agreed checks on active work is part of finishing it. Leave continuous
-discovery of unrelated issues out. A quick colleague PR review should
-need little ceremony. Whether it creates a visible task remains open.
+discovery of unrelated issues out. A colleague's PR can be followed without creating a task.
+
+Teach procedures in conversation. For a colleague's Expo PR I might ask
+for an @expo-bot review and wait. On SDK duty I may instead work through
+twenty PRs. For an internal React Native change I may authorise re-review
+after updates and still want to sign off on the exact reply. Multiple
+approvals may remain outstanding. These are examples the agent can recall
+and suggest in context. Keep them out of repository-independent code.
+
+Offer a short description with **OK** and **Cancel** in the conversation
+or accept an explicit text answer. Repeated choices never remove that
+gate. Cancellation leaves the proposed action unexecuted. Any broader
+authority must be explicit. Defer personal triage, prioritisation and
+reminders until experience shows which procedures are worth keeping.
 
 Make measurement part of the core from the first run. Preserve existing
 meter events and distinguish observed tokens, estimated cost, elapsed
@@ -239,5 +276,5 @@ decision, next action and metered usage from a second device.
 This exercises the everyday experience before tackling automatic merge,
 full playback or interactive previews. The later delivery trial and
 migration checks in LLP 0009 still apply. Keep open the exact priority
-and preemption rules, treatment of quick work, and mobile layout until
+and preemption rules and mobile layout until
 real use gives us evidence.
