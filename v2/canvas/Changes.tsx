@@ -123,8 +123,8 @@ function ChildPreview({ space, task }: { space: string; task: string }) {
   </small>;
 }
 
-export function ChangeBadge({ space, tasks, titles, open }: {
-  space: string; tasks: string[]; titles: Map<string, string>; open: () => void;
+export function ChangeBadge({ space, tasks, titles }: {
+  space: string; tasks: string[]; titles: Map<string, string>;
 }) {
   const id = useId();
   const [mode, setMode] = useState<'hover' | 'pinned'>();
@@ -156,7 +156,6 @@ export function ChangeBadge({ space, tasks, titles, open }: {
     }
     function escape(e: KeyboardEvent) {
       if (e.key === 'Escape') {
-        if (box.contains(document.activeElement)) anchor.focus({ preventScroll: true });
         dismiss();
       }
     }
@@ -176,36 +175,19 @@ export function ChangeBadge({ space, tasks, titles, open }: {
   return <>
     <button type="button" className="change-dot nodrag nopan" ref={trigger}
       aria-label={'Preview changes · ' + tasks.length + (tasks.length === 1 ? ' task' : ' tasks')}
-      aria-expanded={!!mode} aria-controls={mode ? id : undefined}
+      aria-expanded={!!mode} aria-describedby={mode ? id : undefined}
       onPointerEnter={e => { if (e.pointerType === 'mouse') { cancel(); setMode(m => m ?? 'hover'); } }}
-      onKeyDown={e => {
-        if (mode && e.key === 'Tab' && !e.shiftKey) {
-          e.preventDefault();
-          cancel();
-          setMode('pinned');
-          tip.current?.querySelector('button')?.focus();
-        }
-      }}
       onPointerLeave={leave} onFocus={e => { if (e.currentTarget.matches(':focus-visible')) setMode('hover'); }}
       onBlur={e => { if (!tip.current?.contains(e.relatedTarget)) setMode(undefined); }}
       onClick={e => { e.stopPropagation(); cancel(); setMode(m => m === 'pinned' ? undefined : 'pinned'); }}>
       {tasks.length}
     </button>
-    {mode && createPortal(<div ref={tip} className="change-preview" id={id} role="region" aria-label="What’s new"
-      onPointerEnter={cancel} onPointerLeave={leave}
-      onKeyDown={e => {
-        if (e.key === 'Tab' && e.shiftKey) {
-          e.preventDefault();
-          trigger.current?.focus({ preventScroll: true });
-        }
-      }} onBlur={e => {
-        if (!e.currentTarget.contains(e.relatedTarget) && e.relatedTarget !== trigger.current) setMode(undefined);
-      }}>
+    {mode && createPortal(<div ref={tip} className="change-preview" id={id} role="tooltip"
+      onPointerEnter={cancel} onPointerLeave={leave}>
       <strong>What’s new</strong>
       {tasks.slice(0, 3).map(task => <div key={task}><b>{titles.get(task) ?? task}</b>
         <ChildPreview space={space} task={task} /></div>)}
       {tasks.length > 3 && <p>+{tasks.length - 3} other changed tasks</p>}
-      <button type="button" onClick={() => { setMode(undefined); open(); }}>Open task →</button>
     </div>, document.body)}
   </>;
 }

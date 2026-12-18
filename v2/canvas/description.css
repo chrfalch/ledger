@@ -3,3 +3,22 @@
 .sheet .description-editor textarea { width: 100%; resize: vertical; font: inherit; font-weight: 400; line-height: 1.45; }
 .sheet .description-editor pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
 .description-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+
+.description-field { display: grid; gap: 4px; }
+.field-caption { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.prerequisites-caption { width: 100%; }
+.field-help { position: relative; flex: none; }
+.field-help button { min-width: 24px; min-height: 24px; padding: 0; }
+.field-help button span {
+  display: grid; place-items: center; width: 14px; height: 14px;
+  border: 1px solid currentColor; border-radius: 50%; font: 600 10px/1 system-ui;
+}
+.field-help [role=tooltip] {
+  position: absolute; z-index: 2; right: 0; top: 100%;
+  width: max-content; max-width: min(260px, calc(100vw - 48px));
+  padding: 7px 10px; border: 1px solid var(--border-strong); border-radius: 7px;
+  background: var(--surface); color: var(--text); box-shadow: var(--shadow);
+  font-size: 12px; font-weight: 400;
+  visibility: hidden;
+}
+.field-help:hover [role=tooltip], .field-help:focus-within [role=tooltip] { visibility: visible; }

@@ -42,8 +42,7 @@ try {
   await page.locator('#card-keyboard').focus();
   await page.keyboard.press('Shift+Tab');
   await tip.getByText('Build ready').waitFor();
-  await page.keyboard.press('Tab');
-  assert.ok(await tip.locator('button').evaluate(el => el === document.activeElement));
+  assert.equal(await tip.locator('button, a').count(), 0);
   await page.keyboard.press('Escape');
   await tip.waitFor({ state: 'detached' });
   assert.ok(await dot.evaluate(el => el === document.activeElement));
@@ -124,7 +123,10 @@ try {
   const bounds = (await tip.boundingBox())!;
   assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= 375 && bounds.y >= 0 && bounds.y + bounds.height <= 730);
   assert.equal(pending(file).unread, 2);
-  await tip.getByRole('button', { name: 'Open task' }).click();
+  assert.equal(await tip.locator('button, a').count(), 0);
+  await badge.tap();
+  await tip.waitFor({ state: 'detached' });
+  await page.locator('#card-keyboard').click();
   await page.locator('.changed-children').getByText(/ios ready/).waitFor();
   assert.equal(pending(file).unread, 2);
   await page.getByRole('button', { name: 'Edit title' }).click();

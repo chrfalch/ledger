@@ -112,7 +112,7 @@ function Card({ positionAbsoluteX, data, id, height, width: cardWidth }: NodePro
   return (
     <article data-agent-selected={agentSelected || undefined} className={`card${data.group ? ' nest' : ''} state-${state} ${item.kind}${folded ? ' folded' : ''}`} data-state={state} aria-label={cardLabel}>
       {!!changed && <ChangeBadge space={placement.spaceId} tasks={folded ? affected! : [item.id]}
-        titles={data.titles} open={() => open(item.id)} />}
+        titles={data.titles} />}
       {data.heading && <div className="stage-heading" role="heading" aria-level={3}
         style={{ left: data.heading.offset - 1, width: data.heading.span, '--band-height': data.heading.height + 'px', '--band-x': positionAbsoluteX + data.heading.offset - 1 + 'px', fontSize: `min(var(--stage-size, 14px), ${data.heading.clearance / 2.35}px)` } as React.CSSProperties}>
         {data.heading.label}

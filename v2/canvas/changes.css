@@ -96,7 +96,6 @@
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
-.change-preview > button { color: var(--accent); margin-top: 6px; }
 .changed-children button { white-space: normal; }
 .changed-children button > span { min-width: 0; overflow-wrap: anywhere; }
 

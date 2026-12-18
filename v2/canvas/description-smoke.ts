@@ -35,10 +35,12 @@ try {
     await page.goto('https://fixture.invalid/?' + id + '#s?task=' + id);
     const context = page.getByRole('textbox', { name: 'Context', exact: true });
     const save = page.getByRole('button', { name: 'Save description' });
+    await page.getByRole('button', { name: 'About Context' }).focus();
+    await page.getByRole('tooltip').filter({ hasText: 'Explain why this work matters' }).waitFor();
     await context.fill('draft\nnotes');
-    await page.getByLabel('Links (one per line)').fill('javascript:alert(1)');
+    await page.getByLabel('Links (one per line)', { exact: true }).fill('javascript:alert(1)');
     assert.equal(await save.isDisabled(), true);
-    await page.getByLabel('Links (one per line)').fill('https://example.org');
+    await page.getByLabel('Links (one per line)', { exact: true }).fill('https://example.org');
     store.apply({ action: 'set-description', id, revision: 1, operation: 'external-' + id,
       description: { context: 'concurrent edit', goal: '', acceptanceCriteria: '', links: [] } });
     await save.click();

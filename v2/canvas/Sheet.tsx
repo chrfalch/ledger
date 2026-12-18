@@ -1,7 +1,7 @@
 import { PullLink, WhatsNew } from './Changes';
 import { SelectForAgent } from './AgentSelection';
 import { Usage } from './Usage';
-import { DescriptionEditor } from './Description';
+import { DescriptionEditor, FieldHelp } from './Description';
 import { Execution } from './Execution';
 import { Worktree } from './Worktree';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
@@ -56,7 +56,10 @@ function Prerequisites({ entry, entries, disabled, save }: {
   const selected = choices.find(e => e.item.id === choice);
   return (
     <fieldset className="prerequisites" disabled={disabled}>
-      <legend>Prerequisites</legend>
+      <legend className="prerequisites-caption"><span className="field-caption">
+        Prerequisites
+        <FieldHelp label="Prerequisites" text="Add tasks that must be completed before this task can proceed. Choose an existing task from this space." />
+      </span></legend>
       <p>This task waits for its prerequisites. Edits apply across spaces and keep parent links intact.</p>
       <div role="status">
         {waitingFor.length ? waitingFor.map(({ item }) =>

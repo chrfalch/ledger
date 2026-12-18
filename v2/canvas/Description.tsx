@@ -1,5 +1,5 @@
 import { PullLink } from './Changes';
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { description } from '../core/description.js';
 import type { Item } from '../core/planning.js';
 import type { FixtureCommand } from '../server/commands.js';
@@ -7,11 +7,21 @@ import { uuid } from './api';
 import './description.css';
 
 const fields = [
-  ['context', 'Context', 4],
-  ['goal', 'Goal', 2],
-  ['acceptanceCriteria', 'Acceptance criteria', 3],
-  ['links', 'Links (one per line)', 2],
+  ['context', 'Context', 4, 'Explain why this work matters and include the background someone needs to pick it up.'],
+  ['goal', 'Goal', 2, 'Describe the outcome this task should achieve.'],
+  ['acceptanceCriteria', 'Acceptance criteria', 3, 'List the observable checks that show the work is complete.'],
+  ['links', 'Links (one per line)', 2, 'Add relevant issues, pull requests, documents, or T3 threads. Put one URL on each line.'],
 ] as const;
+
+export function FieldHelp({ label, text }: { label: string; text: string }) {
+  const id = useId();
+  return <span className="field-help">
+    <button type="button" aria-label={'About ' + label} aria-describedby={id}>
+      <span aria-hidden="true">i</span>
+    </button>
+    <span id={id} role="tooltip">{text}</span>
+  </span>;
+}
 
 function values(item: Item) {
   const { context = '', goal = '', acceptanceCriteria = '', links = [] } = item.description ?? {};
@@ -23,6 +33,7 @@ export function DescriptionEditor({ item, disabled, save }: {
   disabled: boolean;
   save: (commands: FixtureCommand[]) => void;
 }) {
+  const fieldId = useId();
   const [draft, setDraft] = useState<{ revision: number; fields: ReturnType<typeof values> }>();
   const current = values(item);
   const input = draft?.fields ?? current;
@@ -41,11 +52,15 @@ export function DescriptionEditor({ item, disabled, save }: {
   return <fieldset className="description-editor" data-unsaved-description={dirty} disabled={disabled}>
     <legend>Description</legend>
     <p>Shared across spaces · revision {item.revision}</p>
-    {fields.map(([key, label, rows]) => <label key={key}>{label}
-      <textarea rows={rows} value={input[key]} onChange={event => setDraft({
+    {fields.map(([key, label, rows, help]) => <div className="description-field" key={key}>
+      <div className="field-caption">
+        <label htmlFor={fieldId + key}>{label}</label>
+        <FieldHelp label={label} text={help} />
+      </div>
+      <textarea id={fieldId + key} rows={rows} value={input[key]} onChange={event => setDraft({
         revision: draft?.revision ?? item.revision, fields: { ...input, [key]: event.target.value },
       })} />
-    </label>)}
+    </div>)}
     {item.description?.links.map((url,i) => <PullLink key={i} url={url} />)}
     {error && <p role="alert">{error}</p>}
     {stale && <div role="alert">
