@@ -819,7 +819,9 @@ try {
       await page.locator('#card-left').waitFor();
       await page.getByRole('button', { name: /^Task state:/ }).click();
       await page.getByRole('checkbox', { name: 'Verified', exact: true }).uncheck();
-      await parent.getByText('2 hidden').waitFor();
+      const hidden = parent.getByText('2 hidden');
+      await hidden.hover();
+      assert.equal(await hidden.getAttribute('title'), 'Hidden by the state filter · 2 Verified');
       await parent.getByText('2/2 verified').waitFor();
       assert.equal(await parent.getByTitle(/Open child/).count(), 0);
       assert.equal(await page.locator('#card-left, #card-right').count(), 0);

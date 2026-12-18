@@ -242,7 +242,8 @@ intent only. It does not start work, grant access or approve changes.
 ### On-demand follow-up and usage
 
 A red dot on the space chooser indicates unseen changes in any space.
-Each affected space has a plain red dot. Task cards retain numbered badges.
+Each space in the list shows the number of distinct tasks with unread changes.
+Task cards retain numbered badges.
 Unread badges override the state filter until acknowledged. A folded parent
 shows its children’s badge without unfolding. The saved filter stays intact. To acknowledge all changes in the current space,
 use the double check in the toolbar or **More options** on narrow screens.

@@ -23,7 +23,7 @@ type Actions = {
   editRow: (id: string, rowId?: string) => void;
   save: (commands: FixtureCommand[]) => Promise<boolean>;
 };
-type CardNode = Node<Entry & Actions & { titles: Map<string, string>; group?: number; hiddenChildren?: number; heading?: StageHeading; autoFolded?: boolean; expand?: () => void; focused?: boolean }, 'card'>;
+type CardNode = Node<Entry & Actions & { titles: Map<string, string>; group?: number; hiddenChildren?: { count: number; tooltip: string }; heading?: StageHeading; autoFolded?: boolean; expand?: () => void; focused?: boolean }, 'card'>;
 
 export const cardStates = ['idea', 'planned', 'working', 'review', 'blocked', 'deferred', 'verified'] as const;
 type CardState = typeof cardStates[number];
@@ -99,7 +99,7 @@ function Card({ positionAbsoluteX, data, id, height, width: cardWidth }: NodePro
     latest ? `${latest.stage} (${latest.agent})` : item.kind === 'idea' ? 'Idea' : 'Task',
   ];
   if (count) summaryParts.push(count);
-  if (data.hiddenChildren) summaryParts.push(data.hiddenChildren + ' hidden by the state filter');
+  if (data.hiddenChildren) summaryParts.push(data.hiddenChildren.tooltip);
   if (checklist.length) summaryParts.push(`${done} of ${checklist.length} subtasks checked`);
   if (needs > 0) summaryParts.push(`${needs} ${needs === 1 ? 'prerequisite' : 'prerequisites'}`);
   const { agentSelected, toggle } = useAgentSelection(item.id);
@@ -139,8 +139,8 @@ function Card({ positionAbsoluteX, data, id, height, width: cardWidth }: NodePro
           {progress && <span className="chip progress child-progress" title={count}>
             {count}
           </span>}
-          {!!data.hiddenChildren && <span className="chip hidden-count" title="Child tasks hidden by the state filter">
-            {data.hiddenChildren} hidden
+          {!!data.hiddenChildren && <span className="chip hidden-count" title={data.hiddenChildren.tooltip}>
+            {data.hiddenChildren.count} hidden
           </span>}
           {showProgress && <span className={`chip progress${allChecked ? ' all-checked' : ''}`}
             title={`${done} of ${checklist.length} subtasks checked (checklist)`}>
@@ -392,13 +392,26 @@ export function Canvas({ camera, recordCamera, cue, related, clearRelated, board
   // Project rows before sizing frames so excluded children don't return as
   // text links or reserve header space. Preserve checklist and out-of-space rows.
   const hidden = useMemo(() => {
-    const excluded = new Set(filtered ? entries.filter(e => e !== focus && !passesState(e)).map(e => e.item.id) : []);
-    const parents = new Map<string, { entry: Entry; count: number }>();
+    const excluded = new Map<string, CardState>();
+    if (filtered) for (const entry of entries) {
+      if (entry !== focus && !passesState(entry)) excluded.set(entry.item.id, cardState(entry));
+    }
+    const parents = new Map<string, { entry: Entry; badge: { count: number; tooltip: string } }>();
     if (excluded.size) for (const entry of entries) {
       if (!entry.rows?.length || (entry.placement.folded && !focus)) continue;
-      const rows = entry.rows.filter(row => !row.childId || !excluded.has(row.childId));
+      const counts = new Map<CardState, number>();
+      const rows = entry.rows.filter(row => {
+        const state = row.childId && excluded.get(row.childId);
+        if (!state) return true;
+        counts.set(state, (counts.get(state) ?? 0) + 1);
+        return false;
+      });
+      if (!counts.size) continue;
       const count = entry.rows.length - rows.length;
-      if (count) parents.set(entry.item.id, { entry: { ...entry, rows }, count });
+      const breakdown = cardStates.filter(state => counts.has(state))
+        .map(state => counts.get(state) + ' ' + state[0].toUpperCase() + state.slice(1));
+      const tooltip = 'Hidden by the state filter · ' + breakdown.join(' · ');
+      parents.set(entry.item.id, { entry: { ...entry, rows }, badge: { count, tooltip } });
     }
     return { excluded, parents };
   }, [entries, filtered, focus, passesState]);
@@ -472,7 +485,7 @@ export function Canvas({ camera, recordCamera, cue, related, clearRelated, board
     for (let at = id; owner.has(at); at = owner.get(at)!) depth++;
     depths.set(id, depth);
     return {
-      id, className: id === related ? 'focus-root' : undefined, type: 'card', data: { ...entry, ...actions, titles, focused: !!focus, group: frame?.count, hiddenChildren: hidden.parents.get(id)?.count,
+      id, className: id === related ? 'focus-root' : undefined, type: 'card', data: { ...entry, ...actions, titles, focused: !!focus, group: frame?.count, hiddenChildren: hidden.parents.get(id)?.badge,
         autoFolded: autoFold(entry), expand: () => setInitiallyFolded(ids => {
           const next = new Set(ids);
           next.delete(id);

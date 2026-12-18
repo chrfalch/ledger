@@ -36,7 +36,8 @@ try {
   const menu = page.locator('.space-trigger');
   assert.equal(await menu.locator('.change-dot').textContent(), '');
   assert.equal(await page.locator('.card:has(#card-keyboard) > .change-dot').textContent(), '1');
-  assert.ok(Math.abs((await menu.locator('.change-dot').boundingBox())!.height - 14) < 0.5);
+  const indicator = (await menu.locator('.change-dot').boundingBox())!;
+  assert.ok(indicator.height >= 6 && indicator.height <= 9 && indicator.height === indicator.width);
   const dot = page.locator('.card:has(#card-keyboard) > .change-dot');
   const tip = page.locator('.change-preview');
   await page.locator('#card-keyboard').focus();
@@ -71,8 +72,8 @@ try {
     assert.ok(Math.abs(positions[0] - positions[1]) < 1, 'Reserve the current-space checkmark column');
   };
   await checkAlignment();
-  assert.deepEqual(await page.locator('.space-option .change-dot').allTextContents(), ['', '']);
-  assert.equal(await page.locator('.space-option[aria-current=true]').getAttribute('aria-description'), 'Unseen changes');
+  assert.deepEqual(await page.locator('.space-option .change-dot').allTextContents(), ['2', '1']);
+  assert.equal(await page.locator('.space-option[aria-current=true]').getAttribute('aria-description'), '2 unread tasks');
   await page.keyboard.press('Escape');
   const filter = page.getByRole('button', { name: /^Task state:/ });
   await filter.click();
@@ -103,7 +104,9 @@ try {
   await page.setViewportSize({ width: 375, height: 730 });
   await menu.click();
   await checkAlignment();
-  await page.locator('.space-option[aria-current=true] .change-dot').waitFor();
+  const remaining = page.locator('.space-option[aria-current=true] .change-dot');
+  assert.equal(await remaining.textContent(), '1');
+  assert.ok(Math.abs((await remaining.boundingBox())!.height - 14) < 0.5);
   const cleared = page.waitForResponse(r => r.url().endsWith('/changes/seen') && r.ok());
   assert.equal(await page.locator('.spaces-overlay').getByText(/Changed tasks|Mark all/).count(), 0);
   await page.keyboard.press('Escape');

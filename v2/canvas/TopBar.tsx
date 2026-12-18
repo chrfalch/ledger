@@ -344,7 +344,7 @@ export function TopBar({
   const compact = useMediaQuery('(max-width: 820px)');
   const [openMenu, setOpenMenu] = useState<Menu | null>(null);
   const changes = useChanges();
-  const changedSpaces = new Set(changes.spaces.filter(g => g.items.length).map(g => g.space));
+  const changedSpaces = new Map(changes.spaces.filter(g => g.items.length).map(g => [g.space, g.items.length]));
   const addTrigger = useRef<HTMLButtonElement>(null);
   const spaceTrigger = useRef<HTMLButtonElement>(null);
   const bookmarksTrigger = useRef<HTMLButtonElement>(null);
@@ -566,7 +566,7 @@ export function TopBar({
             <div className="overlay-list" role="group" aria-label="Spaces">
               {spaces.map(item => {
                 const current = space?.id === item.id;
-                const changed = changedSpaces.has(item.id);
+                const count = changedSpaces.get(item.id);
                 return (
                   <button
                     key={item.id}
@@ -574,7 +574,7 @@ export function TopBar({
                     className="overlay-item space-option"
                     disabled={disabled}
                     aria-current={current ? 'true' : undefined}
-                    aria-description={changed ? 'Unseen changes' : undefined}
+                    aria-description={count ? count + (count === 1 ? ' unread task' : ' unread tasks') : undefined}
                     title={item.title}
                     onClick={() => {
                       closeMenu('spaces', current);
@@ -583,7 +583,7 @@ export function TopBar({
                   >
                     <Icon name="space" />
                     <span className="overlay-item-label">{item.title}</span>
-                    {changed && <span className="change-dot" aria-hidden="true" />}
+                    {count && <span className="change-dot" aria-hidden="true">{count}</span>}
                     <CheckIcon className="overlay-check" />
                   </button>
                 );

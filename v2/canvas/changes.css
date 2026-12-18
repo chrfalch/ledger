@@ -15,6 +15,12 @@
   text-align: center;
   pointer-events: none;
 }
+.space-trigger > .change-dot {
+  font: inherit;
+  min-width: 1ex;
+  height: 1ex;
+  padding: 0;
+}
 .card > .change-dot {
   position: absolute;
   z-index: 2;
