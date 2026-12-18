@@ -74,6 +74,8 @@ export type OfflineGapRecord = Readonly<{
 export type CoverageLabel =
   | 'unknown-price'
   | 'missing-usage'
+  | 'unfinished-stream'
+  | 'unmetered-attempt'
   | 'unuploaded-offline-gap'
   | 'failed-attempt'
   | 'unresolved-attempt'
@@ -421,7 +423,7 @@ export class LocalMeterJournal {
     this.#db.close();
   }
 
-  recordUsage(record: ExtractedUsageRecord): 'inserted' | 'updated' | 'duplicate' {
+  recordUsage(record: ExtractedUsageRecord, options: { pinAttribution?: boolean } = {}): 'inserted' | 'updated' | 'duplicate' {
     verifyUsageKey(record);
     if (record.installation !== this.installation) {
       throw new Error(`Usage installation ${record.installation} does not match journal ${this.installation}`);
@@ -453,7 +455,13 @@ export class LocalMeterJournal {
         return 'inserted';
       }
 
-      const decision = compareUsageSnapshot(rowToUsage(existingRow), record);
+      const previous = rowToUsage(existingRow);
+      if (options.pinAttribution) {
+        for (const key of ['taskId', 'parentTaskId', 'sessionId', 'runId', 'attemptId', 'workflowVersion', 'delegateRole'] as const) {
+          if (previous[key] !== record[key]) throw Error('Conflicting usage attribution');
+        }
+      }
+      const decision = compareUsageSnapshot(previous, record);
       if (decision === 'keep') return 'duplicate';
 
       // A newer/final snapshot supersedes an earlier snapshot and must be re-uploaded.
@@ -959,6 +967,9 @@ export class HubMeterStore {
     const workflowVersions = new Set<string>();
     const unpricedModels = new Set<string>();
     let missingUsageCount = 0;
+    let unfinished = false;
+    const metered = new Set<string>();
+    let unmeteredAttempt = false;
     let firstExecutionAt: number | null = null;
     let lastObservedAt: number | null = null;
 
@@ -986,11 +997,16 @@ export class HubMeterStore {
         continue;
       }
 
+      if (!rec.isFinal) unfinished = true;
       if (rec.usageStatus === 'missing') {
         missingUsageCount += 1;
         continue;
       }
 
+      if (rec.isFinal) {
+        metered.add(JSON.stringify([rec.taskId, rec.runId, rec.attemptId]));
+        metered.add(JSON.stringify([rec.taskId, null, rec.attemptId])); // Legacy events omit runId.
+      }
       addToBucket(observed, rec);
       bump(byModel, rec.model, rec);
       bump(byDelegateRole, rec.delegateRole ?? 'main', rec);
@@ -1039,6 +1055,7 @@ export class HubMeterStore {
           break;
         case 'attempt':
           attempts += 1;
+          if (!metered.has(JSON.stringify([event.taskId, event.runId, event.attemptId]))) unmeteredAttempt = true;
           if (event.attemptStatus === 'failed' && event.attemptId) failedAttempts.add(event.attemptId);
           if (event.attemptStatus === 'unresolved' && event.attemptId) unresolvedAttempts.add(event.attemptId);
           if (event.startedAt !== null && event.endedAt !== null) {
@@ -1064,6 +1081,8 @@ export class HubMeterStore {
 
     const labels: CoverageLabel[] = [];
     if (unpricedModels.size > 0) labels.push('unknown-price');
+    if (unmeteredAttempt) labels.push('unmetered-attempt');
+    if (unfinished) labels.push('unfinished-stream');
     if (missingUsageCount > 0) labels.push('missing-usage');
     if (unuploadedOfflineGaps.length > 0) labels.push('unuploaded-offline-gap');
     if (failedAttempts.size > 0) labels.push('failed-attempt');
@@ -1071,6 +1090,7 @@ export class HubMeterStore {
     if (observedSummary.messages === 0) labels.push('no-observed-usage');
 
     const hasCostGap =
+      unfinished || unmeteredAttempt || observedSummary.messages === 0 ||
       unpricedModels.size > 0 ||
       missingUsageCount > 0 ||
       unuploadedOfflineGaps.length > 0 ||

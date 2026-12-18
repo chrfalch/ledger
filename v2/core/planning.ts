@@ -717,6 +717,25 @@ export class PlanningStore {
     }, 'read');
   }
 
+  // Provision lazily on write so opening an older fixture remains read-only.
+  preferences(space: string, viewer: string, update?: import('./preferences.js').Preferences) {
+    return this.#transaction(() => {
+      if (!this.#db.prepare('SELECT 1 FROM spaces WHERE id=?').get(space)) return undefined;
+      if (update) {
+        this.#db.exec(`CREATE TABLE IF NOT EXISTS view_preferences (
+          space TEXT NOT NULL REFERENCES spaces(id), viewer TEXT NOT NULL,
+          value TEXT NOT NULL, PRIMARY KEY(space, viewer)
+        ) STRICT`);
+        this.#db.prepare(`INSERT INTO view_preferences VALUES (?, ?, ?)
+          ON CONFLICT(space, viewer) DO UPDATE SET value=excluded.value`).run(space, viewer, JSON.stringify(update));
+        return update;
+      }
+      if (!this.#db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='view_preferences'").get()) return null;
+      const row = this.#db.prepare('SELECT value FROM view_preferences WHERE space=? AND viewer=?').get(space, viewer);
+      return row ? JSON.parse(String(row.value)) : null;
+    }, update ? 'write' : 'read');
+  }
+
   listSpaces(): Space[] {
     return this.#transaction(() => this.#db.prepare('SELECT id, title, revision FROM spaces ORDER BY id').all()
       .map(row => ({ ...row, ...this.#repositories(row.id as string) }) as Space), 'read');

@@ -2,11 +2,31 @@
 
 Compact R2c metering slice for [LLP 0009](../../llp/0009-ledger-v2.rfc.md#workflows-resource-limits-and-measurement)
 and [LLP 0011](../../llp/0011-ledger-v2-implementation.plan.md#module-boundaries-and-data).
-Uses synthetic provider usage messages, disposable SQLite databases, and fake clocks.
-No live transcripts, operator data, board routes, launches, or network transport are touched.
+Tests use synthetic provider messages, disposable SQLite databases and fake clocks.
+
+## C.1 · Import one Claude Code session
+
+Use a trusted regular JSONL file containing one session for one attempt. Supply the
+known attribution explicitly. Use a private local directory for the SQLite outbox.
 
 ```sh
-npx tsx --test v2/meter/meter.test.ts
+node --import tsx v2/meter/claude.ts ./session.jsonl ./outbox.sqlite \
+  '{"installation":"worker-1","taskId":"t1","runId":"r1","attemptId":"a1","sessionId":"s1","workflowVersion":"v1"}'
+```
+
+The importer streams assistant messages and journals IDs, times, model and
+usage only. It never scans other files or uploads data. Reuse the same scope
+when rescanning after interruption. Each message commits independently.
+A changed attribution for an existing message fails the import. An explicit
+stop reason marks a final observation. Missing usage or unfinished streams
+cannot establish full cost coverage. The printed counters describe input
+lines, including partial updates later superseded by final records.
+Exit 2 flags malformed, mismatched, missing-usage or empty input. Exit 1
+indicates failure. Skipped and malformed input cannot be inferred from
+the outbox alone, so retain the import summary for reconciliation.
+
+```sh
+npx tsx --test v2/meter/*.test.ts
 npm run typecheck:v2
 ```
 
@@ -41,8 +61,7 @@ npm run typecheck:v2
 ## Remaining gaps before production R2/O1
 
 1. **Live transcript extraction & hook ingestion**: No real local transcript tailer/scanner
-   (Claude JSONL, Codex app-server/rollout logs, T3/Antigravity provider logs) is wired yet;
-   inputs are synthetic provider messages only.
+   is wired yet. Claude JSONL supports explicit file import. Other providers use synthetic inputs.
 2. **Authenticated network transport & off-host recovery barrier**: `createInProcessTransport`
    is a local test seam. Production R2 requires authenticated worker-to-hub upload over the
    network and hub acknowledgement gated on the encrypted off-host recovery journal barrier.

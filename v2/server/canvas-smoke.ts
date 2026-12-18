@@ -681,7 +681,7 @@ try {
       await page.waitForTimeout(500);
       assert.notEqual(await page.locator('.zoom output').innerText(), beforeZoom);
       assert.deepEqual(await positions(), initial);
-      const viewParam = () => new URLSearchParams(location.hash.split('?')[1]).get('view');
+      const viewParam = () => document.querySelector<HTMLElement>('.react-flow__viewport')?.style.transform;
       const savedCamera = await page.evaluate(viewParam);
       assert.ok(savedCamera);
       await page.reload();
@@ -699,11 +699,15 @@ try {
       await button('Task state: All states').click();
       await page.getByRole('checkbox', { name: 'Verified' }).uncheck();
       await page.keyboard.press('Escape');
-      await page.waitForURL(url => url.hash.includes('states='));
+      await page.waitForFunction(() => location.hash === '#wrap');
+      await page.waitForTimeout(200);
       await page.reload();
       await button('Task state: Except Verified').waitFor();
-      await page.goBack();
+      await button('Canvas workshop').click();
       await button('Task state: All states').waitFor();
+      await button('Wrap test').click();
+      await button('Task state: Except Verified').waitFor();
+      assert.equal(new URL(page.url()).hash, '#wrap');
 
     });
     await run(async store => {
@@ -845,7 +849,7 @@ try {
       await linkedTitle.waitFor();
       assert.equal(await linkedTitle.inputValue(), 'second');
       await button('Close').click();
-      await page.waitForURL(url => url.hash.startsWith('#nested?') && !url.hash.includes('task='));
+      await page.waitForURL(url => url.hash === '#nested');
       await page.goBack();
       await linkedTitle.waitFor();
       await page.goForward();

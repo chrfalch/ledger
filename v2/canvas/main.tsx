@@ -1,4 +1,4 @@
-import { cameraValue, readRoute } from './navigation';
+import { loadPreferences, readRoute, savePreferences } from './navigation';
 import type { Viewport } from '@xyflow/react';
 import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -74,10 +74,8 @@ function StatePicker({ value, change, disabled }: {
 }
 
 function App() {
-  const [collapsed, setCollapsed] = useState(() => {
-    try { return localStorage.getItem('ledger.v2.sidebar') === 'closed'; }
-    catch { return false; }
-  });
+  const [collapsed, setCollapsed] = useState(false);
+  const preferences = useRef<{ space: string; value: import('../core/preferences').Preferences } | null>(null);
   const sidebarButton = useRef<HTMLButtonElement>(null);
   const sidebarLabel = collapsed ? 'Open sidebar' : 'Close sidebar';
   const sidebarToggle = (
@@ -89,10 +87,6 @@ function App() {
       <Icon name="sidebar" />
     </button>
   );
-  useEffect(() => {
-    try { localStorage.setItem('ledger.v2.sidebar', collapsed ? 'closed' : 'open'); }
-    catch { /* The toggle still works when device storage is unavailable. */ }
-  }, [collapsed]);
   const [{ spaces, view, viewTag, cue }, setData] = useState<Awaited<ReturnType<typeof load>>>({
     spaces: [], view: undefined, viewTag: undefined, cue: undefined,
   });
@@ -130,21 +124,23 @@ function App() {
   useEffect(() => { dirty.current = false; }, [panel]);
   function recordCamera(camera: Viewport) {
     if (navigating.current || location.hash !== currentHash.current || !space) return;
-    const { params } = readRoute();
-    params.set('view', cameraValue(camera));
-    const hash = '#' + space.id + '?' + params;
-    if (hash !== currentHash.current) {
-      history.replaceState(null, '', hash);
-      currentHash.current = hash;
-    }
+    const active = preferences.current;
+    if (!active || active.space !== space.id) return;
+    const old = active.value.camera;
+    if (old && old.x === camera.x && old.y === camera.y && old.zoom === camera.zoom) return;
+    active.value = { ...active.value, camera };
+    savePreferences(space.id, active.value);
   }
 
   async function refresh(id?: string, focus?: string, keepDetails?: string, linked?: string, route?: ReturnType<typeof readRoute>) {
-    if (drawerOpen) setPanel(undefined);
+    if (drawerOpen && id === space?.id) setPanel(undefined);
     setBusy(true);
     setProblem(undefined);
     try {
       const snapshot = await load(linked === undefined ? id : undefined);
+      const nextSpace = snapshot.view?.space.id;
+      const switching = nextSpace !== space?.id;
+      const saved = switching && nextSpace ? await loadPreferences(nextSpace) : undefined;
       if (route && route.space !== readRoute().space) return;
       if (linked !== undefined) {
         if (snapshot.view && snapshot.view.space.id === id && snapshot.view.entries.some(e => e.item.id === linked)) {
@@ -156,26 +152,20 @@ function App() {
         }
       }
       setData(snapshot);
-      // Only switch spaces or focus a local creation by remounting React Flow.
-      if (focus || snapshot.view?.space.id !== space?.id) {
+      if (!keepDetails || !snapshot.view?.entries.some(e => e.item.id === keepDetails)) setPanel(undefined);
+      if (switching) {
+        const value = saved ?? { collapsed: false, states: [...cardStates] };
+        preferences.current = saved === undefined || !nextSpace ? null : { space: nextSpace, value };
+        setFilter(cardStates.filter(s => value.states.includes(s)));
+        setCollapsed(value.collapsed);
+        setRelated(snapshot.view?.entries.find(e => e.item.id === value.related)?.item.id);
+        if (!linked && value.panel) setPanel({ type: value.panel });
+        setFocusId(focus);
+        setRestored(prev => ({ epoch: prev.epoch + 1, camera: value.camera }));
+      } else if (focus && !route) {
         setRelated(undefined);
         setFilter(cardStates);
         setFocusId(focus);
-      }
-      if (!keepDetails || !snapshot.view?.entries.some(e => e.item.id === keepDetails)) setPanel(undefined);
-      if (route) {
-        const params = route.params;
-        const states = params.get('states')?.split(',');
-        setFilter(states && (states[0] === '' || states.some(v => cardStates.some(s => s === v)))
-          ? cardStates.filter(s => states.includes(s)) : cardStates);
-        const target = params.get('related');
-        setRelated(snapshot.view?.entries.find(e => e.item.id === target)?.item.id);
-        if (params.has('sidebar')) setCollapsed(params.get('sidebar') === 'closed');
-        const drawer = params.get('panel');
-        if (!linked && (drawer === 'machines' || drawer === 'activity')) setPanel({ type: drawer });
-        setFocusId(keepDetails);
-        setRestored(prev => ({ epoch: prev.epoch + 1, camera: route.camera }));
-      } else if (focus || snapshot.view?.space.id !== space?.id) {
         setRestored(prev => ({ epoch: prev.epoch }));
       }
     } catch (error) {
@@ -188,7 +178,7 @@ function App() {
   function followLink() {
     const route = readRoute();
     navigating.current = true;
-    const linked = route.params.get('task') ?? undefined;
+    const linked = route.task;
     void refresh(linked === undefined ? undefined : route.space, undefined, undefined, linked, route);
   }
 
@@ -199,23 +189,24 @@ function App() {
     if (!space) return;
     const restoring = navigating.current;
     navigating.current = false;
-    const old = readRoute();
-    const params = new URLSearchParams();
-    if (detailId) params.set('task', detailId);
-    if (filter.length !== cardStates.length) params.set('states', filter.join(','));
-    if (related) params.set('related', related);
-    if (drawer) params.set('panel', drawer);
-    params.set('sidebar', collapsed ? 'closed' : 'open');
-    const sameGraph = old.space === space.id && old.params.get('states') === params.get('states')
-      && old.params.get('related') === params.get('related');
-    if (sameGraph && old.camera) params.set('view', cameraValue(old.camera));
-    const hash = '#' + space.id + '?' + params;
+    const hash = '#' + space.id + (detailId ? '?task=' + encodeURIComponent(detailId) : '');
     if (location.hash !== hash) {
       if (restoring || !currentHash.current) history.replaceState(null, '', hash);
       else history.pushState(null, '', hash);
     }
     currentHash.current = hash;
-  }, [space?.id, detailId, filter, collapsed, related, drawer, restored.epoch]);
+  }, [space?.id, detailId, restored.epoch]);
+
+  useEffect(() => {
+    const active = preferences.current;
+    if (!active || active.space !== space?.id) return;
+    const old = active.value;
+    const changedGraph = old.related !== related || old.states.join() !== filter.join();
+    if (!changedGraph && old.collapsed === collapsed && old.panel === drawer) return;
+    active.value = { collapsed, states: [...filter], related, panel: drawer,
+      camera: old.related !== related ? undefined : old.camera };
+    savePreferences(active.space, active.value);
+  }, [space?.id, filter, collapsed, related, drawer]);
 
   useEffect(() => {
     function navigate() {
