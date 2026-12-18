@@ -296,7 +296,7 @@ try {
   await edge.waitFor({ state: 'attached' });
   await child.getByText('Check spacing on phones').waitFor();
   const tip = page.getByRole('tooltip');
-  async function hoverLine(selector: string, description: string) {
+  async function selectLine(selector: string, description: string) {
     const line = page.locator(selector + ' .react-flow__edge-interaction').first();
     await line.waitFor({ state: 'attached' });
     const point = await line.evaluate(el => {
@@ -305,9 +305,10 @@ try {
       return { x: p.x, y: p.y };
     });
     await page.mouse.move(point.x, point.y);
+    assert.equal(await tip.count(), 0);
+    await page.mouse.click(point.x, point.y);
     await tip.waitFor({ timeout: 3000 });
     assert.ok((await tip.innerText()).includes(description));
-    await page.mouse.click(point.x, point.y);
     await page.mouse.move(1, 1);
     assert.ok(await tip.isVisible());
     await page.mouse.click(point.x, point.y);
@@ -318,7 +319,7 @@ try {
     await page.mouse.move(1, 1);
     await tip.waitFor({ state: 'hidden' });
   }
-  await hoverLine('.react-flow__edge-parent', 'Retry safely is parent of Check spacing on phones');
+  await selectLine('.react-flow__edge-parent', 'Retry safely is parent of Check spacing on phones');
   assert.equal(await parent.getByRole('checkbox').count(), 0);
   assert.equal(await parent.getByTitle('Promote to child task').count(), 0);
   await parent.getByTitle(/Open child/).click();
@@ -538,7 +539,7 @@ try {
   await clearFilter.click();
   await edge.nth(1).waitFor({ state: 'attached' });
   assert.equal(await page.locator('.card').count(), stateItems.length);
-  await hoverLine('[data-id="dependency:st-checked:st-open"]', 'Open planned task waits for Task with checked checklist');
+  await selectLine('[data-id="dependency:st-checked:st-open"]', 'Open planned task waits for Task with checked checklist');
   // Checklist completion must stay distinct from report states (partial or full checklist stays 'planned').
   assert.equal(await node('st-idea').locator('.card').getAttribute('data-state'), 'idea');
   assert.equal(await node('st-open').locator('.card').getAttribute('data-state'), 'planned');

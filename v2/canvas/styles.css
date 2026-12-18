@@ -317,6 +317,7 @@ dd { text-align: right; overflow-wrap: anywhere; }
 
 .surface .react-flow { --xy-edge-stroke: var(--accent); --xy-edge-stroke-width: 2; }
 .card .react-flow__handle { visibility: hidden; }
+.card .frame-children-handle { top: 58px; bottom: auto; left: 50%; }
 .progress { font-variant-numeric: tabular-nums; letter-spacing: 0; }
 .subtasks { margin: 0 9px; box-shadow: 0 -1px color-mix(in srgb, var(--area) 22%, var(--border)); font-size: 12px; }
 .card .subtasks svg { color: currentColor; }
@@ -337,6 +338,9 @@ dd { text-align: right; overflow-wrap: anywhere; }
 
 main { --dependency: light-dark(#a04409, #fbbf77); }
 .dependency .react-flow__edge-path { stroke: var(--dependency); stroke-dasharray: 6 4; }
+.react-flow__edge.edge-muted { opacity: .22; }
+.react-flow__edge.edge-pinned .react-flow__edge-path { stroke-width: 3; }
+
 .react-flow__edge-interaction { cursor: pointer; vector-effect: non-scaling-stroke; }
 @media (pointer: coarse) { .react-flow__edge-interaction { stroke-width: 28px; } }
 .prerequisites { border-top: 1px solid var(--border); padding-top: 10px; }
