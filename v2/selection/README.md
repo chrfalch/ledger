@@ -102,3 +102,24 @@ identifies a session and an action. It does not authorise specific item IDs
 or edit arguments. Bind a verified request to a separate selection grant
 and verify its payload before applying any edit. Never enable private
 sharing on the strength of these synthetic tests.
+
+## EW.6 · Signed planning request rehearsal
+
+Run `node --import tsx --test v2/selection/pairing.test.ts`. The rehearsal
+creates an in-memory store and a loopback HTTP listener. It has no live
+configuration path. A trusted test operator selects a parent and approves
+one exact inline row or promoted child. The parent is shared across spaces.
+Only the named space receives a child placement.
+
+The packet contains an approval ID, a fresh salt and an Ed25519 session
+proof. Its signed nonce binds that delivery to the approval. Every delivery
+rechecks pairing, scope, selection, parent, placement and space revisions
+while holding the SQLite writer. A retry after a lost receipt uses the
+same approval with a new proof. Replaying a signature fails. The response
+contains only the created ID and revision. The tests cover revocation,
+expiry, identity substitution, stale selection and rollback on collision.
+
+The approval registry, clock and identity evidence are synthetic. Restart
+discards this trial. Production needs independently verified identity,
+operator consent, durable recovery, revocation and isolation evidence.
+The installed reader has no edit endpoint or execution privileges.

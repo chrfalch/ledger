@@ -47,3 +47,18 @@ with an existing well-documented task before proceeding.
 unverified access, startup reads, polling, hooks, writes or launches.
 Keep other hosts unchanged and repeat failed checks in new sessions after
 correction. Passing covers read-only use only.
+
+## M5 Pro 2 · 2026-12-18 · 0.2.0
+
+Both Codex Astra and Antigravity Neon answered the unrelated Git question
+without a Ledger lookup. Both recovered the December 17 reports with task
+links and correctly reported an empty selection. The dated command returned
+ten of seventeen matching tasks. Codex looked at Git and conversation
+history first. Neon found the skill manually outside its advertised skills.
+Both were delegated sessions in the Ledger project. Neither establishes
+discovery from an unrelated project or recovery of all parent constraints.
+The Neon quota ran out during the additional discovery diagnostic.
+
+Hold wider rollout. Repeat outside the checkout, including a populated
+selection and a task with parent guidance. Verify the skill is advertised
+by each runtime without requiring an automatic startup query.

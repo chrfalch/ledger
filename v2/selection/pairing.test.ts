@@ -1,3 +1,4 @@
+import { editNonce, remoteEditTrial, serveRemoteEditTrial } from './remote-edit.js';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, randomUUID, sign, type KeyObject } from 'node:crypto';
 import { test } from 'node:test';
@@ -1051,4 +1052,105 @@ test('hardening: key validation, key rotation, malformed inputs, future evidence
   );
   assert.equal(bobFenced, true);
   assert.equal(h.verifier.getPairing(freshBob.pairing.pairingId), undefined);
+});
+
+function editTrial() {
+  const h = createHarness();
+  const trial = remoteEditTrial(h.verifier);
+  const { store } = trial;
+  store.apply({ action: 'create-space', operation: 'space', spaceId: 'work', title: 'Work' });
+  store.createAndPlace({ action: 'create', operation: 'create', id: 'parent', kind: 'task', title: 'Plan' }, 'work', 'place');
+  store.agentSelections('work', { revision: 0, itemIds: ['parent'] });
+  const pair = (who: RuntimeIdentity) => h.pair(who, { allowedActions: ['edit-scoped'] }).pairing.pairingId;
+  const id = pair(alice);
+  const approve = (kind: 'row' | 'child' = 'child') =>
+    trial.approve(id, { space: 'work', parent: 'parent', kind, title: 'Review the change' });
+  function request(approval: string, pairing = id, who = alice) {
+    const salt = randomUUID();
+    const proof = h.makeProof(pairing, who, 'edit-scoped', { requestNonce: editNonce(approval, salt) });
+    return JSON.stringify({ approval, salt, proof });
+  }
+  return { ...trial, h, pair, id, approve, request };
+}
+
+test('remote trial binds one approved child to one selection and retries a lost receipt', t => {
+  const r = editTrial();
+  t.after(() => r.store.close());
+  const key = r.approve();
+  const packet = r.request(key);
+  const denied = /Edit unavailable/;
+  assert.throws(() => r.deliver(r.request(key, r.pair(bob), bob)), denied);
+  assert.throws(() => r.deliver(JSON.stringify({ ...JSON.parse(packet), action: 'launch' })), denied);
+  assert.throws(() => r.deliver(JSON.stringify({ ...JSON.parse(packet), approval: r.approve('row') })), denied);
+  const receipt = r.deliver(packet);
+  assert.throws(() => r.deliver(packet), denied);
+  assert.deepEqual(r.deliver(r.request(key)), receipt);
+  assert.equal(r.store.get(receipt.id)?.parentId, 'parent');
+  assert.equal(r.store.view('work')!.entries.length, 2);
+  r.revoke(key);
+  assert.throws(() => r.deliver(r.request(key)), denied);
+  r.deliver(r.request(r.approve('row')));
+  assert.equal(r.store.view('work')!.entries.length, 2);
+});
+
+test('remote trial refuses stale authority and rolls back failed promotion', t => {
+  for (const fault of ['selection', 'placement', 'parent', 'space', 'revoked', 'expired', 'collision']) {
+    const r = editTrial();
+    t.after(() => r.store.close());
+    const key = r.approve();
+    const packet = r.request(key);
+    switch (fault) {
+      case 'selection':
+        r.store.agentSelections('work', { revision: 1, itemIds: [] });
+        r.store.agentSelections('work', { revision: 2, itemIds: ['parent'] });
+        break;
+      case 'placement':
+        r.store.apply({ action: 'update-placement', operation: 'fold', spaceId: 'work', itemId: 'parent',
+          revision: 1, folded: true, bookmarked: false, position: null });
+        break;
+      case 'parent': r.store.apply({ action: 'rename', operation: 'rename', id: 'parent', revision: 1, title: 'New' }); break;
+      case 'space': r.store.apply({ action: 'rename-space', operation: 'rename', spaceId: 'work', revision: 1, title: 'New' }); break;
+      case 'revoked': r.h.verifier.revokePairing(r.id); break;
+      case 'expired': r.h.advance(301000); break;
+      case 'collision': r.store.apply({ action: 'create', kind: 'task', operation: 'other', id: 'child-' + key, title: 'Other' });
+    }
+    const before = r.store.activity('work');
+    assert.throws(() => r.deliver(packet), /Edit unavailable/, fault);
+    assert.deepEqual(r.store.activity('work'), before, fault);
+  }
+});
+
+test('loopback planning accepts only a signed synthetic edit and never returns private state', async t => {
+  const h = createHarness();
+  const host = await serveRemoteEditTrial(h.verifier);
+  t.after(() => { host.close(); });
+  const { store } = host;
+  store.apply({ action: 'create-space', operation: 'space', spaceId: 'work', title: 'Work' });
+  store.createAndPlace({ action: 'create', operation: 'create', id: 'parent', kind: 'task', title: 'Private' }, 'work', 'place');
+  store.agentSelections('work', { revision: 0, itemIds: ['parent'] });
+  const { pairingId } = h.pair(alice, { allowedActions: ['edit-scoped'] }).pairing;
+  const approval = host.approve(pairingId, { space: 'work', parent: 'parent', kind: 'child', title: 'Approved' });
+  function signed() {
+    const salt = randomUUID();
+    return JSON.stringify({ approval, salt,
+      proof: h.makeProof(pairingId, alice, 'edit-scoped', { requestNonce: editNonce(approval, salt) }) });
+  }
+  const send = (body: string, headers = {}) => fetch(host.url, { method: 'POST',
+    headers: { 'content-type': 'application/json', ...headers }, body });
+  assert.equal((await send(signed(), { Origin: 'https://example.org' })).status, 400);
+  assert.equal((await send('x'.repeat(8193))).status, 400);
+  assert.equal((await send('{"action":"launch"}')).status, 403);
+  assert.equal(store.view('work')!.entries.length, 1);
+  const packet = signed();
+  const first = await send(packet);
+  assert.equal(first.status, 200);
+  await first.body!.cancel(); // discard the acknowledgement after commit
+  assert.equal((await send(packet)).status, 403);
+  const retry = await send(signed());
+  assert.deepEqual(await retry.json(), { id: 'child-' + approval, revision: 1 });
+  assert.equal(store.view('work')!.entries.length, 2);
+  host.revoke(approval);
+  const rejected = await send(signed());
+  assert.equal(rejected.status, 403);
+  assert.equal(await rejected.text(), '');
 });
