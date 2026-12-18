@@ -23,6 +23,15 @@ record a gap for an existing follow. Limits include 100 reviews, top-level
 comments, review threads and comments per thread, a 2 MiB response and a
 15-second timeout. Tests use mocked GitHub replies.
 
+Observations include the draft flag when available and one GitHub state per
+review. Reviews are ordered by identifier for stable comparisons. Only their
+states and fingerprints persist, without raw review IDs, authors or bodies.
+Each review change lists the states of added or edited reviews in
+`changedReviews`. An empty list means removals only. Older snapshots lack this
+detail, so the first read after upgrading establishes a baseline without
+reporting every previous review as new. A single approval does not establish
+that the pull request meets its merge requirements.
+
 ## Local PR inbox
 
 ```sh

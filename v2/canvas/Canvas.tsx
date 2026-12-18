@@ -1,4 +1,4 @@
-import { useChanges } from './Changes';
+import { ChangeBadge, PullLink, useChanges } from './Changes';
 import { useAgentSelection } from './AgentSelection';
 import { displayStage } from '../core/parent-progress';
 import {
@@ -64,7 +64,7 @@ function Subtasks({ rows = [], placement, item, busy, editRow, visit, save, titl
                 <button className="row-title" disabled={busy} onClick={() => editRow(item.id, rowId)}
                   title={`Edit subtask · ${title}`}><span>{title}</span></button>
               </>}
-            {link && <a href={link} target="_blank" rel="noreferrer" title={link} aria-label={`Link for ${title}`}><Icon name="link" /></a>}
+            {link && <a href={link} target="_blank" rel="noreferrer" title={link} aria-label={`Link for ${title}`}><PullLink url={link} icon fallback={<Icon name="link" />} /></a>}
             {!row.promoted && <button aria-label="Promote to child task" title="Promote to child task" disabled={busy}
               onClick={() => save([promoteRow(placement.spaceId, row)])}><Icon name="promote" /></button>}
           </div>;
@@ -111,7 +111,8 @@ function Card({ positionAbsoluteX, data, id, height, width: cardWidth }: NodePro
   const showNeeds = needs > 0 && (!folded || (!latest && rows.length === 0));
   return (
     <article data-agent-selected={agentSelected || undefined} className={`card${data.group ? ' nest' : ''} state-${state} ${item.kind}${folded ? ' folded' : ''}`} data-state={state} aria-label={cardLabel}>
-      {!!changed && <span className="change-dot" aria-hidden="true">{changed}</span>}
+      {!!changed && <ChangeBadge space={placement.spaceId} tasks={folded ? affected! : [item.id]}
+        titles={data.titles} open={() => open(item.id)} />}
       {data.heading && <div className="stage-heading" role="heading" aria-level={3}
         style={{ left: data.heading.offset - 1, width: data.heading.span, '--band-height': data.heading.height + 'px', '--band-x': positionAbsoluteX + data.heading.offset - 1 + 'px', fontSize: `min(var(--stage-size, 14px), ${data.heading.clearance / 2.35}px)` } as React.CSSProperties}>
         {data.heading.label}

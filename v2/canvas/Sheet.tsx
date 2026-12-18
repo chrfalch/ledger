@@ -1,3 +1,4 @@
+import { PullLink } from './Changes';
 import { SelectForAgent } from './AgentSelection';
 import { Usage } from './Usage';
 import { DescriptionEditor } from './Description';
@@ -227,7 +228,7 @@ export function Sheet({ panel, view, entry, close, disabled, save, notice, visit
         {item && <div className={item.kind}>
           <span className="kind"><Icon name={item.kind} />{item.kind}</span>
           <h3>{row?.title ?? item.title}</h3>
-          {row && <p>{item.title}{row.link && <> · {row.link}</>}</p>}
+          {row && <p>{item.title}{row.link && <> · <PullLink url={row.link} fallback={row.link} /></>}</p>}
           {!editingRow && item.kind === 'task' && <button className="secondary" disabled={disabled}
             onClick={() => showRelated(item.id)}><Icon name="branch" />Focus on related tasks</button>}
           {!editingRow && parent && <button className="parent" disabled={disabled} onClick={() => visit(parent.id)}>
@@ -295,7 +296,7 @@ export function Sheet({ panel, view, entry, close, disabled, save, notice, visit
           {item.kind === 'task' && <Prerequisites entry={entry!} entries={view!.entries} disabled={disabled} save={save} />}
           <dl>
             {item.completed !== undefined && <><dt>Progress</dt><dd>{item.completed ? 'Completed' : 'Open'}</dd></>}
-            {item.link && <><dt>Link</dt><dd><a href={item.link} rel="noreferrer" target="_blank">{item.link}</a></dd></>}
+            {item.link && <><dt>Link</dt><dd><PullLink url={item.link} fallback={<a href={item.link} rel="noreferrer" target="_blank">{item.link}</a>} /></dd></>}
             <dt>Item ID</dt><dd><code>{item.id}</code></dd>
             <dt>Revision</dt><dd>{item.revision}</dd>
             <dt>Space</dt><dd>{space.title}</dd>

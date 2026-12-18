@@ -1,17 +1,15 @@
-import { createHash } from 'node:crypto';
 import { closeSync, lstatSync, openSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import type { PlanningStore } from '../core/planning.js';
-import { parseReference } from './reference.js';
-import type { Followed } from './store.js';
+import { pullDetail, workDetail, type Detail, type EventRef, type Projected } from './detail.js';
 import { access } from './work.js';
 
 export type Sources = { store: PlanningStore; inboxFile: string; workFile: string; handledFile: string };
-export type EventRef = { source: 'pr' | 'work'; cursor: number };
-export type RecentEvent = EventRef & {
-  seen: boolean; handled: boolean; label: string; text: string; url?: string; noticeId?: string; answered?: boolean;
+export type { EventRef } from './detail.js';
+export type RecentEvent = EventRef & Detail & {
+  seen: boolean; handled: boolean; noticeId?: string;
 };
-type Candidate = { event: RecentEvent; digest: string; unanswered: boolean };
+type Candidate = Projected & { seen: boolean; noticeId?: string };
 
 function placed(store: PlanningStore, space: string, task: string) {
   const p = store.getPlacement(space, task);
@@ -32,8 +30,15 @@ function database(path: string, write: boolean, fn: (db: DatabaseSync) => void) 
   } finally { db.close(); }
 }
 
-function fingerprint(...fields: unknown[]) {
-  return createHash('sha256').update(JSON.stringify(fields)).digest('hex');
+export function applyHandled(path: string, task: string, rows: Projected[]) {
+  for (const row of rows) row.detail.handled = false;
+  if (!rows.length) return;
+  database(path, false, db => {
+    const check = db.prepare('SELECT 1 FROM handled WHERE task=? AND source=? AND cursor=? AND digest=?');
+    for (const row of rows) {
+      row.detail.handled = !!check.get(task, row.source, row.cursor, row.digest);
+    }
+  });
 }
 
 // Cursors belong to independent journals. Work notices have no timestamps,
@@ -49,13 +54,7 @@ function candidates(s: Sources, space: string, task: string, limit: number, exac
       ORDER BY cursor DESC`;
     for (const n of db.prepare(sql).iterate(task, ...(work ? [JSON.stringify(work)] : []))) {
       if (!placed(s.store, String(n.space), task)) continue;
-      rows.push({
-        event: { source: 'work', cursor: Number(n.cursor), seen: !!n.seen, handled: false,
-          label: String(n.kind), text: String(n.message),
-          ...(n.kind === 'question' && { noticeId: String(n.id), answered: !n.unanswered }) },
-        digest: fingerprint(n.id, n.space, n.kind, n.message),
-        unanswered: n.kind === 'question' && !!n.unanswered,
-      });
+      rows.push({ ...workDetail(n), seen: !!n.seen, ...(n.kind === 'question' && { noticeId: String(n.id) }) });
       if (rows.length >= limit) break;
     }
   });
@@ -68,17 +67,7 @@ function candidates(s: Sources, space: string, task: string, limit: number, exac
         ${pr ? 'AND c.cursor IN (SELECT value FROM json_each(?))' : ''}
       ORDER BY c.cursor DESC LIMIT ?`;
     for (const n of db.prepare(sql).iterate('task:' + task, task, ...(pr ? [JSON.stringify(pr)] : []), limit)) {
-      const r: Followed = JSON.parse(String(n.body));
-      const label = r.repo + '#' + r.number;
-      const o = r.observation;
-      const change = n.kind === 'gap' ? 'Observation gap' : n.kind === 'reconnect' ? 'Reconnected' :
-        r.changes?.length ? 'Changed ' + r.changes.join(', ') : 'Following';
-      const text = [change, o?.state, o?.head.slice(0, 8), o && 'Checks ' + o.checks].filter(Boolean).join(' · ');
-      rows.push({
-        event: { source: 'pr', cursor: Number(n.cursor), seen: !!n.seen, handled: false,
-          label, text, url: parseReference(label).url },
-        digest: fingerprint(n.kind, n.body), unanswered: false,
-      });
+      rows.push({ ...pullDetail(n), seen: !!n.seen });
     }
   });
   return rows;
@@ -87,13 +76,8 @@ function candidates(s: Sources, space: string, task: string, limit: number, exac
 export function recent(s: Sources, space: string, task: string, limit = 20): RecentEvent[] {
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw Error('Invalid history limit');
   const rows = candidates(s, space, task, limit);
-  database(s.handledFile, false, db => {
-    const check = db.prepare('SELECT 1 FROM handled WHERE task=? AND source=? AND cursor=? AND digest=?');
-    for (const { event, digest } of rows) {
-      event.handled = !!check.get(task, event.source, event.cursor, digest);
-    }
-  });
-  return rows.map(row => row.event);
+  applyHandled(s.handledFile, task, rows);
+  return rows.map(({ digest, detail, ...event }) => ({ ...event, ...detail, handled: !!detail.handled }));
 }
 
 export function handle(s: Sources, space: string, task: string, events: EventRef[]) {
@@ -102,7 +86,7 @@ export function handle(s: Sources, space: string, task: string, events: EventRef
     Number.isSafeInteger(e.cursor) && e.cursor > 0)) throw Error('Invalid event references');
   const rows = candidates(s, space, task, 200, events);
   if (rows.length !== new Set(events.map(e => e.source + ':' + e.cursor)).size) throw Error('Unknown task event');
-  if (rows.some(row => row.unanswered)) throw Error('Question still unanswered');
+  if (rows.some(row => row.detail.answered === false)) throw Error('Question still unanswered');
   database(s.handledFile, true, db => {
     if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name!='handled'").get())
       throw Error('Use a dedicated handled database');
@@ -110,7 +94,7 @@ export function handle(s: Sources, space: string, task: string, events: EventRef
       task TEXT NOT NULL, source TEXT NOT NULL, cursor INTEGER NOT NULL, digest TEXT NOT NULL,
       PRIMARY KEY(task,source,cursor,digest)) STRICT`);
     const mark = db.prepare('INSERT INTO handled VALUES(?,?,?,?) ON CONFLICT DO NOTHING');
-    for (const { event, digest } of rows) mark.run(task, event.source, event.cursor, digest);
+    for (const { source, cursor, digest } of rows) mark.run(task, source, cursor, digest);
   });
   return { handled: rows.length };
 }

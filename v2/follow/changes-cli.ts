@@ -23,7 +23,7 @@ function run([directory, action, space, task, ...extra]: string[]) {
   if (!lstatSync(file).isFile()) throw Error('Expected a regular planning file');
   const store = PlanningStore.openReadOnly(file);
   try {
-    const sources = { store, workFile: join(directory, 'work-inbox.sqlite'), inboxFile: join(directory, 'pr-inbox.sqlite') };
+    const sources = { store, handledFile: join(directory, 'handled.sqlite'), workFile: join(directory, 'work-inbox.sqlite'), inboxFile: join(directory, 'pr-inbox.sqlite') };
     if (space && !store.listSpaces().some(s => s.id === space)) throw Error('Unknown space');
     if (action === 'seen') return clearChanges(sources, { space, items: receipt.items });
     const result = changes(sources, task, space);

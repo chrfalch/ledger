@@ -2,15 +2,15 @@ import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 import { parseReference } from './reference.js';
-import type { Observation, Ref } from './store.js';
+import { reviewStates, type ReviewState, type Observation, type Ref } from './store.js';
 
-// Query identifiers and edit timestamps only. Inline comments belong to review
+// Query status metadata without bodies or authors. Inline comments belong to review
 // threads and are not part of the PR's top-level issue comments connection.
 const query = `query LedgerFollow($owner:String!, $name:String!, $number:Int!) {
   repository(owner:$owner,name:$name) {
     id databaseId nameWithOwner
     pullRequest(number:$number) {
-      number state headRefOid
+      number state isDraft headRefOid
       commits(last:1) { nodes { commit { oid statusCheckRollup { state } } } }
       reviews(first:100) { totalCount nodes { id state updatedAt } }
       comments(first:100) { totalCount nodes { id updatedAt } }
@@ -79,7 +79,12 @@ export async function readGitHub(ref: ReturnType<typeof parseReference>, run: Ru
     commits[0]?.commit?.oid === head);
   const rollup = commits[0].commit.statusCheckRollup;
   const checks = rollup === null ? 'unknown' : token(rollup?.state);
-  const reviews = rows(pr.reviews, n => [token(n.state), token(n.updatedAt)]);
+  requireData(pr.isDraft === undefined || typeof pr.isDraft === 'boolean');
+  const reviews = rows(pr.reviews, n => {
+    const state = token(n.state) as ReviewState;
+    requireData(reviewStates.includes(state));
+    return [state, token(n.updatedAt)];
+  });
   const threads = rows(pr.reviewThreads, n => {
     requireData(typeof n.isResolved === 'boolean');
     return [n.isResolved, comments(n.comments)];
@@ -89,6 +94,9 @@ export async function readGitHub(ref: ReturnType<typeof parseReference>, run: Ru
     ref: { repoId, number: target.number, repo: slug },
     observation: {
       at, head, state: pr.state.toLowerCase(), checks,
+      ...(pr.isDraft !== undefined && { draft: pr.isDraft }),
+      reviewStates: reviews.map(row => JSON.parse(row)[1] as ReviewState),
+      reviewFingerprints: reviews.map(digest),
       reviews: digest(reviews), comments: digest([comments(pr.comments), threads]),
     },
   };

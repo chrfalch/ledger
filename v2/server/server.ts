@@ -129,7 +129,7 @@ function selectionResponse(value: { revision: number; itemIds: string[] }) {
 
 export async function startFixtureServer(store: PlanningStore, staticRoot: string, port = 0,
   serve?: { host: string; login: string }, fleetFile?: string, timelines?: string, attentionFile?: string, worktrees?: string,
-  meterFile?: string, inboxFile?: string, workFile?: string) {
+  meterFile?: string, inboxFile?: string, workFile?: string, handledFile?: string) {
   if (serve && (!/^[a-z0-9.-]+\.ts\.net:[1-9][0-9]{0,4}$/.test(serve.host) || !serve.login.trim())) {
     throw Error('Expected Tailscale Serve hostname with port and login');
   }
@@ -178,7 +178,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       }
       const changed = /^\/api\/changes(?:\/([A-Za-z0-9_-]+)\/([A-Za-z0-9_-]+))?$/.exec(path);
       if (changed) {
-        const snapshot = changes({ store, inboxFile, workFile }, changed[2], changed[1]);
+        const snapshot = changes({ store, inboxFile, workFile, handledFile }, changed[2], changed[1]);
         if (!snapshot) throw new RequestError(404, 'Unknown task');
         return json(response, 200, snapshot);
       }

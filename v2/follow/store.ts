@@ -5,12 +5,18 @@ import { parseReference } from './reference.js';
 // verifies the repository ID and supplies fingerprints, never review bodies.
 export type Key = { repoId: string; number: number };
 export type Ref = Key & { repo: string };
+export const reviewStates = ['PENDING', 'COMMENTED', 'APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'] as const;
+export type ReviewState = typeof reviewStates[number];
 export type Observation = {
+  draft?: boolean;
+  reviewStates?: ReviewState[];
+  reviewFingerprints?: string[];
   at: number; head: string; state: 'open' | 'closed' | 'merged';
   checks: string; reviews: string; comments: string;
 };
 export type Followed = Ref & {
   changes?: string[];
+  changedReviews?: ReviewState[];
   standalone: boolean; tasks: string[]; active: boolean;
   observation: Observation | null; gapAt: number | null;
 };
@@ -25,6 +31,13 @@ function keyOf({ repoId, number }: Key) {
   return repoId + '#' + number;
 }
 function decode(body: unknown): Followed { return JSON.parse(String(body)); }
+
+// Enrich a pre-upgrade snapshot silently. Only compare draft flags known on both reads.
+function differences(old: Observation, next: Observation) {
+  return (['head', 'state', 'checks', 'reviews', 'comments'] as const).filter(key =>
+    old[key] !== next[key] || (key === 'state' && old.draft !== undefined && next.draft !== undefined &&
+      old.draft !== next.draft));
+}
 
 // The change cursor is also the inbox identity, even for a PR linked to multiple tasks.
 const inboxSource = `FROM github_changes c
@@ -117,11 +130,15 @@ export class FollowStore {
           .run(identity, body);
         if (kind) {
           const old = decode(before).observation;
-          const fields = ['head', 'state', 'checks', 'reviews', 'comments'] as const;
-          const changes = (kind === 'observe' || kind === 'reconnect') && old
-            ? fields.filter(key => old[key] !== record.observation?.[key]) : undefined;
+          const next = record.observation;
+          const changes = (kind === 'observe' || kind === 'reconnect') && old && next
+            ? differences(old, next) : undefined;
+          const previous = old?.reviewFingerprints;
+          const current = next?.reviewFingerprints;
+          const changedReviews = changes?.includes('reviews') && previous && current
+            ? next?.reviewStates?.filter((_, i) => !previous.includes(current[i])) : undefined;
           this.db.prepare('INSERT INTO github_changes(kind,body) VALUES (?,?)')
-            .run(kind, JSON.stringify({ ...record, changes }));
+            .run(kind, JSON.stringify({ ...record, changes, changedReviews }));
         }
       }
       this.db.exec('COMMIT');
@@ -167,7 +184,14 @@ export class FollowStore {
     });
   }
 
-  observe(key: Key, { at, head, state, checks, reviews, comments }: Observation) {
+  observe(key: Key, input: Observation) {
+    const { at, head, state, checks, reviews, comments, draft, reviewStates: states, reviewFingerprints: prints } = input;
+    if ((draft !== undefined && typeof draft !== 'boolean') ||
+        (states !== undefined && (!Array.isArray(states) || states.length > 100 ||
+          !Array.from(states).every(state => reviewStates.includes(state)))) ||
+        (prints !== undefined && (!Array.isArray(prints) || prints.length !== states?.length ||
+          !Array.from(prints).every(p => typeof p === 'string' && /^[a-f0-9]{64}$/.test(p)))))
+      throw Error('Invalid PR metadata');
     if (!natural(at) || !['open', 'closed', 'merged'].includes(state) ||
         ![head, checks, reviews, comments].every(s => typeof s === 'string' && /^[!-~]{1,256}$/.test(s)))
       throw Error('Invalid PR observation');
@@ -175,11 +199,14 @@ export class FollowStore {
       if (!record.active) throw Error('Inactive PR');
       const old = record.observation;
       if (at <= (record.gapAt ?? -1) || (old && at < old.at)) return;
-      const changed = !old || old.head !== head || old.state !== state || old.checks !== checks ||
-        old.reviews !== reviews || old.comments !== comments;
+      const next: Observation = { at, head, state, checks, reviews, comments };
+      if (draft !== undefined) next.draft = draft;
+      if (states) next.reviewStates = states;
+      if (prints) next.reviewFingerprints = prints;
+      const changed = !old || differences(old, next).length > 0;
       if (old && old.at === at && changed) throw Error('Conflicting observations at the same time');
       if (old?.state === 'merged' && state !== 'merged') throw Error('Cannot reopen a merged PR');
-      record.observation = { at, head, state, checks, reviews, comments };
+      record.observation = next;
       if (record.gapAt !== null) {
         record.gapAt = null;
         return 'reconnect';

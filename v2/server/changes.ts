@@ -2,12 +2,13 @@ import { lstatSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import type { PlanningStore } from '../core/planning.js';
 import { access } from '../follow/work.js';
-import { parseReference } from '../follow/reference.js';
-import type { Followed } from '../follow/store.js';
+import { pullDetail, pullReference, workDetail, type Projected, type PullReference } from '../follow/detail.js';
+import { applyHandled } from '../follow/recent.js';
+import { FollowStore } from '../follow/store.js';
 
 export type Receipt = { task: string; work: number; pr: number };
-export type Detail = { label: string; text: string; url?: string };
-type Sources = { store: PlanningStore; inboxFile?: string; workFile?: string };
+export type { Detail } from '../follow/detail.js';
+type Sources = { store: PlanningStore; inboxFile?: string; workFile?: string; handledFile?: string };
 const id = (key: unknown): key is string => typeof key === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(key);
 function placed(store: PlanningStore, space: string, task: string) {
   const p = store.getPlacement(space, task);
@@ -33,9 +34,11 @@ const unseen = `SELECT c.cursor, c.kind, c.body, t.value AS task FROM github_cha
   AND NOT EXISTS (SELECT 1 FROM github_reads r WHERE r.cursor=c.cursor
     AND r.reader IN ('operator','task:' || t.value)) ORDER BY c.cursor`;
 
-export function changes({ store, inboxFile, workFile }: Sources, target?: string, space?: string) {
+export function changes({ store, inboxFile, workFile, handledFile }: Sources, target?: string, space?: string) {
   const tasks = new Map<string, Receipt>();
-  const details: Detail[] = [];
+  const rows: Projected[] = [];
+  const references: PullReference[] = [];
+  const placements = store.listSpaces().filter(s => !space || s.id === space);
   function add(task: string, source: 'pr' | 'work', cursor: number) {
     const record = tasks.get(task) ?? { task, work: 0, pr: 0 };
     record[source] = cursor;
@@ -43,11 +46,11 @@ export function changes({ store, inboxFile, workFile }: Sources, target?: string
   }
   if (target && (!space || !placed(store, space, target))) return null;
   if (workFile) access(workFile, 'read', db => {
-    for (const n of db.prepare('SELECT * FROM notices WHERE seen=0 ORDER BY cursor').iterate()) {
+    for (const n of db.prepare('SELECT id,space,task,cursor,kind,message,answer IS NULL AS unanswered FROM notices WHERE seen=0 ORDER BY cursor').iterate()) {
       const task = String(n.task);
       if ((target && target !== task) || !placed(store, String(n.space), task)) continue;
       add(task, 'work', Number(n.cursor));
-      if (target) details.push({ label: String(n.kind), text: String(n.message) });
+      if (target) rows.push(workDetail(n));
     }
   });
   pulls(inboxFile, false, db => {
@@ -55,20 +58,19 @@ export function changes({ store, inboxFile, workFile }: Sources, target?: string
       const task = String(n.task);
       if (target && target !== task) continue;
       add(task, 'pr', Number(n.cursor));
-      if (!target) continue;
-      const r: Followed = JSON.parse(String(n.body));
-      const label = r.repo + '#' + r.number;
-      const o = r.observation;
-      const change = n.kind === 'gap' ? 'Observation gap' : n.kind === 'reconnect' ? 'Reconnected' :
-        r.changes?.length ? 'Changed ' + r.changes.join(', ') : 'Following';
-      details.push({ label, url: parseReference(label).url, text: [change, o?.state, o?.head.slice(0,8),
-        o && 'Checks ' + o.checks].filter(Boolean).join(' · ') });
+      if (target) rows.push(pullDetail(n));
+    }
+    if (!target && !space) {
+      for (const r of new FollowStore(db, false).list()) {
+        if (r.tasks.some(task => placements.some(s => placed(store, s.id, task)))) references.push(pullReference(r));
+      }
     }
   });
-  const spaces = store.listSpaces().filter(s => !space || s.id === space).map(s => ({
+  if (target && handledFile) applyHandled(handledFile, target, rows);
+  const spaces = placements.map(s => ({
     space: s.id, items: [...tasks.values()].filter(t => placed(store, s.id, t.task)),
   })).filter(s => s.items.length);
-  return { spaces, details };
+  return { spaces, details: rows.map(r => r.detail), ...(references.length && { references }) };
 }
 
 export function clearChanges({ store, inboxFile, workFile }: Sources, input: unknown) {

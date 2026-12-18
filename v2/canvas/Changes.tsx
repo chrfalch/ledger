@@ -1,14 +1,18 @@
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useId, useLayoutEffect, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Detail, Receipt } from '../server/changes.js';
 import type { SpaceView } from '../core/planning.js';
+import { createPortal } from 'react-dom';
+import { parseReference } from '../follow/reference.js';
+import { ChangeVisual, PrIcon, PrReference } from './ChangeVisual';
 import './changes.css';
 
 type Group = { space: string; items: Receipt[] };
-type Snapshot = { spaces: Group[]; details: Detail[] };
+type Reference = Pick<Detail, 'label' | 'state' | 'draft'>;
+type Snapshot = { references?: Reference[]; spaces: Group[]; details: Detail[] };
 const Context = createContext<{
-  spaces: Group[]; marked: Map<string, string[]>; failed: boolean;
+  references: Reference[]; spaces: Group[]; marked: Map<string, string[]>; failed: boolean;
   clear: (group: Group) => Promise<void>;
-}>({ spaces: [], marked: new Map(), failed: false, clear: async () => {} });
+}>({ references: [], spaces: [], marked: new Map(), failed: false, clear: async () => {} });
 export const useChanges = () => useContext(Context);
 
 async function load(path: string, signal: AbortSignal): Promise<Snapshot> {
@@ -22,6 +26,7 @@ async function load(path: string, signal: AbortSignal): Promise<Snapshot> {
 }
 
 export function ChangeProvider({ view, children }: { view?: SpaceView; children: ReactNode }) {
+  const [references, setReferences] = useState<Reference[]>([]);
   const [spaces, setSpaces] = useState<Group[]>([]);
   const [failed, setFailed] = useState(false);
   const [epoch, refresh] = useState(0);
@@ -33,6 +38,8 @@ export function ChangeProvider({ view, children }: { view?: SpaceView; children:
         if (!document.hidden) {
           const result = await load('', c.signal);
           if (!c.signal.aborted) {
+            const refs = result.references ?? [];
+            setReferences(prev => JSON.stringify(prev) === JSON.stringify(refs) ? prev : refs);
             setSpaces(prev => JSON.stringify(prev) === JSON.stringify(result.spaces) ? prev : result.spaces);
             setFailed(false);
           }
@@ -63,7 +70,7 @@ export function ChangeProvider({ view, children }: { view?: SpaceView; children:
       current = entries.get(current)?.item.parentId;
     }
   }
-  return <Context.Provider value={{ spaces, marked, failed, clear }}>{children}</Context.Provider>;
+  return <Context.Provider value={{ references, spaces, marked, failed, clear }}>{children}</Context.Provider>;
 }
 
 export function SpaceUpdates({ space, entries, visit }: {
@@ -88,19 +95,119 @@ export function SpaceUpdates({ space, entries, visit }: {
   </div>;
 }
 
+export function PullLink({ url, icon, fallback }: { url: string; icon?: boolean; fallback?: ReactNode }) {
+  const { references } = useChanges();
+  let pr;
+  try { pr = parseReference(url); } catch { return <>{fallback}</>; }
+  const label = pr.repo + '#' + pr.number;
+  const ref = references.find(r => r.label.toLowerCase() === label);
+  return icon ? <PrIcon {...ref} /> : <PrReference {...ref} label={label} url={pr.url} />;
+}
+
 function ChildPreview({ space, task }: { space: string; task: string }) {
-  const [summary, setSummary] = useState('');
+  const [summary, setSummary] = useState<Detail[] | null>();
   const receipt = useChanges().spaces.find(g => g.space === space)?.items.find(i => i.task === task);
   useEffect(() => {
     const c = new AbortController();
     load('/' + space + '/' + task, c.signal).then(({ details }) => {
-      if (c.signal.aborted) return;
-      const first = details[0];
-      setSummary(first ? first.label + ' · ' + first.text + (details.length > 1 ? ' (+' + (details.length - 1) + ' more)' : '') : '');
-    }).catch(() => { if (!c.signal.aborted) setSummary('Open task to retry'); });
+      if (!c.signal.aborted) setSummary(details);
+    }).catch(() => { if (!c.signal.aborted) setSummary(null); });
     return () => c.abort();
   }, [space, task, receipt?.work, receipt?.pr]);
-  return <small>{summary}</small>;
+  if (!summary) return <small>{summary === null ? 'Open task to retry' : 'Loading…'}</small>;
+  // The two journals have independent clocks. Preview the latest of each.
+  const last = [summary.findLast(d => !d.url), summary.findLast(d => d.url)].filter(d => !!d);
+  return <small>{last.map(entry => <ChangeVisual key={entry.url ?? 'work'} detail={entry} compact />)}
+    {summary.length > last.length && <>+{summary.length - last.length} more</>}
+    {!summary.length && 'No unseen changes'}
+  </small>;
+}
+
+export function ChangeBadge({ space, tasks, titles, open }: {
+  space: string; tasks: string[]; titles: Map<string, string>; open: () => void;
+}) {
+  const id = useId();
+  const [mode, setMode] = useState<'hover' | 'pinned'>();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const tip = useRef<HTMLDivElement>(null);
+  const timer = useRef<number>(undefined);
+  const cancel = () => clearTimeout(timer.current);
+  function leave() {
+    cancel();
+    timer.current = window.setTimeout(() => setMode(m => m === 'hover' ? undefined : m), 180);
+  }
+  useLayoutEffect(() => {
+    if (!mode) return;
+    const box = tip.current!;
+    const anchor = trigger.current!;
+    function position() {
+      const r = anchor.getBoundingClientRect();
+      const below = innerHeight - r.bottom;
+      box.style.left = Math.max(8, Math.min(innerWidth - box.offsetWidth - 8, r.left)) + 'px';
+      box.style.top = Math.max(8, below >= box.offsetHeight + 16 || below >= r.top
+        ? Math.min(innerHeight - box.offsetHeight - 8, r.bottom + 8) : r.top - box.offsetHeight - 8) + 'px';
+    }
+    position();
+    const observer = new ResizeObserver(position);
+    observer.observe(box);
+    function dismiss() { setMode(undefined); }
+    function outside(e: Event) {
+      if (!anchor.contains(e.target as Node) && !box.contains(e.target as Node)) dismiss();
+    }
+    function escape(e: KeyboardEvent) {
+      if (e.key === 'Escape') {
+        if (box.contains(document.activeElement)) anchor.focus({ preventScroll: true });
+        dismiss();
+      }
+    }
+    document.addEventListener('pointerdown', outside, true);
+    document.addEventListener('wheel', outside, true);
+    document.addEventListener('keydown', escape);
+    window.addEventListener('resize', dismiss);
+    return () => {
+      observer.disconnect();
+      document.removeEventListener('pointerdown', outside, true);
+      document.removeEventListener('wheel', outside, true);
+      document.removeEventListener('keydown', escape);
+      window.removeEventListener('resize', dismiss);
+    };
+  }, [mode]);
+  useEffect(() => cancel, []);
+  return <>
+    <button type="button" className="change-dot nodrag nopan" ref={trigger}
+      aria-label={'Preview changes · ' + tasks.length + (tasks.length === 1 ? ' task' : ' tasks')}
+      aria-expanded={!!mode} aria-controls={mode ? id : undefined}
+      onPointerEnter={e => { if (e.pointerType === 'mouse') { cancel(); setMode(m => m ?? 'hover'); } }}
+      onKeyDown={e => {
+        if (mode && e.key === 'Tab' && !e.shiftKey) {
+          e.preventDefault();
+          cancel();
+          setMode('pinned');
+          tip.current?.querySelector('button')?.focus();
+        }
+      }}
+      onPointerLeave={leave} onFocus={e => { if (e.currentTarget.matches(':focus-visible')) setMode('hover'); }}
+      onBlur={e => { if (!tip.current?.contains(e.relatedTarget)) setMode(undefined); }}
+      onClick={e => { e.stopPropagation(); cancel(); setMode(m => m === 'pinned' ? undefined : 'pinned'); }}>
+      {tasks.length}
+    </button>
+    {mode && createPortal(<div ref={tip} className="change-preview" id={id} role="region" aria-label="What’s new"
+      onPointerEnter={cancel} onPointerLeave={leave}
+      onKeyDown={e => {
+        if (e.key === 'Tab' && e.shiftKey) {
+          e.preventDefault();
+          trigger.current?.focus({ preventScroll: true });
+        }
+      }} onBlur={e => {
+        if (!e.currentTarget.contains(e.relatedTarget) && e.relatedTarget !== trigger.current) setMode(undefined);
+      }}>
+      <strong>What’s new</strong>
+      {tasks.slice(0, 3).map(task => <div key={task}><b>{titles.get(task) ?? task}</b>
+        <ChildPreview space={space} task={task} /></div>)}
+      {tasks.length > 3 && <p>+{tasks.length - 3} other changed tasks</p>}
+      <button type="button" onClick={() => { setMode(undefined); open(); }}>Open task →</button>
+    </div>, document.body)}
+  </>;
 }
 
 export function WhatsNew({ space, task, automatic, entries, visit }: {
@@ -134,9 +241,7 @@ export function WhatsNew({ space, task, automatic, entries, visit }: {
   if (!group && !failed && !children.length) return null;
   return <section className="whats-new">
     <strong>What’s new</strong>
-    {page?.details.map((entry,i) => <p key={i}>{entry.url ?
-      <a href={entry.url} target="_blank" rel="noopener noreferrer">{entry.label}</a> :
-      <b>{entry.label}</b>} · {entry.text}</p>)}
+    {page?.details.map((entry,i) => <p key={i}><ChangeVisual detail={entry} /></p>)}
     {children.length > 0 && <div className="changed-children">
       <p>Changes in {children.length} {children.length === 1 ? 'subtask' : 'subtasks'}</p>
       {children.map(id => <button key={id} type="button" onClick={() => visit(id)}>

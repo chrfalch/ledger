@@ -1,3 +1,4 @@
+import { PullLink } from './Changes';
 import { useState } from 'react';
 import { description } from '../core/description.js';
 import type { Item } from '../core/planning.js';
@@ -45,6 +46,7 @@ export function DescriptionEditor({ item, disabled, save }: {
         revision: draft?.revision ?? item.revision, fields: { ...input, [key]: event.target.value },
       })} />
     </label>)}
+    {item.description?.links.map((url,i) => <PullLink key={i} url={url} />)}
     {error && <p role="alert">{error}</p>}
     {stale && <div role="alert">
       <p>This item changed. Compare your draft with the saved description before editing again.</p>
