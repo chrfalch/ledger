@@ -1,3 +1,4 @@
+import { applyPrEdit, inspectPrLinks } from './pr-links.js';
 import { schema } from '../everywhere/client.mjs';
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -36,6 +37,7 @@ export {
 } from './tree.js';
 
 export type WorkspaceOptions = {
+  inboxFile?: string;
   canvas?: CanvasSnapshot;
   canvasUrl?: string;
   limit?: number;
@@ -77,6 +79,7 @@ Commands (planning only — no task launches or execution):
   update-tree JSON|-    Apply revision-guarded tree edits (pre-validated, replay-safe)
   --dry-run             Validate apply, create-tree, update-tree or report and roll back
   schema [VERB [ACTION]]  Show offline planning fields and examples
+  pr-links TASK_ID      Inspect PR links, revisions and handoff
   apply JSON|-          Apply one low-level planning command
   report-history TASK_ID  Audit all progress revisions including hidden reports
   report JSON|-         Record a space-scoped coordinator observation
@@ -115,9 +118,16 @@ export function workspace(
     return listSpaces(store, canvasUrl);
   }
 
+  if (action === 'pr-links') {
+    if (!arg) throw Error('Expected task ID');
+    return inspectPrLinks(store, resolveSpace(store, spaceRef).id, arg, options.inboxFile);
+  }
   if (action === 'apply') {
     if (!arg) throw Error('Expected apply JSON');
-    const command = parseJsonObject(arg, 'apply') as FixtureCommand;
+    const raw = parseJsonObject(arg, 'apply');
+    if (raw.action === 'link-pr' || raw.action === 'unlink-pr' || raw.action === 'set-pr-handoff')
+      return applyPrEdit(store, resolveSpace(store, spaceRef).id, raw, options.inboxFile);
+    const command = raw as FixtureCommand;
     if (typeof command.action !== 'string') throw Error('Expected command action');
     assertNoLaunchAction(command.action);
     if (command.action === 'create-space') {
@@ -412,7 +422,7 @@ export function runLocal(
 
   const noArgActions = new Set(['status', 'forget-canvas', 'spaces', 'list', 'activity', 'selected', 'selected-changes', 'deselect']);
   const oneArgActions = new Set([
-    'report-history', 'use-canvas', 'find', 'show', 'link', 'apply', 'create-tree', 'update-tree', 'report', 'highlight', 'focus', 'handled',
+    'pr-links', 'report-history', 'use-canvas', 'find', 'show', 'link', 'apply', 'create-tree', 'update-tree', 'report', 'highlight', 'focus', 'handled',
   ]);
   const jsonActions = new Set(['handled', 'apply', 'create-tree', 'update-tree', 'report']);
 
@@ -508,6 +518,7 @@ export function runLocal(
       return { data: store.reportHistory(space.id, arg) };
     }
     const run = () => workspace(store, targetSpace ?? '', action, arg, {
+      inboxFile: join(dirname(file), 'pr-inbox.sqlite'),
       canvas, canvasUrl, limit, before, revision, selectionIds: args,
     });
     return { data: dryRun ? store.preview(run) : run() };

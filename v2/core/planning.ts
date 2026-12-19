@@ -45,7 +45,7 @@ type SpaceEntry = {
 };
 export type AgentSelections = { revision: number; itemIds: string[] };
 export type AgentSelection = { revision: number; itemId: string | null };
-export type SpaceView = { space: Space; entries: SpaceEntry[] };
+export type SpaceView = { space: Space; entries: SpaceEntry[]; prNodes?: import('./pr-graph.js').PrNode[] };
 
 export type ActivityEntry = { sequence: number; itemId: string; revision: number } & (
   | { action: 'set-description' }
@@ -452,8 +452,8 @@ export class PlanningStore {
     }
   }
 
-  applyPrRequirement(command: PrCommand) {
-    return this.#transaction(() => applyPrRequirement(this.#db, command));
+  applyPrRequirement(command: PrCommand, verify?: Parameters<typeof applyPrRequirement>[2]) {
+    return this.#transaction(() => applyPrRequirement(this.#db, command, verify));
   }
 
   readPrRequirements(spaceId: string, taskId?: string) {
@@ -1044,6 +1044,16 @@ export class PlanningStore {
 
   view(spaceId: string): SpaceView | undefined {
     return this.#transaction(() => this.#view(spaceId), 'read');
+  }
+
+  canvasSnapshot(spaceId: string) {
+    return this.#transaction(() => {
+      const view = this.#view(spaceId);
+      if (!view) return;
+      const visible = visibleTaskIds(view.entries);
+      const links = readPrRequirements(this.#db, spaceId).links.filter(link => visible.has(link.taskId));
+      return { view, links };
+    }, 'read');
   }
 
   // Trusted planners must see outstanding requests even under a folded parent.

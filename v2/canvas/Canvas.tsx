@@ -1,3 +1,4 @@
+import { PullRequest, pullGraph, type PullNode } from './PullRequests';
 import { ChangeBadge, PullLink, useChanges } from './Changes';
 import { useAgentSelection } from './AgentSelection';
 import { displayStage, usesChildProgress } from '../core/parent-progress';
@@ -170,14 +171,14 @@ function Card({ positionAbsoluteX, data, id, height, width: cardWidth }: NodePro
   );
 }
 
-const nodeTypes = { card: Card };
+const nodeTypes = { card: Card, pull: PullRequest };
 
 function Curve({ sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition, markerEnd, interactionWidth }: EdgeProps) {
   const [path] = getBezierPath({ sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition });
   return <BaseEdge path={path} markerEnd={markerEnd} interactionWidth={interactionWidth} />;
 }
 
-const edgeTypes = { dependency: Curve, parent: Curve };
+const edgeTypes = { pull: Curve, dependency: Curve, parent: Curve };
 
 // Use the facing sides for neighbours. Prefer vertical links across ELK layers.
 function anchors(from: CardNode, to: CardNode) {
@@ -335,32 +336,40 @@ function useAnchors(cards: CardBox[], key: string, preview = false) {
   return result;
 }
 
-export function Canvas({ camera, recordCamera, filterLayout, recordLayout, cue, related, clearRelated, board, entries, filter, focusId, jump, setGesturing, ...actions }: Actions & {
+export function Canvas({ prNodes, camera, recordCamera, filterLayout, recordLayout, cue, related, clearRelated, board, entries, filter, focusId, jump, setGesturing, ...actions }: Actions & {
   related?: string; clearRelated: () => void;
   board: RefObject<HTMLDivElement | null>;
   filterLayout?: FilterLayout; recordLayout: (points: FilterLayout) => void;
   camera?: Viewport; recordCamera: (camera: Viewport) => void;
   cue?: string | null;
   entries: Entry[];
+  prNodes?: SpaceView['prNodes'];
   filter: StateFilter;
   focusId?: string;
   jump: RefObject<((id: string) => void) | null>;
   setGesturing: (active: boolean) => void;
 }) {
   const [selectedEdge, setSelectedEdge] = useState<{ id: string; x: number; y: number }>();
+  const [hoverEdge, setHoverEdge] = useState<typeof selectedEdge>();
+  function toggleEdge(id: string, x: number, y: number) {
+    setHoverEdge(undefined);
+    setSelectedEdge(current => current?.id === id ? undefined : { id, x, y });
+  }
   useEffect(() => {
-    if (!selectedEdge) return;
+    if (!selectedEdge && !hoverEdge) return;
     const dismiss = (event: PointerEvent) => {
-      if (!(event.target instanceof Element && event.target.closest('.react-flow__edge'))) setSelectedEdge(undefined);
+      if (!(event.target instanceof Element && event.target.closest('.react-flow__edge, .pull-node button'))) setSelectedEdge(undefined);
     };
-    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') setSelectedEdge(undefined); };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') { setSelectedEdge(undefined); setHoverEdge(undefined); }
+    };
     document.addEventListener('pointerdown', dismiss, true);
     document.addEventListener('keydown', escape);
     return () => {
       document.removeEventListener('pointerdown', dismiss, true);
       document.removeEventListener('keydown', escape);
     };
-  }, [selectedEdge]);
+  }, [selectedEdge, hoverEdge]);
   const [drag, setDrag] = useState<{ id: string; position: Position }>();
   const [compact] = useState(() => matchMedia('(max-width: 680px)').matches);
   const focusCard = useRef<((id: string, reduced: boolean) => void) | null>(null);
@@ -565,7 +574,13 @@ export function Canvas({ camera, recordCamera, filterLayout, recordLayout, cue, 
   }
 
 
-  const activeEdge = selectedEdge && edges.find(edge => edge.id === selectedEdge.id);
+  const pulls = pullGraph(prNodes ?? [], nodes, titles, toggleEdge, selectedEdge?.id);
+  edges.push(...pulls.edges);
+  const tip = selectedEdge ?? hoverEdge;
+  const activeEdge = tip && edges.find(edge => edge.id === tip.id);
+  useEffect(() => {
+    if (tip && !activeEdge) { setSelectedEdge(undefined); setHoverEdge(undefined); }
+  }, [tip, activeEdge?.id]);
   if (activeEdge) {
     for (const edge of edges) {
       edge.className = [edge.className, edge === activeEdge ? 'edge-pinned' : 'edge-muted'].filter(Boolean).join(' ');
@@ -577,7 +592,7 @@ export function Canvas({ camera, recordCamera, filterLayout, recordLayout, cue, 
   const widthFirst = nodes.length > 5 && (!compact || filtered);
   const initial = compact && !filtered ? { ...fit, nodes: focusId ? [{ id: focusId }] : nearby, minZoom: 0.9 } : filtered ? autoFit : fit;
   return (
-    <ReactFlow<CardNode> nodes={nodes} edges={edges} nodeTypes={nodeTypes} defaultViewport={camera} fitView={!camera && !widthFirst} fitViewOptions={initial}
+    <ReactFlow<CardNode | PullNode> nodes={[...nodes, ...pulls.nodes]} edges={edges} nodeTypes={nodeTypes} defaultViewport={camera} fitView={!camera && !widthFirst} fitViewOptions={initial}
       onInit={flow => {
         focusCard.current = (id, reduced) => {
           void flow.fitView({ ...autoFit, nodes: [{ id }], duration: reduced ? 0 : 350 });
@@ -590,10 +605,14 @@ export function Canvas({ camera, recordCamera, filterLayout, recordLayout, cue, 
       snapToGrid snapGrid={[20, 20]}
       nodesDraggable={!focus && !filtered && !pending && !actions.busy} nodesFocusable={false} nodesConnectable={false}
       edgeTypes={edgeTypes}
-      onMoveStart={() => { setSelectedEdge(undefined); setGesturing(true); }} onMoveEnd={(_, viewport) => { setGesturing(false); recordCamera(viewport); }}
+      onMoveStart={() => { setHoverEdge(undefined); setSelectedEdge(undefined); setGesturing(true); }} onMoveEnd={(_, viewport) => { setGesturing(false); recordCamera(viewport); }}
+      onEdgeMouseEnter={(event, edge) => {
+        if (edge.type === 'pull') setHoverEdge({ id: edge.id, x: event.clientX, y: event.clientY });
+      }}
+      onEdgeMouseLeave={() => setHoverEdge(undefined)}
       onEdgeClick={(event, edge) => {
         const { clientX: x, clientY: y } = event;
-        setSelectedEdge(current => current?.id === edge.id ? undefined : { id: edge.id, x, y });
+        toggleEdge(edge.id, x, y);
       }}
       elementsSelectable={false} selectionKeyCode={null} deleteKeyCode={null} minZoom={0.01} maxZoom={2}
       proOptions={{ hideAttribution: true }}
@@ -601,6 +620,7 @@ export function Canvas({ camera, recordCamera, filterLayout, recordLayout, cue, 
       onNodeDrag={(_, { id, position }) => setDrag({ id, position })}
       onNodeDragStop={async (_, { data, position }) => {
         setGesturing(false);
+        if (!('item' in data)) return;
         const id = data.item.id;
         // A dragged child of a transient frame needs the other positions
         // committed too, otherwise the next projection would undo its move.
@@ -622,13 +642,13 @@ export function Canvas({ camera, recordCamera, filterLayout, recordLayout, cue, 
         if (!saved) localMove.current = false;
         setDrag(undefined);
       }}>
-      {selectedEdge && activeEdge && (
+      {tip && activeEdge && (
         <div role="tooltip" className="edge-tip" style={{
-          left: `clamp(8px, ${selectedEdge.x - 140}px, 100vw - 288px)`,
-          ...(selectedEdge.y < window.innerHeight / 2
-            ? { top: selectedEdge.y + 14 } : { bottom: window.innerHeight - selectedEdge.y + 14 }),
+          left: `clamp(8px, ${tip.x - 140}px, 100vw - 288px)`,
+          ...(tip.y < window.innerHeight / 2
+            ? { top: tip.y + 14 } : { bottom: window.innerHeight - tip.y + 14 }),
         }}>
-          <strong>{activeEdge.type === 'dependency' ? 'Prerequisite' : 'Parent and child'}</strong>
+          <strong>{activeEdge.type === 'pull' ? 'Pull request' : activeEdge.type === 'dependency' ? 'Prerequisite' : 'Parent and child'}</strong>
           {activeEdge.ariaLabel}
         </div>
       )}

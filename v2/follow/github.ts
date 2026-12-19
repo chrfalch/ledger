@@ -10,7 +10,7 @@ const query = `query LedgerFollow($owner:String!, $name:String!, $number:Int!) {
   repository(owner:$owner,name:$name) {
     id databaseId nameWithOwner
     pullRequest(number:$number) {
-      number state isDraft headRefOid
+      number state isDraft headRefOid title baseRefName merged
       commits(last:1) { nodes { commit { oid statusCheckRollup { state } } } }
       reviews(first:100) { totalCount nodes { id state updatedAt } }
       comments(first:100) { totalCount nodes { id updatedAt } }
@@ -80,6 +80,10 @@ export async function readGitHub(ref: ReturnType<typeof parseReference>, run: Ru
   const rollup = commits[0].commit.statusCheckRollup;
   const checks = rollup === null ? 'unknown' : token(rollup?.state);
   requireData(pr.isDraft === undefined || typeof pr.isDraft === 'boolean');
+  requireData(pr.merged === undefined || pr.merged === (pr.state === 'MERGED'));
+  requireData(pr.title === undefined || typeof pr.title === 'string');
+  requireData(pr.baseRefName === undefined || (typeof pr.baseRefName === 'string' &&
+    pr.baseRefName.length > 0 && !/[\x00-\x20\x7f]/.test(pr.baseRefName)));
   const reviews = rows(pr.reviews, n => {
     const state = token(n.state) as ReviewState;
     requireData(reviewStates.includes(state));
@@ -95,6 +99,9 @@ export async function readGitHub(ref: ReturnType<typeof parseReference>, run: Ru
     observation: {
       at, head, state: pr.state.toLowerCase(), checks,
       ...(pr.isDraft !== undefined && { draft: pr.isDraft }),
+      ...(pr.merged !== undefined && { merged: pr.merged }),
+      ...(pr.title !== undefined && { title: pr.title }),
+      ...(pr.baseRefName !== undefined && { base: pr.baseRefName }),
       reviewStates: reviews.map(row => JSON.parse(row)[1] as ReviewState),
       reviewFingerprints: reviews.map(digest),
       reviews: digest(reviews), comments: digest([comments(pr.comments), threads]),

@@ -14,6 +14,12 @@ to list actions or `ledger-v2 schema update-tree edit-row` for a single
 operation. See `schema report` for the Waiting stage and corrections,
 and `schema apply set-description` for task repository, branch and PR fields.
 
+All-spaces planners can inspect `ledger-v2 --space SPACE pr-links TASK_ID`.
+See `schema apply link-pr`, `schema apply unlink-pr` and
+`schema apply set-pr-handoff`. The [host observer](../follow/README.md)
+must explicitly refresh a PR before registration. Delivery requires merge
+into the pinned branch. Tracking links and description URLs never gate work.
+
 ## Prepare and install
 
 Use Node 22+ on a trusted operator account with Tailscale access to the

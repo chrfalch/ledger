@@ -9,6 +9,7 @@ export const reviewStates = ['PENDING', 'COMMENTED', 'APPROVED', 'CHANGES_REQUES
 export type ReviewState = typeof reviewStates[number];
 export type Observation = {
   draft?: boolean;
+  base?: string; title?: string; merged?: boolean;
   reviewStates?: ReviewState[];
   reviewFingerprints?: string[];
   at: number; head: string; state: 'open' | 'closed' | 'merged';
@@ -34,9 +35,11 @@ function decode(body: unknown): Followed { return JSON.parse(String(body)); }
 
 // Enrich a pre-upgrade snapshot silently. Only compare draft flags known on both reads.
 function differences(old: Observation, next: Observation) {
-  return (['head', 'state', 'checks', 'reviews', 'comments'] as const).filter(key =>
+  const changes: string[] = (['head', 'state', 'checks', 'reviews', 'comments'] as const).filter(key =>
     old[key] !== next[key] || (key === 'state' && old.draft !== undefined && next.draft !== undefined &&
       old.draft !== next.draft));
+  if (old.base !== undefined && next.base !== undefined && old.base !== next.base) changes.push('base');
+  return changes;
 }
 
 // The change cursor is also the inbox identity, even for a PR linked to multiple tasks.
@@ -184,9 +187,12 @@ export class FollowStore {
     });
   }
 
-  observe(key: Key, input: Observation) {
-    const { at, head, state, checks, reviews, comments, draft, reviewStates: states, reviewFingerprints: prints } = input;
-    if ((draft !== undefined && typeof draft !== 'boolean') ||
+  observe(key: Key & { repo?: string }, input: Observation) {
+    const { at, head, state, checks, reviews, comments, draft, merged, title, base, reviewStates: states, reviewFingerprints: prints } = input;
+    if ((merged !== undefined && merged !== (state === 'merged')) ||
+        (base !== undefined && (typeof base !== 'string' || !base || /[\x00-\x20\x7f]/.test(base))) ||
+        (title !== undefined && typeof title !== 'string') ||
+        (draft !== undefined && typeof draft !== 'boolean') ||
         (states !== undefined && (!Array.isArray(states) || states.length > 100 ||
           !Array.from(states).every(state => reviewStates.includes(state)))) ||
         (prints !== undefined && (!Array.isArray(prints) || prints.length !== states?.length ||
@@ -199,8 +205,17 @@ export class FollowStore {
       if (!record.active) throw Error('Inactive PR');
       const old = record.observation;
       if (at <= (record.gapAt ?? -1) || (old && at < old.at)) return;
+      // An authenticated refresh can resolve an old repository slug to a
+      // new one. Advance the display/lookup name with the same snapshot.
+      if (key.repo !== undefined && (!old || at > old.at)) {
+        if (typeof key.repo !== 'string') throw Error('Invalid repository slug');
+        record.repo = parseReference(key.repo + '#' + key.number).repo;
+      }
       const next: Observation = { at, head, state, checks, reviews, comments };
       if (draft !== undefined) next.draft = draft;
+      if (base !== undefined) next.base = base;
+      if (title !== undefined) next.title = title;
+      if (merged !== undefined) next.merged = merged;
       if (states) next.reviewStates = states;
       if (prints) next.reviewFingerprints = prints;
       const changed = !old || differences(old, next).length > 0;

@@ -110,3 +110,18 @@ test('legacy enrichment is silent, draft transitions and individual review edits
   assert.deepEqual(reopened.changes().events.at(-1)?.record.changedReviews, []);
   db.close();
 });
+
+test('read the PR title, destination and explicit merge evidence from the same response', async () => {
+  const pr = { ...fixture(), state: 'MERGED', merged: true, title: 'New workflow', baseRefName: 'release/1.0' };
+  const { observation } = await readGitHub(ref, async args => {
+    assert.match(args[5], /baseRefName/);
+    assert.match(args[5], /\bmerged\b/);
+    return json(pr);
+  });
+  assert.equal(observation.base, pr.baseRefName);
+  assert.equal(observation.title, pr.title);
+  assert.equal(observation.merged, true);
+  for (const patch of [{ merged: false }, { state: 'CLOSED' }, { baseRefName: '' }, { title: 1 }]) {
+    await assert.rejects(readGitHub(ref, async () => json({ ...pr, ...patch })), /Incomplete/);
+  }
+});

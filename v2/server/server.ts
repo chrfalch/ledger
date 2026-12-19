@@ -4,7 +4,8 @@ import { signedProposal } from './planning-grant.js';
 import { historyPage, type Journal } from '../follow/recent.js';
 import { changes, clearChanges, diagnostics } from './changes.js';
 import { pending, see, type Notice } from '../follow/work.js';
-import { readInbox, markRead } from './pr-inbox.js';
+import { projectPrNodes } from '../core/pr-graph.js';
+import { observedPrs, readInbox, markRead } from './pr-inbox.js';
 import { validPreferences } from '../core/preferences.js';
 import { readWorktree } from '../worktrees/report.js';
 import { CanvasError } from '../core/canvas-registry.js';
@@ -132,6 +133,13 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
   if (serve && (!/^[a-z0-9.-]+\.ts\.net:[1-9][0-9]{0,4}$/.test(serve.host) || !serve.login.trim())) {
     throw Error('Expected Tailscale Serve hostname with port and login');
   }
+  function canvasView(id: string): SpaceView | undefined {
+    const snapshot = store.canvasSnapshot(id);
+    if (!snapshot) return;
+    const { view, links } = snapshot;
+    if (!links.some(link => !link.removed)) return view;
+    return { ...view, prNodes: projectPrNodes(links, observedPrs(inboxFile, links)) };
+  }
   const server = createServer({ requestTimeout: 10_000, headersTimeout: 5_000 }, (request, response) => {
     response.setHeader('Cache-Control', 'no-store');
     response.setHeader('X-Content-Type-Options', 'nosniff');
@@ -226,7 +234,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       if (path === '/api/spaces') return json(response, 200, store.listSpaces());
       const space = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})$/.exec(path);
       if (space) {
-        const view = store.view(space[1]);
+        const view = canvasView(space[1]);
         if (!view) throw new RequestError(404, 'Unknown space');
         response.setHeader('X-Ledger-View', viewTag(view));
         return json(response, 200, view);
@@ -237,7 +245,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
         const page = store.activity(spaceId, activityQuery(search));
         if (!page) throw new RequestError(404, 'Unknown space');
         const expected = request.headers['x-ledger-view'];
-        if (expected !== undefined && expected !== viewTag(store.view(spaceId)!)) {
+        if (expected !== undefined && expected !== viewTag(canvasView(spaceId)!)) {
           throw new RequestError(409, 'Space view changed');
         }
         return json(response, 200, page);
@@ -324,7 +332,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       try {
         const result = store.writeBatch(() => {
           if (action === 'remove') {
-            const view = store.view(id);
+            const view = canvasView(id);
             if (!view || viewTag(view) !== tag) throw Error('Stale revision');
           }
           return store.setSpaceRemoved(id, revision, action === 'remove');
@@ -378,7 +386,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
         if (proposal.action === 'workspace') {
           if (!store.listSpaces().some(space => space.id === proposal.spaceId)) throw new RequestError(404, 'Unknown space');
           if (proposal.verb === 'check') return { access: 'all-spaces', spaceId: proposal.spaceId };
-          const execute = () => workspace(store, proposal.spaceId, proposal.verb, proposal.argument, { canvasUrl: origin });
+          const execute = () => workspace(store, proposal.spaceId, proposal.verb, proposal.argument, { canvasUrl: origin, inboxFile });
           return proposal.dryRun ? store.preview(execute) : execute();
         }
         return proposal.action === 'apply-proposal' ? store.applyProposal(proposal) : applySignedTree(store, proposal);

@@ -3,10 +3,12 @@ import { initialise, request, apply, publicKey as sessionKey } from '../ownershi
 import { DatabaseSync } from 'node:sqlite';
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { test, type TestContext } from 'node:test';
+import { FollowStore } from '../follow/store.js';
+import { runLocal } from '../client/workspace.js';
 import { PlanningStore } from '../core/planning.js';
 import { startFixtureServer } from './server.js';
 
@@ -21,7 +23,7 @@ async function fixture(t: TestContext) {
   const canvas = store.canvases.sync('a'.repeat(32), 's');
   store.canvases.sync('a'.repeat(32), 's', { revision: 0, itemIds: ['t'] });
   const { server, url } = await startFixtureServer(store, directory, 0, undefined, undefined, undefined,
-    undefined, undefined, undefined, undefined, undefined, undefined, file);
+    undefined, undefined, undefined, join(directory, 'pr-inbox.sqlite'), undefined, undefined, file);
   t.after(() => { server.close(); });
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
   const id = createHash('sha256').update(publicKey.export({ type: 'spki', format: 'der' })).digest('hex');
@@ -43,7 +45,7 @@ async function fixture(t: TestContext) {
   async function post(...args: Parameters<typeof responseFor>) {
     return (await responseFor(...args)).status;
   }
-  return { command, file, allow, post, responseFor, store, signature, directory, database };
+  return { url, command, file, allow, post, responseFor, store, signature, directory, database };
 }
 
 test('grant activation and revocation apply immediately even to retries', async t => {
@@ -268,4 +270,84 @@ test('signed previews and writes share field diagnostics and stale guards withou
     await refused('report', { ...report, note: 'x'.repeat(300) }, 400, /note must/);
     assert.deepEqual(store.view('s'), before);
   }
+});
+
+test('signed and local PR registration share evidence, projection, receipts and permission checks', async t => {
+  const { url, file, allow, signature, responseFor, directory, database, store } = await fixture(t);
+  const send = (input: object | string, dryRun = false) => {
+    const command = { action: 'workspace', spaceId: 's', expiresAt: Date.now() + 60_000,
+      verb: typeof input === 'string' ? 'pr-links' : 'apply',
+      argument: typeof input === 'string' ? input : JSON.stringify(input), ...(dryRun && { dryRun }) };
+    return responseFor({ command }, { 'x-ledger-signature': signature(command) });
+  };
+  async function graph() {
+    const response = await fetch(url + '/api/spaces/s', { headers: { 'x-ledger-fixture': '1' } });
+    assert.equal(response.status, 200);
+    return (await response.json() as import('../core/planning.js').SpaceView).prNodes;
+  }
+  const pr = { repo: 'org/repo', number: 12, repoId: 'repo1' };
+  const link = { action: 'link-pr', taskId: 't', revision: 0, operation: 'delivery', pr, kind: 'delivery', base: 'main' };
+  allow({ tree: true });
+  assert.equal((await send(link)).status, 403);
+  assert.equal((await send('t')).status, 403);
+  allow({ access: 'all-spaces', spaceId: undefined });
+  assert.equal((await send(link)).status, 400);
+  const db = new DatabaseSync(join(directory, 'pr-inbox.sqlite'));
+  t.after(() => db.close());
+  const inbox = new FollowStore(db);
+  inbox.follow(pr);
+  const at = Date.now() - 1000;
+  const observation = { at, head: 'a'.repeat(40), state: 'open' as const, draft: true, merged: false,
+    base: 'main', title: 'Compile Siri skills', checks: 'SUCCESS', reviews: 'r', comments: 'c' };
+  inbox.observe(pr, observation);
+  for (const bad of [{ condition: 'checks' }, { base: 'dev' }, { pr: { ...pr, repoId: 'other' } },
+    { base: undefined }, { taskId: 'missing' }, { spaceId: 'other' }])
+    assert.equal((await send({ ...link, ...bad }, true)).status, 400);
+  assert.equal((await send(link, true)).status, 200);
+  assert.equal(await graph(), undefined);
+  assert.equal((await send(link)).status, 200);
+  assert.equal((await send({ ...link, operation: 'other' })).status, 409);
+  // An independently signed installation must see the first device's revision.
+  const second = generateKeyPairSync('ed25519');
+  const secondId = createHash('sha256').update(second.publicKey.export({ type: 'spki', format: 'der' })).digest('hex');
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), [secondId]: {
+    access: 'all-spaces', expiresAt: Date.now() + 60_000, publicKey: second.publicKey.export({ type: 'spki', format: 'pem' }),
+  } }));
+  const read = { action: 'workspace', spaceId: 's', verb: 'pr-links', argument: 't', expiresAt: Date.now() + 60_000 };
+  const other = await responseFor({ command: read }, { 'x-ledger-key': secondId,
+    'x-ledger-signature': sign(null, Buffer.from(JSON.stringify(['ledger-planning-v1', url, read])), second.privateKey).toString('base64') });
+  assert.equal(other.status, 200);
+  assert.deepEqual(other.body, (await send('t')).body);
+  const local = (...args: string[]) => runLocal([database, 's', ...args]);
+  const inspected = local('pr-links', 't');
+  assert.deepEqual((await send('t')).body, 'data' in inspected && JSON.parse(JSON.stringify(inspected.data)));
+  assert.equal((await graph())?.[0].state, 'draft');
+  store.createAndPlace({ action: 'create', id: 'u', operation: 'u', kind: 'task', title: 'Docs' }, 's', 'place-u');
+  const tracking = { ...link, taskId: 'u', kind: 'tracking', base: undefined, operation: 'track' };
+  local('apply', '--dry-run', JSON.stringify(tracking));
+  assert.equal((await graph())?.[0].links.length, 1);
+  local('apply', JSON.stringify(tracking));
+  const nodes = await graph();
+  assert.equal(nodes?.length, 1);
+  assert.deepEqual(nodes?.[0].links, [{ taskId: 't', condition: 'merge' }, { taskId: 'u', condition: null }]);
+  inbox.observe(pr, { ...observation, at: at + 1, draft: false, state: 'closed' });
+  assert.match(JSON.stringify((await send('t')).body), /"outcome":"blocked"/);
+  assert.doesNotMatch(JSON.stringify((await send('u')).body), /"outcome"/);
+  assert.equal(store.view('s')?.entries[0].updates, undefined);
+  inbox.gap(pr, at + 2);
+  assert.equal((await graph())?.[0].state, 'unknown');
+  assert.equal((await send(link)).status, 200);
+  assert.equal((await send({ ...link, operation: 'change', revision: 1 })).status, 400);
+  inbox.observe(pr, { ...observation, at: at + 3, draft: false, state: 'merged', merged: true });
+  assert.match(JSON.stringify((await send('t')).body), /"outcome":"satisfied"/);
+  assert.equal((await send({ action: 'unlink-pr', taskId: 't', operation: 'detach', revision: 1,
+    pr: { number: 12, repoId: 'repo1' } })).status, 200);
+  assert.deepEqual((await graph())?.[0].links, [{ taskId: 'u', condition: null }]);
+  store.apply({ action: 'reparent', operation: 'nest', id: 'u', revision: 1, parentId: 't', rowId: 'docs' });
+  store.apply({ action: 'update-placement', operation: 'fold', itemId: 't', spaceId: 's',
+    revision: 1, folded: true, bookmarked: false, position: null });
+  assert.equal(await graph(), undefined);
+  assert.equal(store.readPrRequirements('s', 'u').links[0].removed, false);
+  allow();
+  assert.equal((await send(link)).status, 403);
 });

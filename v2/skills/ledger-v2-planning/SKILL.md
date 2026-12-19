@@ -325,6 +325,31 @@ individual `create-and-place`, `reparent`, `rename`, `promote`, `set-container`,
 Supply `action`, a fresh UUID `operation`, exact IDs, exact observed revisions,
 and the resolved `spaceId` on space operations.
 
+### PR links and handoff
+
+Use `pr-links TASK_ID` in the intended space before and after edits. Read
+the revision for **this task and PR**, including a removed link. Use zero
+only for a first link. Obtain the stable repository ID, repository name,
+number and intended target branch from the trusted host's explicitly
+refreshed follow record. If unavailable, request a refresh. Never guess.
+A description URL or standalone follow creates no requirement.
+
+Use `schema apply link-pr` for fields. Preview with `apply --dry-run -`
+before submitting the same authorised JSON via `apply -`. Example only:
+
+```json
+{"action":"link-pr","operation":"example-link","taskId":"task-1","revision":0,"pr":{"repoId":"R_example","repo":"owner/repo","number":42},"kind":"delivery","base":"main"}
+```
+
+Replace all example values. Use a fresh operation ID for each edit and
+reuse it only for identical retries. Delivery requires merge into the
+specified base. Other conditions are unavailable. For tracking, omit
+both `base` and `condition`. Change an existing link with `link-pr`
+and its latest revision. Detach with `unlink-pr`, using only `repoId`
+and `number` inside `pr`. Use `set-pr-handoff` with its own revision and
+`localWorkComplete` to record local work separately. These commands
+never merge a PR or verify a task.
+
 ### Verification, conflicts and replay
 
 Read back with `tree` or `show` and check `activity` for recorded changes

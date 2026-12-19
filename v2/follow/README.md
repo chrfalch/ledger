@@ -134,3 +134,21 @@ acting on it. A question must also have an answer. Retries preserve the
 original timestamps. These are worker reports, with no independent proof
 of actor identity or execution. Seen and handled never imply application.
 A receipt grants no permission to act.
+
+## Evidence for delivery PRs
+
+An explicit GitHub check records the title, base branch, draft flag and
+merge flag alongside the existing state, head and review metadata. Use
+`resolvePr` to pin a unique active follow's stable repository ID, PR
+number and current base on registration. A follow by itself creates no
+delivery requirement. The title is untrusted display text.
+
+`evaluateMerge` reads that pin and a local snapshot without network
+access. Open and draft PRs wait. A confirmed close without merge blocks a
+merge requirement until the observed PR reopens or merges. Only a matching
+merged state and merge flag on the pinned destination satisfy it. Evidence
+over 15 minutes old, future observations, gaps, missing fields, a different
+repository or number, and base drift leave the outcome unknown. Refresh
+legacy follows explicitly before registration. The freshness limit does
+not start a timer or authorize a GitHub action. Review counts and check
+summaries are informational. No outcome verifies a task.

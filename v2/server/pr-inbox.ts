@@ -1,12 +1,13 @@
 import { lstatSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
+import type { PrLink } from '../core/pr-requirements.js';
 import { FollowStore } from '../follow/store.js';
 
 // A single operator shares receipts across devices. Browser requests never
 // contact GitHub or provision a database.
 const reader = 'operator';
 
-function access<T>(file: string | undefined, write: boolean, work: (store: FollowStore) => T) {
+export function access<T>(file: string | undefined, write: boolean, work: (store: FollowStore) => T) {
   const stat = file && lstatSync(file, { throwIfNoEntry: false });
   if (!file || !stat) return null;
   if (!stat.isFile()) throw Error('Invalid PR database');
@@ -43,4 +44,16 @@ export function markRead(file: string | undefined, cursor: number) {
       throw error;
     }
   });
+}
+
+// Observer outages must not prevent viewing the board or imply a merge.
+export function observedPrs(file: string | undefined, links: PrLink[]) {
+  const keys = new Map(links.filter(l => !l.removed).map(({ pr }) => [pr.repoId + '#' + pr.number, pr]));
+  if (!keys.size) return [];
+  try {
+    return access(file, false, store => [...keys.values()].flatMap(key => {
+      const record = store.get(key);
+      return record?.active ? [record] : [];
+    })) ?? [];
+  } catch { return []; }
 }

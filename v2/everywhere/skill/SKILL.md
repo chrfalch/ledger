@@ -103,6 +103,29 @@ fresh operation IDs and observed revisions.
 - `report` accepts `{"itemId":"task","revision":0,"agent":"Codex","stage":"Working","note":"Starting checks"}`.
   Use the latest report revision, zero only for the first report.
 
+PR links require the all-spaces planning profile. Use `pr-links TASK_ID` in the intended space before and after edits. Read
+the revision for **this task and PR**, including a removed link. Use zero
+only for a first link. Obtain the stable repository ID, repository name,
+number and intended target branch from the trusted host's explicitly
+refreshed follow record. If unavailable, request a refresh. Never guess.
+A description URL or standalone follow creates no requirement.
+
+Use `schema apply link-pr` for fields. Preview with `apply --dry-run -`
+before submitting the same authorised JSON via `apply -`. Example only:
+
+```json
+{"action":"link-pr","operation":"example-link","taskId":"task-1","revision":0,"pr":{"repoId":"R_example","repo":"owner/repo","number":42},"kind":"delivery","base":"main"}
+```
+
+Replace all example values. Use a fresh operation ID for each edit and
+reuse it only for identical retries. Delivery requires merge into the
+specified base. Other conditions are unavailable. For tracking, omit
+both `base` and `condition`. Change an existing link with `link-pr`
+and its latest revision. Detach with `unlink-pr`, using only `repoId`
+and `number` inside `pr`. Use `set-pr-handoff` with its own revision and
+`localWorkComplete` to record local work separately. These commands
+never merge a PR or verify a task.
+
 Read `spaces` for each space's configured repositories. Set requirements
 with one label per category. Use `tool.xcode` for any Xcode,
 `tool.xcode=27.3` for an exact version or `tool.xcode>=27.3` for a minimum.

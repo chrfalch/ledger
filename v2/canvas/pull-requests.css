@@ -1,0 +1,47 @@
+.pull-node {
+  height: 100%;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  padding: 10px 12px;
+  font-size: 13px;
+  pointer-events: auto;
+}
+.pull-node .react-flow__handle { visibility: hidden; }
+.pull-node .pr-reference { display: flex; height: 26px; }
+.pull-node .pr-state { margin-left: auto; flex: none; }
+.pull-node strong {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font-size: 15px;
+  line-height: 19px;
+  height: 38px;
+  margin: 4px 0;
+}
+.pull-node > span:not(.pr-reference) { display: block; line-height: 18px; color: var(--muted); }
+.pull-node a, .pull-node > span:not(.pr-reference), .pull-node button span {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.pull-node button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: 40px;
+  border: none;
+  border-top: 1px solid var(--border);
+  border-radius: 0;
+  padding: 0 2px;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+}
+.pull-node button b { color: var(--accent); text-transform: capitalize; }
+.pull-node button:hover, .pull-node button[aria-pressed=true] { background: var(--muted-bg); }
+.tracking .react-flow__edge-path { stroke-dasharray: 2 5; }

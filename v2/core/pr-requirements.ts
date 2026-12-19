@@ -8,7 +8,7 @@ export type PrCondition = 'merge' | 'review' | 'approval' | 'checks';
 type Scope = { operation: string; spaceId: string; taskId: string; revision: number };
 export type PrCommand = Scope &
   (
-    | { action: 'link-pr'; pr: PrRef; kind: 'tracking' | 'delivery'; condition?: PrCondition }
+    | { action: 'link-pr'; pr: PrRef; kind: 'tracking' | 'delivery'; condition?: PrCondition; base?: string }
     | { action: 'unlink-pr'; pr: PrKey }
     | { action: 'set-pr-handoff'; localWorkComplete: boolean }
   );
@@ -19,6 +19,7 @@ export type PrLink = {
   removed: boolean;
   kind: 'tracking' | 'delivery';
   condition: PrCondition | null;
+  base?: string;
 };
 export type PrHandoff = { taskId: string; revision: number; localWorkComplete: boolean };
 export type PrRequirements = { links: PrLink[]; handoffs: PrHandoff[] };
@@ -65,19 +66,21 @@ function canonical(input: PrCommand): PrCommand {
     fields(input, [...keys, 'pr']);
     return { ...scope, action, pr: key };
   }
-  fields(input, [...keys, 'pr', 'kind', 'condition']);
+  fields(input, [...keys, 'pr', 'kind', 'condition', 'base']);
   const { kind, condition } = input;
   if (typeof input.pr.repo !== 'string') throw Error('Invalid PR repository');
   const { repo } = parseReference(input.pr.repo + '#' + number);
   const pr = { ...key, repo };
   if (kind === 'tracking') {
-    if (condition !== undefined) throw Error('Tracking links cannot require an outcome');
+    if (input.base !== undefined || condition !== undefined) throw Error('Tracking links cannot require an outcome');
     return { ...scope, action, pr, kind };
   }
   if (kind !== 'delivery') throw Error('Expected tracking or delivery');
   if (condition !== undefined && !['merge', 'review', 'approval', 'checks'].includes(condition))
     throw Error('Invalid PR condition');
-  return { ...scope, action, pr, kind, condition: condition ?? 'merge' };
+  if (input.base !== undefined && (typeof input.base !== 'string' || !input.base.trim() || input.base.length > 1024))
+    throw Error('Invalid PR base');
+  return { ...scope, action, pr, kind, condition: condition ?? 'merge', ...(input.base && { base: input.base }) };
 }
 
 function exists(db: DatabaseSync, table: string) {
@@ -105,7 +108,7 @@ function authorize(db: DatabaseSync, spaceId: string, taskId?: string) {
 // PlanningStore owns the transaction and space access. PR commands share
 // their own receipt namespace, separate from planning events and tree batches.
 // The pair (taskId, edge) is global across placements. Never partition by space.
-export function applyPrRequirement(db: DatabaseSync, input: PrCommand): PrLink | PrHandoff {
+export function applyPrRequirement(db: DatabaseSync, input: PrCommand, verify?: (link: Extract<PrCommand, { action: 'link-pr' }>) => void): PrLink | PrHandoff {
   if (!db.isTransaction) throw Error('Expected a planning transaction');
   const command = canonical(input);
   const { taskId, revision, operation } = command;
@@ -142,7 +145,10 @@ export function applyPrRequirement(db: DatabaseSync, input: PrCommand): PrLink |
     if (!prior || prior.removed) throw Error('Expected an active PR link');
     result = { ...prior, ...next, removed: true };
   } else {
-    result = { ...next, pr: command.pr, kind: command.kind, condition: command.condition ?? null, removed: false };
+    // Lost acknowledgements can be replayed after the observation expires.
+    verify?.(command);
+    result = { ...next, pr: command.pr, kind: command.kind, condition: command.condition ?? null,
+      removed: false, ...(command.base && { base: command.base }) };
   }
   db.prepare('INSERT INTO pr_events(operation,taskId,edge,revision,request,result) VALUES (?,?,?,?,?,?)').run(
     operation,

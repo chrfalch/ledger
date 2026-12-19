@@ -304,6 +304,10 @@ test('HTTP refusals disclose only recognised validation details', async t => {
   for (const [error, expected] of [
     ['Invalid description.goal (expected a string)', /description.goal.*string/],
     ['Invalid ID: parentId', /parentId/],
+    ['Delivery requires base', /Delivery requires base/],
+    ['Refresh the followed PR before linking', /Refresh the followed PR/],
+    ['PR identity or base differs from the latest observation', /PR identity or base differs/],
+    ['Invalid PR repository SECRET', /HTTP 400\.$/],
     ['Row already promoted: SECRET', /rowId.*child task/],
     ['Invalid task requirement', /tool.xcode=27.3.*tool.xcode>=27.3/],
     ['operations[3]: Invalid description.goal (expected a string)', /operations.*3.*description.goal.*string/],
@@ -347,6 +351,13 @@ test('dry-run signs the preview flag for each write and rejects invalid flags be
     const signature = new Headers(options.headers).get('x-ledger-signature')!;
     assert.ok(verify(null, Buffer.from(JSON.stringify(['ledger-planning-v1', origin, command])),
       publicKey, Buffer.from(signature, 'base64')));
+    if (command.verb === 'pr-links') {
+      assert.equal(command.spaceId, 's');
+      assert.equal(command.argument, 'task-1');
+      assert.ok(!('dryRun' in command));
+      posted.push(command.verb);
+      return Response.json({ links: [], handoffs: [] });
+    }
     assert.equal(command.dryRun, true);
     assert.equal(command.argument, '{}');
     posted.push(command.verb);
@@ -358,5 +369,9 @@ test('dry-run signs the preview flag for each write and rejects invalid flags be
   await call('apply', '{}', '--dry-run');
   for (const args of [['apply', '--dry-run'], ['apply', '--dry-run=false'], ['report', '--dry-run', '{}', '--dry-run'],
     ['list', '--dry-run'], ['apply', '--dry-rnu', '{}']]) await assert.rejects(call(...args), /Expected/);
-  assert.deepEqual(posted, [...verbs, 'apply']);
+  for (const args of [[], ['task-1', 'task-2'], ['task-1', '--dry-run'], ['not/an/id']])
+    await assert.rejects(call('pr-links', ...args), /Expected/);
+  await assert.rejects(dispatch(origin, 's', ['pr-links', 'task-1'], root, 'selected-planning', {}), /Requires all-spaces/);
+  assert.deepEqual(await call('pr-links', 'task-1'), { links: [], handoffs: [] });
+  assert.deepEqual(posted, [...verbs, 'apply', 'pr-links']);
 });

@@ -17,6 +17,11 @@ const knownErrors = new Set([
   'Stale progress revision', 'Stale revision', 'Operation reused with different inputs',
   'Invalid action', 'Invalid ID', 'Invalid title', 'Invalid position', 'Invalid kind',
   'Invalid layout flags',
+  'Expected an active PR link', 'Unexpected PR command fields', 'Invalid PR identity',
+  'Invalid PR revision', 'Invalid PR repository', 'Invalid PR base', 'Expected tracking or delivery',
+  'Tracking links cannot require an outcome', 'localWorkComplete must be a boolean',
+  'Delivery requires base', 'Only merge is qualified', 'PR identity or base differs from the latest observation',
+  'Refresh the followed PR before linking',
   'Invalid revision', 'Invalid link', 'Expected a placed task', 'Expected a parent task',
   'Description exceeds 15 KiB', 'This change would create a cycle', 'Unsupported planning operation',
   'Invalid repositories: expected up to 64 owner/name strings',
@@ -83,9 +88,11 @@ async function refusal(response, fallback, planning) {
     const detail = diagnostic(data?.error);
     if (planning) {
       const label = planningLabel(planning, typeof data?.error === 'string' ? data.error : '');
-      const hint = 'Check input fields and revisions with schema ' + label + ' and plan-tree.';
+      const pr = ['apply link-pr', 'apply unlink-pr', 'apply set-pr-handoff'].includes(label);
+      const hint = 'Check input fields and revisions with schema ' + label + ' and ' + (pr ? 'pr-links TASK_ID.' : 'plan-tree.');
+      const reason = pr && detail === 'Stale revision' ? 'Stale revision. Read pr-links TASK_ID again.' : detail;
       const prefix = detail?.startsWith(label.split(' ').at(-1) + ':') ? planning.verb : label;
-      return Error(fallback + ' ' + prefix + '. ' + (detail || hint));
+      return Error(fallback + ' ' + prefix + '. ' + (reason || hint));
     }
     if (detail) return Error(fallback + ' ' + detail);
   }
@@ -203,11 +210,12 @@ export async function dispatch(origin, defaultSpace, args, root, profile, env = 
     return { ...canvas, reference: pin(canvas) };
   }
   const full = profile === 'all-spaces-planning';
-  if (['apply', 'create-tree', 'update-tree', 'report', 'planning-check', 'list', 'link', 'reviews', 'plan-tree'].includes(action)) {
+  if (['apply', 'create-tree', 'update-tree', 'report', 'planning-check', 'list', 'link', 'reviews', 'plan-tree', 'pr-links'].includes(action)) {
     if (!full) throw Error('Requires all-spaces planning');
     if (explicit) throw Error('Use --space SPACE for direct planning, or prepare and submit for a selected task');
     const json = ['apply', 'create-tree', 'update-tree', 'report'].includes(action);
-    if (args.length !== ((json || action === 'link') ? 2 : ['plan-tree', 'reviews'].includes(action) && target ? 2 : 1))
+    if (action === 'pr-links' && (args.length !== 2 || !validId(target))) throw Error('Expected pr-links TASK_ID');
+    if (args.length !== ((json || action === 'link' || action === 'pr-links') ? 2 : ['plan-tree', 'reviews'].includes(action) && target ? 2 : 1))
       throw Error('Expected a planning command and its exact arguments');
     if (json && target.startsWith('--')) throw Error('Expected JSON or - after the planning command');
     const verb = action === 'planning-check' ? 'check' : action === 'plan-tree' ? 'tree' : action;
@@ -508,7 +516,14 @@ function placements(spaceKey) {
   return { 'add-placement': target, 'remove-placement': target, 'update-placement': { ...target, ...layout } };
 }
 
+const prKey = { repoId: 'stable GitHub repository ID', number: 'positive PR number' };
+const prEdge = { taskId: 'ID', revision: 'link revision from pr-links, 0 only if never linked' };
 const applyShapes = {
+  'link-pr': { ...prEdge, pr: { ...prKey, repo: 'owner/repo' }, kind: 'tracking | delivery',
+    'condition?': 'merge (delivery default). Omit for tracking.',
+    'base?': 'Target branch required for delivery. Omit for tracking.' },
+  'unlink-pr': { ...prEdge, pr: prKey },
+  'set-pr-handoff': { taskId: 'ID', revision: 'handoff revision from pr-links or 0 for first handoff', localWorkComplete: 'boolean' },
   ...shared, ...placements('spaceId'),
   'create-space': space,
   'rename-space': { ...space, revision: 'space revision' },
@@ -538,20 +553,22 @@ const reportShape = {
     evidence: 'one line, 1-240 UTF-16 units' },
 };
 
-const knownFields = new Set(['action', 'repo', 'operation', 'operations', 'root', 'rootId', 'rootRevision',
+const knownFields = new Set(['action', 'repo', ...Object.keys(prKey), 'operation', 'operations', 'root', 'rootId', 'rootRevision',
   ...[...Object.values(applyShapes), ...Object.values(updateShapes), treeBase, node, description, reportShape]
     .flatMap(shape => Object.keys(shape).map(key => key.replace(/\?$/, '')))]);
 
 export function schema(args = []) {
   args = args.flatMap(arg => arg.trim().split(/\s+/));
   const [command, name] = args;
-  const usage = 'schema [apply|update-tree [ACTION] | create-tree | report]';
-  const commands = ['apply', 'update-tree', 'create-tree', 'report'];
+  const usage = 'schema [apply|update-tree [ACTION] | create-tree | report | pr-links]';
+  const commands = ['apply', 'update-tree', 'create-tree', 'report', 'pr-links'];
   if (!args.length) return { usage, commands, apply: Object.keys(applyShapes), 'update-tree': Object.keys(updateShapes),
     preview: '[--space SPACE] COMMAND --dry-run JSON|- (all-spaces-planning)' };
   const shapes = command === 'apply' ? applyShapes : command === 'update-tree' ? updateShapes : null;
   if (!commands.includes(command) || args.length > 2 || (args.length === 2 && (!shapes || !Object.hasOwn(shapes, name))))
     throw Error('Expected ' + usage + (shapes ? '. Valid actions: ' + Object.keys(shapes).join(', ') : ''));
+  if (command === 'pr-links') return { command, usage: 'pr-links TASK_ID',
+    rules: 'Read links, removed links and local handoff revisions for one placed task. Use apply for edits.' };
   const info = { command, usage: command + ' [--dry-run] JSON|-', optional: 'Keys ending in ? are optional. Omit the ? in JSON.',
     ID: '1-128 ASCII letters, digits, underscores or hyphens' };
   if (command === 'report') return { ...info, input: reportShape,
@@ -569,7 +586,11 @@ export function schema(args = []) {
     actions[action] = { action, ...operation, ...fields };
   }
   const rules = 'edit-row needs at least one of title, link or completed. edit-row and delete-row require an unpromoted inline row and its current revision. For a promoted row, update the child task instead. A Verified child report counts toward parent progress.';
-  if (command === 'apply') return { ...info, types, rules, actions };
+  if (command === 'apply') {
+    const prRules = 'Read pr-links TASK_ID first. Use link-pr to attach or change a PR. Use a fresh, explicitly refreshed observation for the repository ID and delivery base. Only merge is supported for delivery. Tracking imposes no requirement. Description URLs are passive.';
+    const prAction = ['link-pr', 'unlink-pr', 'set-pr-handoff'].includes(name);
+    return { ...info, types, rules: prAction ? prRules : name ? rules : rules + ' ' + prRules, actions };
+  }
   return { ...info, types, rules: rules + ' rootRevision requires rootId. Supply at least one operation.',
     input: { ...treeBase, 'rootId?': 'ID', 'rootRevision?': 'item revision', operations: 'array of actions below' },
     ...(!name || name === 'add-child' ? { Child: child } : {}), actions };

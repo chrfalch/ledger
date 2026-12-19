@@ -1,0 +1,60 @@
+import { parseReference } from './reference.js';
+import type { FollowStore, Followed, Key, Ref } from './store.js';
+
+// This is an age limit on explicitly pulled evidence. It never schedules a refresh.
+export const mergeFreshnessMs = 15 * 60 * 1000;
+export type PrSnapshot = {
+  state: 'open' | 'draft' | 'closed' | 'merged' | 'unknown';
+  title?: string; checks?: string; reviews?: string; observedAt?: number;
+  fresh: boolean; head?: string; base?: string;
+};
+
+export function prSnapshot(record: Followed | undefined, now = Date.now()): PrSnapshot {
+  const o = record?.observation;
+  if (!record?.active || !o) return { state: 'unknown', fresh: false };
+  const info = { observedAt: o.at, head: o.head, base: o.base, title: o.title };
+  // Pre-upgrade records lack the base and explicit merged flag. Preserve
+  // display context but withhold outcomes until a complete check arrives.
+  if (record.gapAt !== null || !Number.isSafeInteger(now) || !Number.isSafeInteger(o.at) ||
+      o.at < 0 || o.at > now || now - o.at > mergeFreshnessMs ||
+      !o.base || !/^[a-f0-9]{40}$/.test(o.head) || typeof o.draft !== 'boolean' ||
+      o.merged !== (o.state === 'merged') || (o.merged && o.draft) ||
+      !['open', 'closed', 'merged'].includes(o.state)) {
+    return { ...info, state: 'unknown', fresh: false };
+  }
+  const count = o.reviewStates?.length;
+  return { ...info, state: o.state === 'open' && o.draft ? 'draft' : o.state, fresh: true,
+    checks: o.checks, reviews: count === undefined ? undefined : count + (count === 1 ? ' review' : ' reviews') };
+}
+
+export function resolvePr(store: FollowStore, reference: string, now = Date.now()): Ref & { base: string } {
+  const { repo, number } = parseReference(reference);
+  const matches = store.list().filter(r => r.repo === repo && r.number === number);
+  if (matches.length > 1) throw Error('Ambiguous PR identity');
+  const record = matches[0];
+  const snapshot = prSnapshot(record, now);
+  if (!snapshot.fresh || !snapshot.base) throw Error('Follow or refresh this PR before linking it');
+  return { repoId: record.repoId, repo, number, base: snapshot.base };
+}
+
+export type MergeEvaluation = PrSnapshot & {
+  outcome: 'waiting' | 'blocked' | 'satisfied' | 'unknown'; reason: string;
+};
+
+// Called only for delivery links requiring merge. Never apply this to a
+// tracking link, an approval gate, or a task's human-readable URL.
+export function evaluateMerge(record: Followed | undefined, expected: Key & { base: string },
+  now = Date.now()): MergeEvaluation {
+  if (!record || record.repoId !== expected.repoId || record.number !== expected.number)
+    return { state: 'unknown', fresh: false, outcome: 'unknown', reason: 'No matching repository and PR number' };
+  const snapshot = prSnapshot(record, now);
+  if (!snapshot.fresh)
+    return { ...snapshot, outcome: 'unknown', reason: 'Refresh missing, incomplete or stale PR evidence' };
+  if (snapshot.base !== expected.base)
+    return { ...snapshot, outcome: 'unknown', reason: 'PR destination differs from the required branch' };
+  if (snapshot.state === 'closed')
+    return { ...snapshot, outcome: 'blocked', reason: 'PR closed without merging' };
+  if (snapshot.state === 'merged')
+    return { ...snapshot, outcome: 'satisfied', reason: 'PR merged into the required branch' };
+  return { ...snapshot, outcome: 'waiting', reason: 'Waiting for merge into ' + expected.base };
+}

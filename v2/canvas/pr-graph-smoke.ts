@@ -1,0 +1,116 @@
+// Run after build:v2. Only the in-memory planning fixture receives traffic.
+import assert from 'node:assert/strict';
+import { chromium } from 'playwright';
+import { PlanningStore } from '../core/planning.js';
+import type { PrNode } from '../core/pr-graph.js';
+import { applyFixtureCommand } from '../server/commands.js';
+
+const store = PlanningStore.memory();
+store.apply({ action: 'create-space', operation: 'space', spaceId: 's', title: 'Space' });
+store.createAndPlace({ action: 'create', operation: 'root', id: 'root', kind: 'task', title: 'Siri AI' }, 's', 'place');
+for (const id of ['compile', 'docs']) {
+  store.apply({ action: 'create-row', operation: 'row-' + id, parentId: 'root', rowId: id, revision: 0, title: id });
+  store.promoteAndPlace({ action: 'promote-row', operation: 'promote-' + id, parentId: 'root',
+    rowId: id, revision: 1, childId: id }, 's', 'place-' + id);
+}
+store.apply({ action: 'update-placement', operation: 'pin', spaceId: 's', itemId: 'root', revision: 1,
+  folded: false, bookmarked: false, position: { x: 120, y: 140 } });
+store.apply({ action: 'add-dependency', operation: 'stack', taskId: 'docs', dependsOn: 'compile', revision: 0 });
+store.report({ spaceId: 's', itemId: 'compile', revision: 0, stage: 'Waiting', note: 'Await merge', agent: 'Codex' });
+const prs: PrNode[] = [
+  { repoId: 'a', repo: 'expo/expo', number: 42, title: 'Compile Siri skills', state: 'draft', checks: 'Pending',
+    reviews: 'Requested', fresh: true, observedAt: Date.now(),
+    links: [{ taskId: 'compile', condition: 'merge' }, { taskId: 'docs', condition: null }] },
+  { repoId: 'a', repo: 'expo/expo', number: 43, title: 'Document Siri skills', state: 'merged', fresh: false,
+    observedAt: 1000, links: [{ taskId: 'docs', condition: 'merge' }] },
+];
+const browser = await chromium.launch();
+try {
+  const page = await browser.newPage({ hasTouch: true, viewport: { width: 1240, height: 960 } });
+  const errors: string[] = [];
+  page.on('pageerror', e => errors.push(e.message));
+  page.setDefaultTimeout(5000);
+  let moves: string[] = [];
+  await page.route('**/*', route => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (path === '/api/spaces') return route.fulfill({ json: store.listSpaces() });
+    if (path === '/api/spaces/s') return route.fulfill({ json: { ...store.view('s'), prNodes: prs } });
+    if (['/api/commands', '/api/arrange'].includes(path)) {
+      const command = request.postDataJSON();
+      if (command.action === 'arrange') moves = command.moves.map((m: { itemId: string }) => m.itemId);
+      return route.fulfill({ json: applyFixtureCommand(store, command) });
+    }
+    if (path === '/' || path.startsWith('/assets/'))
+      return route.fulfill({ path: (process.env.CANVAS_DIST ?? 'v2/canvas/dist') + (path === '/' ? '/index.html' : path) });
+    return route.abort();
+  });
+  await page.goto('https://fixture.invalid/#s');
+  const first = page.getByRole('article', { name: 'expo/expo#42' });
+  const second = page.getByRole('article', { name: 'expo/expo#43' });
+  const link = first.getByRole('link');
+  await link.waitFor();
+  assert.equal(await link.getAttribute('href'), 'https://github.com/expo/expo/pull/42');
+  assert.match(await first.innerText(), /Draft/);
+  assert.match(await second.innerText(), /Stale/);
+  const edges = page.locator('.react-flow__edge-pull');
+  await edges.nth(2).waitFor({ state: 'attached' });
+  assert.equal(await edges.count(), 3);
+  assert.equal(store.view('s')!.entries.find(e => e.item.id === 'root')!.childrenProgress?.total, 2);
+  const merge = first.getByRole('button', { name: /compile requires merge/ });
+  const tip = page.locator('.edge-tip');
+  const point = await edges.first().locator('.react-flow__edge-interaction').evaluate(el => {
+    const path = el as SVGPathElement;
+    const screen = path.getPointAtLength(30).matrixTransform(path.getScreenCTM()!);
+    return { x: screen.x, y: screen.y };
+  });
+  await page.mouse.move(point.x, point.y);
+  await tip.waitFor();
+  assert.match(await tip.innerText(), /compile requires merge/);
+  await page.mouse.move(1, 1);
+  await tip.waitFor({ state: 'hidden' });
+  await merge.press('Enter');
+  await tip.waitFor();
+  assert.match(await tip.innerText(), /compile requires merge/);
+  await page.keyboard.press('Escape');
+  await tip.waitFor({ state: 'hidden' });
+  const camera = () => page.locator('.react-flow__viewport').evaluate(el => el.style.transform);
+  const before = await camera();
+  prs[0].state = 'open';
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await first.getByText('Open', { exact: true }).waitFor();
+  assert.equal(await camera(), before);
+  assert.deepEqual(store.view('s')!.entries.find(e => e.item.id === 'root')!.placement.position, { x: 120, y: 140 });
+  const filter = page.getByRole('button', { name: /^Task state:/ });
+  await filter.click();
+  await page.getByRole('button', { name: 'Select none' }).click();
+  await page.getByRole('checkbox', { name: 'Waiting', exact: true }).check();
+  await second.waitFor({ state: 'hidden' });
+  await first.waitFor();
+  await edges.first().waitFor({ state: 'attached' });
+  assert.equal(await edges.count(), 1);
+  await page.getByRole('button', { name: 'Clear task state filter' }).click();
+  await page.keyboard.press('Escape');
+  await second.waitFor();
+  const parent = page.locator('.react-flow__node[data-id=root]');
+  await parent.getByTitle('Fold', { exact: true }).click();
+  await first.waitFor({ state: 'hidden' });
+  assert.equal(await edges.count(), 0);
+  await parent.getByTitle('Unfold', { exact: true }).click();
+  await first.waitFor();
+  await Promise.all([
+    page.waitForResponse(r => r.url().endsWith('/api/arrange')),
+    page.getByRole('button', { name: 'Auto layout' }).click(),
+  ]);
+  assert.ok(moves.length > 0 && moves.every(id => ['root', 'compile', 'docs'].includes(id)));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.reload();
+  await page.getByTitle('Fit to view').click();
+  await merge.tap();
+  await tip.waitFor();
+  assert.match(await tip.innerText(), /compile requires merge/);
+  assert.deepEqual(errors, []);
+} finally {
+  await browser.close();
+  store.close();
+}
