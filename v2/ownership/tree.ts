@@ -13,6 +13,7 @@ export type Mandate = {
 };
 type Tree = {
   mandate?: Mandate;
+  lastStop?: Event;
   handoffs: Handoff[];
   deadline?: Deadline;
   checkpoint?: Event;
@@ -41,10 +42,35 @@ export function project(events: Event[]) {
       instruction: i.relay.revision,
       needsAck: !i.acknowledgements.some(a => a.generation === tree.generation),
     })),
-    unconsumed: tree.deadline ? tree.questions.filter(q => q.decision && !q.consumed).map(q => q.asked.revision) : [],
+    unconsumed: tree.deadline || tree.mandate ? tree.questions.filter(q => q.decision && !q.consumed).map(q => q.asked.revision) : [],
     unanswered: tree.questions.filter(q => !q.decision).map(q => q.asked.revision),
     transfers: events.filter(e => e.action === 'lost' || e.action === 'succeed' || e.action === 'transfer'),
   };
+}
+
+function blocks(tree: Tree, question: Question, task: string) {
+  const answered = tree.deadline || tree.mandate ? question.consumed : question.decision;
+  const affected = question.asked.args.slice(2);
+  return !answered && (!affected.length || affected.includes(task));
+}
+
+// A read can narrow the set to inspect, never grant a reservation. The owner
+// supplies fresh readiness and capacity evidence separately at admission.
+export function nextWork(view: ReturnType<typeof project>, now: number) {
+  const m = view.mandate;
+  if (!m) return null;
+  const remaining = m.limit === null ? null : m.limit - m.used.length;
+  const hold = view.lost ? 'ownership' : m.revoked ? 'revoked' : m.suspended || view.paused ? 'paused'
+    : view.deadline && (!Number.isSafeInteger(now) || now < view.deadline.firstExecutionAt ||
+      now >= view.deadline.deadline) ? 'deadline'
+    : view.pending.some(i => i.needsAck) ? 'guidance' : null;
+  const candidates: string[] = [], blocked: string[] = [], review: string[] = [];
+  for (const { task } of m.scope) {
+    if (view.questions.some(q => blocks(view, q, task))) blocked.push(task);
+    else if (m.used.includes(task)) review.push(task);
+    else if (!hold && remaining !== 0) candidates.push(task);
+  }
+  return { mandate: m, remaining, hold, candidates, blocked, review, lastStop: view.lastStop ?? null };
 }
 
 function transition(tree: Tree, e: Event) {
@@ -54,6 +80,9 @@ function transition(tree: Tree, e: Event) {
   if (action === 'mandate') {
     check(actor === operator && !tree.mandate && tree.handoffs.every(h => h.resolution) &&
       args.length >= 3 && args.length % 2 === 1, 'Expected initial mandate and settled handoffs');
+    check(!tree.questions.some(q => q.decision && !q.consumed &&
+      tree.instructions.some(i => i.outcome && String(i.relay.revision) === q.asked.args[0])),
+      'Closed legacy answer requires a fresh tree');
     const limit = target === '*' ? null : Number(target);
     check(limit === null || (Number.isSafeInteger(limit) && limit > 0 && String(limit) === target), 'Invalid task limit');
     const scope: Mandate['scope'] = [];
@@ -81,6 +110,13 @@ function transition(tree: Tree, e: Event) {
       check(tree.deadline, 'Missing budget');
       tree.deadline = extendDeadline(tree.deadline, target, args[1]);
     }
+  } else if (action === 'stop') {
+    check(tree.mandate && actor === tree.owner && !tree.lost && args.length === 2 &&
+      ['complete', 'waiting', 'architecture', 'paused', 'revoked', 'deadline', 'limit'].includes(target),
+      'Expected owner stop reason and continuation conditions');
+    if (target === 'complete') check(tree.handoffs.every(h => h.resolution) &&
+      tree.questions.every(q => q.consumed), 'Outstanding work');
+    tree.lastStop = e;
   } else if (action === 'checkpoint' || action === 'consume' || action === 'resume') {
     check(!tree.lost && actor === tree.owner, 'Owner unavailable or fenced');
     check(tree.deadline || tree.mandate, 'Missing budget or mandate');
@@ -139,7 +175,7 @@ function transition(tree: Tree, e: Event) {
     check(!tree.handoffs.some(h => h.intent.args[3] === digest), 'Reservation already recorded');
     check(!tree.handoffs.some(h => h.intent.args[0] === task && !h.resolution), 'Task held for reconciliation');
     check(tree.instructions.every(i => i.outcome || i.acknowledgements.some(a => a.generation === generation)) &&
-      tree.questions.every(q => tree.deadline ? q.consumed : q.decision), 'Pending guidance');
+      tree.questions.every(q => !blocks(tree, q, task)), 'Pending guidance');
     const mandate = tree.mandate;
     if (mandate) {
       check(!mandate.revoked && !mandate.suspended && mandate.scope.some(s => s.task === task && s.repo === repo), 'Outside active mandate');
@@ -184,14 +220,15 @@ function transition(tree: Tree, e: Event) {
       check(!acknowledged && args.length === 1, 'Expected unacknowledged instruction');
       i.acknowledgements.push(e);
     } else if (action === 'ask') {
-      check(acknowledged && args.length === 2, 'Acknowledge before asking');
+      check(acknowledged && args.length >= 2 && args.slice(2).every(task =>
+        tree.mandate?.scope.some(s => s.task === task)), 'Acknowledge before asking or invalid affected tasks');
       tree.questions.push({ asked: e });
     } else {
-      check(!tree.paused, 'Checkpoint paused');
+      check(!tree.paused && !tree.mandate?.suspended && !tree.mandate?.revoked, 'Checkpoint paused');
       check(action === 'outcome' && args.length === 2, 'Expected outcome and summary');
       check(tree.instructions.every(i => i.outcome || i.acknowledgements.some(a => a.generation === generation)),
         'Review pending instructions first');
-      check(tree.questions.every(q => tree.deadline ? q.consumed : q.decision), 'Unanswered question');
+      check(tree.questions.every(q => tree.deadline || tree.mandate ? q.consumed : q.decision), 'Unanswered question');
       i.outcome = e;
     }
   }
@@ -239,7 +276,7 @@ export function ownership(file: string, root: string, ...command: string[]) {
     if (read) check(!rest.length, 'Unexpected arguments');
     else if (verb !== 'init') {
       const [revision, generation, action, ...args] = rest;
-      check(!['mandate', 'pause', 'unpause', 'revoke', 'self', 'intent', 'report', 'reconcile', 'transfer', 'supervise', 'checkpoint', 'consume', 'resume', 'budget', 'extend'].includes(action), 'Signed handoff required');
+      check(!['stop', 'mandate', 'pause', 'unpause', 'revoke', 'self', 'intent', 'report', 'reconcile', 'transfer', 'supervise', 'checkpoint', 'consume', 'resume', 'budget', 'extend'].includes(action), 'Signed handoff required');
       check(id(verb) && args.every(a => a.trim() && a.length <= 2000), 'Expected actor and nonempty fields');
       check(String(view.generation) === generation, 'Stale generation');
       check(!view.transfers.some(e => e.action === 'lost' && e.args[0] === verb) || (verb === view.owner && !view.lost),

@@ -2,6 +2,7 @@
 // command to enrol a production identity or attest operator presence.
 import { createHash, createPrivateKey, generateKeyPairSync } from 'node:crypto';
 import { closeSync, constants, fstatSync, openSync, readFileSync, writeFileSync } from 'node:fs';
+import { nextWork } from './tree.js';
 import { apply, initialise, inspect, publicKey, request } from './signed.js';
 
 function read(file: string, secret = false) {
@@ -69,6 +70,7 @@ function run([verb, ...args]: string[]) {
     const budget = view.deadline;
     return {
       root: view.root, owner: view.owner, generation: view.generation, revision: view.revision,
+      work: nextWork(view, now),
       lost: view.lost, paused: view.paused, checkpoint: view.checkpoint?.args ?? null,
       resumedAtRevision: view.resumed?.revision ?? null,
       budget: budget ? { ...budget, remainingMs: Math.max(0, budget.deadline - now),

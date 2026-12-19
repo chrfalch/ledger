@@ -262,3 +262,33 @@ CLI cannot issue these edits. Trees without a budget retain E8 behavior.
    consumption, resume, new intents and outcomes require an operator-signed,
    independently confirmed `extend [laterDeadline, uniqueReference]`.
    An extension preserves the original start and leaves a paused tree idle.
+
+## D.9 · Bounded assignments
+
+The signed trial accepts one operator-confirmed mandate per tree. For
+example, `mandate ["2","a","org/repo","b","org/repo","c","org/repo"]`
+admits up to two distinct tasks in the listed scope. Use `"*"` in the first
+position for scope alone. For a timed run establish the D.4 budget before
+granting the mandate. Use a fresh tree if a closed legacy instruction has
+an answer without a consumption receipt. Operator-confirmed `pause`,
+`unpause` and permanent `revoke` take no arguments. None release held work.
+
+A parent uses `self` with the same arguments as `intent`, naming itself
+as worker. Both require an independent reservation check at the hub.
+Accounting and signed admission share the SQLite write lock. A retry
+needs fresh reservation evidence and the earlier attempt must be settled.
+Only a confirmed non-start can return an otherwise unused place.
+
+For a local question append **all affected task IDs including dependents**
+to `ask [instructionRevision, question]`. Omit IDs to hold the whole tree.
+The owner supplies this classification and checks actual dependencies.
+The check-in field `work` lists unstarted candidates to inspect, blocked
+tasks, previously charged tasks for review and remaining places. Candidate
+order does not set priority. Never treat the list as authority to launch.
+
+The owner records `stop [reason, continuationConditions]` when ending a
+turn. Reasons are complete, waiting, architecture, paused, revoked, deadline
+and limit. The latest report is historical evidence only. Use checkpoint
+for a durable pause. See the [orchestrator skill](../skills/ledger-v2-orchestrator/SKILL.md)
+and [matched decision exercise](mandate-trial/README.md). No daemon,
+native launch, live operator verifier or automatic reactivation is installed.

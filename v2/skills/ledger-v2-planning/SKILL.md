@@ -5,6 +5,10 @@ description: Use on explicit request to continue a canonical Ledger v2 task from
 
 ## Scope and boundaries
 
+For an explicit mandate to keep working across assignments, the authorised
+owner can use `ledger-v2-orchestrator` where available. A planning request
+alone grants no such mandate.
+
 This skill works for **any agent**, including a plain shell with no T3
 variables, hooks, thread or provider service. It is **planning only**: never
 launch, dispatch, start, claim or execute tasks, never mutate v1 stores, and

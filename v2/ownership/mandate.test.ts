@@ -1,3 +1,4 @@
+import { nextWork } from './tree.js';
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync } from 'node:crypto';
 import { once } from 'node:events';
@@ -163,4 +164,42 @@ test('scope-only checkpoint and operator pause preserve accounting and require s
   submit(edit('parent', 'resume', 'saved'));
   submit(start('b'));
   assert.deepEqual(read().mandate?.used, ['b']);
+});
+
+
+test('local guidance holds named tasks and allows independent work until a tree-wide question', t => {
+  const { grant, submit, edit, approve, read, start, settle, now } = trial(t);
+  grant('*');
+  submit(edit('next', 'relay', '*', 'Release'));
+  const next = () => nextWork(read(), now)!;
+  assert.equal(next().hold, 'guidance');
+  submit(edit('parent', 'ack', '3'));
+  assert.throws(() => submit(edit('parent', 'ask', '3', 'Which storage?', 'unknown')));
+  submit(edit('parent', 'ask', '3', 'Which storage?', 'a', 'c'));
+  assert.deepEqual(next().candidates, ['b']);
+  assert.throws(() => submit(start('a')));
+  submit(start('b', 'parent', true));
+  settle(0, 'finished');
+  assert.deepEqual(next().review, ['b']);
+  approve(edit('operator', 'decision', '5', 'sqlite'));
+  assert.deepEqual(next().blocked, ['a', 'c']);
+  submit(edit('parent', 'consume', '5', '8', 'sqlite', 'receipt'));
+  assert.deepEqual(next().candidates, ['a','c']);
+  submit(edit('parent', 'ask', '3', 'Change architecture?'));
+  assert.deepEqual(next().candidates, []);
+  assert.throws(() => submit(start('c')));
+  assert.throws(() => submit(edit('parent', 'stop', 'complete', 'done')));
+  submit(edit('parent', 'stop', 'architecture', 'Wait for operator'));
+  assert.equal(next().lastStop?.args[0], 'architecture');
+});
+
+test('closed legacy answers cannot strand a new scope-only checkpoint', t => {
+  const { grant, submit, edit, approve, read } = trial(t);
+  submit(edit('next', 'relay', '*', 'Release'));
+  submit(edit('parent', 'ack', '2'));
+  submit(edit('parent', 'ask', '2', 'Which branch?'));
+  approve(edit('operator', 'decision', '4', 'main'));
+  submit(edit('parent', 'outcome', '2', 'Confirmed'));
+  assert.throws(() => grant('*'), /legacy answer/);
+  assert.equal(read().mandate, undefined);
 });
