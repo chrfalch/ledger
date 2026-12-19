@@ -203,3 +203,19 @@ ANDROID_HOME or ANDROID_SDK_ROOT. SwiftPM and CocoaPods use different
 artifact sets. File presence cannot establish provenance or compatibility.
 The result always leaves buildVerified false. Run the actual isolated build
 and inspect the output receipt separately before asking to clean up.
+
+### Receive a worker patch (D.12)
+
+Use an existing managed review worktree at the agreed base. Supply the expected
+SHA-256 through a trusted channel and list the approved repository-relative files.
+
+```sh
+node --import tsx v2/worktrees/receive.ts "$repo" "$id" "$owner" "$base" "$digest" src/a.ts src/a.test.ts < worker.patch
+```
+
+The receiver checks up to 4 MiB against a temporary Git index. It accepts additions
+and edits to ordinary 100644 files with simple ASCII paths. It stages the result
+for review and returns the tree ID. A matching staged tree with clean working
+files returns `already-staged`. Inspect any unexpected local changes before retrying.
+Use trusted repositories and workers. The checksum does not authenticate a sender.
+Transport, tests, commits and cleanup remain separate.

@@ -157,6 +157,7 @@ Keep the existing task IDs and links to the original experiments.
 | D.9 Orchestrator mandates | An active owner continues across assignments within operator limits and records why it stops | D.1, D.4, LLP 0012 |
 | D.10 Review follow-through | Record the reviewer role, check, evidence and time in Review. Settle actionable reviews before new assignments. | D.9, LLP 0012 |
 | D.11 End-to-end assignment | Use Ledger to deliver one bounded Ledger feature across two machines and record the effort required | D.1, D.3, D.9, D.10 |
+| D.12 Worker patch receipt | Stage a bounded patch against the agreed base and file list, reject transfer drift and recognise an identical retry | D.11 |
 
 **D.11 acceptance trial.** Name the feature, parent, authorised repositories,
 time or task cap, and stop conditions. Check fresh capacity and account
