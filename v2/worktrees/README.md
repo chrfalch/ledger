@@ -219,3 +219,23 @@ for review and returns the tree ID. A matching staged tree with clean working
 files returns `already-staged`. Inspect any unexpected local changes before retrying.
 Use trusted repositories and workers. The checksum does not authenticate a sender.
 Transport, tests, commits and cleanup remain separate.
+
+### Pull a worker patch over SSH (D.13)
+
+The parent can retrieve and stage a contribution in one command. Use a trusted
+SSH alias with an already verified host key. Obtain the expected digest from the
+worker's separate handoff and choose the target and approved paths yourself.
+
+```sh
+node --import tsx v2/worktrees/pull.ts "$repo" "$id" "$owner" "$base" mini2 \
+  /Users/Shared/ledger-d11.fVuAeokA/d11-receipts.patch "$digest" \
+  v2/follow/receipt.test.ts v2/follow/recent.ts v2/follow/work.ts
+```
+
+The example path is illustrative. The worker must make a patch readable to the
+SSH account in a dedicated directory under /Users/Shared with a ledger- prefix.
+Use a private directory or a targeted ACL for confidential work. The transport
+uses noninteractive SSH with a 30-second deadline and the same 4 MiB cap as the
+receiver. A nonzero exit discards even complete output. After a lost reply,
+repeat the same command and check the returned tree. Review the staged diff
+and run the agreed tests before committing. No remote cleanup runs on receipt.

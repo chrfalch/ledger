@@ -6,11 +6,13 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { git, withExistingWorktree, type Task } from './worker.js'
 
+export const MAX_PATCH_BYTES = 4 * 1024 * 1024
+
 // The caller supplies the reviewed scope and digest separately from the bytes.
 // Only stage a canonical diff derived from the isolated index.
 export async function receivePatch(task: Task, digest: string, files: string[], input: Buffer) {
   const patch = Buffer.from(input)
-  if (!patch.length || patch.length > 4 * 1024 * 1024 ||
+  if (!patch.length || patch.length > MAX_PATCH_BYTES ||
       createHash('sha256').update(patch).digest('hex') !== digest) throw Error('Invalid transfer')
   const allowed = new Set(files)
   return withExistingWorktree(task, ({ path, dirty }) => {
@@ -60,7 +62,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const chunks: Buffer[] = []
   let size = 0
   for await (const chunk of process.stdin) {
-    if ((size += chunk.length) > 4 * 1024 * 1024) throw Error('Oversized transfer')
+    if ((size += chunk.length) > MAX_PATCH_BYTES) throw Error('Oversized transfer')
     chunks.push(chunk)
   }
   console.log(JSON.stringify(await receivePatch({repo,id,owner,sha}, digest, files, Buffer.concat(chunks))))
