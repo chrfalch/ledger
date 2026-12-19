@@ -43,7 +43,7 @@ export function selectionReads(store: PlanningStore, verifier: PlanningPairingVe
   function share(pairingId: string, space: string) {
     const pairing = verifier.getPairing(pairingId);
     if (pairing?.accessClass !== 'synthetic' || !pairing.allowedActions.includes('read')) deny();
-    const view = snapshot(space);
+    const view = store.writeBatch(() => snapshot(space));
     const id = randomUUID();
     const detach = verifier.onRevoke(pairingId, () => revokeRead(id));
     grants.set(id, { pairingId, space, snapshot: JSON.stringify(view),
@@ -52,7 +52,7 @@ export function selectionReads(store: PlanningStore, verifier: PlanningPairingVe
   }
   function current(id: string, grant: Grant) {
     try {
-      const view = snapshot(grant.space);
+      const view = store.writeBatch(() => snapshot(grant.space));
       if (JSON.stringify(view) !== grant.snapshot || !verifier.getPairing(grant.pairingId) ||
           grants.get(id) !== grant) deny();
       return view.items.map(entry => entry.item);
@@ -94,7 +94,9 @@ export function selectionReads(store: PlanningStore, verifier: PlanningPairingVe
           const items = current(id, grant);
           if (stream.send(JSON.stringify(items) + '\n')) continue;
         } catch { /* Drop a slow or disconnected subscriber. */ }
-        if (grant.streams.delete(stream)) stream.end();
+        if (grant.streams.delete(stream)) {
+          try { stream.end(); } catch { /* Already disconnected. */ }
+        }
       }
     }
   }

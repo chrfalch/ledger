@@ -123,3 +123,39 @@ The approval registry, clock and identity evidence are synthetic. Restart
 discards this trial. Production needs independently verified identity,
 operator consent, durable recovery, revocation and isolation evidence.
 The installed reader has no edit endpoint or execution privileges.
+
+## D.5 · Signed selection and revocation trial
+
+Run the disposable checks, including the optional Chromium test, from
+the repository root with a local Playwright browser installed.
+
+```sh
+LEDGER_SELECTION_BROWSER_TRIAL=1 node --import tsx --test v2/selection/*.test.ts
+```
+
+The loopback trial now supports POST requests to `/read` and `/subscribe`
+alongside `/edit`. Only the local harness can share the current selection
+with a synthetic pairing. The peer signs the action, opaque grant and fresh
+salt using `selectionNonce`. The grant pins the ordered selection, its
+revision, each item revision and each placement revision. Changing the
+selection and changing it back still requires a new share.
+
+The NDJSON stream sends only selected IDs, titles, kinds and revisions.
+Each refresh validates the snapshot before delivery. Revocation closes
+streams immediately. A 250 ms sweep detects expiry and stale snapshots
+on quiet connections. A changed title closes the grant before the new
+text can be delivered. Already delivered bytes cannot be retracted.
+The edit trial rechecks authority inside the SQLite transaction after
+applying changes so a concurrent loss of authority rolls back the edit.
+
+A trusted harness must call `invalidateIsolation` when browser permissions
+or versions change. This clears pending challenges and active pairings.
+Both surfaces need newly signed evidence even if just one changed. Supply
+the two current version strings when versions change.
+
+The Chromium check uses a same-origin iframe and a standalone page in
+separate contexts. Both attempt valid synthetic packets against the real
+loopback listener. This tests the HTTP boundary only. It does not verify
+the native T3 webview, OS permissions, access to local files or an agent's
+other tools. Version and permission changes use simulated evidence.
+No live identity, production endpoint or private sharing is enabled.

@@ -1071,7 +1071,7 @@ function editTrial() {
     const proof = h.makeProof(pairing, who, 'edit-scoped', { requestNonce: editNonce(approval, salt) });
     return JSON.stringify({ approval, salt, proof });
   }
-  return { ...trial, h, pair, id, approve, request };
+  return { ...trial, h, pair, id, approve, request, issue: trial.approve };
 }
 
 test('remote trial binds one approved child to one selection and retries a lost receipt', t => {
@@ -1200,3 +1200,134 @@ test('signed reads bind the exact selection, action and caller and reject redire
   assert.throws(() => channel.read(read()), rejected);
   assert.throws(() => channel.read(selectionPacket(h, b, other, 'read', bob)), rejected);
 });
+
+test('edit approval requires an active edit grant and final authority inside the writer', t => {
+  for (const fault of ['revoked', 'expired', 'isolation']) {
+    const r = editTrial();
+    t.after(() => r.dispose());
+    const reader = r.h.pair(bob).pairing;
+    assert.throws(() => r.issue(reader.pairingId, { space: "work", parent: "parent", kind: "row", title: "New" }), /Edit unavailable/);
+    const approval = r.approve();
+    const packet = r.request(approval);
+    const before = r.store.activity('work');
+    const promote = r.store.promoteAndPlace.bind(r.store);
+    r.store.promoteAndPlace = (...args) => {
+      const result = promote(...args);
+      if (fault === 'revoked') r.revoke(approval);
+      if (fault === 'expired') r.h.advance(301000);
+      if (fault === 'isolation') r.h.verifier.invalidateIsolation(alice.installation, alice.environment);
+      return result;
+    };
+    assert.throws(() => r.deliver(packet), /Edit unavailable/);
+    assert.deepEqual(r.store.activity('work'), before);
+    assert.equal(r.store.get('child-' + approval), undefined);
+    assert.equal(r.revoke(approval), false);
+  }
+});
+
+test('loopback signed selections close silent streams on permission loss and reject stale writers',
+  { timeout: 8000 }, async t => {
+    const h = createHarness();
+    const host = await serveRemoteEditTrial(h.verifier);
+    t.after(() => host.close());
+    seedSelection(host.store);
+    const id = h.pair(alice, { allowedActions: ['read', 'subscribe', 'edit-scoped'] }).pairing.pairingId;
+    const grant = host.share(id, 'work');
+    const send = (route: string, body: string, headers = {}) => fetch(new URL('/' + route, host.url), {
+      method: 'POST', body, headers: { 'content-type': 'application/json', ...headers }, signal: AbortSignal.timeout(4000),
+    });
+    const packet = selectionPacket(h, id, grant, 'read');
+    assert.equal((await send('read', packet, { cookie: 'browser=fixture' })).status, 400);
+    const response = await send('read', packet);
+    assert.equal(response.status, 200);
+    const expected = await response.json();
+    assert.equal((await send('read', packet)).status, 403);
+    const stream = await send('subscribe', selectionPacket(h, id, grant, 'subscribe'));
+    assert.equal(stream.status, 200);
+    const reader = stream.body!.getReader();
+    assert.deepEqual(JSON.parse(new TextDecoder().decode((await reader.read()).value)), expected);
+    host.refresh('private');
+    const approval = host.approve(id, { space: 'work', parent: 'first', kind: 'row', title: 'New' });
+    const salt = randomUUID();
+    const proof = h.makeProof(id, alice, 'edit-scoped', { requestNonce: editNonce(approval, salt) });
+    h.verifier.invalidateIsolation(alice.installation, alice.environment);
+    host.refresh('first');
+    assert.equal((await reader.read()).done, true);
+    assert.equal((await send('edit', JSON.stringify({ approval, salt, proof }))).status, 403);
+    assert.equal((await send('read', selectionPacket(h, id, grant, 'read'))).status, 403);
+  });
+
+test('all affected pairings are gone before any stream callback re-enters', () => {
+  for (const reason of ['operator', 'installation', 'verifier', 'reset']) {
+    const h = createHarness();
+    const a = h.pair(alice).pairing;
+    const b = h.pair(bob).pairing;
+    let observed: boolean | undefined;
+    h.verifier.onRevoke(a.pairingId, () => { observed = !!h.verifier.getPairing(b.pairingId); });
+    if (reason === 'operator') h.verifier.revokeOperator('op-1');
+    if (reason === 'installation') h.verifier.revokeInstallation(alice.installation);
+    if (reason === 'verifier') h.verifier.revokeEvidenceVerifier('iso-verifier-1');
+    if (reason === 'reset') h.verifier.resetAuthority();
+    assert.equal(observed, false, reason);
+  }
+});
+
+if (process.env.LEDGER_SELECTION_BROWSER_TRIAL === '1') {
+  test('same-origin embedded and standalone Chromium pages cannot use a valid signed request', async t => {
+    const { chromium } = await import('playwright');
+    const browser = await chromium.launch();
+    t.after(() => browser.close());
+    const h = createHarness();
+    const host = await serveRemoteEditTrial(h.verifier);
+    t.after(() => host.close());
+    seedSelection(host.store);
+    const id = h.pair(alice).pairing.pairingId;
+    const grant = host.share(id, 'work');
+    for (const embedded of [true, false]) {
+      const context = await browser.newContext();
+      const page = await context.newPage();
+      const url = new URL('/test', host.url).href;
+      await page.route(url, route => route.fulfill({ contentType: 'text/html',
+        body: embedded ? '<iframe srcdoc="<p>embedded</p>"></iframe>' : '<p>standalone</p>' }));
+      await page.goto(url);
+      const frame = page.frames()[embedded ? 1 : 0];
+      for (const action of ['read', 'subscribe'] as const) {
+        const body = selectionPacket(h, id, grant, action);
+        const target = new URL('/' + action, host.url).href;
+        const status = await frame.evaluate(async ({ target, body }) => {
+          const response = await fetch(target, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
+          return response.status;
+        }, { target, body });
+        assert.equal(status, 400);
+        if (action === 'read') assert.equal(host.read(body).length, 2);
+      }
+      await context.close();
+    }
+  });
+}
+
+test('quiet HTTP subscriptions end on expiry or a changed revision without publishing another item',
+  { timeout: 8000 }, async t => {
+    for (const fault of ['expiry', 'revision', 'replacement']) {
+      const h = createHarness();
+      const host = await serveRemoteEditTrial(h.verifier);
+      t.after(() => host.close());
+      seedSelection(host.store);
+      const id = h.pair(alice).pairing.pairingId;
+      const grant = host.share(id, 'work');
+      const response = await fetch(new URL('/subscribe', host.url), {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: selectionPacket(h, id, grant, 'subscribe'), signal: AbortSignal.timeout(3000),
+      });
+      assert.equal(response.status, 200);
+      const reader = response.body!.getReader();
+      assert.equal((await reader.read()).done, false);
+      if (fault === 'expiry') h.advance(301000);
+      if (fault === 'revision') host.store.apply({
+        action: 'rename', operation: 'rename', id: 'first', revision: 1, title: 'Private replacement',
+      });
+      if (fault === 'replacement') h.pair({ ...alice, generation: 2 });
+      assert.equal((await reader.read()).done, true, fault);
+      assert.throws(() => host.read(selectionPacket(h, id, grant, 'read')), /Selection unavailable/);
+    }
+  });
