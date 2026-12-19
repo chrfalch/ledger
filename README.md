@@ -8,6 +8,10 @@ Ledger gives you and your coding agents a shared record of the work. Plan in con
 
 [Try the canvas](#try-the-canvas) · [Connect an agent](#connect-an-agent) · [Release scope](#release-scope) · [Ledger v1 guide](README-v1.md)
 
+![The Ledger canvas follows search tasks as keyboard navigation is verified, folded results become accessible, and Safari testing begins.](docs/ledger-v2-search.gif)
+
+*Canvas search in 26 seconds. Simulated Claude and Codex reports drive the live canvas. Watch “Reveal folded tasks” go from blocked to working, then see its parent turn verified.*
+
 ## One feature, three pull requests, two days
 
 Imagine you’re fixing a crash in Expo. The fix also needs two changes in React Native. You want to keep the whole investigation together, even though the patches belong in different repositories.
