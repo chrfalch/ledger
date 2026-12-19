@@ -62,7 +62,7 @@ function checkpointBullet(start: string, note: string): string {
 }
 
 test('no document says promotion branches from the current main branch', () => {
-  for (const file of ['README.md', 'DECISIONS.md', 'docs/usage.md', 'docs/installation.md', 'rules/10-operating-model.md', 'mods/ledger/commands/go.md', 'mods/ledger/commands/task.md']) {
+  for (const file of ['README-v1.md', 'DECISIONS.md', 'docs/usage.md', 'docs/installation.md', 'rules/10-operating-model.md', 'mods/ledger/commands/go.md', 'mods/ledger/commands/task.md']) {
     assert.doesNotMatch(read(file), /current main/, file);
   }
 });
@@ -75,13 +75,13 @@ test('/ledger:help and the /ledger:all description both mention backlog tasks', 
 });
 
 test('each document names the stored --base first when it describes where promotion branches from', () => {
-  for (const file of ['README.md', 'docs/usage.md', 'docs/installation.md']) {
+  for (const file of ['README-v1.md', 'docs/usage.md', 'docs/installation.md']) {
     assert.match(read(file), /`--base`.*?Without one, .*?`origin\/HEAD`.*?Without `origin\/HEAD`/, file);
   }
 });
 
 test('the README /ledger:all row describes the one table ledger list prints', () => {
-  const row = read('README.md').match(/\| `\/ledger:all[^`]*` \|[^|]*\|/)?.[0] ?? '';
+  const row = read('README-v1.md').match(/\| `\/ledger:all[^`]*` \|[^|]*\|/)?.[0] ?? '';
   assert.match(row, /one table .*status: active, parked, backlog or retired\. The title line counts the live tasks: active, parked and backlog\./);
   assert.doesNotMatch(row, /section/);
 });
@@ -100,7 +100,7 @@ test('the usage guide says a backlog task waits for its start: line, with or wit
 });
 
 test('the README and the installation guide say /ledger:task never starts the task', () => {
-  const readme = read('README.md');
+  const readme = read('README-v1.md');
   assert.doesNotMatch(readme, /When no task is open, the session moves into the new worktree and continues there/);
   assert.match(readme, /`\/ledger:task` never starts the task/);
   assert.doesNotMatch(read('docs/installation.md'), /When no task is open, `\/ledger:task` makes them at once/);
@@ -108,7 +108,7 @@ test('the README and the installation guide say /ledger:task never starts the ta
 });
 
 test('the README no longer says /ledger:update starts a task', () => {
-  const readme = read('README.md');
+  const readme = read('README-v1.md');
   assert.doesNotMatch(readme, /the same way `\/ledger:task` does/);
   assert.match(readme, /With no ledger in the working directory, the agent creates nothing and tells you to use `\/ledger:task`/);
 });

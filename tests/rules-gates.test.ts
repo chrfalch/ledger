@@ -650,18 +650,18 @@ test('the asking-the-operator note says the autonomy setting can replace the app
 });
 
 test('the README and the usage guide say that autonomy pr opens the PR and records it with ledger task pr (D59)', () => {
-  for (const file of ['README.md', 'docs/usage.md']) {
+  for (const file of ['README-v1.md', 'docs/usage.md']) {
     const text = readFileSync(path.join(REPO, file), 'utf8').replace(/\s+/g, ' ');
     assert.match(text, /`pr`[^.|]* opens the PR[^.|]* records it with `ledger task pr <url>`/, file);
   }
 });
 
 test('the README and the usage guide say a task of kind docs needs only a passed review, and the README says pr may print no question (D59)', () => {
-  for (const file of ['README.md', 'docs/usage.md']) {
+  for (const file of ['README-v1.md', 'docs/usage.md']) {
     const text = readFileSync(path.join(REPO, file), 'utf8').replace(/\s+/g, ' ');
     assert.ok(text.includes('A task of kind `docs` needs only a passed review.'), file);
   }
-  const gateRow = readFileSync(path.join(REPO, 'README.md'), 'utf8').split('\n').find((line) => line.startsWith('| `ledger task gate <'));
+  const gateRow = readFileSync(path.join(REPO, 'README-v1.md'), 'utf8').split('\n').find((line) => line.startsWith('| `ledger task gate <'));
   assert.match(gateRow ?? '', /When it runs all three, `pr` prints no question\./);
 });
 

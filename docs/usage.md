@@ -273,7 +273,7 @@ Do not `cat` the ledger. The SessionStart hook has already put it in context.
 ### Editing a task in the page
 
 `ledger serve` shows your tasks in the browser; see
-[The task server](../README.md#the-task-server). You can change a task there
+[The task server](../README-v1.md#the-task-server). You can change a task there
 too.
 
 Select a task and press **Edit**. A retired task has no Edit button; the
