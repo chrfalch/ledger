@@ -71,14 +71,14 @@ export function PrIcon(props: PrState) {
   </span>;
 }
 
-export function PrReference({ label, url, compact, ...props }: PrState & {
-  label: string; url?: string; compact?: boolean;
+export function PrReference({ label, url, compact, openLabel, ...props }: PrState & {
+  label: string; url?: string; compact?: boolean; openLabel?: string;
 }) {
   const [name, state, tone] = lifecycle(props);
   return <span className="change-mark pr-reference" data-tone={tone}>
     <Icon name={name} />
     {url && !compact ? <a href={url} target="_blank" rel="noopener noreferrer">{label}</a> : <span>{label}</span>}
-    <span className="pr-state">{state}</span>
+    <span className="pr-state">{state === 'Open' && openLabel ? openLabel : state}</span>
   </span>;
 }
 
@@ -93,6 +93,13 @@ const checks = new Map<string, Mark>([
   ['PENDING', ['clock', 'Checks pending', 'amber']],
   ['EXPECTED', ['issue-draft', 'Checks expected', 'amber']],
 ]);
+export function CiStatus({ value, stale }: { value?: string; stale: boolean }) {
+  const [icon, label, tone] = checks.get(value?.toUpperCase() ?? '') ?? ['checklist', 'Checks unknown', 'neutral'];
+  return <span className="change-mark ci-status" data-tone={stale ? 'neutral' : tone}>
+    <Icon name={icon} />{stale ? 'Last CI' : 'CI'} · {label.replace(/^Checks /, "")}
+  </span>;
+}
+
 const reviews = new Map<string, Mark>([
   ['APPROVED', ['check-circle', 'Approved', 'green']],
   ['CHANGES_REQUESTED', ['code-review', 'Changes requested', 'red']],

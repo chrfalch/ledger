@@ -770,6 +770,12 @@ main { --flow-line: light-dark(#46749d, #85b8e5); }
   height: 90px; flex-direction: column; align-items: flex-start; justify-content: center;
   padding: 7px 10px; gap: 6px;
 }
+.card[data-flow].task:not(.nest) .content:has(.flow-summary) { height: 144px; }
+.flow-summary {
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical;
+  overflow: hidden; overflow-wrap: anywhere; color: var(--muted);
+  font-size: 12px; line-height: 16px; font-weight: 400; flex: none;
+}
 .card[data-flow].task:not(.nest).folded .content { height: 100%; }
 .card[data-flow].task:not(.nest) .chips {
   order: -1; margin: 0; width: auto; max-width: calc(100% - 98px);
@@ -788,3 +794,5 @@ main { --flow-line: light-dark(#46749d, #85b8e5); }
 .card[data-flow].nest .chips { gap: 10px; }
 .card[data-flow].task.state-verified:not(.nest) { border-color: color-mix(in srgb, var(--green) 44%, var(--border)); }
 .card[data-flow].state-verified strong { color: var(--text); }
+.card[data-flow].task:not(.nest):not(.folded) .chip.report { padding-inline: 5px; gap: 3px; }
+.card[data-flow].task:not(.nest):not(.folded) .chip.needs { padding-inline: 4px; }

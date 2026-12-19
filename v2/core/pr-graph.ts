@@ -6,6 +6,7 @@ export type PrNode = {
   repoId: string; repo: string; number: number; title?: string;
   state: 'open' | 'draft' | 'closed' | 'merged' | 'unknown';
   checks?: string; reviews?: string; observedAt?: number; fresh: boolean;
+  lastKnown?: { state: PrNode['state']; checks?: string; reviews?: string };
   links: { taskId: string; condition: PrCondition | null }[];
 };
 
@@ -21,6 +22,12 @@ export function projectPrNodes(links: PrLink[], observations: Followed[], now = 
       const { title, state, checks, reviews, observedAt, fresh } = prSnapshot(record, now);
       node = { repoId: pr.repoId, repo: record?.repo ?? pr.repo, number: pr.number,
         title, state, checks, reviews, observedAt, fresh, links: [] };
+      // Display aged results only if the original observation was complete.
+      // Delivery gates continue to use the current snapshot exclusively.
+      if (!fresh && observedAt !== undefined && observedAt < now) {
+        const past = prSnapshot(record, observedAt);
+        if (past.fresh) node.lastKnown = { state: past.state, checks: past.checks, reviews: past.reviews };
+      }
       nodes.set(key, node);
     }
     node.links.push({ taskId, condition });

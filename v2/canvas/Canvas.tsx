@@ -13,7 +13,7 @@ import type { Position, SpaceView } from '../core/planning.js';
 import type { FixtureCommand } from '../server/commands.js';
 import { promoteRow, update, uuid } from './api';
 import { expandedHeight, layout, width } from './layout';
-import { flowLayout, pullSize } from './flow';
+import { flowLayout, flowSummary, pullSize } from './flow';
 import { stageHeadings, type StageHeading } from './headings';
 import { accommodate, anchorCards, boundary, frames, type CardBox } from './groups';
 import { useAttention, usePlacementMotion } from './attention';
@@ -86,6 +86,7 @@ function Card({ positionAbsoluteX, data, id, height, width: cardWidth }: NodePro
   const { item, placement, open, save, busy, rows = [] } = data;
   const { bookmarked } = placement;
   const folded = !data.focused && (placement.folded || !!data.autoFolded);
+  const summary = data.flow && !folded && !data.group && flowSummary(data);
   const progress = data.childrenProgress;
   const count = progress && (data.flow && data.group
     ? `${progress.verified} of ${progress.total} verified`
@@ -143,6 +144,7 @@ function Card({ positionAbsoluteX, data, id, height, width: cardWidth }: NodePro
         title={latest ? `${item.title}\n${label} · ${latest.agent}: ${latest.note}` : item.title}>
         {!folded && !data.group && !data.flow && <code>{item.id}</code>}
         <strong>{item.title}</strong>
+        {summary && <span className="flow-summary" title={summary}>{summary}</span>}
         {!folded && item.kind === 'idea' && item.description?.context &&
           <span className="idea-note">{item.description.context}</span>}
         <span className="chips">
@@ -162,7 +164,7 @@ function Card({ positionAbsoluteX, data, id, height, width: cardWidth }: NodePro
               <><span aria-hidden="true">↳</span>{needs}<span className="sr-only"> {needs === 1 ? 'prerequisite' : 'prerequisites'}</span></>}
           </span>}
           {latest && <span className={'chip report ' + latest.stage} title={`${label} · ${latest.agent}: ${latest.note}`}>
-            <span className="chip-text">{label}{!folded && !derived && !data.flow && ' · ' + latest.agent}</span>
+            <span className="chip-text">{label}{!folded && !derived && ' · ' + latest.agent}</span>
           </span>}
           {!latest && !folded && <span className="chip kind"><Icon name={item.kind} />{item.kind}</span>}
         </span>

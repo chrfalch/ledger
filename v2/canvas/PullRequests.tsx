@@ -2,7 +2,7 @@ import { Handle, MarkerType, Position, useUpdateNodeInternals, type Edge, type N
 import { createPortal } from 'react-dom';
 import { useLayoutEffect, useState, useRef, useId } from 'react';
 import type { PrNode } from '../core/pr-graph.js';
-import { Icon, PrReference } from './ChangeVisual';
+import { CiStatus, Icon, PrReference } from './ChangeVisual';
 import './pull-requests.css';
 
 import { pullSize } from './flow';
@@ -37,12 +37,16 @@ export function PullRequest({ id, data: { pr, handles, side } }: NodeProps<PullN
       window.removeEventListener('wheel', close);
     };
   }, [tip]);
+  const status = pr.fresh ? pr : pr.lastKnown;
+  const state = status?.state ?? 'unknown';
+  const ci = <CiStatus value={status?.checks} stale={!!status && !pr.fresh} />;
   const date = pr.observedAt == null ? undefined : new Date(pr.observedAt);
   const freshness = date ? (pr.fresh ? 'Checked' : 'Stale') : 'Not checked';
   const checked = date ? freshness + ' · ' + date.toLocaleString() : freshness;
-  return <article ref={card} className="pull-node nodrag nopan" aria-label={label}>
+  return <article data-stale={!pr.fresh || undefined} ref={card} className="pull-node nodrag nopan" aria-label={label}>
     <PrReference label={'#' + pr.number} url={'https://github.com/' + pr.repo + '/pull/' + pr.number}
-      state={pr.state === 'draft' ? 'open' : pr.state === 'unknown' ? undefined : pr.state} draft={pr.state === 'draft'} />
+      openLabel="Ready for review"
+      state={state === 'draft' ? 'open' : state === 'unknown' ? undefined : state} draft={state === 'draft'} />
     <button type="button" className="pull-summary" aria-label={'Details for ' + label} aria-describedby={tip ? tipId : undefined}
       onPointerEnter={e => { if (e.pointerType === 'mouse') show(); }}
       onPointerLeave={e => { if (e.pointerType === 'mouse') setTip(undefined); }}
@@ -51,8 +55,8 @@ export function PullRequest({ id, data: { pr, handles, side } }: NodeProps<PullN
       onClick={e => { if (tip && (touch.current || !e.detail)) setTip(undefined); else show(); }}>
       <strong>{pr.title || 'Title unavailable'}</strong>
       <span className="pull-signals">
-        <span><Icon name="checklist" />Checks · {pr.checks ?? 'Unknown'}</span>
-        <span><Icon name="code-review" />Reviews · {pr.reviews ?? 'Unknown'}</span>
+        {ci}
+        <span><Icon name="code-review" />Reviews · {status?.reviews ?? 'Unknown'}</span>
         <span>{date ? freshness + ' · ' + date.toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' }) : freshness}</span>
       </span>
     </button>
@@ -61,7 +65,7 @@ export function PullRequest({ id, data: { pr, handles, side } }: NodeProps<PullN
       ...(tip.top > window.innerHeight / 2 ? { bottom: window.innerHeight - tip.top + 8 } : { top: tip.bottom + 8 }),
     }}>
       <strong>{label}</strong>{pr.title || 'Title unavailable'}
-      <small>Checks · {pr.checks ?? 'Unknown'}<br />Reviews · {pr.reviews ?? 'Unknown'}<br />{checked}</small>
+      <small>{ci}<br />Reviews · {status?.reviews ?? 'Unknown'}<br />{checked}</small>
     </div>, document.body)}
     {handles.map((handle, i) => <Handle key={handle} id={handle} type="target" position={side ? Position.Left : Position.Top}
       isConnectable={false} style={{ [side ? 'top' : 'left']: (i + 1) * 100 / (handles.length + 1) + '%' }} />)}

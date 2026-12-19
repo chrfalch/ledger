@@ -4,6 +4,13 @@ import { width } from './layout.js';
 import { boundary, structure, type CardBox, type frames } from './groups.js';
 
 export const pullSize = { width: 188, height: 130 };
+export function flowSummary({ item, updates }: CardBox['entry']) {
+  if (item.kind !== 'task') return '';
+  const { goal, context } = item.description ?? {};
+  return [goal, context, updates?.[0]?.note].map(text => text?.trim())
+    .find(text => text && text !== item.title) ?? '';
+}
+
 const gap = 40;
 const inset = 16;
 type Block = { width: number; height: number; place: (x: number, y: number) => void };
@@ -72,7 +79,8 @@ export function flowLayout(cards: CardBox[], prs: PrNode[], available: number) {
     const inside = group && pack(group, room - inset * 2);
     const w = inside ? Math.max(360, inside.width + inset * 2) : width;
     const h = inside ? top + inside.height + inset : card.height === 52 ? 76 :
-      card.entry.item.kind === 'idea' ? card.height : 94 + (rows.length ? Math.min(4, rows.length) * 32 + 36 : 0);
+      card.entry.item.kind === 'idea' ? card.height : 94 + (flowSummary(card.entry) ? 54 : 0) +
+        (rows.length ? Math.min(4, rows.length) * 32 + 36 : 0);
     if (inside) boxes.set(id, { width: w, height: h, rows, count: group!.length });
     const side = attached.get(id) ?? [];
     const branch = branches.get(id);

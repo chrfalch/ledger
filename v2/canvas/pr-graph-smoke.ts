@@ -13,6 +13,9 @@ for (const id of ['compile', 'docs']) {
   store.promoteAndPlace({ action: 'promote-row', operation: 'promote-' + id, parentId: 'root',
     rowId: id, revision: 1, childId: id }, 's', 'place-' + id);
 }
+const goal = 'Explain how to compile Siri skills at prebuild. '.repeat(5).trim();
+store.apply({ action: 'set-description', operation: 'describe', id: 'docs', revision: 1,
+  description: { goal, context: 'Other context', acceptanceCriteria: '', links: [] } });
 store.apply({ action: 'update-placement', operation: 'pin', spaceId: 's', itemId: 'root', revision: 1,
   folded: false, bookmarked: false, position: { x: 120, y: 140 } });
 store.apply({ action: 'add-dependency', operation: 'stack', taskId: 'docs', dependsOn: 'compile', revision: 0 });
@@ -25,7 +28,7 @@ const prs: PrNode[] = [
   { repoId: 'a', repo: 'expo/expo', number: 42, title: 'Compile Siri skills', state: 'draft', checks: 'Pending',
     reviews: 'Requested', fresh: true, observedAt: Date.now(),
     links: [{ taskId: 'compile', condition: 'merge' }, { taskId: 'docs', condition: null }] },
-  { repoId: 'a', repo: 'expo/expo', number: 43, title: 'Document Siri skills', state: 'merged', fresh: false,
+  { repoId: 'a', repo: 'expo/expo', number: 43, title: 'Document Siri skills', state: 'unknown', fresh: false, lastKnown: { state: 'draft', checks: 'SUCCESS' },
     observedAt: 1000, links: [{ taskId: 'docs', condition: 'merge' }] },
 ];
 const browser = await chromium.launch();
@@ -62,8 +65,11 @@ try {
   assert.equal(await link.getAttribute('href'), 'https://github.com/expo/expo/pull/42');
   assert.match(await first.innerText(), /Draft/);
   assert.match(await second.innerText(), /Stale/);
+  assert.match(await second.innerText(), /Draft/);
+  assert.match(await second.innerText(), /Last CI · passed/);
+  assert.equal(await second.locator('.ci-status').getAttribute('data-tone'), 'neutral');
   assert.deepEqual(await first.evaluate(el => [el.clientWidth,el.clientHeight]), [186,128]);
-  assert.match(await first.innerText(), /Checks · Pending/);
+  assert.match(await first.innerText(), /CI · pending/);
   assert.match(await first.innerText(), /Reviews · Requested/);
   assert.match(await first.innerText(), /Checked ·/);
   assert.equal(await page.locator('.pull-condition').count(), 0);
@@ -114,7 +120,7 @@ try {
   const before = await camera();
   prs[0].state = 'open';
   await page.getByRole('button', { name: 'Refresh', exact: true }).click();
-  await first.getByText('Open', { exact: true }).waitFor();
+  await first.getByText('Ready for review', { exact: true }).waitFor();
   assert.equal(await camera(), before);
   assert.deepEqual(store.view('s')!.entries.find(e => e.item.id === 'root')!.placement.position, { x: 120, y: 140 });
   const compile = page.locator('.react-flow__node[data-id=compile]');
@@ -142,6 +148,10 @@ try {
   await back.waitFor();
   await page.locator('.flow-line').waitFor({ state: 'attached' });
   const docs = page.locator('.react-flow__node[data-id=docs]');
+  assert.equal(await compile.locator('.flow-summary').innerText(), 'Prepare local changes');
+  const preview = docs.locator('.flow-summary');
+  assert.equal(await preview.textContent(), goal);
+  assert.equal(await preview.evaluate(el => el.clientHeight), 48);
   const top = (await compile.boundingBox())!;
   const lower = (await docs.boundingBox())!;
   const frame = (await parent.boundingBox())!;
