@@ -1,7 +1,7 @@
 import type { Position } from '../core/planning.js';
 import type { PrNode } from '../core/pr-graph.js';
 import { width } from './layout.js';
-import { boundary, structure, type CardBox, type frames } from './groups.js';
+import { boundary, structure, type CardBox, type Frame } from './groups.js';
 
 export const pullSize = { width: 188, height: 130 };
 export function flowSummary({ item, updates }: CardBox['entry']) {
@@ -19,7 +19,8 @@ type Block = { width: number; height: number; place: (x: number, y: number) => v
 // viewport transforms participate in the dependency ranks.
 export function flowLayout(cards: CardBox[], prs: PrNode[], available: number) {
   const { byId, header } = structure(cards);
-  const { boxes, owner }: ReturnType<typeof frames> = { boxes: new Map(), owner: new Map() };
+  const boxes = new Map<string, Frame>();
+  const owner = new Map<string, string>();
   const children = new Map<string | undefined, string[]>();
   for (const { entry: { item } } of cards) {
     const parent = item.parentId && byId.has(item.parentId) ? item.parentId : undefined;

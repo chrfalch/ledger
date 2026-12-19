@@ -84,7 +84,6 @@ try {
   const mobile = await number(phone);
   assert.notEqual(desktop, mobile);
   assert.equal(target(mobile, 'selected').itemId, null);
-  await phone.getByRole('button', { name: 'Fit to view' }).tap();
   await phone.locator('#card-keyboard').tap();
   await phone.getByRole('dialog').getByRole('button', { name: 'Clear agent selection' }).waitFor();
   assert.equal(target(mobile, 'selected').itemId, 'keyboard');

@@ -81,22 +81,15 @@ its parent in the active space. Other spaces show **Outside space**.
 The canvas sends one `promote-and-place` command to `POST /api/commands`.
 Promotion and placement commit together. **Retry** resends the same
 child ID, destination and both operation IDs. Changing the destination
-on replay returns HTTP 409. The child uses automatic layout until you
-drag it. A retry preserves later moves. Standalone `promote-row` still
+on replay returns HTTP 409. Standalone `promote-row` still
 creates a child without placing it.
 
-Choose **Flow** beside Auto layout to read a feature from top to bottom.
-Solid arrows show what comes next. Parallel branches can sit side by side.
-PRs appear beside their tasks, with dashed arrows pointing to required PRs.
-Flow arranges visible work automatically and disables dragging. **Back to
-board** restores the previous camera and manual placements. Each canvas
-remembers its choice separately for each space.
-
-On the board, follow a dashed arrow from a task to its prerequisite or required PR.
+Flow arranges visible work from top to bottom. Solid arrows show what
+comes next. Parallel branches can sit side by side. PRs appear beside
+their tasks, with dashed arrows pointing to required PRs.
 Hover over or tap the arrow to see the condition. Dotted lines show tracking only.
 Hover over or tap a PR title for details and the last check time. Open the
-PR number to visit GitHub. Solid lines connect parents to
-children. Open the waiting task and use **Prerequisites** to add or remove a visible task.
+PR number to visit GitHub. Frames group tasks under their parents. Open the waiting task and use **Prerequisites** to add or remove a visible task.
 Hover to inspect a line, or tap to pin its tooltip. Tap again or outside to dismiss. Changes apply across spaces.
 Folding hides links to descendants until you unfold the branch.
 
@@ -158,38 +151,22 @@ releasing the loopback port to another application.
 
 ## Layout and navigation
 
-Choose **Auto layout** to arrange visible cards in rows of up to five,
-including inside parent frames. Large desktop graphs open at the top
-and fit the available width. Pan down for subsequent rows or choose
-**Fit to view** for the entire graph. ELK places linked cards by dependency and parent links.
-The canvas compares horizontal and vertical drawings against the usable
-graph area, leaving room for zoom controls. Long chains can wrap at layer
-boundaries, reversing direction at each turn to keep neighbours close.
-A straight layout wins when wrapping would barely improve the fit.
-Filtering keeps existing positions. With a state filter active, **Auto layout**
-saves the visible arrangement alongside the camera for this browser and space.
-Reloading restores both. Changing the filter drops the private arrangement
-and returns to shared placements. A saved camera that misses every card
-on entry moves to the first visible row at the saved zoom.
-Root cards and frames form vertical sections in this order — Verified, Working,
-Review, Planned, Blocked, Ideas. Checklist counts do not set the stage.
-Parents with 2–30 visible children group them inside a collapsible frame.
+Flow opens tall graphs at the top, sized to the available width.
+Pan by dragging anywhere on the graph, including over task cards.
+Pinch to zoom around the midpoint of your fingers. A swipe glides
+to a stop unless reduced motion is enabled. Touch again to stop it.
+Scroll on either axis to pan. Hold Ctrl or Command while scrolling
+vertically to zoom at the pointer.
+
+Flow places tasks automatically. Zooming and panning leave the layout
+unchanged. Filters change which tasks participate in the layout.
+Verified cards are green and show a large checkmark at overview zoom.
+Working is violet, Waiting blue, Review yellow and Blocked red.
 The verification count covers direct children even when folded or filtered.
 A parent with only promoted rows, no requirements and no report of its own
 inherits its children's display state. All children must be placed in the
 space and verified for it to turn green. Reopening a child updates the
 parent. This display rule never records a report or releases dependencies.
-Layout works from inner frames outward. External dependencies attach to
-the frame border. Drag a header to move its visible branch together.
-Frames are inferred from saved positions. Moving a child outside the
-frame or placing unrelated work inside can restore separate cards.
-New children in a single-level group can trigger a temporary reflow.
-The canvas also shifts overlapping rows for display without writing the
-adjusted positions back on load. Choose **Auto layout** again to regroup. The grid width depends on the available area
-and card sizes. Positions save together across devices. Cards stay draggable.
-Zooming or resizing never rearranges the board. Choose **Auto layout** again to
-recalculate or **Fit to view** to adjust zoom only. Scroll in either direction to pan. Hold Ctrl or Command (⌘) and scroll up or down to zoom at the pointer.
-
 Use the space title in the top bar to switch, create or rename spaces. The
 bookmark button lists saved cards in the current space. Opening either list
 leaves the graph in place. On narrow screens, More options holds the theme switch,
@@ -205,7 +182,7 @@ tab. The browser holds a random key in session storage. This key
 is a preference partition only and grants no permissions. Blocking storage
 limits the key to the current page. Settings load when entering a space,
 so updates from another open tab cannot move your view during polling.
-Manual positions, folds and bookmarks stay shared on the space's placements.
+Folds and bookmarks stay shared. Flow ignores legacy manual positions.
 
 Zooming keeps card details and inline rows visible. Fold cards to hide their
 details. Links follow smooth curves and fade behind parent containers.

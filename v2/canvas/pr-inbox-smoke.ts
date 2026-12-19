@@ -148,10 +148,10 @@ try {
   const badge = page.locator('.card:has(#card-keyboard) > .change-dot');
   assert.equal(await badge.textContent(), '2');
   for (const step of ['Zoom out', 'Zoom in']) {
-    await page.getByRole('button', { name: step, exact: true }).click();
+    await page.mouse.move(240, 200); await page.keyboard.down("Control"); await page.mouse.wheel(0, step === "Zoom out" ? 25 : -25); await page.keyboard.up("Control"); await page.waitForTimeout(200);
     const relativeSize = await badge.evaluate(el => {
       const title = el.parentElement!.querySelector('strong')!;
-      const scale = title.getBoundingClientRect().height / parseFloat(getComputedStyle(title).lineHeight);
+      const scale = new DOMMatrix(getComputedStyle(el.closest(".react-flow__viewport")!).transform).a;
       return el.getBoundingClientRect().height / (scale * parseFloat(getComputedStyle(title).fontSize));
     });
     assert.ok(Math.abs(relativeSize - 1) < 0.03, String(relativeSize));

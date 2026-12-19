@@ -200,13 +200,14 @@ requiring its merge. Show the reason and a deduplicated **What's new**
 badge. Marking it seen leaves the blocker in place. On reopen, re-evaluate
 the condition and clear only the blocker caused by closure.
 
-On the board, draw arrows from tasks to their requirements. Offer an
-optional Flow view where solid arrows run from earlier work to the tasks
+Flow is the only canvas layout. Solid arrows run from earlier work to the tasks
 it unlocks. Keep branches side by side where possible, with a prominent
 state-tinted parent header. Place PRs beside their tasks inside a shared
 parent, or outside when they span parents. Dashed delivery arrows always
-point to PRs. Store the view and camera per canvas and space. Switching
-views must preserve manual placements, task reports and prerequisites.
+point to PRs. Store the camera per canvas and space. Pan across cards and
+background, pinch to zoom, and respect reduced motion during touch panning.
+No manual node moves or layout controls. Ignore existing positions and
+preserve task reports and prerequisites. Keep live updates active.
 
 Show the condition in the
 line tooltip on hover or tap. Keep checks, reviews and freshness visible

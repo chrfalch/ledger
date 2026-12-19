@@ -8,15 +8,15 @@ import {
   useReactFlow, useUpdateNodeInternals, useViewport, type Viewport, type Edge, type EdgeProps, type Node, type NodeProps,
 } from '@xyflow/react';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
-import { cardStates, type FilterLayout } from '../core/preferences.js';
-import type { Position, SpaceView } from '../core/planning.js';
+import { cardStates } from '../core/preferences.js';
+import type { SpaceView } from '../core/planning.js';
 import type { FixtureCommand } from '../server/commands.js';
 import { promoteRow, update, uuid } from './api';
 import { expandedHeight, layout, width } from './layout';
 import { flowLayout, flowSummary, pullSize } from './flow';
-import { stageHeadings, type StageHeading } from './headings';
-import { accommodate, anchorCards, boundary, frames, type CardBox } from './groups';
-import { useAttention, usePlacementMotion } from './attention';
+import { installTouchNavigation } from './touch-navigation';
+import { boundary } from './groups';
+import { useAttention } from './attention';
 import { Icon } from './icons';
 
 type Entry = SpaceView['entries'][number];
@@ -27,7 +27,7 @@ type Actions = {
   editRow: (id: string, rowId?: string) => void;
   save: (commands: FixtureCommand[]) => Promise<boolean>;
 };
-type CardNode = Node<Entry & Actions & { titles: Map<string, string>; flow?: boolean; group?: number; hiddenChildren?: { count: number; tooltip: string }; heading?: StageHeading; autoFolded?: boolean; expand?: () => void; focused?: boolean }, 'card'>;
+type CardNode = Node<Entry & Actions & { titles: Map<string, string>; group?: number; hiddenChildren?: { count: number; tooltip: string }; autoFolded?: boolean; expand?: () => void; focused?: boolean }, 'card'>;
 
 export { cardStates };
 type CardState = typeof cardStates[number];
@@ -48,12 +48,11 @@ const stageState: Record<NonNullable<Entry['updates']>[number]['stage'], CardSta
   Verified: 'verified',
 };
 
-const fit = { padding: 32, maxZoom: 1.12 };
-const autoFit = { padding: { x: 16, top: 38, bottom: 76 }, maxZoom: 1 };
+const autoFit = { padding: { x: 16, top: 38, bottom: 24 }, maxZoom: 1 };
 
 function Subtasks({ rows = [], placement, item, busy, editRow, visit, save, titles }: CardNode['data']) {
   return (
-    <div className="subtasks nodrag nopan">
+    <div className="subtasks">
       <div className="rows nowheel">
         {rows.map(row => {
           const { rowId, parentId, link, completed, revision, childId } = row;
@@ -80,15 +79,15 @@ function Subtasks({ rows = [], placement, item, busy, editRow, visit, save, titl
   );
 }
 
-function Card({ positionAbsoluteX, data, id, height, width: cardWidth }: NodeProps<CardNode>) {
+function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
   const refreshHandles = useUpdateNodeInternals();
   useEffect(() => { refreshHandles(id); }, [refreshHandles, id, height, cardWidth, data.item.kind, data.group]);
   const { item, placement, open, save, busy, rows = [] } = data;
   const { bookmarked } = placement;
   const folded = !data.focused && (placement.folded || !!data.autoFolded);
-  const summary = data.flow && !folded && !data.group && flowSummary(data);
+  const summary = !folded && !data.group && flowSummary(data);
   const progress = data.childrenProgress;
-  const count = progress && (data.flow && data.group
+  const count = progress && (data.group
     ? `${progress.verified} of ${progress.total} verified`
     : `${progress.verified}/${progress.total} verified`);
   const stage = displayStage(data);
@@ -123,13 +122,9 @@ function Card({ positionAbsoluteX, data, id, height, width: cardWidth }: NodePro
   const showProgress = !data.group && checklist.length > 0 && (!folded || (!latest && !progress));
   const showNeeds = needs > 0 && (!folded || (!latest && rows.length === 0));
   return (
-    <article data-flow={data.flow || undefined} data-agent-selected={agentSelected || undefined} className={`card${data.group ? ' nest' : ''} state-${state} ${item.kind}${folded ? ' folded' : ''}`} data-state={state} aria-label={cardLabel}>
+    <article data-flow data-agent-selected={agentSelected || undefined} className={`card${data.group ? ' nest' : ''} state-${state} ${item.kind}${folded ? ' folded' : ''}`} data-state={state} aria-label={cardLabel}>
       {!!changed && <ChangeBadge space={placement.spaceId} tasks={folded ? affected! : [item.id]}
         titles={data.titles} />}
-      {data.heading && <div className="stage-heading" role="heading" aria-level={3}
-        style={{ left: data.heading.offset - 1, width: data.heading.span, '--band-height': data.heading.height + 'px', '--band-x': positionAbsoluteX + data.heading.offset - 1 + 'px', fontSize: `min(var(--stage-size, 14px), ${data.heading.clearance / 2.35}px)` } as React.CSSProperties}>
-        {data.heading.label}
-      </div>}
       <Handle id="up" type="source" position={Side.Top} isConnectable={false} />
       <Handle id="below" type="target" position={Side.Bottom} isConnectable={false} />
       <Handle id="left" type="source" position={Side.Left} isConnectable={false} />
@@ -142,8 +137,7 @@ function Card({ positionAbsoluteX, data, id, height, width: cardWidth }: NodePro
         aria-description={item.kind === 'task' ? 'Shift-click to toggle agent selection' : undefined}
         onClick={event => (multiple || event.shiftKey) && item.kind === 'task' ? toggle() : open(item.id)}
         title={latest ? `${item.title}\n${label} · ${latest.agent}: ${latest.note}` : item.title}>
-        {!folded && !data.group && !data.flow && <code>{item.id}</code>}
-        {data.flow && state === 'verified' && <svg className="flow-done" aria-hidden="true" viewBox="0 0 40 40">
+        {state === 'verified' && <svg className="flow-done" aria-hidden="true" viewBox="0 0 40 40">
           <circle cx="20" cy="20" r="20" fill="var(--green)" />
           <path d="M10 20l7 7 13-15" fill="none" stroke="var(--on-area)" strokeWidth="5"
             strokeLinecap="round" strokeLinejoin="round" />
@@ -174,9 +168,9 @@ function Card({ positionAbsoluteX, data, id, height, width: cardWidth }: NodePro
           {!latest && !folded && <span className="chip kind"><Icon name={item.kind} />{item.kind}</span>}
         </span>
       </button>
-      {!folded && item.kind === 'task' && ((!data.group && !data.flow) || rows.length > 0) && <Subtasks {...data} />}
+      {!folded && item.kind === 'task' && rows.length > 0 && <Subtasks {...data} />}
       <div className="card-actions nodrag">
-        {(data.group || (data.flow && !folded && item.kind === 'task')) && !rows.length && <button title="Add subtask" aria-label="Add subtask" disabled={busy} onClick={() => data.editRow(id)}><Icon name="add" /></button>}
+        {(!folded && item.kind === 'task') && !rows.length && <button title="Add subtask" aria-label="Add subtask" disabled={busy} onClick={() => data.editRow(id)}><Icon name="add" /></button>}
         <button disabled={busy} aria-label={bookmark} title={bookmark} aria-pressed={bookmarked}
           onClick={() => save([update(placement, { bookmarked: !bookmarked })])}><Icon name="bookmark" /></button>
         {!data.focused && <button disabled={busy} aria-label={foldLabel} title={foldLabel} aria-expanded={!folded}
@@ -193,7 +187,7 @@ function Curve({ sourceX, sourceY, sourcePosition, targetX, targetY, targetPosit
   return <BaseEdge path={path} markerEnd={markerEnd} interactionWidth={interactionWidth} />;
 }
 
-const edgeTypes = { pull: Curve, dependency: Curve, parent: Curve };
+const edgeTypes = { pull: Curve, dependency: Curve };
 
 // Use the facing sides for neighbours. Prefer vertical links across ELK layers.
 function anchors(from: CardNode, to: CardNode) {
@@ -209,48 +203,27 @@ function anchors(from: CardNode, to: CardNode) {
     : { sourceHandle: 'up', targetHandle: 'below' };
 }
 
-// Give the busy indicator a paint before a cached layout module starts work.
-async function loadLayout() {
-  const [layout] = await Promise.all([
-    import('./layered'),
-    new Promise<void>(resolve => requestAnimationFrame(() => setTimeout(resolve, 0))),
-  ]);
-  return layout;
-}
-
-function Zoom({ flow, toggleFlow, recordCamera, restored, readFromTop, temporary, related, clearRelated, arrange, disabled, arranging, failed, refit, hidden }: {
-  flow: boolean; toggleFlow: () => void;
-  related?: string; clearRelated: () => void;
-  recordCamera: (camera: Viewport) => void; restored: boolean; readFromTop: boolean; temporary: boolean; arrange: (zoom: number) => void; disabled: boolean; arranging: boolean; failed: boolean; refit: number; hidden?: boolean;
+function Camera({ recordCamera, restored, readFromTop, related, clearRelated, hidden, setGesturing }: {
+  related?: string; clearRelated: () => void; setGesturing: (active: boolean) => void;
+  recordCamera: (camera: Viewport) => void; restored: boolean; readFromTop: boolean; hidden: boolean;
 }) {
   const { x, y, zoom } = useViewport();
-  const [fitted, setFitted] = useState(0);
-  const working = arranging || fitted !== refit;
   const report = useRef(recordCamera);
   useEffect(() => { report.current = recordCamera; });
   useLayoutEffect(() => {
-    // Never pair a newly arranged layout with the pre-fit camera.
-    if (refit !== fitted) return;
     const timer = window.setTimeout(() => report.current({ x, y, zoom }), 100);
     return () => clearTimeout(timer);
-  }, [x, y, zoom, related, refit, fitted]);
-  const { zoomIn, zoomOut, fitView, getViewport, setViewport, getNodes, getNodesBounds } = useReactFlow();
+  }, [x, y, zoom, related]);
+  const { fitView, getViewport, setViewport, getNodes, getNodesBounds } = useReactFlow();
   const controls = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const flow = controls.current?.closest<HTMLElement>('.react-flow');
-    // Boost distant headings, capped at 1.6 times the card title size.
-    if (!flow) return;
-    flow.toggleAttribute('data-overview', zoom <= 0.45);
-    flow.style.setProperty('--stage-size', Math.min(24, Math.max(14, 7 / zoom)) + 'px');
-    const measure = () => {
-      flow.style.setProperty('--stage-view-left', (16 - x) / zoom + 'px');
-      flow.style.setProperty('--stage-view-right', (flow.clientWidth - 16 - x) / zoom + 'px');
-    };
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(flow);
-    return () => observer.disconnect();
-  }, [x, zoom]);
+    flow?.toggleAttribute('data-overview', zoom <= 0.45);
+  }, [zoom]);
+  useEffect(() => {
+    const surface = controls.current?.closest<HTMLElement>('.react-flow');
+    if (surface) return installTouchNavigation(surface, getViewport, setViewport, setGesturing);
+  }, [getViewport, setViewport, setGesturing, related]);
   // Older filtered views saved a camera without its temporary layout. Check
   // once on entry, never while the user pans or the live board changes.
   const checkCamera = useRef(restored);
@@ -292,7 +265,7 @@ function Zoom({ flow, toggleFlow, recordCamera, restored, readFromTop, temporary
   }, [related, getViewport, setViewport, fitView]);
   const [initialTop] = useState(readFromTop);
   useEffect(() => {
-    if (!refit && !initialTop) return;
+    if (!initialTop || hidden) return;
     const frame = requestAnimationFrame(() => {
       const flow = controls.current?.closest<HTMLElement>('.react-flow');
       if (!flow) return;
@@ -300,14 +273,14 @@ function Zoom({ flow, toggleFlow, recordCamera, restored, readFromTop, temporary
       const { x, top, bottom } = autoFit.padding;
       const scale = Math.min(1, (flow.clientWidth - 2 * x) / bounds.width);
       const tall = bounds.height * scale > flow.clientHeight - top - bottom;
-      const fitted = tall && (initialTop || getNodes().length > 5) ? setViewport({
+      const fitted = tall ? setViewport({
         x: (flow.clientWidth - bounds.width * scale) / 2 - bounds.x * scale,
         y: Math.max(top, 54 * scale) - bounds.y * scale, zoom: scale,
       }) : fitView(autoFit);
-      void fitted.then(() => { report.current(getViewport()); setFitted(refit); });
+      void fitted.then(() => { report.current(getViewport()); });
     });
     return () => cancelAnimationFrame(frame);
-  }, [refit, initialTop, fitView, getNodes, getNodesBounds, setViewport]);
+  }, [hidden, initialTop, fitView, getNodes, getNodesBounds, setViewport]);
   useEffect(() => {
     const flow = controls.current?.closest<HTMLElement>('.react-flow');
     if (!flow) return;
@@ -329,44 +302,19 @@ function Zoom({ flow, toggleFlow, recordCamera, restored, readFromTop, temporary
     flow.addEventListener('wheel', pan, { passive: false, capture: true });
     return () => flow.removeEventListener('wheel', pan, true);
   }, [getViewport, setViewport]);
-  return (
-    <div ref={controls} className="zoom" role="group" aria-label="Canvas zoom" hidden={hidden}>
-      <button aria-label="Zoom out" title="Zoom out" onClick={() => zoomOut()}><Icon name="minus" /></button>
-      <output>{Math.round(zoom * 100)}%</output>
-      <button aria-label="Zoom in" title="Zoom in" onClick={() => zoomIn()}><Icon name="add" /></button>
-      {!related && <button className="arrange flow-toggle" aria-pressed={flow} disabled={disabled || working}
-        title={flow ? 'Return to saved board' : 'Read dependencies from top to bottom without moving saved cards'}
-        onClick={() => { report.current(getViewport()); toggleFlow(); }}>{flow ? 'Back to board' : 'Flow'}</button>}
-      {related ? <button className="arrange" onClick={clearRelated}>Back to graph</button> : !flow &&
-      <button className="arrange" aria-busy={working} disabled={disabled || working} onClick={() => arrange(getViewport().zoom)}
-        title={temporary ? 'Arrange matching cards for this view only' : 'Arrange visible cards to fit this window and save their positions'}>
-        {working && <span className="layout-spinner" aria-hidden="true" />}
-        <span aria-live="polite">{working ? 'Arranging…' : failed ? 'Retry layout' : 'Auto layout'}</span>
-      </button>}
-      <button aria-label="Fit to view" title="Fit to view" onClick={() => fitView(refit ? autoFit : fit)}><Icon name="fit" /></button>
-    </div>
-  );
+  return <div ref={controls} hidden={!related} className={related ? 'return-to-graph' : undefined}>
+    {related && <button onClick={clearRelated}>Back to graph</button>}
+  </div>;
 }
 
-function useAnchors(cards: CardBox[], key: string, preview = false) {
-  const last = useRef<{ key: string; cards: CardBox[] } | undefined>(undefined);
-  const result = useMemo(() => key && last.current?.key === key
-    ? anchorCards(last.current.cards, cards, preview) : cards, [cards, key, preview]);
-  useLayoutEffect(() => { last.current = { key, cards: result }; }, [key, result]);
-  return result;
-}
-
-export function Canvas({ flow, toggleFlow, prNodes, camera, recordCamera, filterLayout, recordLayout, cue, related, clearRelated, board, entries, filter, focusId, jump, setGesturing, ...actions }: Actions & {
-  flow: boolean; toggleFlow: () => void;
+export function Canvas({ prNodes, camera, recordCamera, cue, related, clearRelated, board, entries, filter, jump, setGesturing, ...actions }: Actions & {
   related?: string; clearRelated: () => void;
   board: RefObject<HTMLDivElement | null>;
-  filterLayout?: FilterLayout; recordLayout: (points: FilterLayout) => void;
   camera?: Viewport; recordCamera: (camera: Viewport) => void;
   cue?: string | null;
   entries: Entry[];
   prNodes?: SpaceView['prNodes'];
   filter: StateFilter;
-  focusId?: string;
   jump: RefObject<((id: string) => void) | null>;
   setGesturing: (active: boolean) => void;
 }) {
@@ -391,8 +339,6 @@ export function Canvas({ flow, toggleFlow, prNodes, camera, recordCamera, filter
       document.removeEventListener('keydown', escape);
     };
   }, [selectedEdge, hoverEdge]);
-  const [drag, setDrag] = useState<{ id: string; position: Position }>();
-  const [compact] = useState(() => matchMedia('(max-width: 680px)').matches);
   const focusCard = useRef<((id: string, reduced: boolean) => void) | null>(null);
   useAttention(entries, cue, board, focusCard);
   // Only fold verified leaves present on entry. Keep saved placements intact.
@@ -401,52 +347,8 @@ export function Canvas({ flow, toggleFlow, prNodes, camera, recordCamera, filter
     .map(e => e.item.id)));
   const autoFold = (e: Entry) => initiallyFolded.has(e.item.id) && cardState(e) === 'verified'
     && !e.placement.folded && !e.rows?.some(r => r.childId);
-  const allCards = useAnchors(useMemo(() => accommodate(layout(entries, compact).map(c =>
-    autoFold(c.entry) ? { ...c, height: 52 } : c), compact), [entries, compact, initiallyFolded]), 'board');
-  const active = useRef(false);
-  useEffect(() => {
-    active.current = true;
-    return () => { active.current = false; };
-  }, []);
-  const [pending, setPending] = useState(false);
-  const [failed, setFailed] = useState(false);
-  const [refit, setRefit] = useState(0);
-  const localMove = useRef(false);
-  type Arrangement = Extract<FixtureCommand, { action: 'arrange' }>;
-  const spaceId = entries[0].placement.spaceId;
-  async function arrange(zoom: number) {
-    const element = board.current?.querySelector<HTMLElement>('.react-flow');
-    if (!element || pending || actions.busy) return;
-    setPending(true);
-    setFailed(false);
-    setGesturing(true);
-    try {
-      const { x, top, bottom } = autoFit.padding;
-      const { arrangeTree } = await loadLayout();
-      const available = Math.max(width, (element.clientWidth - 2 * x) / zoom);
-      const positions = await arrangeTree(cards, available, Math.max(1, element.clientHeight - top - bottom));
-      if (!active.current || !board.current?.contains(element)) return;
-      const moves: Arrangement['moves'] = [];
-      for (const { entry: { placement: p } } of cards) {
-        const position = positions.get(p.itemId);
-        if (!position) throw Error('Incomplete layout');
-        if (p.position?.x === position.x && p.position.y === position.y) continue;
-        const common = { itemId: p.itemId, folded: p.folded, bookmarked: p.bookmarked };
-        moves.push({ ...common, revision: p.revision, position });
-      }
-      if (moves.length) {
-        localMove.current = true;
-        const saved = await actions.save([{ action: 'arrange', operation: uuid(), spaceId, moves }]);
-        if (!saved) { localMove.current = false; return; }
-      }
-      setRefit(n => n + 1);
-    } catch {
-      setFailed(true);
-    } finally {
-      setPending(false);
-      setGesturing(false);
-    }
-  }
+  const allCards = useMemo(() => layout(entries).map(c =>
+    autoFold(c.entry) ? { ...c, height: 52 } : c), [entries, initiallyFolded]);
   const titles = useMemo(() => new Map(entries.map(({ item }) => [item.id, item.title])), [entries]);
   const filtered = filter.length !== cardStates.length;
   const focus = related ? entries.find(e => e.item.id === related) : undefined;
@@ -484,125 +386,67 @@ export function Canvas({ flow, toggleFlow, prNodes, camera, recordCamera, filter
     }
     return { excluded, parents };
   }, [entries, filtered, focus, passesState]);
-  const subset = useMemo(() => filtered && !focus
-    ? allCards.filter(c => !hidden.excluded.has(c.entry.item.id)).map(card => {
+  const subset = useMemo(() => {
+    if (focus) {
+      // Include direct relatives even when a saved fold hides them.
+      const included = new Set([focus.item.parentId, ...focus.dependencyIds ?? []]);
+      return entries.filter(e => e === focus || (!hidden.excluded.has(e.item.id) &&
+        (included.has(e.item.id) || e.item.parentId === related || e.dependencyIds?.includes(focus.item.id))))
+        .map(e => hidden.parents.get(e.item.id)?.entry ?? e)
+        .map(entry => ({ entry, height: expandedHeight(entry), position: { x: 0, y: 0 } }));
+    }
+    if (!filtered) return allCards;
+    return allCards.filter(c => !hidden.excluded.has(c.entry.item.id)).map(card => {
       const parent = hidden.parents.get(card.entry.item.id);
       return parent ? { ...card, entry: parent.entry, height: expandedHeight(parent.entry) } : card;
-    }) : allCards, [allCards, hidden, filtered, focus]);
-  const savedPoints = useMemo(() => filterLayout && new Map(filterLayout.map(([id, x, y]) => [id, { x, y }])), [filterLayout]);
-  const filterKey = filter.join(',');
-  const [previewRequest, setPreviewRequest] = useState<{ id: number; filterKey: string; worldWidth: number }>();
-  const [preview, setPreview] = useState<{ key: string; points?: Map<string, Position> }>();
-  // Only repack filtered cards on an explicit Auto layout, never on a filter change or poll.
-  const activeRequest = filtered && !focus && subset.length && previewRequest?.filterKey === filterKey ? previewRequest : undefined;
-  const key = activeRequest ? JSON.stringify([activeRequest.id, filter]) : '';
-  useEffect(() => {
-    if (!key || !activeRequest || !board.current) {
-      if (previewRequest && previewRequest.filterKey !== filterKey) setPreviewRequest(undefined);
-      setPreview(undefined);
-      return;
-    }
-    const { clientHeight } = board.current;
-    const { top, bottom } = autoFit.padding;
-    let cancelled = false;
-    void loadLayout().then(({ arrangeTree }) =>
-      arrangeTree(subset, activeRequest.worldWidth, Math.max(1, clientHeight - top - bottom))
-    ).then(points => {
-      if (cancelled) return;
-      recordLayout(Array.from(points, ([id, p]) => [id, p.x, p.y]));
-      setPreview({ key, points });
-      setRefit(n => n + 1);
-    }).catch(() => {
-      if (!cancelled) setPreview({ key });
     });
-    return () => { cancelled = true; };
-  }, [key, activeRequest, board, filterKey]);
-  const points = preview?.key === key ? preview.points : filtered && !focus ? savedPoints : undefined;
-  const projected = useMemo(() => points ? subset.map(c => ({
-    ...c, position: points.get(c.entry.item.id) ?? c.position,
-  })) : subset, [subset, points]);
-  const anchored = useAnchors(projected, points ? key || 'restored' : '', true);
-  const boardCards = points ? anchored : projected;
+  }, [allCards, hidden, filtered, focus, entries, related]);
   // Pick a lane budget on entry. Panning, zooming and opening a sheet
   // must never change the dependency ranks or wrap the active graph.
   const [flowWidth] = useState(() => Math.max(536, Math.min(1200, board.current?.clientWidth || window.innerWidth)));
-  const vertical = useMemo(() => flow && !focus ? flowLayout(subset, prNodes ?? [], flowWidth) : undefined,
-    [flow, focus, subset, prNodes, flowWidth]);
-  const cards = vertical?.cards ?? boardCards;
-  const { boxes, owner } = useMemo(() => vertical ?? frames(cards), [cards, vertical]);
-  const neighborsView = useMemo(() => {
-    if (!focus) return cards;
-    // Temporarily expand direct relatives, including children of a folded card.
-    // Keep real placements for edits such as bookmarking while focused.
-    const included = new Set([focus.item.parentId, ...focus.dependencyIds ?? []]);
-    const neighbors = entries.filter(e => e !== focus && !hidden.excluded.has(e.item.id) &&
-      (included.has(e.item.id) || e.item.parentId === related || e.dependencyIds?.includes(focus.item.id)));
-    const cols = compact ? 1 : Math.min(5, Math.ceil(Math.sqrt(neighbors.length + 1)));
-    return [focus, ...neighbors].map(e => hidden.parents.get(e.item.id)?.entry ?? e).map((entry, i) => ({
-      entry, height: expandedHeight(entry),
-      position: { x: i % cols * 320, y: Math.floor(i / cols) * 350 },
-    }));
-  }, [cards, entries, hidden, focus, related, compact]);
-  const relatedCards = useAnchors(neighborsView, focus?.item.id ?? '', true);
-  const matches = focus ? relatedCards : cards;
-  usePlacementMotion(entries, board, localMove, flow || !!drag || filtered || !!focus || actions.busy);
-  const headings = focus || flow ? new Map<string, StageHeading>() : stageHeadings(cards, boxes, owner);
-  function shifted(id: string, position: Position, move = drag) {
-    if (!move) return position;
-    while (id !== move.id && owner.has(id)) id = owner.get(id)!;
-    if (id !== move.id) return position;
-    const origin = cards.find(c => c.entry.item.id === id)?.position;
-    return origin ? { x: position.x + move.position.x - origin.x, y: position.y + move.position.y - origin.y } : position;
-  }
+  const vertical = useMemo(() => flowLayout(subset, prNodes ?? [], flowWidth), [subset, prNodes, flowWidth]);
+  const { cards, boxes, owner } = vertical;
   const depths = new Map<string, number>();
-  const nodes: CardNode[] = matches.map(({ entry, position, height }) => {
+  const nodes: CardNode[] = cards.map(({ entry, position, height }) => {
     const id = entry.item.id;
-    const frame = focus ? undefined : boxes.get(id);
-    const size = { width: frame?.width ?? (vertical?.narrow.has(id) ? pullSize.width : width), height: frame?.height ?? height };
+    const frame = boxes.get(id);
+    const size = { width: frame?.width ?? (vertical.narrow.has(id) ? pullSize.width : width), height: frame?.height ?? height };
     let depth = 0;
     for (let at = id; owner.has(at); at = owner.get(at)!) depth++;
     depths.set(id, depth);
     return {
-      id, className: id === related ? 'focus-root' : undefined, type: 'card', data: { ...entry, ...actions, titles, flow: !!vertical, focused: !!focus, group: frame?.count, hiddenChildren: hidden.parents.get(id)?.badge,
+      id, className: id === related ? 'focus-root' : undefined, type: 'card', data: { ...entry, ...actions, titles, focused: !!focus, group: frame?.count, hiddenChildren: hidden.parents.get(id)?.badge,
         autoFolded: autoFold(entry), expand: () => setInitiallyFolded(ids => {
           const next = new Set(ids);
           next.delete(id);
           return next;
         }),
-        rows: frame ? frame.rows : entry.rows, heading: headings.get(id) },
-      ...size, measured: size, position: shifted(id, position), dragging: drag?.id === id,
-      zIndex: depth + (drag?.id === id && !frame ? 100 : 0),
+        rows: frame ? frame.rows : entry.rows },
+      ...size, measured: size, position, zIndex: depth,
     };
   });
   const visible = new Map(nodes.map(node => [node.id, node]));
   // Parent frames are regular nodes, so lift edges to their endpoints' frame depth to paint above enclosing frames and below sibling cards.
-  const edgeZ = (a: string, b: string) => focus ? 0 : Math.max(depths.get(a) ?? 0, depths.get(b) ?? 0);
+  const edgeZ = (a: string, b: string) => Math.max(depths.get(a) ?? 0, depths.get(b) ?? 0);
   const edges: Edge[] = [];
   for (const to of nodes) {
     const { id, data: { item, dependencyIds } } = to;
-    const parent = item.parentId && visible.get(item.parentId);
-    if (parent && (focus || owner.get(id) !== parent.id)) edges.push({
-      id: `parent:${id}`, source: parent.id, target: id,
-      ...anchors(parent, to), zIndex: edgeZ(parent.id, id),
-      ariaLabel: `${parent.data.item.title} is parent of ${item.title}`, type: 'parent',
-    });
     for (const source of dependencyIds ?? []) {
       const from = visible.get(source);
       if (!from) continue;
-      const [a,b] = focus ? [source,id] : boundary(source, id, owner);
-      const prerequisite = visible.get(a) ?? from;
-      const dependent = visible.get(b) ?? to;
-      const [start, end] = vertical ? [prerequisite, dependent] : [dependent, prerequisite];
+      const [a, b] = boundary(source, id, owner);
+      const start = visible.get(a) ?? from;
+      const end = visible.get(b) ?? to;
       edges.push({
         id: `dependency:${source}:${id}`, source: start.id, target: end.id, data: { task: id }, ...anchors(start, end), zIndex: edgeZ(start.id, end.id),
-        type: 'dependency', className: vertical ? 'flow-line' : 'dependency', ariaLabel: `${item.title} waits for ${from.data.item.title}`,
-        markerEnd: { type: MarkerType.ArrowClosed, color: vertical ? 'var(--flow-line)' : 'var(--dependency)', width: 16, height: 16 },
+        type: 'dependency', className: 'flow-line', ariaLabel: `${item.title} waits for ${from.data.item.title}`,
+        markerEnd: { type: MarkerType.ArrowClosed, color: 'var(--flow-line)', width: 16, height: 16 },
       });
     }
   }
 
 
-  const pulls = pullGraph(prNodes ?? [], nodes, titles, toggleEdge, selectedEdge?.id, vertical?.pulls);
+  const pulls = pullGraph(prNodes ?? [], nodes, titles, toggleEdge, selectedEdge?.id, vertical.pulls);
   edges.push(...pulls.edges);
   const tip = selectedEdge ?? hoverEdge;
   const activeEdge = tip && edges.find(edge => edge.id === tip.id);
@@ -614,13 +458,8 @@ export function Canvas({ flow, toggleFlow, prNodes, camera, recordCamera, filter
       edge.className = [edge.className, edge === activeEdge ? 'edge-pinned' : 'edge-muted'].filter(Boolean).join(' ');
     }
   }
-  // Start at a readable scale on phones. Fit to view still shows every card.
-  const nearby = cards.length ? nodes.filter(({ position }) =>
-    Math.abs(position.x - cards[0].position.x) < 40 && Math.abs(position.y - cards[0].position.y) <= 340) : [];
-  const widthFirst = !!vertical || (nodes.length > 5 && (!compact || filtered));
-  const initial = compact && !filtered ? { ...fit, nodes: focusId ? [{ id: focusId }] : nearby, minZoom: 0.9 } : filtered ? autoFit : fit;
   return (
-    <ReactFlow<CardNode | PullNode> nodes={[...nodes, ...pulls.nodes]} edges={edges} nodeTypes={nodeTypes} defaultViewport={camera} fitView={!camera && !widthFirst} fitViewOptions={initial}
+    <ReactFlow<CardNode | PullNode> nodes={[...nodes, ...pulls.nodes]} edges={edges} nodeTypes={nodeTypes} defaultViewport={camera} fitView={!camera && !!focus} fitViewOptions={autoFit}
       onInit={flow => {
         focusCard.current = (id, reduced) => {
           void flow.fitView({ ...autoFit, nodes: [{ id }], duration: reduced ? 0 : 350 });
@@ -630,12 +469,11 @@ export function Canvas({ flow, toggleFlow, prNodes, camera, recordCamera, filter
           if (node) void flow.setCenter(node.position.x + node.width! / 2, node.position.y + node.height! / 2, { zoom: 1 });
         };
       }}
-      snapToGrid snapGrid={[20, 20]}
-      nodesDraggable={!flow && !focus && !filtered && !pending && !actions.busy} nodesFocusable={false} nodesConnectable={false}
+      panOnDrag zoomOnPinch zoomOnDoubleClick={false} nodesDraggable={false} nodesFocusable={false} nodesConnectable={false}
       edgeTypes={edgeTypes}
-      onMoveStart={() => { setHoverEdge(undefined); setSelectedEdge(undefined); setGesturing(true); }} onMoveEnd={(_, viewport) => { setGesturing(false); recordCamera(viewport); }}
+      onMoveStart={() => { setHoverEdge(undefined); setSelectedEdge(undefined); setGesturing(true); }} onMoveEnd={() => setGesturing(false)}
       onEdgeMouseEnter={(event, edge) => {
-        if (edge.type === 'pull' || vertical) setHoverEdge({ id: edge.id, x: event.clientX, y: event.clientY });
+        setHoverEdge({ id: edge.id, x: event.clientX, y: event.clientY });
       }}
       onEdgeMouseLeave={() => setHoverEdge(undefined)}
       onEdgeClick={(event, edge) => {
@@ -644,39 +482,14 @@ export function Canvas({ flow, toggleFlow, prNodes, camera, recordCamera, filter
       }}
       elementsSelectable={false} selectionKeyCode={null} deleteKeyCode={null} minZoom={0.01} maxZoom={2}
       proOptions={{ hideAttribution: true }}
-      onNodeDragStart={() => setGesturing(true)}
-      onNodeDrag={(_, { id, position }) => setDrag({ id, position })}
-      onNodeDragStop={async (_, { data, position }) => {
-        setGesturing(false);
-        if (!('item' in data)) return;
-        const id = data.item.id;
-        // A dragged child of a transient frame needs the other positions
-        // committed too, otherwise the next projection would undo its move.
-        const parent = owner.get(id);
-        const anchor = parent && cards.some(c => owner.get(c.entry.item.id) === parent &&
-          !c.entry.placement.position);
-        localMove.current = true;
-        let saved = false;
-        if (boxes.has(id) || anchor) {
-          const moves = cards.flatMap(c => {
-            const point = shifted(c.entry.item.id, c.position, { id, position });
-            if (point === c.position && !(anchor &&
-              (c.entry.item.id === parent || owner.get(c.entry.item.id) === parent))) return [];
-            const { itemId, revision, folded, bookmarked } = c.entry.placement;
-            return [{ itemId, revision, folded, bookmarked, position: point }];
-          });
-          saved = await actions.save([{ action: 'arrange', operation: uuid(), spaceId, moves }]);
-        } else saved = await actions.save([update(data.placement, { position })]);
-        if (!saved) localMove.current = false;
-        setDrag(undefined);
-      }}>
+      >
       {tip && activeEdge && (
         <div role="tooltip" className="edge-tip" style={{
           left: `clamp(8px, ${tip.x - 140}px, 100vw - 288px)`,
           ...(tip.y < window.innerHeight / 2
             ? { top: tip.y + 14 } : { bottom: window.innerHeight - tip.y + 14 }),
         }}>
-          <strong>{activeEdge.type === 'pull' ? 'Pull request' : activeEdge.type === 'dependency' ? 'Prerequisite' : 'Parent and child'}</strong>
+          <strong>{activeEdge.type === 'pull' ? 'Pull request' : 'Prerequisite'}</strong>
           {activeEdge.ariaLabel}
         </div>
       )}
@@ -684,12 +497,8 @@ export function Canvas({ flow, toggleFlow, prNodes, camera, recordCamera, filter
       {!nodes.length && <div className="empty filter-empty" role="status">
         {filter.length ? 'No visible cards match the selected states.' : 'No states selected.'} Clear the filter to see all cards.
       </div>}
-      <Zoom flow={flow} toggleFlow={toggleFlow} recordCamera={recordCamera} restored={!!camera} readFromTop={!camera && widthFirst} related={focus?.item.id} clearRelated={clearRelated} arrange={filtered ? zoom => {
-        const available = Math.max(width, ((board.current?.clientWidth ?? width) - 2 * autoFit.padding.x) / zoom);
-        setPreviewRequest(current => ({ id: (current?.id ?? 0) + 1, filterKey, worldWidth: available }));
-      } : arrange}
-        refit={refit} disabled={actions.busy} arranging={pending || (!!key && preview?.key !== key)}
-        failed={filtered ? preview?.key === key && !points : failed} temporary={filtered} hidden={!nodes.length} />
+      <Camera recordCamera={recordCamera} restored={!!camera} readFromTop={!camera && !focus}
+        setGesturing={setGesturing} related={focus?.item.id} clearRelated={clearRelated} hidden={!nodes.length} />
     </ReactFlow>
   );
 }

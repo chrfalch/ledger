@@ -393,6 +393,10 @@ button.primary.topbar-add {
 .state-option input[value="waiting"] { accent-color: var(--waiting); }
 .state-option input[value="working"] { accent-color: var(--working); }
 
+.state-option input[value="review"] { accent-color: var(--review); }
+.state-option input[value="verified"] { accent-color: var(--green); }
+.state-option input[value="blocked"] { accent-color: var(--red); }
+
 /* Fixture notice inside overflow */
 .fixture-notice {
   display: flex;

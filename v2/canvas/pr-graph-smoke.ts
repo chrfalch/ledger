@@ -86,7 +86,7 @@ try {
   assert.equal(await page.locator('.tracking .react-flow__edge-path[marker-end]').count(), 0);
   for (const [edge, target] of [
     [edges.first(), first],
-    [page.locator('.react-flow__edge-dependency').first(), page.locator('.react-flow__node[data-id=compile]')],
+    [page.locator('.react-flow__edge-dependency').first(), page.locator('.react-flow__node[data-id=docs]')],
   ]) {
     const end = await edge.locator('.react-flow__edge-path').evaluate(el => {
       const path = el as SVGPathElement;
@@ -142,10 +142,7 @@ try {
   await page.keyboard.press('Escape');
   await second.waitFor();
   const parent = page.locator('.react-flow__node[data-id=root]');
-  const flow = page.getByRole('button', { name: 'Flow', exact: true });
-  await flow.click();
-  const back = page.getByRole('button', { name: 'Back to board' });
-  await back.waitFor();
+  assert.equal(await page.locator('.zoom, .react-flow__node.draggable').count(), 0);
   await page.locator('.flow-line').waitFor({ state: 'attached' });
   const docs = page.locator('.react-flow__node[data-id=docs]');
   assert.equal(await compile.locator('.flow-summary').innerText(), 'Prepare local changes');
@@ -161,23 +158,15 @@ try {
   assert.equal(await page.locator('.stage-heading').count(), 0);
   assert.equal(await compile.locator('code').count(), 0);
   assert.deepEqual(moves, []);
-  await back.click();
-  await flow.waitFor();
-  assert.equal(await page.locator('.flow-line').count(), 0);
-  assert.deepEqual(moves, []);
   await parent.getByTitle('Fold', { exact: true }).click();
   await first.waitFor({ state: 'hidden' });
   assert.equal(await edges.count(), 0);
   await parent.getByTitle('Unfold', { exact: true }).click();
   await first.waitFor();
-  await Promise.all([
-    page.waitForResponse(r => r.url().endsWith('/api/arrange')),
-    page.getByRole('button', { name: 'Auto layout' }).click(),
-  ]);
-  assert.ok(moves.length > 0 && moves.every(id => ['root', 'compile', 'docs'].includes(id)));
+  assert.deepEqual(moves, []);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.reload();
-  await page.getByTitle('Fit to view').click();
+  await summary.waitFor();
   await summary.tap();
   await details.getByText(/Checked/).waitFor();
   await summary.tap();
@@ -188,6 +177,44 @@ try {
   assert.match(await tip.innerText(), /compile requires merge/);
   await page.touchscreen.tap(tap.x, tap.y);
   await tip.waitFor({ state: 'hidden' });
+  // A pinch starting on the task zooms at its midpoint without opening it.
+  const client = await page.context().newCDPSession(page);
+  const touch = (type: 'touchStart' | 'touchMove' | 'touchEnd', points: number[][]) =>
+    client.send('Input.dispatchTouchEvent', { type, touchPoints: points.map(([x, y], id) => ({ x, y, id })) });
+  const view = () => page.locator('.react-flow__viewport').evaluate(el => {
+    const matrix = new DOMMatrix(getComputedStyle(el).transform);
+    return { x: matrix.e, y: matrix.f, zoom: matrix.a };
+  });
+  const rect = (await compile.boundingBox())!;
+  const x = Math.round(rect.x + rect.width / 2), y = Math.round(rect.y + rect.height / 2);
+  const start = await view();
+  await touch('touchStart', [[x - 20, y], [x + 20, y]]);
+  await touch('touchMove', [[x - 30, y], [x + 30, y]]);
+  await touch('touchEnd', []);
+  await page.waitForTimeout(100);
+  const scaled = await view();
+  assert.ok(Math.abs(scaled.zoom / start.zoom - 1.5) < .03, JSON.stringify({start, scaled}));
+  assert.ok(Math.abs((await compile.boundingBox())!.x + rect.width * .75 - x) < 2);
+  assert.equal(await page.locator('dialog[open]').count(), 0);
+  for (const reduce of [false, true]) {
+    await page.emulateMedia({ reducedMotion: reduce ? 'reduce' : 'no-preference' });
+    const before = await view();
+    await touch('touchStart', [[x, y]]);
+    for (let i = 1; i <= 4; i++) await touch('touchMove', [[x + 8*i, y - 10*i]]);
+    await touch('touchEnd', []);
+    const released = await view();
+    assert.ok(released.x > before.x && released.y < before.y);
+    await page.waitForTimeout(100);
+    const later = await view();
+    if (reduce) assert.deepEqual(later, released);
+    else assert.ok(later.x > released.x && later.y < released.y);
+    await touch('touchStart', [[8, 90]]);
+    const stopped = await view();
+    await page.waitForTimeout(100);
+    assert.deepEqual(await view(), stopped);
+    await touch('touchEnd', []);
+  }
+  assert.deepEqual(moves, []);
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

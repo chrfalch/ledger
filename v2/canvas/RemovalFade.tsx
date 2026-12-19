@@ -23,7 +23,7 @@ export class RemovalFade extends Component<Props> {
       const rect = card.getBoundingClientRect();
       if (rect.right < bounds.left || rect.left > bounds.right || rect.bottom < bounds.top || rect.top > bounds.bottom) continue;
       const copy = card.cloneNode(true) as HTMLElement;
-      copy.querySelectorAll('.stage-heading, .react-flow__handle').forEach(el => el.remove());
+      copy.querySelectorAll('.react-flow__handle').forEach(el => el.remove());
       copy.querySelectorAll('[id]').forEach(el => el.removeAttribute('id'));
       Object.assign(copy.style, {
         position: 'absolute', left: rect.left - bounds.left + 'px', top: rect.top - bounds.top + 'px',
