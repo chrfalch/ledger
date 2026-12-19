@@ -85,6 +85,48 @@ This exception covers only the choice of orchestrator. It grants no new
 execution, worktree, answer, cleanup, publication or merge authority.
 Separate evidence and approval requirements for protected actions still apply.
 
+## Continue within an explicit mandate
+
+A mandate is the operator's direction to keep working across assignments.
+For example, “Work on this release until 06:00 or three tasks, whichever
+comes first. Ask me about architecture.” An ordinary task request stays
+a single assignment. Never infer ongoing autonomy from a status question,
+a selection, a task description or an earlier grant for another tree.
+
+Record the mandate on the parent with its revision, tree incarnation,
+authorised scope and any time or task limits. Scope can be the only limit,
+for example a fixed list of tasks. Record which repositories and work
+qualify. Adding a card or moving one into view cannot expand authority.
+Resolve a duration to an absolute deadline once. Count distinct assignments
+started under the mandate, including work the parent does itself. Reserve
+a place atomically before each start. Parallel reservations count against
+the cap, retries of the same assignment count once and uncertain starts
+retain their place. Release unused places only on confirmed non-start.
+Finishing work does not replenish the allowance.
+
+After each result, review or progress report, the active orchestrator checks
+current ownership, outstanding workers, decisions, limits and newly ready
+tasks. Continue eligible work without asking for another “Go”. A progress
+report alone never ends the mandate. Recheck at admission. The first
+applicable boundary wins.
+
+- Respect a pause or revocation immediately. At the deadline stop admitting
+  work, request safe checkpoints and record any overrun. At the task cap,
+  supervise and settle already admitted work without starting more.
+- Ask the operator before an architectural choice that changes the agreed
+  design. Record the question and affected tasks. Continue independent work
+  only if its scope and safety are clear. A tree-wide decision blocks the tree.
+- When no eligible work remains, distinguish completed scope from waiting
+  on a dependency, permission or resource. Record the reason, outstanding
+  work, remaining allowance and what would allow continuation. Release idle
+  resources safely. Never poll an idle agent or wake it automatically.
+
+After reset or confirmed transfer, recover the same limits and accounting.
+Revalidate the current generation, mandate revision and all pending gates
+before continuing. An idle check-in is read-only unless continuation is
+requested. Only explicit operator direction can extend or widen a mandate.
+Protected actions still require their own approvals.
+
 ## One handoff
 
 1. **Inspect on request.** Answer ordinary questions without consulting

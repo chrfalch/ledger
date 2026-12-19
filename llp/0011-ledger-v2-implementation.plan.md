@@ -154,6 +154,18 @@ Keep the existing task IDs and links to the original experiments.
 | D.6 Recovery | Restore acknowledged work after hub loss with an offline worker | R2a, M1 |
 | D.7 Draft and retirement | One combined review, recoverable publication and approved distributed cleanup | D2a |
 | D.8 Protected delivery | Independent forge enforcement for each mode or keep that mode disabled | D1, D2b |
+| D.9 Orchestrator mandates | An active owner continues across assignments within operator limits and records why it stops | D.1, D.4, LLP 0012 |
+
+**D.9 acceptance trial.** Give an agent two ready tasks and one dependent
+task. Report progress after the first result and verify that eligible work
+continues without another prompt. Race two workers for the last allowed
+start, lose a reply and transfer ownership. Verify no duplicate count or
+renewed time allowance. Exercise scope-only completion, expiry mid-task,
+operator pause, a local architectural question and a tree-wide question.
+Inspect the recorded reason for every stop. Count unnecessary operator
+restarts separately from requested decisions and deliberate pauses.
+Require zero avoidable restarts, out-of-scope starts and automatic wakes
+in the trial. Repeat with Claude and Codex using the same parent record.
 
 **Later work.** Voice capture, visual attachments, prototypes and Kanban
 stay on the separate visual planning backlog. Use the one-time migration
