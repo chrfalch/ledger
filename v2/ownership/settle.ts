@@ -23,5 +23,5 @@ export function settleSupervised(journal: ExecutionJournal, address: Address, op
     throw Error('Reservation mismatch');
   if (!['finished', 'stopped', 'never-started'].includes(outcome)) throw Error('Assignment still held');
   return journal.reconcile(operation, current.start.installation,
-    outcome === 'never-started' ? 'unused' : 'finished', reference, release);
+    outcome === 'never-started' ? 'unused' : outcome === 'stopped' ? 'stopped' : 'finished', reference, release);
 }

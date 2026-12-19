@@ -129,6 +129,18 @@ export class SubscriptionRegistry {
       .get(session, machine, instance, subscription, provider);
   }
 
+  // A replay may identify a pin after its quota disappeared. Only a fresh
+  // observation of the actual target and a positive quota permit pickup.
+  readyForPickup(pin: Reservation, observed: Binding | undefined, now: number, maxAgeMs: number) {
+    if (!observed || observed.machine !== pin.machine || observed.provider !== pin.provider ||
+        observed.instance !== pin.instance || observed.subscription !== pin.subscription ||
+        !Number.isSafeInteger(now) || now < 0 || !Number.isSafeInteger(maxAgeMs) || maxAgeMs < 0 ||
+        !this.isPinned(pin)) return false;
+    const row = this.db.prepare(`SELECT min(remaining) AS remaining FROM subscription_usage
+      WHERE subscription=? AND at BETWEEN ? AND ?`).get(pin.subscription, now - maxAgeMs, now);
+    return typeof row?.remaining === 'number' && row.remaining > 0;
+  }
+
   release({ session, machine, instance, subscription, provider }: Reservation) {
     identifiers(session, machine, instance, subscription, provider);
     return !!this.db.prepare(`UPDATE subscription_pins SET released=1 WHERE released=0

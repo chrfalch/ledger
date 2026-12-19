@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
-import { ExecutionJournal, FixtureWitness, type Scheduled } from '../execution/journal.js';
+import { ExecutionJournal, FixtureWitness, replacementDigest, type Scheduled } from '../execution/journal.js';
 import { SubscriptionRegistry } from '../subscriptions/index.js';
 import { Coordinator, withSubscriptions } from './coordinator.js';
 
@@ -128,7 +128,7 @@ test('a shared subscription defers one host, expires an unused pin, then holds a
   const [, promoted] = queue.refresh();
   assert.equal(pool.isPinned(first.pin!), false);
   assert.equal(promoted.pin?.session, 'b');
-  assert.equal(queue.next('two', inspect)?.state, 'uncertain');
+  assert.equal(queue.next('two', () => ({ ...inspect(), observedBinding: promoted.pin! }))?.state, 'uncertain');
   now += 60000;
   queue.refresh();
   assert.ok(pool.isPinned(promoted.pin!));
@@ -202,4 +202,139 @@ test('a child consuming the remaining tree budget prevents an already reserved p
   })] });
   assert.equal(queue.next('one', inspect), null);
   assert.equal(journal.status('root', 'operator').state, 'queued');
+});
+
+test('tree cap and time box survive retries, extra submissions and a restart', t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const { journal, restart } = fixture(t);
+  const tree = [job('one'), job('two', 'two'), job('three', 'three')];
+  const limits = { concurrency: 1, deadline: now + 100 };
+  const queue = new Coordinator(journal, inspect);
+  assert.deepEqual(queue.submit(tree, limits).map(op => op.state), ['queued', 'registered', 'registered']);
+  assert.throws(() => queue.submit(tree, { ...limits, concurrency: 2 }), /limits/);
+  assert.throws(() => queue.submit([job('extra')], { ...limits, deadline: now + 200 }), /limits/);
+  assert.throws(() => journal.register(job('direct').start, tree[0].settings), /limits/);
+  assert.equal(queue.next('one', inspect)?.state, 'uncertain');
+  const db = restart();
+  const again = new Coordinator(db, () => ({ ...inspect(), parentLimit: 10 }));
+  assert.equal(again.submit(tree, limits)[1].detail, 'Parent full');
+  now += 100;
+  assert.deepEqual(again.refresh().map(op => op.state), ['uncertain', 'refused', 'refused']);
+  assert.equal(again.next('two', inspect), null);
+});
+
+test('capacity recovery stays idle until requested and a stopped job never satisfies dependencies', t => {
+  const { journal, restart } = fixture(t);
+  let outside = 1;
+  const check = () => ({ ...inspect(), outside });
+  const queue = new Coordinator(journal, check);
+  const jobs = [job('old'), job('priority', 'one', 3), job('child', 'two', 5, ['priority'])];
+  queue.submit(jobs, { concurrency: 1, deadline: Date.now() + 20000 });
+  outside = 0;
+  for (const entry of jobs) assert.equal(journal.status(entry.start.operation, 'operator').state, 'registered');
+  assert.equal(queue.next('one', check)?.start.operation, 'priority');
+  assert.equal(queue.next('one', check), null);
+  queue.resolve('priority', 'one', 'stopped', 'interrupted');
+  const resumed = new Coordinator(restart(), check);
+  assert.equal(resumed.next('one', check)?.start.operation, 'old');
+  resumed.resolve('old', 'one', 'finished', 'verified');
+  assert.equal(resumed.next('two', check), null);
+  assert.equal(resumed.refresh().find(op => op.start.operation === 'child')?.detail, 'Waiting for priority');
+});
+
+test('expiry during binding reservation rolls back the pin and the unissued claim', t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const { journal, db } = fixture(t);
+  const registry = SubscriptionRegistry.create(db);
+  const binding = { provider: 'fixture', instance: 'instance', subscription: 'shared', machine: 'one' };
+  registry.register({ id: 'shared', provider: 'fixture', slots: 1 });
+  registry.bind(binding);
+  registry.report({ ...binding, at: now, remaining: 50 }, now);
+  const task = job('late');
+  task.start.session = 'late';
+  journal.schedule([task], { concurrency: 1, deadline: now + 1 });
+  assert.throws(() => journal.scan(inspect, () => {
+    const pin = registry.reserveNew({ machine: 'one', provider: 'fixture', session: 'late', now, maxAgeMs: 10 });
+    now++;
+    return pin;
+  }), /expired during reservation/);
+  assert.equal(registry.isPinned({ ...binding, session: 'late' }), false);
+  assert.equal(journal.scan(inspect)[0].state, 'refused');
+});
+
+test('scheduled pickup rechecks target identity and current quota, retaining the original pin', t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const { journal, db } = fixture(t);
+  const registry = SubscriptionRegistry.create(db);
+  const observedBinding = { machine: 'one', instance: 'account', provider: 'fixture', subscription: 'shared' };
+  registry.register({ id: 'shared', provider: 'fixture', slots: 1 });
+  registry.bind(observedBinding);
+  const report = (remaining: number) => registry.report({ ...observedBinding, remaining, at: now }, now);
+  report(80);
+  const queue = new Coordinator(journal, ...withSubscriptions(inspect, 100));
+  const task = job('pinned');
+  task.start.session = 'session';
+  const [op] = queue.submit([task]);
+  const valid = () => ({ ...inspect(), observedBinding });
+  assert.equal(queue.next('one', inspect), null);
+  for (const field of Object.keys(observedBinding)) {
+    assert.equal(queue.next('one', () => ({ ...inspect(), observedBinding: { ...observedBinding, [field]: 'other' } })), null);
+  }
+  now += 101;
+  assert.equal(queue.next('one', valid), null);
+  report(0);
+  report(80);
+  assert.equal(queue.next('one', valid), null);
+  now += 101;
+  report(80);
+  assert.ok(registry.isPinned(op.pin!));
+  assert.equal(journal.status('pinned', 'operator').state, 'queued');
+  assert.equal(queue.next('one', valid)?.state, 'uncertain');
+  assert.equal(queue.next('one', valid), null);
+});
+
+test('an interrupted worker needs approval bound to the actual replacement after restart', t => {
+  const { journal, db, restart } = fixture(t);
+  const registry = SubscriptionRegistry.create(db);
+  const observedBinding = { machine: 'one', instance: 'local', provider: 'fixture', subscription: 'shared' };
+  const other = { ...observedBinding, machine: 'two', instance: 'remote' };
+  registry.register({ id: 'shared', provider: 'fixture', slots: 1 });
+  registry.bind(observedBinding);
+  registry.bind(other);
+  const now = Date.now();
+  registry.report({ ...observedBinding, at: now, remaining: 50 }, now);
+  let approvedReplacement: string | undefined;
+  const ports = withSubscriptions(() => ({ ...inspect(), approvedReplacement }), 60000);
+  const queue = new Coordinator(journal, ...ports);
+  const first = job('original');
+  first.start.session = 'initial';
+  const next = job('replacement', 'two');
+  next.start.task = first.start.task;
+  next.start.session = 'fresh';
+  queue.submit([first, next]);
+  assert.ok(queue.next('one', () => ({ ...inspect(), observedBinding })));
+  assert.equal(queue.next('two', () => ({ ...inspect(), observedBinding: other })), null);
+  queue.resolve('original', 'one', 'stopped', 'checked-stop');
+  const prior = journal.status('original', 'operator');
+  assert.equal(queue.refresh()[1].detail, 'Replacement approval required');
+  const replacement = { ...next, pin: { ...other, session: 'fresh' } };
+  approvedReplacement = replacementDigest(prior, { ...replacement, pin: { ...replacement.pin, instance: 'changed' } });
+  assert.equal(queue.refresh()[1].detail, 'Replacement approval mismatch');
+  assert.equal(registry.isPinned(replacement.pin), false);
+  const reopened = restart();
+  const resumed = new Coordinator(reopened, ...ports);
+  assert.equal(resumed.refresh()[1].state, 'registered');
+  approvedReplacement = replacementDigest(prior, replacement);
+  const [, accepted] = resumed.refresh();
+  assert.equal(accepted.replaces, 'original');
+  assert.equal(accepted.state, 'queued');
+  assert.deepEqual(accepted.pin, replacement.pin);
+  approvedReplacement = undefined;
+  assert.equal(resumed.next('two', () => ({ ...inspect(), observedBinding: other })), null);
+  approvedReplacement = replacementDigest(prior, replacement);
+  assert.equal(resumed.next('two', () => ({ ...inspect(), observedBinding: other }))?.state, 'uncertain');
+  assert.equal(resumed.next('two', () => ({ ...inspect(), observedBinding: other })), null);
 });

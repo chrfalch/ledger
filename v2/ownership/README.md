@@ -181,8 +181,8 @@ intent. Only the library supplies the reservation and independent stop
 verifiers. The [journal bridge](settle.ts) accepts a hub-signed resolution
 or fresh read, matches the original queued snapshot and uses the journal's
 idempotent pin release. A crash between the two commits leaves capacity
-held until recovery. The journal's finished state means execution ended,
-including a stopped worker. Check the owner report for the outcome.
+held until recovery. A stopped worker releases capacity without satisfying dependencies.
+Only a successful finish can satisfy a prerequisite.
 These are isolated trials with disposable reservations and no live agents.
 
 ### D.3 physical process test

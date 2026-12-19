@@ -179,7 +179,7 @@ test('choosing an assigned worker as successor cannot convert its own report int
   assert.equal(held.resolution, undefined);
 });
 
-for (const source of ['supervised', 'independent']) test(
+for (const source of ['supervised', 'stopped', 'independent']) test(
   `signed handoff retains the last slot until ${source} recovery after parent replacement`, t => {
   const { file, policy, address, keys, submit, edit, approve, show } = fixture(t);
   const witness = new FixtureWitness(file + '.witness');
@@ -238,14 +238,14 @@ for (const source of ['supervised', 'independent']) test(
   };
   const resolve = edit('helper', 'reconcile', '2', 'test-stop');
   assert.throws(() => submit(resolve), /Independent/);
-  if (source === 'supervised') {
+  if (source !== 'independent') {
     const assignment = ['2', first.operation, 'worker', digest];
     const pending = edit('helper', 'supervise', ...assignment, 'uncertain', 'looking-up');
     const waiting = apply(file, keys.hub, pending, policy);
     assert.throws(() => settleSupervised(journal, address, first.operation, pending, waiting,
       () => assert.fail('Released pending assignment')), /No supervised/);
     assert.ok(registry.isPinned(op.pin!));
-    const outcome = edit('helper', 'supervise', ...assignment, 'finished', 'checked-worker');
+    const outcome = edit('helper', 'supervise', ...assignment, source === 'stopped' ? 'stopped' : 'finished', 'checked-worker');
     submit(outcome); // Lose the reply. Only a durable resolution may release the pin.
     const read = request(address, 'helper', keys.helper, null);
     const receipt = apply(file, keys.hub, read, policy);
@@ -260,6 +260,7 @@ for (const source of ['supervised', 'independent']) test(
         (_, pin) => { releases++; return registry.release(pin); });
     }
     assert.equal(releases, 1);
+    assert.equal(journal.status(first.operation, first.caller).state, source === 'stopped' ? 'stopped' : 'finished');
   } else {
     journal.reconcile(first.operation, first.installation, 'finished', 'test-stop', (_, pin) => registry.release(pin));
     submit(resolve);

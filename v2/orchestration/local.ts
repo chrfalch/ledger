@@ -47,7 +47,7 @@ export function handoff(dir: string, board: Board, action: Action, worker = '', 
           settings: { provider: 'external', model: 'unverified', runtime: 'trusted', policyRevision: 'trusted-local' },
           job: { operation: worker, priority: 0, dependsOn: after, deadline },
         };
-      }));
+      }), { concurrency: 2, deadline });
     }
     const row = (name: string) => control.prepare('SELECT * FROM jobs WHERE worker=?').get(name) as Row | undefined;
     if (action !== 'init' && action !== 'sync') {
@@ -74,9 +74,10 @@ export function handoff(dir: string, board: Board, action: Action, worker = '', 
       const steps: [Report['stage'], string][] = [];
       if (state === 'refused' || state === 'unused') {
         steps.push(['Blocked', 'Local assignment expired or refused before pickup.']);
-      } else if (state === 'uncertain' || state === 'finished') {
+      } else if (state === 'uncertain' || state === 'finished' || state === 'stopped') {
         steps.push(['Working', 'Local pickup recorded. Awaiting worker result.']);
         if (record.review) steps.push(['Review', 'Worker submitted a result for parent review.']);
+        if (state === 'stopped') steps.push(['Blocked', 'Worker stopped before completing this assignment.']);
         if (state === 'finished') steps.push(['Verified', 'Parent verified the local result.']);
       }
       for (let i = record.sent; i < steps.length; i++) {

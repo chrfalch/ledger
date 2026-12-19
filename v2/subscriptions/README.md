@@ -59,3 +59,10 @@ binding with `matchesCodexBinding(binding, sample, now)` before reporting and
 again at pickup against the pin. Check quota separately. Keep report age below
 60 seconds. An unavailable or changed reading disqualifies that target even
 when another machine reports quota. Never register capacity from a sample.
+
+Use `readyForPickup(pin, observedBinding, now, maxAgeMs)` for the scheduled
+coordinator's final check. It requires a matching target observation,
+active registry pin and positive fresh quota. See the [replacement
+approval protocol](../orchestration/README.md#reservation-and-subscription-checks)
+for journaled sessions. Direct registry rebalance is a lower-level fixture
+and does not reconcile journal state.

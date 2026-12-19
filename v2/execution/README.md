@@ -33,7 +33,7 @@ const result = hub.reserve(start, inspect, (tx, request, settings) =>
   current target and pin validation in the inspection. The first simulated
   pickup records `uncertain` and retains both slots across restarts.
   No launch occurs. Only after verifying evidence call
-  `reconcile(operation, installation, 'unused' | 'finished', evidence, release)`.
+  `reconcile(operation, installation, 'unused' | 'stopped' | 'finished', evidence, release)`.
   For pinned work, `release(tx, pin)` must release that exact pin and return true.
 - On `Unconfirmed`, withhold acknowledgement and dispatch. Call
   `hub.recover()` or `ExecutionJournal.open(db, witness)` after restart,

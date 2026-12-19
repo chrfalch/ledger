@@ -121,3 +121,30 @@ does not prove a T3 session consumed it. Use synthetic answers only.
 The remote-pickup tests in `../integration` connect placement, transactional
 subscription reservation and target verification. Only simulated pickup
 is permitted. The live adapter remains unverified.
+
+## Reservation and subscription checks
+
+Pass `{ concurrency, deadline }` as the second argument to `submit` for a
+bounded tree. The deadline is absolute UTC milliseconds. The same parent
+run retains those terms on resubmission, additional batches and restart.
+A worker must satisfy both the live preflight and the stricter of the job
+and tree deadlines. Expiry during a reservation rolls back the transaction.
+Capacity returning by itself makes no calls. An explicit check-in can
+reserve eligible work. Only a successful pickup crosses the simulated
+handoff boundary.
+
+With `withSubscriptions`, return a freshly checked `observedBinding` from
+the target inspection. Never copy the expected pin as proof. The coordinator
+checks the active pin, machine, provider, instance, subscription and minimum
+fresh quota under the pickup lock. A missing observation, zero quota or
+stale data leaves the reservation queued until rechecked or reconciled.
+
+Use `stopped` for interrupted execution. It releases the slot without
+satisfying dependent jobs. Before replacing a stopped pinned worker, show
+the exact previous stop, replacement start, settings and proposed account
+to the trusted approver. Record `replacementDigest(previous, proposed)`
+only after approval and supply it as `approvedReplacement` from the trusted
+hub inspection at admission and pickup. Computing the digest is not consent.
+A changed account rolls back its provisional pin. A replacement that expires
+before pickup still requires approval for a new attempt. The tests simulate
+approval and target observations. They do not enrol accounts or run agents.
