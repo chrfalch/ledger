@@ -870,7 +870,7 @@ export class PlanningStore {
     }, 'read');
   }
 
-  activity(spaceId: string, { before, limit = 50 }: ActivityQuery = {}): ActivityPage | undefined {
+  activity(spaceId: string, { before, limit = 50 }: ActivityQuery = {}, root?: string): ActivityPage | undefined {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw Error('Invalid activity limit');
     if (before !== undefined && (!Number.isSafeInteger(before) || before < 1)) throw Error('Invalid activity cursor');
 
@@ -882,6 +882,20 @@ export class PlanningStore {
       for (const { item } of view.entries) if (item.kind === 'idea') visible.add(item.id);
       if (!visible.size) return { entries: [] };
 
+      // Scope event subjects to the current subtree. Related endpoints can
+      // still be elsewhere in this space, subject to the same visibility rules.
+      let subjects = visible;
+      if (root !== undefined) {
+        if (!visible.has(root)) return undefined;
+        const nodes = new Map(view.entries.map(e => [e.item.id, e]));
+        subjects = new Set([root]);
+        for (const id of subjects) {
+          for (const row of nodes.get(id)?.rows ?? []) {
+            if (row.childId && visible.has(row.childId)) subjects.add(row.childId);
+          }
+        }
+      }
+
       // Filter both ends before taking the extra event that proves another page exists.
       const rows = this.#db.prepare(`
         WITH visible(id) AS (SELECT value FROM json_each(?))
@@ -891,12 +905,12 @@ export class PlanningStore {
                json_extract(result, '$.kind') AS kind, json_extract(result, '$.title') AS title,
                json_extract(result, '$.completed') AS completed
         FROM events
-        WHERE sequence <= ? AND space IS NULL AND item IN visible
+        WHERE sequence <= ? AND space IS NULL AND item IN (SELECT value FROM json_each(?))
           AND (dependsOn IS NULL OR dependsOn IN visible)
           AND (childId IS NULL OR childId IN visible)
           AND (action != 'reparent' OR parentId IN visible)
         ORDER BY sequence DESC LIMIT ?
-      `).all(JSON.stringify([...visible]), before === undefined ? Number.MAX_SAFE_INTEGER : before - 1, limit + 1);
+      `).all(JSON.stringify([...visible]), before === undefined ? Number.MAX_SAFE_INTEGER : before - 1, JSON.stringify([...subjects]), limit + 1);
       const entries = rows.slice(0, limit).map(activityFromRow);
       return rows.length > limit ? { entries, nextBefore: entries.at(-1)!.sequence } : { entries };
     }, 'read');

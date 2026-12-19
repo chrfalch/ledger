@@ -8,7 +8,7 @@ import { join, resolve } from 'node:path';
 import { chromium } from 'playwright';
 import { openFixture } from '../server/fixture.js';
 import { startFixtureServer } from '../server/server.js';
-import { postNotice, pending } from '../follow/work.js';
+import { postNotice, pending, recordReceipt, answerNotice } from '../follow/work.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'changed-tasks-'));
 const store = openFixture(dir);
@@ -29,7 +29,7 @@ try {
   const errors: string[] = [];
   page.on('pageerror', e => errors.push(e.message));
   const n = { id: 'one', space: 'canvas', task: 'keyboard', kind: 'question', message: 'Which branch?' } as const;
-  postNotice(file,n);
+  const cursor = Number(postNotice(file,n)!.cursor);
   postNotice(file,{ ...n, id: 'two', kind: 'ready', message: 'Build ready' });
   postNotice(file,{ ...n, id: 'three', task: 'shared-layout' });
   await page.goto(url + '/#canvas');
@@ -93,9 +93,26 @@ try {
   await page.locator('.update-history summary').click();
   await page.getByLabel('Update history filter').selectOption('questions');
   await page.locator('.update-history').getByText('Which branch?').waitFor();
-  await page.getByLabel('Update history filter').selectOption('pr');
+  const history = page.locator('.update-history');
+  const journal = page.getByLabel('Update history filter');
+  await history.getByText('Waiting for an answer').waitFor();
+  await journal.selectOption('since');
+  await history.locator('.update-entry').first().waitFor();
+  await journal.selectOption('tree');
+  await history.locator('.update-entry').first().waitFor();
+  await journal.selectOption('since');
+  await history.getByText('No matching plan changes.').waitFor();
+  recordReceipt(file, n.space, n.task, cursor, 'received');
+  answerNotice(file, n.id, 'private-branch');
+  recordReceipt(file, n.space, n.task, cursor, 'applied');
+  await journal.selectOption('conversations');
+  await history.getByText('Which branch?').waitFor();
+  for (const status of ['Sent', 'Received', 'Answered', 'Applied'])
+    await history.locator('.receipt-history').getByText(new RegExp('^' + status + ' ·')).waitFor();
+  assert.doesNotMatch(await history.innerText(), /private-branch/);
+  await journal.selectOption('pr');
   await page.locator('.update-history').getByText('Changes requested').waitFor();
-  assert.equal(pending(file).questions, 2);
+  assert.equal(pending(file).questions, 1);
   await page.keyboard.press('Escape');
   await filter.click();
   assert.equal(await page.locator('.state-option input:checked').count(), 0);
@@ -116,7 +133,7 @@ try {
   await page.keyboard.press('Escape');
   await menu.locator('.change-dot').waitFor({ state: 'detached' });
   assert.equal(pending(file).unread, 0);
-  assert.equal(pending(file).questions, 2);
+  assert.equal(pending(file).questions, 1);
   for (const child of ['ios', 'notes']) {
     store.apply({ action: 'create-row', operation: 'row-' + child, parentId: 'keyboard',
       rowId: child, revision: 0, title: child });

@@ -266,7 +266,16 @@ use the double check in the toolbar or **More options** on narrow screens.
 unanswered questions and conversations, even after acknowledgement. Folded
 parents signal updates inside. Opening a task displays **What’s new** and
 marks that snapshot seen. Shared placements use one receipt per task.
-Questions still require an answer.
+Questions still require an answer. **Needs me** includes seen questions
+without answers. **Conversations** shows explicit delivery and application
+receipts alongside recorded send and answer times. An acknowledgement
+does not mean that a worker applied a decision.
+
+**Task tree history** pages through planning edits on this task and its
+currently visible descendants in the space. **Since last visit** shows newer
+planning edits using the previous opening of that view on this browser.
+The first visit shows available history. The visit marker is independent
+of unread badges. Use the full tree history to revisit older pages.
 
 The canvas checks cached changes while visible. It never contacts GitHub.
 Use the [follow and changes CLIs](follow/README.md) with `pr-inbox.sqlite`

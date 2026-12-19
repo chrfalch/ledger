@@ -178,13 +178,18 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
         if (!result) throw new RequestError(404, 'Unknown space');
         return json(response, 200, result);
       }
-      const updates = /^\/api\/spaces\/([A-Za-z0-9_-]{1,128})\/items\/([A-Za-z0-9_-]{1,128})\/updates\/(work|pr|questions|conversations)(?:\?before=([1-9][0-9]*))?$/.exec(path);
+      const updates = /^\/api\/spaces\/([A-Za-z0-9_-]{1,128})\/items\/([A-Za-z0-9_-]{1,128})\/updates\/(work|pr|questions|conversations|tree)(?:\?before=([1-9][0-9]*))?$/.exec(path);
       if (updates) {
         const [, space, task, journal, cursor] = updates;
         if (!visible({ space, task })) throw new RequestError(404, 'Unknown task');
         const before = cursor ? Number(cursor) : undefined;
         if (cursor && !Number.isSafeInteger(before)) throw new RequestError(400, 'Invalid update cursor');
         try {
+          if (journal === 'tree') {
+            const page = store.activity(space, { before, limit: 20 }, task);
+            if (!page) return json(response, 404, { error: 'Task not visible' });
+            return json(response, 200, page);
+          }
           return json(response, 200, historyPage({ store, inboxFile, workFile, handledFile }, space, task, journal as Journal, before));
         } catch { throw new RequestError(503, 'Task updates unavailable'); }
       }

@@ -6,13 +6,13 @@ import { loadActivity, Rejected } from './api';
 import { Icon } from './icons';
 import './activity.css';
 
-function relatedId(event: ActivityEntry) {
+export function relatedId(event: ActivityEntry) {
   if ('childId' in event) return event.childId;
   if ('parentId' in event) return event.parentId;
   if ('dependsOn' in event) return event.dependsOn;
 }
 
-function describe(event: ActivityEntry, current: string, related?: string): [string, string?] {
+export function describe(event: ActivityEntry, current: string, related?: string): [string, string?] {
   switch (event.action) {
     case 'create':
       return [`Created ${event.kind}`, event.title !== current ? event.title : undefined];

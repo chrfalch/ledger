@@ -327,7 +327,7 @@ export function Sheet({ panel, view, entry, close, disabled, save, notice, share
           visit={id => { if (canLeaveTask()) visit(id); }} />}
         {details && entry && <ReviewHandoff entry={entry} />}
         {details && item?.kind === 'task' && space && entry && <ProposalReview key={space.id + item.id} entry={entry} space={space} disabled={disabled} save={save} />}
-        {details && item?.kind === 'task' && space && <UpdateHistory space={space.id} task={item.id} />}
+        {details && item?.kind === 'task' && space && <UpdateHistory space={space.id} task={item.id} entries={view!.entries} visit={id => { if (canLeaveTask()) visit(id); }} />}
         {item && !details && <div className={item.kind}>
           <span className="kind"><Icon name={item.kind} />{item.kind}</span>
           <h3>{row?.title ?? item.title}</h3>

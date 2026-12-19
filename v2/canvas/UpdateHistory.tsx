@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
 import type { historyPage, Journal } from '../follow/recent.js';
 import { ChangeVisual } from './ChangeVisual';
+import { TreeHistory, type HistoryTarget } from './TreeHistory';
 
+type Filter = Journal | 'since' | 'tree';
 type Page = ReturnType<typeof historyPage>;
 
 function Updates({ space, task, journal }: { space: string; task: string; journal: Journal }) {
@@ -28,6 +30,13 @@ function Updates({ space, task, journal }: { space: string; task: string; journa
   return <>
     {items.map(entry => <div key={entry.cursor} className="update-entry">
       <ChangeVisual detail={entry} />
+      {(entry.kind === 'question' || entry.kind === 'instruction') && <div className="receipt-history">
+        {Object.entries({ Sent: entry.sentAt, Received: entry.receivedAt,
+          Answered: entry.answeredAt, Applied: entry.appliedAt }).map(([label, at]) =>
+          typeof at === 'number' && Number.isFinite(new Date(at).getTime()) && <small key={label}>{label} · <time dateTime={new Date(at).toISOString()}>{new Date(at).toLocaleString()}</time></small>)}
+        {entry.kind === 'question' && !entry.answered ? <small>Waiting for an answer</small> :
+          entry.appliedAt === undefined && <small>Application unconfirmed</small>}
+      </div>}
       <small>{entry.seen ? 'Seen' : 'Unseen'} · {entry.observedAt !== undefined
         ? 'Observed ' + new Date(entry.observedAt).toLocaleString() : 'Notice #' + entry.cursor}</small>
     </div>)}
@@ -40,19 +49,23 @@ function Updates({ space, task, journal }: { space: string; task: string; journa
   </>;
 }
 
-export function UpdateHistory({ space, task }: { space: string; task: string }) {
+export function UpdateHistory(target: HistoryTarget) {
+  const { space, task } = target;
   const [open, setOpen] = useState(false);
-  const [journal, setJournal] = useState<Journal>('work');
+  const [journal, setJournal] = useState<Filter>('work');
   return <details className="update-history" onToggle={e => setOpen(e.currentTarget.open)}>
     <summary>Past updates</summary>
     {open && <>
-      <select aria-label="Update history filter" value={journal} onChange={e => setJournal(e.target.value as Journal)}>
+      <select aria-label="Update history filter" value={journal} onChange={e => setJournal(e.target.value as Filter)}>
         <option value="work">All work notices</option>
-        <option value="questions">Unanswered questions</option>
+        <option value="since">Since last visit · plan changes</option>
+        <option value="tree">Task tree history</option>
+        <option value="questions">Needs me · unanswered questions</option>
         <option value="conversations">Conversations</option>
         <option value="pr">Pull requests</option>
       </select>
-      <Updates key={journal} space={space} task={task} journal={journal} />
+      {journal === 'tree' || journal === 'since' ? <TreeHistory key={journal} {...target} since={journal === 'since'} /> :
+        <Updates key={journal} space={space} task={task} journal={journal} />}
     </>}
   </details>;
 }

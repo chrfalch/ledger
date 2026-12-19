@@ -120,5 +120,17 @@ task_changes wait canvas keyboard 17
 
 This returns the question and its private answer locally. Keep private text
 out of logs and shared reports. A null answer means the question remains
-open. The journal has no answer timestamps, actor identity or proof that
-execution resumed. A receipt grants no permission to act.
+open. New notices record send and answer times. Legacy timestamps remain
+unknown. A trusted worker can report receipt and application against the
+original space, task and notice cursor using the local CLI.
+
+```sh
+node --import tsx v2/follow/work-cli.ts "$inbox" receipt canvas keyboard 17 received
+node --import tsx v2/follow/work-cli.ts "$inbox" receipt canvas keyboard 17 applied
+```
+
+Record receipt only after getting the message. Record application only after
+acting on it. A question must also have an answer. Retries preserve the
+original timestamps. These are worker reports, with no independent proof
+of actor identity or execution. Seen and handled never imply application.
+A receipt grants no permission to act.

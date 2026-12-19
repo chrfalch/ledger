@@ -669,6 +669,11 @@ test('activity hides cross-space and removed endpoints including promotion origi
   assert.doesNotMatch(JSON.stringify(parents), /coverage-child|https:|link|Visible/);
   const both = store.activity('both')!;
   assert.equal(both.entries.length, 8);
+  const tree = store.activity('both', { limit: 1 }, 'one')!;
+  assert.equal(tree.entries[0].itemId, child);
+  const rest = store.activity('both', { before: tree.nextBefore }, 'one')!;
+  assert.deepEqual(rest.entries.map(e => e.action), ['promote-row', 'edit-row', 'create-row', 'create']);
+  assert.equal(store.activity('child-only', {}, 'one'), undefined);
   assert.deepEqual(both.entries.filter(e => e.action === 'promote-row'), [
     { sequence: 5, action: 'promote-row', itemId: 'one', rowId: addRow.rowId, childId: child, revision: 3 },
   ]);
@@ -701,6 +706,8 @@ test('activity rechecks nested folds per page and keeps the folded card visible'
   } as const;
   store.apply(layout);
   const folded = store.activity('tree')!;
+  assert.equal(store.activity('tree', {}, 'leaf'), undefined);
+  assert.deepEqual(store.activity('tree', {}, 'one')!.entries.map(e => e.sequence), [9, 3, 2, 1]);
   assert.deepEqual(folded.entries.map(e => e.sequence), [9, 7, 3, 2, 1]);
   assert.deepEqual(store.activity('tree', { before: first.nextBefore, limit: 4 }), { entries: folded.entries.slice(1) });
   store.apply({ ...layout, operation: 'unfold', revision: 2, folded: false });
