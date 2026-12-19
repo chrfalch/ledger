@@ -100,6 +100,21 @@ silently reparent it. Make a change to an edge a deliberate edit.
 | Child task | A full task with its own progress, dependencies, subtasks and children. |
 | PR | Follow changes independently or link a deliverable to a task. Open GitHub for detailed review. |
 
+When I ask an agent to deliver a change through a PR, show the PR beside
+its task. I can follow a labelled arrow from the prerequisite to the waiting
+task, tap it to see what is missing, and open GitHub from the PR. A shared PR
+appears once per space. Show its number, repository, title, GitHub state,
+checks, review status and last observation. Keep unobserved details unknown.
+
+Use green for active work and blue with a clock for Waiting. Keep planned
+work grey, Review amber, Blocked red, Deferred muted and Verified recessed
+with a tick. Keep GitHub's own colours and icons on PRs. A parent that only
+coordinates a stack can wait too. By default I am waiting for
+merge. I can ask for review, approval or checks instead. If the PR closes
+without the required merge, show Blocked, explain why and flag the task
+in **What's new**. When the final condition clears, show me
+what is ready to verify. I decide when to ask an agent to act.
+
 Ideas should remain easy to find without crowding the active canvas.
 Support deliberate backlog housekeeping. Avoid automatic promotion,
 deletion or unsolicited searches for new work.

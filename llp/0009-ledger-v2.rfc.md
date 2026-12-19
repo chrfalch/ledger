@@ -184,6 +184,56 @@ state to agents and the visualiser. Reading changes leaves decisions open.
 A closed PR alone cannot satisfy a merge condition. Monitoring grants
 no publishing authority.
 
+### PR nodes and external requirements
+
+When an agent uses a PR as a deliverable, explicitly register it with
+Ledger and associate it with the task. Ledger places a PR node in each
+authorised space showing that relationship. Resolve the forge, stable
+repository identity and PR number before deduplicating. A PR can serve
+several tasks, and a task can require several PRs across repositories.
+Keep standalone follows, incidental links and existing description URLs
+passive. Preview any conversion of old links. Never scan unrelated PRs.
+
+Default a delivery link to **merge**. An agent may explicitly choose review,
+approval or checks instead. A PR closed without merging blocks each task
+requiring its merge. Show the reason and a deduplicated **What's new**
+badge. Marking it seen leaves the blocker in place. On reopen, re-evaluate
+the condition and clear only the blocker caused by closure.
+
+Store the condition on the relationship. Guard changes and removals with
+revisions and retry identities. Distinguish a tracking link from a required
+outcome. Keep this separate from machine capabilities and ordinary task
+prerequisites. Unlinking one relationship preserves other links, standalone
+tracking and historical evidence. A hidden placement cannot erase a wait
+or disclose another space's private context.
+
+Associate each evaluation with its observation, head, target and freshness.
+Use explicit merge evidence for the intended destination. For review, count
+a qualifying submitted review since the agreed baseline. For approval,
+require the applicable approval policy. For checks, require the applicable
+required checks. Evaluate mutable conditions against the current head and
+invalidate outdated results on push, dismissal or policy change. Missing,
+stale or partial evidence remains visibly unknown. An aggregate green status,
+a comment or a single approval cannot establish all of these conditions.
+
+Derive the visible state before filtering or folding. Record when local
+work is complete and verification is still due. While independent work is
+active retain Working. When external requirements alone remain, show
+Waiting and name each outstanding condition. After all required outcomes
+are confirmed, show **Ready for verification**. Keep internal Review
+requests, explicit blockers and Verified decisions separate. Preserve
+reports and their history. A satisfied condition never verifies a task,
+releases a task prerequisite, submits a review, merges, or wakes an agent.
+
+Distinguish a container from a parent doing work. A container reflects its
+children even with an earlier coordination report. Show Waiting when all
+remaining paths lead to external waits, including downstream planned
+tasks that cannot start. Surface blockers, work in progress, actionable
+planned work and verification needs. Keep unknown paths explicit. Only
+fully verified children can yield an inherited Verified display. Preserve
+the existing behaviour for parents doing independent work. Require
+explicit container intent before superseding a parent's reported state.
+
 On external waits, checkpoint and release idle compute and capacity
 once safe. By default remove reproducible outputs, dependencies and
 the disposable checkout after verifying stopped writers, recoverable

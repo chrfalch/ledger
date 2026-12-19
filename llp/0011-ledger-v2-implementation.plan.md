@@ -122,6 +122,45 @@ Missing usage leaves an attributed attempt with unknown coverage.
   pushed pin, stopped writers, retained evidence and safe reconstruction.
   Keep local-only changes, uncertain files and explicit retention overrides.
 
+#### B.8 · PR nodes and external requirements
+
+[Canvas milestone](https://mac-mini-m5-pro-1.tail0e98ab.ts.net:8444/#ledger-v2?task=roadmap-B8)
+implements [the PR contract](0009-ledger-v2.rfc.md#pr-nodes-and-external-requirements).
+Start the three ready tasks together. After identity and storage settle,
+run the agent interface, merge reader and graph rendering in parallel.
+Review and checks evidence can progress independently of the merge trial.
+Use fixtures until a condition has enough evidence to be offered.
+
+| Task | Deliverable | Depends on |
+|---|---|---|
+| B.8.1 | Make Waiting blue and reserve green for active work | Ready |
+| B.8.2 | Store PR identities and guarded task requirements | Ready |
+| B.8.3 | Distinguish container parents from independent work | Ready |
+| B.8.4 | Register delivery PRs from any agent | B.8.2 |
+| B.8.5 | Evaluate merge evidence and closure without merge | B.8.2 |
+| B.8.6 | Draw PR nodes and labelled requirement edges | B.8.2 |
+| B.8.7 | Derive Waiting, Blocked and Ready for verification | B.8.3, B.8.5 |
+| B.8.8 | Explain PR changes on tasks and in agent reads | B.8.7 |
+| B.8.9 | Qualify submitted review and required approvals | B.8.2 |
+| B.8.10 | Qualify required checks on the current head | B.8.2 |
+| B.8.11 | Rehearse the Siri PR stack and parent rollup | B.8.1, B.8.4, B.8.6, B.8.8 |
+| B.8.12 | Verify graph, agents and rollout across machines | B.8.9, B.8.10, B.8.11 |
+
+Recruit an agent to explicitly associate a delivery PR during the trial.
+Default to merge. Allow explicit review, approval or checks. Verify a
+shared PR across two repositories' tasks and a task with several PRs.
+Closing without the required merge must show Blocked, explain the cause
+and add a deduplicated **What's new** badge. Clearing the badge cannot
+clear the blocker. A reopen re-evaluates the wait. A satisfied requirement
+can make the task ready for verification without changing a recorded report.
+
+Use a disposable Siri-AI snapshot first. Keep its three verified children,
+four PR tasks and planned docs task. Check the docs prerequisite and parent
+intent before deriving Waiting. Include a control with independent parent
+work. Verify keyboard and touch access, GitHub iconography, both themes,
+unchanged manual layout and no extra agent turns. Require an explicit
+conversion preview for existing links. Leave unrelated follows alone.
+
 ### C · Metering and workflow improvement
 
 - **C.1** collects real worker usage, including delegates and failed
