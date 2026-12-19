@@ -1,3 +1,4 @@
+import { selectionNonce, selectionReads } from './remote-read.js';
 import { editNonce, remoteEditTrial, serveRemoteEditTrial } from './remote-edit.js';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, randomUUID, sign, type KeyObject } from 'node:crypto';
@@ -1153,4 +1154,49 @@ test('loopback planning accepts only a signed synthetic edit and never returns p
   const rejected = await send(signed());
   assert.equal(rejected.status, 403);
   assert.equal(await rejected.text(), '');
+});
+
+function selectionPacket(h: ReturnType<typeof createHarness>, pairingId: string,
+  grant: string, action: 'read' | 'subscribe', identity = alice) {
+  const salt = randomUUID();
+  const proof = h.makeProof(pairingId, identity, action, { requestNonce: selectionNonce(action, grant, salt) });
+  return JSON.stringify({ grant, salt, proof });
+}
+
+function seedSelection(store: PlanningStore) {
+  store.apply({ action: 'create-space', operation: 'space', spaceId: 'work', title: 'Work' });
+  for (const id of ['first', 'second', 'private']) {
+    store.createAndPlace({ action: 'create', operation: 'create-' + id, id, kind: 'task', title: id },
+      'work', 'place-' + id);
+  }
+  store.apply({ action: 'create-row', parentId: 'first', rowId: 'secret', title: 'Private evidence',
+    operation: 'note', revision: 0 });
+  store.agentSelections('work', { revision: 0, itemIds: ['second', 'first'] });
+}
+
+test('signed reads bind the exact selection, action and caller and reject redirection', t => {
+  const h = createHarness();
+  const store = PlanningStore.memory();
+  t.after(() => store.close());
+  seedSelection(store);
+  const channel = selectionReads(store, h.verifier);
+  const a = h.pair(alice).pairing.pairingId;
+  const b = h.pair(bob, { allowedActions: ['read'] }).pairing.pairingId;
+  const grant = channel.share(a, 'work');
+  const other = channel.share(b, 'work');
+  const read = () => selectionPacket(h, a, grant, 'read');
+  const packet = read();
+  const rejected = /Selection unavailable/;
+  assert.throws(() => channel.read(JSON.stringify({ ...JSON.parse(packet), thread: 'alice' })), rejected);
+  assert.throws(() => channel.read(JSON.stringify({ ...JSON.parse(packet), grant: other })), rejected);
+  assert.throws(() => channel.read(selectionPacket(h, b, grant, 'read', bob)), rejected);
+  assert.throws(() => channel.read(selectionPacket(h, a, grant, 'subscribe')), rejected);
+  assert.deepEqual(channel.read(packet), ['second','first'].map(id => ({ id, kind: 'task', title: id, revision: 1 })));
+  assert.throws(() => channel.read(packet), rejected);
+  assert.throws(() => channel.subscribe(selectionPacket(h, b, other, 'subscribe', bob),
+    { send: () => assert.fail(), end() {} }), rejected);
+  store.agentSelections('work', { revision: 1, itemIds: ['private'] });
+  store.agentSelections('work', { revision: 2, itemIds: ['second', 'first'] });
+  assert.throws(() => channel.read(read()), rejected);
+  assert.throws(() => channel.read(selectionPacket(h, b, other, 'read', bob)), rejected);
 });
