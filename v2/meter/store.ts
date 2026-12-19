@@ -73,6 +73,7 @@ export type OfflineGapRecord = Readonly<{
 }>;
 
 export type CoverageLabel =
+  | 'ambiguous-parent'
   | 'unknown-price'
   | 'missing-usage'
   | 'unfinished-stream'
@@ -830,7 +831,7 @@ export class HubMeterStore {
       }
 
       // Old hubs did not retain the uploader. Leave those rows unknown, even on replay.
-      if (batch.events.length && !this.#db.prepare(
+      if ((batch.events.length || batch.pendingRemainingByTask) && !this.#db.prepare(
         "SELECT 1 FROM pragma_table_info('meter_events') WHERE name='installation'"
       ).get()) this.#db.exec('ALTER TABLE meter_events ADD COLUMN installation TEXT');
 
@@ -887,15 +888,20 @@ export class HubMeterStore {
               .prepare('DELETE FROM offline_gaps WHERE installation = ? AND task_id = ?')
               .run(installation, validTaskId);
           } else {
-            const parent = batch.usage.find((u) => u.taskId === validTaskId)?.parentTaskId
-              ?? batch.events.find((e) => e.taskId === validTaskId)?.parentTaskId
-              ?? null;
+            // Pending counts carry no attempt identity. Never pick the first of
+            // several historical parents for this installation's task.
+            const parents = this.#db.prepare(`
+              SELECT parent_task_id FROM usage_records WHERE task_id = ? AND installation = ?
+              UNION
+              SELECT parent_task_id FROM meter_events WHERE task_id = ? AND installation = ?
+            `).all(validTaskId, installation, validTaskId, installation);
+            const parent = parents.length === 1 ? parents[0]!.parent_task_id as string | null : null;
             this.#db
               .prepare(`
                 INSERT INTO offline_gaps (installation, task_id, parent_task_id, pending_records, reason, observed_at)
                 VALUES (?,?,?,?,?,?)
                 ON CONFLICT(installation, task_id) DO UPDATE SET
-                  parent_task_id = COALESCE(excluded.parent_task_id, offline_gaps.parent_task_id),
+                  parent_task_id = excluded.parent_task_id,
                   pending_records = excluded.pending_records,
                   reason = excluded.reason,
                   observed_at = excluded.observed_at
@@ -936,7 +942,7 @@ export class HubMeterStore {
           INSERT INTO offline_gaps (installation, task_id, parent_task_id, pending_records, reason, observed_at)
           VALUES (?,?,?,?,?,?)
           ON CONFLICT(installation, task_id) DO UPDATE SET
-            parent_task_id = COALESCE(excluded.parent_task_id, offline_gaps.parent_task_id),
+            parent_task_id = excluded.parent_task_id,
             pending_records = excluded.pending_records,
             reason = excluded.reason,
             observed_at = excluded.observed_at
@@ -951,33 +957,39 @@ export class HubMeterStore {
       .run(requireId(installation, 'installation'), requireId(taskId, 'taskId'));
   }
 
-  #collectTaskTree(rootTaskId: string, includeTree: boolean): string[] {
-    const seen = new Set<string>([rootTaskId]);
-    if (!includeTree) return [rootTaskId];
+  #collectTaskTree(rootTaskId: string, includeTree: boolean) {
+    const included = new Set([rootTaskId]);
+    const expanded = new Set([rootTaskId]);
+    if (!includeTree) return { included, expanded, ambiguous: false };
 
-    const queue = [rootTaskId];
-    const findChildren = this.#db.prepare(`
-      SELECT DISTINCT task_id FROM (
-        SELECT task_id FROM usage_records WHERE parent_task_id = ?
-        UNION
-        SELECT task_id FROM meter_events WHERE parent_task_id = ?
-        UNION
-        SELECT task_id FROM offline_gaps WHERE parent_task_id = ?
-      )
+    const children = this.#db.prepare(`
+      SELECT task_id FROM usage_records WHERE parent_task_id = ?
+      UNION SELECT task_id FROM meter_events WHERE parent_task_id = ?
+      UNION SELECT task_id FROM offline_gaps WHERE parent_task_id = ?
+    `);
+    const parents = this.#db.prepare(`
+      SELECT parent_task_id FROM usage_records WHERE task_id = ?
+      UNION SELECT parent_task_id FROM meter_events WHERE task_id = ?
+      UNION SELECT parent_task_id FROM offline_gaps WHERE task_id = ?
     `);
 
-    while (queue.length > 0) {
-      const current = queue.shift()!;
-      const children = findChildren.all(current, current, current) as Record<string, SQLOutputValue>[];
-      for (const row of children) {
-        const childId = row.task_id as string;
-        if (!seen.has(childId)) {
-          seen.add(childId);
-          queue.push(childId);
-        }
+    // Each row identifies its immediate parent but not the parent's attempt.
+    // Traverse beyond a child only when its entire history belongs to this
+    // tree. Revisit it as each additional parent becomes fully attributable.
+    for (const parent of expanded) {
+      for (const row of children.all(parent, parent, parent)) {
+        const id = row.task_id as string;
+        if (expanded.has(id)) continue;
+        included.add(id);
+        if (parents.all(id, id, id).every(p =>
+          typeof p.parent_task_id === 'string' && expanded.has(p.parent_task_id)
+        )) expanded.add(id);
       }
     }
-    return [...seen];
+    const ambiguous = [...included].some(id =>
+      !expanded.has(id) && children.get(id, id, id) !== undefined
+    );
+    return { included, expanded, ambiguous };
   }
 
   /**
@@ -986,15 +998,18 @@ export class HubMeterStore {
    */
   report(taskId: string, options: { includeTree?: boolean } = {}): TaskMeterReport {
     const rootId = requireId(taskId, 'taskId');
-    const includedTaskIds = this.#collectTaskTree(rootId, options.includeTree ?? true);
+    const tree = this.#collectTaskTree(rootId, options.includeTree ?? true);
+    const includedTaskIds = [...tree.included];
+    const belongs = (row: Record<string, SQLOutputValue>) =>
+      row.task_id === rootId || (typeof row.parent_task_id === 'string' && tree.expanded.has(row.parent_task_id));
     const placeholders = includedTaskIds.map(() => '?').join(', ');
 
     const usageRows = this.#db
       .prepare(`SELECT * FROM usage_records WHERE task_id IN (${placeholders}) ORDER BY observed_at, dedup_key`)
-      .all(...includedTaskIds) as Record<string, SQLOutputValue>[];
+      .all(...includedTaskIds).filter(belongs);
     const eventRows = this.#db
       .prepare(`SELECT * FROM meter_events WHERE task_id IN (${placeholders}) ORDER BY at, source_event_id`)
-      .all(...includedTaskIds) as Record<string, SQLOutputValue>[];
+      .all(...includedTaskIds).filter(belongs);
     const gapRows = this.#db
       .prepare(`SELECT * FROM offline_gaps WHERE task_id IN (${placeholders}) ORDER BY task_id, installation`)
       .all(...includedTaskIds) as Record<string, SQLOutputValue>[];
@@ -1121,7 +1136,8 @@ export class HubMeterStore {
       }
     }
 
-    const unuploadedOfflineGaps: OfflineGapRecord[] = gapRows.map((row) =>
+    const ambiguous = tree.ambiguous || gapRows.some(row => !belongs(row) && row.parent_task_id === null);
+    const unuploadedOfflineGaps: OfflineGapRecord[] = gapRows.filter(belongs).map((row) =>
       Object.freeze({
         installation: row.installation as string,
         taskId: row.task_id as string,
@@ -1136,6 +1152,7 @@ export class HubMeterStore {
     const estimatedSummary = freezeBucket(estimated);
 
     const labels: CoverageLabel[] = [];
+    if (ambiguous) labels.push('ambiguous-parent');
     if (unpricedModels.size > 0) labels.push('unknown-price');
     if (unsupported) labels.push('unsupported-provider');
     if (unmeteredAttempt) labels.push('unmetered-attempt');
@@ -1147,7 +1164,7 @@ export class HubMeterStore {
     if (observedSummary.messages === 0) labels.push('no-observed-usage');
 
     const hasCostGap =
-      unsupported || unfinished || unmeteredAttempt || observedSummary.messages === 0 ||
+      ambiguous || unsupported || unfinished || unmeteredAttempt || observedSummary.messages === 0 ||
       unpricedModels.size > 0 ||
       missingUsageCount > 0 ||
       unuploadedOfflineGaps.length > 0 ||

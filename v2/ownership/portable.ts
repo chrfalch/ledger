@@ -1,7 +1,10 @@
 // Signed file exchange for isolated rehearsals. There is deliberately no
 // command to enrol a production identity or attest operator presence.
 import { createHash, createPrivateKey, generateKeyPairSync } from 'node:crypto';
-import { closeSync, constants, fstatSync, openSync, readFileSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, writeFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { ExecutionJournal, FixtureWitness } from '../execution/journal.js';
+import { SubscriptionRegistry } from '../subscriptions/index.js';
 import { nextWork } from './tree.js';
 import { apply, initialise, inspect, publicKey, request } from './signed.js';
 
@@ -43,23 +46,58 @@ function run([verb, ...args]: string[]) {
   }
   if (verb === 'request' && (args.length === 3 || args.length === 4)) {
     const [address, actor, file, edit] = args;
-    if (actor === 'operator') throw Error('Unsupported role');
     const change = edit ? json(edit) : null;
     if (change?.action === 'transfer') throw Error('Preview and confirm the transfer');
+    if (actor === 'operator' && !['mandate', 'pause', 'unpause', 'revoke'].includes(change?.action))
+      throw Error('Unsupported role');
+    if (change?.action === 'intent' || change?.action === 'self') {
+      const { operation, ...edit } = change;
+      if (typeof operation !== 'string') throw Error('Missing journal operation');
+      return request(json(address), actor, key(file), edit, Date.now(), operation);
+    }
     return request(json(address), actor, key(file), change);
   }
   if (verb === 'receive' && args.length === 4) {
     const [file, secret, roster, packet] = args;
-    return apply(file, key(secret), json(packet), {
-      conversationalSuccessor(_address, actor, enrolled) {
-        const { conversationalSuccessors, members } = json(roster);
-        return Array.isArray(conversationalSuccessors) && conversationalSuccessors.includes(actor) && members[actor] === enrolled;
-      },
-      active(actor, enrolled) {
-        const { members } = json(roster);
-        return Object.hasOwn(members, actor) && members[actor] === enrolled;
-      },
-    });
+    let journal: DatabaseSync | undefined;
+    try {
+      return apply(file, key(secret), json(packet), {
+        conversationalSuccessor(_address, actor, enrolled) {
+          const { conversationalSuccessors, members } = json(roster);
+          return Array.isArray(conversationalSuccessors) && conversationalSuccessors.includes(actor) && members[actor] === enrolled;
+        },
+        active(actor, enrolled) {
+          const { members } = json(roster);
+          return Object.hasOwn(members, actor) && members[actor] === enrolled;
+        },
+        confirm(hash, input) {
+          return input.actor === 'operator' && !!input.edit &&
+            ['mandate', 'pause', 'unpause', 'revoke'].includes(input.edit.action) &&
+            json(roster).confirmedMandateRequest === hash;
+        },
+        reserved(address, intent) {
+          const { reservations } = json(roster);
+          const [task, repo, worker, digest] = intent.args;
+          if (!reservations || !intent.operation || !Object.hasOwn(reservations.workers, worker)) return false;
+          const target = reservations.workers[worker];
+          const caller = JSON.stringify([address.incarnation, intent.generation, intent.actor]);
+          // Lock order is ownership then journal. Check the witnessed snapshot,
+          // then recheck it under the journal writer lock through ownership commit.
+          if (!lstatSync(reservations.journal).isFile() || !lstatSync(reservations.witness).isFile()) return false;
+          const db = new DatabaseSync(reservations.journal);
+          journal = db;
+          const authority = ExecutionJournal.open(db, new FixtureWitness(reservations.witness));
+          const op = authority.status(intent.operation, caller);
+          db.exec('BEGIN IMMEDIATE');
+          const snapshot = db.prepare("SELECT snapshot FROM starts WHERE operation=? AND state='queued'")
+            .get(intent.operation)?.snapshot;
+          return op.state === 'queued' && op.start.operation === intent.operation &&
+            op.start.task === task && op.start.repo === repo && op.start.installation === target.installation &&
+            op.start.session === target.session && !!op.pin && new SubscriptionRegistry(db).isPinned(op.pin) &&
+            snapshot === JSON.stringify(op) && createHash('sha256').update(snapshot).digest('hex') === digest;
+        },
+      });
+    } finally { journal?.close(); }
   }
   if (verb === 'check-in' && args.length === 3) {
     const packet = json(args[1]);

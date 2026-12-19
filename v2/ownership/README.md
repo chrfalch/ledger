@@ -177,8 +177,7 @@ The separate `reconcile` path accepts independent stop evidence when
 available. Both paths preserve task review and protected approvals.
 
 The standalone receiver can record supervision for a previously reserved
-intent. Only the library supplies the reservation and independent stop
-verifiers. The [journal bridge](settle.ts) accepts a hub-signed resolution
+intent. Independent stop verification remains library-only. The [journal bridge](settle.ts) accepts a hub-signed resolution
 or fresh read, matches the original queued snapshot and uses the journal's
 idempotent pin release. A crash between the two commits leaves capacity
 held until recovery. A stopped worker releases capacity without satisfying dependencies.
@@ -292,3 +291,35 @@ and limit. The latest report is historical evidence only. Use checkpoint
 for a durable pause. See the [orchestrator skill](../skills/ledger-v2-orchestrator/SKILL.md)
 and [matched decision exercise](mandate-trial/README.md). No daemon,
 native launch, live operator verifier or automatic reactivation is installed.
+
+### D.16 · Portable signed admission
+
+Use disposable files only. The trusted hub can add these fields to its
+private roster. Never take the roster or its paths from the submitting client.
+
+```json
+{
+  "confirmedMandateRequest": "SHA256_OF_APPROVED_REQUEST_BODY",
+  "reservations": {
+    "journal": "journal.db",
+    "witness": "witness.db",
+    "workers": { "helper": { "installation": "target", "session": "session-a" } }
+  }
+}
+```
+
+The test operator signs a mandate, pause, unpause or revoke edit using
+`request` with the separate operator key. After independent approval of
+that exact request the hub records the lowercase SHA-256 of the UTF-8
+`body` string. Remove the digest after use. The digest is a fixture for
+confirmation and cannot establish human presence.
+
+Reserve through the disposable execution journal and subscription registry
+first. Use the JSON array of tree incarnation, generation and owner as the
+serialized caller. Include the journal's `operation` alongside `revision`,
+`generation`, `action` and `args` in the client's intent or self edit. The
+fourth argument is the lowercase SHA-256 of the JSON.stringify serialization
+of the queued operation. The hub verifies the witnessed snapshot, worker
+binding and active pin and holds the journal lock through ownership commit.
+An interrupted exchange or refused edit leaves the reservation held.
+Inspect and reconcile it separately. No receiver command starts a worker.

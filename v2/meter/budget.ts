@@ -176,6 +176,7 @@ export function evaluateTokenBudget(policy: TokenBudgetPolicy, report: TaskMeter
   const overrunTokens = Math.max(0, observedTokens - policy.limitTokens);
 
   const missingTokenReasons: string[] = [];
+  if (report.coverage.labels.includes('ambiguous-parent')) missingTokenReasons.push('ambiguous-parent');
   if (report.coverage.missingUsageCount > 0) missingTokenReasons.push('missing-usage');
   if (report.coverage.unuploadedOfflineGaps.length > 0) missingTokenReasons.push('unuploaded-offline-gap');
   if (report.coverage.unresolvedAttempts.length > 0) missingTokenReasons.push('unresolved-attempt');
@@ -276,6 +277,7 @@ export function evaluateCostBudget(policy: CostBudgetPolicy, report: TaskMeterRe
     (label) =>
       label === 'unknown-price' ||
       label === 'missing-usage' ||
+      label === 'ambiguous-parent' ||
       label === 'unuploaded-offline-gap' ||
       label === 'unresolved-attempt',
   );

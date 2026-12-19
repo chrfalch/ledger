@@ -134,6 +134,10 @@ Missing usage leaves an attributed attempt with unknown coverage.
   [the measurement rules](#clean-context-trial-and-measurement). Turn a
   recurring correction into a reviewable proposal. No automatic learning
   or savings claim from incomplete observations.
+- **C.5** attribute usage to the parent recorded for each observation. Count
+  shared descendants once and flag ambiguous attribution as incomplete.
+- **C.6** distinguish attempts by installation and run. Report unknown legacy
+  coverage when the uploader cannot be established.
 
 ### D · Distributed coordination
 
@@ -163,7 +167,9 @@ Keep the existing task IDs and links to the original experiments.
 | D.15 Coordinator reports | Fence former owners on coordinator-specific effects while retaining ordinary collaborative editing | D.4, D.5 |
 | D.16 Signed admission | Bind the portable signed receiver to verified reservations and mandate confirmation, including interruption recovery | D.1, D.3, D.9 |
 
-See the [production readiness review](../docs/ledger-v2-readiness-2026-12-19.md) for the remaining ownership, attribution and delivery checks.
+See the [production readiness review](../docs/ledger-v2-readiness-2026-12-19.md) for the v2.0 trusted planning decision. D.15 requires explicit tree enrolment
+and updated writers. D.16 qualifies a disposable receiver only. Keep D.2,
+D.5 and D.8 disabled for v2.0 and revisit their evidence in v2.1.
 
 **D.11 acceptance trial.** Name the feature, parent, authorised repositories,
 time or task cap, and stop conditions. Check fresh capacity and account

@@ -1,5 +1,33 @@
 # Ledger v2 production readiness, 19 December 2026
 
+## v2.0 decision after follow-up
+
+Ready for everyday planning on the trusted fleet, including parent-reviewed
+patch transfers. The combined suite passed 649 tests with no skips, including
+the Gradle fixture and remote encrypted restore. Canvas smoke tests and
+TypeScript checks passed. No live execution authority is granted by this decision.
+
+- **D.15** passed the shared-installation transfer, revocation and competing
+  writer checks. [Enrolment](../v2/client/README.md) is explicit per tree.
+  Upgrade every writer before binding. Existing trees retain their planning
+  permissions. No live tree was enrolled during qualification.
+- **D.16** passed a disposable contention and recovery trial. Two tasks
+  competed for the last slot. The signed receiver checked the reservation
+  and operator mandate. A lost receipt and ownership transfer yielded no
+  duplicate pickup. The witness and operator confirmation were local fixtures.
+- **C.5** now attributes 15 tokens to A and 16 to B in the original example.
+  Ambiguous descendant usage makes branch coverage partial and blocks hard
+  cost decisions. Changes still offline cannot be observed by the hub.
+
+### Deferred to v2.1
+
+Keep subscription balancing (D.2), private sharing across trust boundaries
+(D.5) and protected delivery (D.8) disabled pending independent account
+binding, verified identity and browser isolation, and forge enforcement
+respectively. These are qualification targets, without a promised ship date.
+
+## Original audit findings
+
 Independent review of `3d70158` against LLPs 0009–0012, followed by local
 reproduction and read-only repository inspection. Continue trusted planning
 and parent-reviewed patch transfers. Keep privileged execution and protected

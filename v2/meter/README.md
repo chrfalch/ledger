@@ -172,6 +172,21 @@ USD subtotals apply only to priced tokens and are null without priced tokens.
 Check coverage and labels for missing records, failed attempts and pricing gaps.
 Quota is unknown. A task without observations reports unavailable coverage.
 
+The requested task includes its whole history. For a child that moved from
+A to B, each branch counts only usage, events and offline gaps recorded under
+that branch. A missing parent stays with the task itself. A grandchild names
+its immediate parent but no parent attempt, so neither A nor B can claim it.
+A common ancestor covering the child's entire recorded history can count the
+grandchild once. Branches that omit such descendants flag `ambiguous-parent`
+and report incomplete coverage, including for hard token and cost budgets.
+
+Each installation has one gap per task. A new explicit gap replaces the old
+parent, even when omitted. Partial uploads carry pending counts without
+parent identities. The hub infers a parent only from a single consistent
+parent in that installation's uploaded history. An unassigned gap is visible
+on the task and flags `ambiguous-parent` on branches that include it as a
+child. A move still entirely offline cannot be detected from the count alone.
+
 Elapsed milliseconds span the earliest and latest stored observations or
 event boundaries, including idle time. Active milliseconds count the union of
 closed attempt and session intervals. Zero active time can mean no recorded

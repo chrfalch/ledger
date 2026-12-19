@@ -236,3 +236,37 @@ Only Review takes this object. Keep check and evidence to one line each
 with evidence after checking, Working for active fixes, Deferred for queued
 follow-up or Blocked with the missing prerequisite. Omit `review` on those
 reports. Neither a report nor a passing test approves a protected action.
+
+### D.15 · Bind reports to a signed coordinator
+
+Only enroll an isolated planning tree with a trusted local hub and the
+signed ownership journal described in [ownership](../ownership/README.md).
+First update every planning writer. Older writers do not check report
+bindings. Keep the journal and roster private and at stable paths.
+
+```sh
+node --import tsx v2/client/report-owner.ts bind address.json planning.sqlite owner.sqlite roster.json
+```
+
+This local command permanently associates the existing root task and its
+descendants across all spaces with that journal incarnation. Back up the
+planning database before enrollment. Overlapping enrollments and moves across
+the boundary are refused. Collaborative edits within the tree remain available.
+Unenrolled tasks retain their existing planning behavior.
+
+The owner obtains the current generation from a verified signed read. Include
+the exact spaceId, itemId, report revision, agent, stage, note and any review
+fields in report.json. Sign locally with the private session key, then submit
+through the normal signed installation client within two minutes.
+
+```sh
+node --import tsx v2/client/report-owner.ts sign address.json "$generation" session.pem report.json |
+  ledger-v2 --space "$space" report -
+```
+
+The receiver checks the current journal owner and roster on every report,
+including retries. An unavailable journal, lost owner or stale generation
+blocks reports. The journal lock is held until the planning commit ends.
+A signature grants no execution rights. The local host and its database
+files remain trusted. This does not isolate sessions that can read one
+another’s private keys.

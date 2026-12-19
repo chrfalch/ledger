@@ -699,3 +699,77 @@ test('enforces task budget decisions for time boxes, token ceilings, and cost co
     hub.close();
   }
 });
+
+function treeUsage(taskId: string, parentTaskId: string | undefined, attemptId: string, tokens: number) {
+  return extractUsageRecord({
+    provider: 'anthropic', model: 'claude-sonnet-5-5', transcriptId: 'tree',
+    messageId: attemptId, observedAt: BASE_TIME, usage: { input_tokens: tokens, output_tokens: 0 },
+    attribution: attr({ taskId, parentTaskId, attemptId }),
+  });
+}
+
+test('moved retries and their events and offline gaps stay with the recorded parent', t => {
+  const hub = HubMeterStore.memory();
+  t.after(() => hub.close());
+  const usage = [treeUsage('child', 'A', 'first', 15), treeUsage('child', 'B', 'retry', 16)];
+  const batch = {
+    installation: attr().installation, batchId: 'move', usage,
+    events: usage.map(({ taskId, parentTaskId, attemptId }, i) => normalizeSourceEvent({
+      taskId, parentTaskId, attemptId, kind: 'attempt', sourceEventId: attemptId,
+      at: BASE_TIME, startedAt: BASE_TIME, endedAt: BASE_TIME + i + 1,
+      attemptStatus: i ? 'completed' : 'failed',
+    })),
+  };
+  hub.ingest(batch);
+  hub.ingest(batch);
+  const gap = { installation: batch.installation, taskId: 'child', pendingRecords: 2,
+    observedAt: BASE_TIME, reason: 'offline' };
+  hub.recordOfflineGap({ ...gap, parentTaskId: 'B' });
+  const a = hub.report('A');
+  const b = hub.report('B');
+  assert.deepEqual([a.observed.totalTokens, b.observed.totalTokens], [15, 16]);
+  assert.deepEqual([a.activeDurationMs, b.activeDurationMs], [1, 2]);
+  assert.deepEqual(a.coverage.failedAttempts, ['first']);
+  assert.deepEqual(b.coverage.failedAttempts, []);
+  assert.equal(a.coverage.unuploadedOfflineGaps.length, 0);
+  assert.equal(b.coverage.unuploadedOfflineGaps.length, 1);
+  hub.recordOfflineGap(gap);
+  assert.equal(hub.report('B').coverage.unuploadedOfflineGaps.length, 0);
+  assert.ok(hub.report('A').coverage.labels.includes('ambiguous-parent'));
+  assert.equal(hub.report('child').coverage.unuploadedOfflineGaps.length, 1);
+  hub.ingest({ ...batch, pendingRemainingByTask: { child: 1 } });
+  assert.equal(hub.report('child').coverage.unuploadedOfflineGaps[0].parentTaskId, null);
+  hub.ingest({ ...batch, pendingRemainingByTask: { child: 0 } });
+  assert.equal(hub.report('A').coverage.status, 'complete');
+  hub.ingest({ ...batch, usage: [treeUsage('child', undefined, 'standalone', 7)], events: [] });
+  assert.equal(hub.report('child').observed.totalTokens, 38);
+  assert.equal(hub.report('A').observed.totalTokens, 15);
+  assert.equal(hub.report('B').observed.totalTokens, 16);
+});
+
+test('a moved task’s descendants roll up once to a common ancestor, never to either branch', t => {
+  const hub = HubMeterStore.memory();
+  t.after(() => hub.close());
+  hub.ingest({
+    installation: attr().installation, batchId: 'nested', events: [],
+    usage: [
+      treeUsage('A', 'root', 'a', 1), treeUsage('B', 'other', 'b', 2),
+      treeUsage('other', 'root', 'other', 3),
+      treeUsage('child', 'A', 'first', 15), treeUsage('child', 'B', 'retry', 16),
+      treeUsage('grandchild', 'child', 'nested', 30),
+    ],
+  });
+  const a = hub.report('A');
+  assert.deepEqual(a.includedTaskIds, ['A', 'child']);
+  assert.equal(a.observed.totalTokens, 16);
+  assert.equal(hub.report('B').observed.totalTokens, 18);
+  assert.equal(a.coverage.status, 'partial');
+  assert.ok(a.coverage.labels.includes('ambiguous-parent'));
+  assert.equal(evaluateTokenBudget({
+    enforcement: 'hard', providerEnforceable: true, limitTokens: 100,
+  }, a).status, 'incomplete-coverage');
+  assert.equal(hub.report('child', { includeTree: false }).observed.totalTokens, 31);
+  assert.equal(hub.report('child').observed.totalTokens, 61);
+  assert.equal(hub.report('root').observed.totalTokens, 67);
+  assert.equal(hub.report('root').coverage.status, 'complete');
+});

@@ -1,3 +1,6 @@
+import { bindReports, signReport } from '../core/report-owner.js';
+import { initialise, request, apply, publicKey as sessionKey } from '../ownership/signed.js';
+import { DatabaseSync } from 'node:sqlite';
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -10,7 +13,8 @@ import { startFixtureServer } from './server.js';
 async function fixture(t: TestContext) {
   const directory = mkdtempSync(join(tmpdir(), 'signed-planning-'));
   const file = join(directory, 'grants.json');
-  const store = PlanningStore.memory();
+  const database = join(directory, 'planning.sqlite');
+  const store = PlanningStore.create(database);
   t.after(() => { store.close(); rmSync(directory, { recursive: true, force: true }); });
   store.apply({ action: 'create-space', operation: 'space', spaceId: 's', title: 'Space' });
   store.createAndPlace({ action: 'create', operation: 'task', id: 't', kind: 'task', title: 'Initial' }, 's', 'place');
@@ -37,7 +41,7 @@ async function fixture(t: TestContext) {
     await response.text();
     return response.status;
   }
-  return { command, file, allow, post, store, signature };
+  return { command, file, allow, post, store, signature, directory, database };
 }
 
 test('grant activation and revocation apply immediately even to retries', async t => {
@@ -159,4 +163,60 @@ test('direct planning requires an unambiguous full grant and fresh signed planni
   assert.deepEqual(store.view('s'), before);
   allow({ access: 'all-spaces', spaceId: undefined, expiresAt: Date.now() - 1 });
   assert.equal(await send(check), 403);
+});
+
+test('shared installation grants cannot report as a previous coordinator after transfer', async t => {
+  const { directory, database, allow, post, store, signature } = await fixture(t);
+  const key = () => generateKeyPairSync('ed25519').privateKey;
+  const old = key(), next = key(), hub = key();
+  const journal = join(directory, 'owner.sqlite'), roster = join(directory, 'roster.json');
+  const members = { old: sessionKey(old), next: sessionKey(next), operator: sessionKey(key()) };
+  writeFileSync(roster, JSON.stringify({ members }));
+  const address = initialise(journal, { root: 't', owner: 'old', members, repositories: ['test/repo'] }, hub);
+  PlanningStore.withSnapshot(database, true, db => bindReports(db, address, journal, roster));
+  allow({ access: 'all-spaces', spaceId: undefined });
+  const send = (data: unknown, verb = 'report') => {
+    const command = { action: 'workspace', spaceId: 's', verb, argument: JSON.stringify(data), expiresAt: Date.now() + 60000 };
+    return post({ command }, { 'x-ledger-signature': signature(command) });
+  };
+  const report = { spaceId: 's', itemId: 't', revision: 0, agent: 'Team', stage: 'Working' as const, note: 'Test' };
+  const first = signReport(address, report, 1, old);
+  assert.equal(await send(report), 400);
+  const rival = new DatabaseSync(journal);
+  try {
+    rival.exec('BEGIN IMMEDIATE');
+    store.writeBatch(() => {
+      assert.throws(() => store.report(first), /coordinator/);
+      assert.throws(() => store.report(first), /coordinator/);
+    });
+  } finally { rival.close(); }
+  assert.equal(await send(first), 200);
+  store.writeBatch(() => {
+    store.report(first);
+    const contender = new DatabaseSync(journal);
+    try { assert.throws(() => contender.exec('BEGIN IMMEDIATE'), /locked/); } finally { contender.close(); }
+  });
+  const transfer = request(address, 'next', next, { revision: 1, generation: 1, action: 'transfer',
+    args: ['old', 'next', 'confirmed-in-conversation'] });
+  apply(journal, hub, transfer, { active: () => true, conversationalSuccessor: () => true });
+  const fresh = { ...report, revision: 1, note: 'After transfer' };
+  assert.equal(await send(first), 400);
+  assert.equal(await send(signReport(address, fresh, 2, old)), 400);
+  assert.equal(await send(signReport(address, fresh, 1, next)), 400);
+  const current = signReport(address, fresh, 2, next);
+  assert.equal(await send({ ...current, stage: 'Verified' }), 400);
+  assert.equal(await send(current), 200);
+  assert.equal(await send(current), 200);
+  assert.equal(await send({ operation: 'rename-test', operations: [
+    { action: 'rename', id: 't', revision: 1, title: 'Collaborative' },
+    { action: 'add-child', parentId: 't', id: 'child', title: 'Child' },
+  ] }, 'update-tree'), 200);
+  assert.equal(store.get('t')?.title, 'Collaborative');
+  assert.throws(() => store.report({ ...report, itemId: 'child' }), /coordinator/);
+  store.createAndPlace({ action: 'create', operation: 'other', id: 'o', kind: 'task', title: 'Outside' }, 's', 'place-o');
+  assert.throws(() => store.apply({ action: 'reparent', operation: 'move', id: 'child',
+    revision: 1, parentId: 'o', rowId: 'moved' }), /ownership/);
+  assert.equal(await send({ ...report, itemId: 'o' }), 200);
+  writeFileSync(roster, JSON.stringify({ members: {} }));
+  assert.equal(await send(current), 400);
 });

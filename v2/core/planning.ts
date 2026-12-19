@@ -1,8 +1,9 @@
+import { guardReport, reportRoot } from './report-owner.js';
 import { CanvasRegistry } from './canvas-registry.js';
 import { validateProposal, validateScope, type TreeProposal, type Proposal } from './proposal.js';
 import { description, validateLink, type Description } from './description.js';
 import { parentProgress } from './parent-progress.js';
-import { report, recent, type Report, type Update } from './progress.js';
+import { report, recent, type Update } from './progress.js';
 import { requirements } from './requirements.js';
 import { createHash } from 'node:crypto';
 import { closeSync, openSync } from 'node:fs';
@@ -387,6 +388,7 @@ export class PlanningStore {
   }
 
   #inTransaction = false;
+  readonly #reportLocks = new Map<string, DatabaseSync>();
 
   // Reserve the writer before checking guards. Keep the original command
   // receipts so retries (including previously committed prefixes) still replay.
@@ -419,6 +421,10 @@ export class PlanningStore {
       throw error;
     } finally {
       this.#inTransaction = nested;
+      if (!nested) {
+        for (const lock of this.#reportLocks.values()) lock.close();
+        this.#reportLocks.clear();
+      }
     }
   }
 
@@ -665,6 +671,8 @@ export class PlanningStore {
     if (parentId === id) {
       throw new PlanningGraphError(`Invalid planning graph. Parent cycle: ${id}:parent -> ${id}:parent [parent]`);
     }
+    if (reportRoot(this.#db, id) !== reportRoot(this.#db, parentId))
+      throw Error('Cannot move tasks across report ownership boundaries');
     if (before.parentId === parentId) throw Error('Task already has this parent');
     if (this.#db.prepare('SELECT 1 FROM inline_rows WHERE id=?').get(rowId)) throw Error('Row already exists');
 
@@ -940,7 +948,12 @@ export class PlanningStore {
       .map(row => ({ ...row, ...this.#repositories(row.id as string) }) as Space), 'read');
   }
 
-  report(input: Report) { return this.#transaction(() => report(this.#db, input)); }
+  report(input: Parameters<typeof guardReport>[2]) {
+    return this.#transaction(() => {
+      guardReport(this.#db, this.#reportLocks, input);
+      return report(this.#db, input);
+    });
+  }
 
   view(spaceId: string): SpaceView | undefined {
     return this.#transaction(() => this.#view(spaceId), 'read');

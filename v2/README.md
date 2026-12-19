@@ -1,6 +1,6 @@
 # Ledger v2 development journal
 
-See [Ledger Everywhere](everywhere/README.md) for the read-only agent deployment pilot.
+See [Ledger Everywhere](everywhere/README.md) for agent deployment profiles and the [v2.0 review](../docs/ledger-v2-readiness-2026-12-19.md) for the trusted planning scope.
 
 Use [LLP 0011](../llp/0011-ledger-v2-implementation.plan.md) for task IDs.
 Keep implementation branches based on `feature/ledger-v2`. The integration
