@@ -168,3 +168,36 @@ The standalone receiver has no reservation or stop verifier. The tests
 supply synthetic evidence and make zero native delegation calls. This
 trial exercises the record within one tree. Cross-tree exclusion, runtime
 attestation and real resource release still require the shared authority.
+
+### D.3 physical process test
+
+Run `node --import tsx --test v2/ownership/probe.test.ts` with Node 26.
+By default all processes run locally. On M5 Pro 1, prefix that command
+with `LEDGER_D3_M5_2=1` to exercise the configured, host-key-checked
+`mini2` SSH connection. This mode copies the local Node executable and
+bundled supervisor to a private temporary directory, verifies both
+checksums and removes the directory on completion. Both Macs must be
+compatible with the same Node executable.
+
+The test harness simulates a reservation and operator confirmations.
+Separate parent processes sign the original request and the restart
+read. Two invocations race for one durable attempt in the same scratch
+directory. Only one insertion can run the fixed Node program. The test
+withholds both responses from the parent and races two successors at the
+same revision. The winner recovers the original signed result by reading
+the target journal. A missing or mismatched result keeps the hold.
+
+The trusted target supervisor generates a disposable key on the target.
+It observes the hostname, working directory, Node executable and version,
+sets the permission flags and records a successful exit and matching
+operation output. The hub pins this key and expected assignment before
+intent. The child receives no key, environment variables or database
+access. Node permissions here exercise a cooperative probe. They do not
+establish isolation against hostile code.
+
+The proof identifies this exact program and invocation on a trusted host.
+It does not attest an AI session, model, account, provider restrictions or
+real operator consent. Replacing the scratch directory loses its local
+duplicate guard. Never create a fresh directory to retry an uncertain
+production handoff. No production reservation, execution or release
+authority uses this test.
