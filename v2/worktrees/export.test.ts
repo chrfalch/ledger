@@ -12,7 +12,11 @@ function fixture(t: TestContext) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'export-')))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const repo = join(root, 'repo')
-  git(root, 'clone', '--shared', '-q', git(process.cwd(), 'rev-parse', '--show-toplevel'), repo)
+  git(root, 'init', '-q', repo)
+  writeFileSync(join(repo, '.gitignore'), '/.ledger-worktrees/\n')
+  writeFileSync(join(repo, 'package.json'), '{"private":true}\n')
+  git(repo, 'add', '.')
+  git(repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'base')
   const base = git(repo, 'rev-parse', 'HEAD')
   const out = join(root, 'result.patch')
   return { repo, base, out, emit: (...files: string[]) => exportPatch(repo, base, out, files) }

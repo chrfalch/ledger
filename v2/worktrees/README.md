@@ -199,7 +199,15 @@ DEVELOPER_DIR="$(xcode-select -p)" node --import tsx v2/worktrees/preflight.ts ~
 ```
 
 Check the missing list for the chosen target. The Android check uses
-ANDROID_HOME or ANDROID_SDK_ROOT. SwiftPM and CocoaPods use different
+ANDROID_HOME or ANDROID_SDK_ROOT. Set CMAKE_DIR to the CMake installation
+prefix if 3.22.1 is outside the SDK. This inventory checks file presence only.
+Once HelloWorld has its own React Native package, the Maven check uses that
+package’s stamped ReactAndroid version. For pin `94aee19ac970`, the npm
+package has version `1000.0.0` and Maven uses `1000.0.0-94aee19ac`.
+Use artifacts from the same [push run](https://github.com/facebook/react-native/actions/runs/46116932134)
+and verify their digests. The stock CocoaPods action uses `third-party` and
+`ReactCore` under the staging root. The SwiftPM conversion workflow has
+its own archive layout. SwiftPM and CocoaPods use different
 artifact sets. File presence cannot establish provenance or compatibility.
 The result always leaves buildVerified false. Run the actual isolated build
 and inspect the output receipt separately before asking to clean up.
@@ -239,3 +247,24 @@ uses noninteractive SSH with a 30-second deadline and the same 4 MiB cap as the
 receiver. A nonzero exit discards even complete output. After a lost reply,
 repeat the same command and check the returned tree. Review the staged diff
 and run the agreed tests before committing. No remote cleanup runs on receipt.
+
+### Export a staged contribution (D.14)
+
+From the root of an isolated worker checkout, stage the approved files and
+check for local edits. Choose a fresh output path outside the checkout.
+
+```sh
+node --import tsx v2/worktrees/export.ts "$base" "$out/result.patch" src/a.ts src/a.test.ts
+```
+
+The base must be the full current HEAD. The file list must match the staged
+changes exactly. The exporter refuses untracked files outside ignore rules,
+unstaged tracked changes, unsupported modes, deletions and overwrites.
+It creates the patch with private permissions. Grant only the parent account
+read access and directory traversal. Return the path, base, digest, staged tree
+and test results to the parent via the assignment channel.
+
+The parent runs the D.13 pull with its own approved base and paths, compares
+the resulting tree to the worker receipt and checks the diff and tests.
+An identical retry returns `already-staged`. Stop on any mismatch. Export
+and pull grant no commit, publication or cleanup authority.

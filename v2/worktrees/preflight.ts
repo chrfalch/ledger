@@ -5,7 +5,7 @@ import { readFileSync, realpathSync, statfsSync, statSync } from 'node:fs'
 import { join, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-type Inputs = { checkout: string; staging: string; sdk?: string; developer?: string }
+type Inputs = { checkout: string; staging: string; sdk?: string; developer?: string; cmakeDir?: string }
 
 function present(path: string) {
   try {
@@ -33,7 +33,7 @@ function stagedFramework(slot: string, path: unknown) {
   } catch { return false }
 }
 
-export function inspectHelloWorld({ checkout, staging, sdk, developer }: Inputs) {
+export function inspectHelloWorld({ checkout, staging, sdk, developer, cmakeDir }: Inputs) {
   const common: string[] = [], android: string[] = [], ios: string[] = [], swiftpm: string[] = [], pods: string[] = []
   const app = join(checkout, 'private/helloworld')
   const rn = join(checkout, 'packages/react-native')
@@ -52,10 +52,17 @@ export function inspectHelloWorld({ checkout, staging, sdk, developer }: Inputs)
     android.push('Android build tools ' + (tools ?? 'unknown'))
   if (!sdk || !ndk || !present(join(sdk, 'ndk', ndk, 'source.properties')))
     android.push('Android NDK ' + (ndk ?? 'unknown'))
+  // Android Gradle Plugin selected this version for the pinned stock HelloWorld app.
+  if (!(sdk && present(join(sdk, 'cmake/3.22.1/bin/cmake'))) &&
+      !(cmakeDir && present(join(cmakeDir, 'bin/cmake'))))
+    android.push('CMake 3.22.1 in SDK or explicit CMAKE_DIR')
   const pack = read(join(checkout, 'build/react-native-package-version'))
   if (!/^react-native-[\w.+-]+\.tgz$/.test(pack) || !present(join(checkout, 'build', pack)))
     android.push('Packaged React Native tarball and build/react-native-package-version')
-  const version = /^VERSION_NAME=([\w.+-]+)$/m.exec(read(join(rn, 'ReactAndroid/gradle.properties')))?.[1]
+  // CI stamps the packaged ReactAndroid version separately from the source tree.
+  const installedRn = join(app, 'node_modules/react-native')
+  const androidRn = present(join(installedRn, 'package.json')) ? installedRn : rn
+  const version = /^VERSION_NAME=([\w.+-]+)$/m.exec(read(join(androidRn, 'ReactAndroid/gradle.properties')))?.[1]
   if (!version || !/^\d/.test(version) || !present(join(staging, 'maven-local/com/facebook/react/react-android',
     version, 'react-android-' + version + '.pom'))) android.push('Local Maven react-android ' + (version ?? 'unknown'))
 
@@ -89,6 +96,6 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   const [checkout, staging = '/tmp', ...extra] = process.argv.slice(2)
   if (!checkout || extra.length) throw Error('Expected CHECKOUT [CI_STAGING_ROOT]')
   const report = inspectHelloWorld({ checkout, staging, sdk: process.env.ANDROID_HOME ?? process.env.ANDROID_SDK_ROOT,
-    developer: process.env.DEVELOPER_DIR })
+    cmakeDir: process.env.CMAKE_DIR, developer: process.env.DEVELOPER_DIR })
   console.log(JSON.stringify(report, null, 2))
 }

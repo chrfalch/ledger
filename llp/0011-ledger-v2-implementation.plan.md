@@ -159,6 +159,11 @@ Keep the existing task IDs and links to the original experiments.
 | D.11 End-to-end assignment | Use Ledger to deliver one bounded Ledger feature across two machines and record the effort required | D.1, D.3, D.9, D.10 |
 | D.12 Worker patch receipt | Stage a bounded patch against the agreed base and file list, reject transfer drift and recognise an identical retry | D.11 |
 | D.13 Cross-machine patch transfer | Pull one bounded worker patch over verified SSH, check the staged tree on retry and retain parent review before commit | D.12 |
+| D.14 Integrated handoff | Export the exact staged files on the worker, verify the independent tree receipt on the parent and review the applied result | D.13 |
+| D.15 Coordinator reports | Fence former owners on coordinator-specific effects while retaining ordinary collaborative editing | D.4, D.5 |
+| D.16 Signed admission | Bind the portable signed receiver to verified reservations and mandate confirmation, including interruption recovery | D.1, D.3, D.9 |
+
+See the [production readiness review](../docs/ledger-v2-readiness-2026-12-19.md) for the remaining ownership, attribution and delivery checks.
 
 **D.11 acceptance trial.** Name the feature, parent, authorised repositories,
 time or task cap, and stop conditions. Check fresh capacity and account
