@@ -4,6 +4,8 @@ export type FilterLayout = [id: string, x: number, y: number][];
 export const cardStates = ['idea', 'planned', 'working', 'review', 'waiting', 'blocked', 'deferred', 'verified'] as const;
 export type Preferences = {
   stateVersion?: 2;
+  flow?: boolean;
+  flowCamera?: Preferences['camera'];
   filterLayout?: FilterLayout;
   camera?: { x: number; y: number; zoom: number };
   states: string[];
@@ -15,8 +17,8 @@ export type Preferences = {
 
 export function validPreferences(value: unknown): value is Preferences {
   if (!value || typeof value !== 'object' || Array.isArray(value) ||
-      Object.keys(value).some(key => !['stateVersion', 'filterLayout', 'camera', 'states', 'collapsed', 'related', 'selected', 'panel'].includes(key))) return false;
-  const { filterLayout, camera, states, collapsed, related, selected, panel } = value as Preferences;
+      Object.keys(value).some(key => !['stateVersion', 'flow', 'flowCamera', 'filterLayout', 'camera', 'states', 'collapsed', 'related', 'selected', 'panel'].includes(key))) return false;
+  const { filterLayout, camera, flow, flowCamera, states, collapsed, related, selected, panel } = value as Preferences;
   const known: readonly string[] = cardStates;
   if ('stateVersion' in value && value.stateVersion !== 2) return false;
   return typeof collapsed === 'boolean' && Array.isArray(states) && states.every(s => known.includes(s))
@@ -29,7 +31,8 @@ export function validPreferences(value: unknown): value is Preferences {
     && (related === undefined || (typeof related === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(related)))
     && (selected === undefined || (panel === undefined && typeof selected === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(selected)))
     && (panel === undefined || panel === 'machines' || panel === 'activity')
-    && (camera === undefined || (camera !== null && typeof camera === 'object' && Object.keys(camera).length === 3
+    && (flow === undefined || typeof flow === 'boolean')
+    && [camera, flowCamera].every(camera => camera === undefined || (camera !== null && typeof camera === 'object' && Object.keys(camera).length === 3
       && [camera.x, camera.y, camera.zoom].every(Number.isFinite)
       && Math.abs(camera.x) <= 1e8 && Math.abs(camera.y) <= 1e8 && camera.zoom >= .01 && camera.zoom <= 2));
 }

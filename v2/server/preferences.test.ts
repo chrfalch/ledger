@@ -10,7 +10,7 @@ test('view settings survive reopen without leaking across spaces, viewers or pla
   const dir = mkdtempSync(join(tmpdir(), 'ledger-preferences-'));
   t.after(() => rmSync(dir, { recursive: true }));
   const viewer = 'a'.repeat(32);
-  const prefs = { states: ['working'], camera: { x: 2, y: -15.5, zoom: 0.2 },
+  const prefs = { flow: true, flowCamera: { x: 1, y: 2, zoom: 0.8 }, states: ['working'], camera: { x: 2, y: -15.5, zoom: 0.2 },
     filterLayout: [['keyboard', 17, 54]], collapsed: true, related: 'shared-layout', panel: 'activity' };
   const store = openFixture(dir);
   const before = store.view('canvas');
@@ -36,7 +36,7 @@ test('view settings survive reopen without leaking across spaces, viewers or pla
     assert.equal((await save(prefs)).status, 200);
     for (const patch of [{ filterLayout: [['keyboard', 1, 2], ['keyboard', 3, 4]] },
       { filterLayout: [['bad/id', 0, 0]] }, { filterLayout: [['keyboard', '1', 0]] },
-      { camera: { ...prefs.camera, zoom: -1 } }, { states: ['unknown'] },
+      { flow: 1 }, { flowCamera: { ...prefs.camera, zoom: -1 } }, { camera: { ...prefs.camera, zoom: -1 } }, { states: ['unknown'] },
       { states: ['idea', 'idea'] }, { panel: 'details' }, { selected: 'shared-layout' }, { placement: {} }, { related: '../' }]) {
       assert.equal((await save({ ...prefs, ...patch })).status, 400);
     }

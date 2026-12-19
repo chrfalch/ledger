@@ -741,3 +741,50 @@ dialog.space-removal {
   display: flex; gap: 12px; align-items: center; justify-content: space-between; margin-top: 18px;
 }
 .space-removal footer { justify-content: flex-end; flex-wrap: wrap; }
+
+/* Flow is a private projection. Colour belongs to the frame and the
+   status pill, leaving a quiet surface for the task title. */
+main { --flow-line: light-dark(#46749d, #85b8e5); }
+.flow-line .react-flow__edge-path { stroke: var(--flow-line); stroke-width: 2; }
+.card[data-flow] { box-shadow: none; --card-title-size: 14px; }
+.card[data-flow].nest {
+  background: color-mix(in srgb, var(--area) 8%, var(--bg));
+  border-color: color-mix(in srgb, var(--area) 75%, var(--border));
+}
+.card[data-flow].nest .content, .card[data-flow].nest .content:hover:enabled {
+  height: 82px;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 8px 110px 8px 15px;
+  gap: 5px;
+  background: color-mix(in srgb, var(--area) 25%, var(--surface));
+  border-bottom: 1px solid color-mix(in srgb, var(--area) 40%, var(--border));
+}
+.card[data-flow].nest.state-waiting .content { background: light-dark(#c6e5fc, #173e62); }
+.card[data-flow].nest .content strong { flex: none; font-size: 16px; line-height: 1.25; }
+.card[data-flow].nest .chips { max-width: 100%; }
+.card[data-flow].nest .card-actions { top: 23px; }
+.card[data-flow].task:not(.nest) { background: color-mix(in srgb, var(--area) 6%, var(--surface)); }
+.card[data-flow].task:not(.nest) .content, .card[data-flow].task:not(.nest) .content:hover:enabled {
+  height: 90px; flex-direction: column; align-items: flex-start; justify-content: center;
+  padding: 7px 10px; gap: 6px;
+}
+.card[data-flow].task:not(.nest).folded .content { height: 100%; }
+.card[data-flow].task:not(.nest) .chips {
+  order: -1; margin: 0; width: auto; max-width: calc(100% - 98px);
+}
+.card[data-flow].task:not(.nest) .card-actions { top: 3px; transform: none; }
+.card[data-flow].task:not(.nest) strong {
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  overflow: hidden; white-space: normal; overflow-wrap: anywhere; flex: none;
+}
+@media (max-width: 380px) {
+  .zoom .arrange { padding-inline: 5px; }
+  .zoom .arrange[aria-busy] { min-width: 86px; }
+}
+
+.card[data-flow].nest .child-progress { border: none; background: transparent; padding: 0; color: var(--text); font-size: 12px; }
+.card[data-flow].nest .chips { gap: 10px; }
+.card[data-flow].task.state-verified:not(.nest) { border-color: color-mix(in srgb, var(--green) 44%, var(--border)); }
+.card[data-flow].state-verified strong { color: var(--text); }

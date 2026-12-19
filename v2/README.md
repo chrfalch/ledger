@@ -85,7 +85,14 @@ on replay returns HTTP 409. The child uses automatic layout until you
 drag it. A retry preserves later moves. Standalone `promote-row` still
 creates a child without placing it.
 
-Follow a dashed arrow from a task to its prerequisite or required PR.
+Choose **Flow** beside Auto layout to read a feature from top to bottom.
+Solid arrows show what comes next. Parallel branches can sit side by side.
+PRs appear beside their tasks, with dashed arrows pointing to required PRs.
+Flow arranges visible work automatically and disables dragging. **Back to
+board** restores the previous camera and manual placements. Each canvas
+remembers its choice separately for each space.
+
+On the board, follow a dashed arrow from a task to its prerequisite or required PR.
 Hover over or tap the arrow to see the condition. Dotted lines show tracking only.
 Hover over or tap a PR title for details and the last check time. Open the
 PR number to visit GitHub. Solid lines connect parents to

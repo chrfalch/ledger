@@ -70,6 +70,7 @@ function App() {
     openTask(id);
   }
 
+  const [flow, setFlow] = useState(false);
   const [restored, setRestored] = useState<{ epoch: number; camera?: Viewport; filterLayout?: FilterLayout }>({ epoch: 0 });
   const navigating = useRef(false);
   const currentHash = useRef('');
@@ -103,10 +104,22 @@ function App() {
     if (navigating.current || location.hash !== currentHash.current || !space) return;
     const active = preferences.current;
     if (!active || active.space !== space.id) return;
-    const old = active.value.camera;
+    const field = flow ? 'flowCamera' : 'camera';
+    const old = active.value[field];
     if (old && old.x === camera.x && old.y === camera.y && old.zoom === camera.zoom) return;
-    active.value = { ...active.value, camera };
+    active.value = { ...active.value, [field]: camera };
     savePreferences(space.id, active.value);
+  }
+
+  function toggleFlow() {
+    const active = preferences.current;
+    if (active && active.space === space?.id) {
+      active.value = { ...active.value, flow: !flow };
+      savePreferences(active.space, active.value);
+    }
+    setFlow(!flow);
+    setRestored(prev => ({ epoch: prev.epoch + 1, filterLayout: active?.value.filterLayout,
+      camera: flow ? active?.value.camera : active?.value.flowCamera }));
   }
 
   async function refresh(id?: string, focus?: string, keepDetails?: string, linked?: string, route?: ReturnType<typeof readRoute> | 'agent') {
@@ -148,7 +161,8 @@ function App() {
           }
         }
         setFocusId(focus);
-        setRestored(prev => ({ epoch: prev.epoch + 1, camera: value.camera, filterLayout: value.filterLayout }));
+        setFlow(!!value.flow);
+        setRestored(prev => ({ epoch: prev.epoch + 1, camera: value.flow ? value.flowCamera : value.camera, filterLayout: value.filterLayout }));
       } else if (focus && !route) {
         setRelated(undefined);
         setFilter(cardStates);
@@ -197,9 +211,10 @@ function App() {
     const old = active.value;
     const changedGraph = old.related !== related || old.states.join() !== filter.join();
     if (!changedGraph && old.panel === drawer && old.selected === detailId) return;
-    active.value = { stateVersion: 2, collapsed: old.collapsed, states: [...filter], related, selected: detailId, panel: drawer,
+    active.value = { ...old, stateVersion: 2, collapsed: old.collapsed, states: [...filter], related, selected: detailId, panel: drawer,
       filterLayout: old.states.join() === filter.join() ? old.filterLayout : undefined,
-      camera: old.related !== related ? undefined : old.camera };
+      camera: !flow && old.related !== related ? undefined : old.camera,
+      flowCamera: flow && old.related !== related ? undefined : old.flowCamera };
     savePreferences(active.space, active.value);
   }, [space?.id, filter, related, drawer, detailId]);
 
@@ -355,7 +370,7 @@ function App() {
           <div className="board" ref={board} inert={drawerOpen}>
             <AgentBadge entries={entries} />
             {space && <RemovalFade key={space.id} entries={entries} />}
-            {entries.length ? <Canvas prNodes={view?.prNodes} filterLayout={restored.filterLayout} recordLayout={recordLayout} camera={restored.camera} recordCamera={recordCamera} cue={cue} related={related} clearRelated={() => setRelated(undefined)} filter={filter} board={board} key={space!.id + ':' + focusId + ':' + restored.epoch} entries={entries} focusId={focusId} jump={jump}
+            {entries.length ? <Canvas flow={flow} toggleFlow={toggleFlow} prNodes={view?.prNodes} filterLayout={restored.filterLayout} recordLayout={recordLayout} camera={restored.camera} recordCamera={recordCamera} cue={cue} related={related} clearRelated={() => setRelated(undefined)} filter={filter} board={board} key={space!.id + ':' + focusId + ':' + restored.epoch} entries={entries} focusId={focusId} jump={jump}
               setGesturing={setGesturing}
               busy={disabled} open={openTask} save={save} visit={visit}
               editRow={(id, rowId) => setPanel({ type: 'row', id, rowId })} /> :

@@ -5,16 +5,16 @@ import type { PrNode } from '../core/pr-graph.js';
 import { Icon, PrReference } from './ChangeVisual';
 import './pull-requests.css';
 
-const width = 188;
-const height = 130;
+import { pullSize } from './flow';
+const { width, height } = pullSize;
 
 type Toggle = (id: string, x: number, y: number) => void;
-export type PullNode = Node<{ pr: PrNode; handles: string[] }, 'pull'>;
+export type PullNode = Node<{ pr: PrNode; handles: string[]; side: boolean }, 'pull'>;
 
-export function PullRequest({ id, data: { pr, handles } }: NodeProps<PullNode>) {
+export function PullRequest({ id, data: { pr, handles, side } }: NodeProps<PullNode>) {
   const update = useUpdateNodeInternals();
   const layout = handles.join('/');
-  useLayoutEffect(() => update(id), [id, layout, update]);
+  useLayoutEffect(() => update(id), [id, layout, side, update]);
   const label = pr.repo + '#' + pr.number;
   const card = useRef<HTMLElement>(null);
   const tipId = useId();
@@ -63,14 +63,14 @@ export function PullRequest({ id, data: { pr, handles } }: NodeProps<PullNode>) 
       <strong>{label}</strong>{pr.title || 'Title unavailable'}
       <small>Checks · {pr.checks ?? 'Unknown'}<br />Reviews · {pr.reviews ?? 'Unknown'}<br />{checked}</small>
     </div>, document.body)}
-    {handles.map((handle, i) => <Handle key={handle} id={handle} type="target" position={Position.Top}
-      isConnectable={false} style={{ left: (i + 1) * 100 / (handles.length + 1) + '%' }} />)}
+    {handles.map((handle, i) => <Handle key={handle} id={handle} type="target" position={side ? Position.Left : Position.Top}
+      isConnectable={false} style={{ [side ? 'top' : 'left']: (i + 1) * 100 / (handles.length + 1) + '%' }} />)}
   </article>;
 }
 
 // A derived band fits inside the existing task width. Only actual task cards
 // participate in saved layouts, frame counts, dragging and agent selection.
-export function pullGraph(prs: PrNode[], tasks: Node[], titles: Map<string, string>, toggle: Toggle, selected?: string) {
+export function pullGraph(prs: PrNode[], tasks: Node[], titles: Map<string, string>, toggle: Toggle, selected?: string, inline?: Map<string, { x: number; y: number }>) {
   const nodes: PullNode[] = [];
   const edges: Edge[] = [];
   if (!tasks.length || !prs.length) return { nodes, edges };
@@ -89,12 +89,14 @@ export function pullGraph(prs: PrNode[], tasks: Node[], titles: Map<string, stri
   }).filter(p => p.links.length).sort((a, b) => a.x - b.x || a.pr.repoId.localeCompare(b.pr.repoId) || a.pr.number - b.pr.number);
   for (const { pr, links, x } of sorted) {
     const pullId = 'pr:' + pr.repoId + ':' + pr.number;
+    const point = inline?.get(pullId);
+    const side = !!point;
     const handles = links.map(({ taskId, condition }) => {
       const title = titles.get(taskId)!;
       const id = pullId + ':' + taskId;
       const ref = pr.repo + '#' + pr.number;
       const explanation = condition ? title + ' requires ' + condition + ' on ' + ref : title + ' tracks ' + ref + ' without a requirement';
-      edges.push({ id, source: taskId, target: pullId, sourceHandle: 'children', targetHandle: id,
+      edges.push({ id, source: taskId, target: pullId, sourceHandle: side ? 'prerequisite' : 'children', targetHandle: id,
         focusable: true, ariaRole: 'button',
         domAttributes: { 'aria-pressed': selected === id, onKeyDown: event => {
           if (event.key !== 'Enter' && event.key !== ' ') return;
@@ -110,9 +112,9 @@ export function pullGraph(prs: PrNode[], tasks: Node[], titles: Map<string, stri
     const col = next.reduce((best, y, i) => y < next[best] || (y === next[best] &&
       Math.abs(left + i * (width + 36) - x) < Math.abs(left + best * (width + 36) - x)) ? i : best, 0);
     const size = { width, height };
-    nodes.push({ id: pullId, zIndex, type: 'pull', draggable: false, selectable: false, data: { pr, handles },
-      ...size, measured: size, position: { x: left + col * (width + 36), y: next[col] } });
-    next[col] += size.height + 44;
+    nodes.push({ id: pullId, zIndex, type: 'pull', draggable: false, selectable: false, data: { pr, handles, side },
+      ...size, measured: size, position: point ?? { x: left + col * (width + 36), y: next[col] } });
+    if (!side) next[col] += size.height + 44;
   }
   return { nodes, edges };
 }
