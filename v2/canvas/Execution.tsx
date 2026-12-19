@@ -107,6 +107,15 @@ export function Execution({ spaceId, itemId, parent }: {
           {event.action === 'progress' && event.publicNote ? null : event.label}
           {event.commit && <> <code title={event.commit}>{event.commit.slice(0, 8)}</code></>}
           {event.publicNote && <div>{event.publicNote}</div>}
+          {event.action === 'decide' && (event.reviewed ? <details className="execution-review">
+            <summary>Reviewed head <code>{event.reviewed.head.slice(0, 10)}</code></summary>
+            <div>Parent reported tests · {event.reviewed.tests === 'not-run' ? 'Not run' : event.reviewed.tests ?? 'Unknown'}</div>
+            <div>Open issues · {event.reviewed.openIssues ?? 'Unknown'}</div>
+            <div>Diff · {event.reviewed.files} {event.reviewed.files === 1 ? 'file' : 'files'} · {event.reviewed.bytes} bytes</div>
+            <div>Base <code>{event.reviewed.base}</code></div>
+            <div>Head <code>{event.reviewed.head}</code></div>
+            <div>Patch SHA-256 <code>{event.reviewed.digest}</code></div>
+          </details> : <small>Review evidence unavailable</small>)}
         </div>
       </li>;
     })}</ol> : <div className="execution-empty">

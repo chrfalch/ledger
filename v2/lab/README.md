@@ -85,6 +85,13 @@ inside the same JSON to publish the planned environment UUIDs, provider,
 model and claimed T3 launch thread ID. These are run-level assignments,
 not independent proof of the runtime. Only enable this for a trusted canvas.
 
+On `decide`, the parent can report `tests` (`passed`, `failed` or `not-run`)
+and `openIssues` (a nonnegative integer). Omission means unknown. These
+are parent observations, never inferred from acceptance or command names.
+The timeline binds the decision to the submitted head and shows the base,
+patch SHA-256, file count and byte size. Only the parent can retrieve the
+patch during review. Older decisions without a receipt remain readable.
+
 For `progress`, `blocked` and `decide`, an optional `data.publicNote` shares
 one plain-text line up to 320 UTF-8 bytes with canvas readers. Review this
 text before sending. Never include secrets, transcripts or private paths.

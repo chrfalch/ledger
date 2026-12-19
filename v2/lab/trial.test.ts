@@ -134,6 +134,9 @@ test('late dispatch preserves delivery, missed completion survives restart and o
   assert.throws(() => read('review', reader));
   const decision = { choice: 'accept', digest, reason: 'verified' };
   assert.throws(() => execute(parent, write('decide', { ...decision, digest: '0'.repeat(64) })));
+  for (const invalid of [{ tests: 'raw private log' }, { openIssues: -1 }, { openIssues: 1.5 },
+    { tests: 'failed' }, { tests: 'not-run' }, { openIssues: 1 }])
+    assert.throws(() => execute(parent, write('decide', { ...decision, ...invalid })));
   const accept = write('decide', decision);
   execute(parent, accept);
   restart();
@@ -145,6 +148,8 @@ test('late dispatch preserves delivery, missed completion survives restart and o
     assert.equal(events.filter(e => e.action === action).length, 1, action);
   assert.deepEqual(read('history', reader, events[2].sequence).events, events.slice(3));
   assert.ok(!JSON.stringify(events).includes('+hello'));
+  assert.deepEqual(events.at(-1)?.reviewed, { base: delivery.base, head: delivery.commit, digest,
+    files: 1, bytes: Buffer.byteLength(patch) });
 });
 
 for (const stop of ['expiry', 'revocation']) test(`${stop} stops a claimed worker`, t => {

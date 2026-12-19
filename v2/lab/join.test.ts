@@ -69,7 +69,7 @@ test('lab CLI and disposable Git worker deliver to a restarted parent and reader
   configs = await session();
   assert.ok(send('parent', 'pending').pending);
   assert.equal(send('parent', 'review').review?.digest, evidence.digest);
-  send('parent', 'decide', { choice: 'accept', digest: evidence.digest, reason: 'Fixture reviewed' });
+  send('parent', 'decide', { choice: 'accept', digest: evidence.digest, reason: 'Fixture reviewed', tests: 'passed', openIssues: 0 });
   const view = send('reader', 'history');
   const raw = readFileSync(join(dir, 'demo/card.json'), 'utf8');
   const timeline = JSON.parse(raw);
@@ -77,6 +77,10 @@ test('lab CLI and disposable Git worker deliver to a restarted parent and reader
   assert.equal(timeline.events.length, 8);
   assert.equal(timeline.events.at(-1).state, 'accepted');
   assert.equal(timeline.events.at(-2).commit, git('rev-parse', 'HEAD'));
+  assert.deepEqual(timeline.events.at(-1).reviewed, { base: plan.base, head: git('rev-parse', 'HEAD'),
+    digest: evidence.digest, files: 1, bytes: evidence.bytes, tests: 'passed', openIssues: 0 });
+  assert.ok(!raw.includes(plan.test));
+  assert.ok(!raw.includes(plan.paths[0]));
   assert.equal(timeline.events[5].publicNote, 'Checking the label');
   assert.equal(timeline.context, undefined);
   assert.ok(!raw.includes(thread));

@@ -181,11 +181,19 @@ try {
       const run = JSON.parse(await readFile(timeline, 'utf8'));
       run.events.push(
         { sequence: 3, at: Date.now(), source: 'worker', action: 'deliver', state: 'review', commit: 'c'.repeat(40) },
-        { sequence: 4, at: Date.now(), source: 'parent', action: 'decide', state: 'accepted', publicNote: 'Verified combined tests' },
+        { sequence: 4, at: Date.now(), source: 'parent', action: 'decide', state: 'accepted', publicNote: 'Verified combined tests',
+          reviewed: { base: 'b'.repeat(40), head: 'c'.repeat(40), digest: 'a'.repeat(64), files: 2,
+            bytes: 1024, tests: 'passed', openIssues: 0, patch: 'private text' } },
       );
       await writeFile(timeline, JSON.stringify(run));
       await page.getByText('Verified combined tests').waitFor();
       await page.getByText('cccccccc', { exact: true }).waitFor();
+      const review = page.locator('.execution-review');
+      await review.locator('summary').click();
+      await review.getByText('Parent reported tests · passed').waitFor();
+      await review.getByText('Open issues · 0').waitFor();
+      await review.getByText('Diff · 2 files · 1024 bytes').waitFor();
+      assert.doesNotMatch(await review.innerText(), /private text/);
       assert.equal(await page.locator('.execution li').count(), 2);
       await historyRegion.getByText('r2').waitFor();
       await historyRegion.getByText('Verify independent layouts for shared items').waitFor();

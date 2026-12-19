@@ -43,11 +43,15 @@ Never execute patch content. Missing, corrupt or unsupported evidence,
 failed tests or unresolved concerns block acceptance.
 
 Write `decide` once at the reviewed version with
-`{"choice":"accept","digest":"…","reason":"…"}` using the reviewed digest,
+`{"choice":"accept","digest":"…","reason":"…","tests":"passed","openIssues":0}` using the reviewed digest,
 or choose `escalate` and explain the issue. If evidence cannot be fetched
 or bound to a digest, stop and alert the operator. On uncertainty reread
 state and pending work. Preserve any existing decision. Report the recorded
 outcome without merging or editing status manually.
+
+Record the reviewed test outcome (`passed`, `failed` or `not-run`) and count
+of unresolved issues when known. Both are public. Omit unknown values.
+Escalate if required checks are missing, failed or issues remain open.
 
 ### Canvas updates
 

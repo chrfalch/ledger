@@ -101,6 +101,7 @@ export class Lab {
     const receipt = this.db.prepare('SELECT digest FROM lab_log WHERE request=?').get(request);
     if (receipt) { check(receipt.digest === digest); return status(); }
     check(cmd.expected === s.version && state !== 'revoked' && (!expired || action === 'revoke'));
+    let reviewed: Event['reviewed'];
     let reason = action;
     let source: Event['source'] = role;
     switch (action) {
@@ -155,15 +156,27 @@ export class Lab {
           if (action === 'blocked') s.state = 'blocked';
         }
         break;
-      case 'decide':
+      case 'decide': {
         check(role === 'parent' && state === 'review' && s.evidence && data.digest === s.evidence.digest &&
           hash(text(s.evidence.patch, 262144)) === data.digest && ['accept','escalate'].includes(text(data.choice)));
+        // Derive the public receipt from the stored delivery, never from parent-supplied refs.
+        const evidence = delivery(plan, s.evidence);
+        const { tests, openIssues } = data;
+        check(tests === undefined || tests === 'passed' || tests === 'failed' || tests === 'not-run');
+        check(openIssues === undefined || (typeof openIssues === 'number' && Number.isSafeInteger(openIssues) && openIssues >= 0));
+        if (data.choice === 'accept') {
+          check((tests === undefined || tests === 'passed') && (openIssues === undefined || openIssues === 0));
+        }
+        reviewed = { base: plan.base, head: text(evidence.commit), digest: evidence.digest,
+          files: evidence.paths.length, bytes: Buffer.byteLength(evidence.patch), tests, openIssues };
         s.state = data.choice === 'accept' ? 'accepted' : 'escalated';
         reason = text(data.reason);
         break;
+      }
       default: throw Error('Unknown command');
     }
     const event: Event = { sequence: ++s.version, at: now, source, action, reason, state: s.state, next: next[s.state] };
+    if (reviewed) event.reviewed = reviewed;
     if (data.publicNote !== undefined) {
       check(['progress', 'blocked', 'decide'].includes(action));
       event.publicNote = text(data.publicNote, 320);

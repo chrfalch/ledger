@@ -156,6 +156,19 @@ Keep the existing task IDs and links to the original experiments.
 | D.8 Protected delivery | Independent forge enforcement for each mode or keep that mode disabled | D1, D2b |
 | D.9 Orchestrator mandates | An active owner continues across assignments within operator limits and records why it stops | D.1, D.4, LLP 0012 |
 | D.10 Review follow-through | Record the reviewer role, check, evidence and time in Review. Settle actionable reviews before new assignments. | D.9, LLP 0012 |
+| D.11 End-to-end assignment | Use Ledger to deliver one bounded Ledger feature across two machines and record the effort required | D.1, D.3, D.9, D.10 |
+
+**D.11 acceptance trial.** Name the feature, parent, authorised repositories,
+time or task cap, and stop conditions. Check fresh capacity and account
+evidence before assigning work. A missing binding blocks the route requiring
+it. An explicitly chosen manual route must be recorded separately. Give
+each writer an isolated worktree with local build output. Interrupt one
+handoff and reconcile before retry. Retain the original operation identity.
+Collect progress, usage coverage, interventions, review evidence and combined
+test results. Compare the result with the original acceptance criteria.
+Record a separate operator decision before retiring any worktree. Keep
+publication, protected delivery and unattended execution independently gated.
+
 
 **D.10 acceptance trial.** List pending requests by space or subtree, oldest
 first. Include folded tasks exactly once and leave inherited parent summaries
