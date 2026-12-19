@@ -1,3 +1,4 @@
+import { validXcodeVersion } from '../core/requirements.js';
 import { execFile } from 'node:child_process';
 import { isAbsolute } from 'node:path';
 import { promisify } from 'node:util';
@@ -25,7 +26,10 @@ export async function tools(config: string, probe = read): Promise<string[]> {
     await git('rev-parse', '--verify', 'HEAD^{commit}');
     return label;
   });
-  checks.push(probe('xcodebuild', ['-version']).then(v => /^Xcode \d/.test(v) ? 'tool.xcode' : undefined));
+  checks.push(probe('xcodebuild', ['-version']).then(output => {
+    const version = output.split(/\r?\n/, 1)[0].match(/^Xcode ([0-9.]+)$/)?.[1];
+    return version && validXcodeVersion(version) ? 'tool.xcode.' + version : undefined;
+  }));
   const labels = await Promise.allSettled(checks);
   return ['runtime.node' + process.versions.node.split('.')[0],
     ...labels.flatMap(r => r.status === 'fulfilled' && r.value ? [r.value] : [])];

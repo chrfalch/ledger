@@ -4,7 +4,7 @@ import { requirements } from '../core/requirements.js';
 import { readFleet } from '../server/fleet.js';
 import { advise } from './advice.js';
 
-const usage = 'Usage: node --import tsx v2/placement/advice-cli.ts FLEET.json [repo.OWNER.NAME] [runtime.node26] [tool.xcode]';
+const usage = 'Usage: node --import tsx v2/placement/advice-cli.ts FLEET.json [repo.OWNER.NAME] [runtime.node26] [tool.xcode or "tool.xcode>=27.3"]';
 
 // Match the canvas decision. Keep all tied winners and never infer an
 // available account, reservation or launch permission from a quota reading.

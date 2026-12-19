@@ -68,6 +68,7 @@ report the error without trying other identities, hosts or databases.
 From 0.10.0, use `schema` offline on any profile for supported commands
 and actions. Narrow it with `schema report`, `schema create-tree`,
 `schema apply set-description` or `schema update-tree add-child`.
+The quoted form `schema "update-tree set-description"` also works.
 Keys ending in `?` are optional. Remove the suffix in actual JSON.
 The shapes describe direct planning. Selected drafts use the shorter
 inputs below.
@@ -101,6 +102,22 @@ fresh operation IDs and observed revisions.
 - `update-tree` accepts `{"operation":"op4","rootId":"task","rootRevision":1,"operations":[{"action":"rename","id":"task","revision":1,"title":"New title"}]}`.
 - `report` accepts `{"itemId":"task","revision":0,"agent":"Codex","stage":"Working","note":"Starting checks"}`.
   Use the latest report revision, zero only for the first report.
+
+Read `spaces` for each space's configured repositories. Set requirements
+with one label per category. Use `tool.xcode` for any Xcode,
+`tool.xcode=27.3` for an exact version or `tool.xcode>=27.3` for a minimum.
+Use 1–3 numeric components with up to three digits each and no leading zeros.
+
+Use `edit-row` and `delete-row` only for unpromoted inline rows. Supply
+`parentId`, `rowId` and the current row revision. For a promoted row,
+update the child task instead. A Verified child report counts toward
+parent progress. Preview and confirm the intended rows before removal.
+
+For a requested Ledger v1 import, the trusted host checkout provides
+`node --import tsx v2/migration/import-tree.ts --db FILE --space ID --repo owner/name --source DIR --dry-run`.
+Read `v2/migration/import-tree.md` on that host. Use only explicitly selected
+source files and a backup. Remote clients should refer the operator to the
+host workflow. Do not probe private stores or recreate a tree by guessing.
 
 For task metadata, read the full description before `set-description`.
 Keep context, goal and acceptanceCriteria as strings and links as a URL

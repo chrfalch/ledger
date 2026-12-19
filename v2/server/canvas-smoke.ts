@@ -716,7 +716,7 @@ try {
       await writeFile(fleetFile, JSON.stringify({
         machines: [
           { ...common, id: 'desk', capabilities: ['codex.quota', 'runtime.node26'] },
-          { ...common, id: 'lab', runningTasks: 1, capabilities: ['codex.quota', 'repo.org.app', 'tool.xcode'] },
+          { ...common, id: 'lab', runningTasks: 1, capabilities: ['codex.quota', 'repo.org.app', 'tool.xcode.27.10'] },
         ], events: [],
       }));
       const preview = page.locator('.task-placement');
@@ -731,6 +731,16 @@ try {
       await preview.getByLabel('Local checkout').selectOption('repo.org.app');
       await preview.getByLabel('Require Xcode').check();
       assert.equal(await preview.locator('strong').innerText(), 'lab');
+      const minimum = preview.getByLabel('Xcode version');
+      await minimum.fill('27.');
+      assert.ok(await preview.getByRole('button', { name: 'Save requirements' }).isDisabled());
+      await minimum.fill('27.11');
+      assert.equal(await preview.locator('strong').innerText(), 'No suggestion yet');
+      await minimum.fill('27.3');
+      assert.equal(await preview.locator('strong').innerText(), 'lab');
+      await preview.getByLabel('Match exactly').check();
+      assert.equal(await preview.locator('strong').innerText(), 'No suggestion yet');
+      await preview.getByLabel('Match exactly').uncheck();
       await preview.getByLabel('Node runtime').selectOption('runtime.node26');
       assert.equal(await preview.locator('strong').innerText(), 'No suggestion yet');
       const start = preview.getByRole('region', { name: 'Start preview' });
@@ -743,6 +753,7 @@ try {
       await openPreview();
       assert.equal(await preview.getByLabel('Local checkout').inputValue(), 'repo.org.app');
       assert.ok(await preview.getByLabel('Require Xcode').isChecked());
+      assert.equal(await minimum.inputValue(), '27.3');
       await button('Close').click();
     });
     await run(async store => {
@@ -943,7 +954,9 @@ try {
       assert.equal(await tooltip.count(), 0);
       await page.mouse.click(stacking.mid.x, stacking.mid.y);
       await tooltip.filter({ hasText: 'second waits for first' }).waitFor();
-      assert.ok(await page.locator('.edge-muted').count() > 0);
+      // Expanded frames already express parentage. Only the dependency remains.
+      assert.equal(await page.locator('.react-flow__edge-parent').count(), 0);
+      assert.equal(await page.locator('.edge-pinned').count(), 1);
       await page.mouse.click(stacking.mid.x, stacking.mid.y);
       await tooltip.waitFor({ state: 'hidden' });
       assert.equal(await page.locator('.edge-muted').count(), 0);

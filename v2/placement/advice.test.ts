@@ -1,3 +1,4 @@
+import { requirements } from '../core/requirements.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { advise } from './advice.js';
@@ -34,4 +35,30 @@ test('check all task requirements before comparing load and quota', () => {
     const partial = { ...matched, capabilities: matched.capabilities.filter(c => c !== missing) };
     assert.deepEqual(advise([partial], now, required).picks, []);
   }
+});
+
+test('active Xcode versions compare numerically and unknowns cannot satisfy a version', () => {
+  function matches(required: string, ...caps: string[]) {
+    const host = { ...a, capabilities: [...a.capabilities, ...caps] };
+    return advise([host], now, requirements([required])).picks.length === 1;
+  }
+  const minimum = 'tool.xcode>=27.3';
+  const exact = 'tool.xcode=27.3';
+  for (const label of ['tool.xcode.27.3', 'tool.xcode.27.3.0']) {
+    assert.ok(matches(exact, label));
+    assert.ok(matches(minimum, label));
+  }
+  for (const label of ['tool.xcode.27.3.1', 'tool.xcode.27.10', 'tool.xcode.28']) {
+    assert.ok(matches(minimum, label));
+    assert.ok(!matches(exact, label));
+  }
+  for (const label of ['tool.xcode', 'tool.xcode.27.2.9', 'tool.xcode.27.3beta', 'tool.xcode.26.10']) {
+    assert.ok(!matches(minimum, label));
+    assert.ok(!matches(exact, label));
+  }
+  assert.ok(!matches(minimum, 'tool.xcode.27.3', 'tool.xcode.27.2'));
+  assert.ok(matches('tool.xcode', 'tool.xcode.27.3'));
+  for (const bad of ['>=', '>=27.03', '>27.3', '>=27.3.1.1', '=0', '27.3', '=27.3 beta'])
+    assert.throws(() => requirements(['tool.xcode' + bad]), /Invalid task requirement/);
+  assert.throws(() => requirements(['tool.xcode', minimum]), /Duplicate/);
 });

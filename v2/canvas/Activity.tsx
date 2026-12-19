@@ -28,6 +28,8 @@ export function describe(event: ActivityEntry, current: string, related?: string
     case 'edit-row':
       return [event.action === 'create-row' ? 'Added subtask' : 'Edited subtask',
         `${event.title} · ${event.completed ? 'Done' : 'Open'}`];
+    case 'delete-row':
+      return ['Removed subtask', event.title];
     case 'promote-row':
       return ['Promoted subtask to child task', related];
     case 'add-dependency':

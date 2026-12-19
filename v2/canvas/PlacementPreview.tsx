@@ -1,6 +1,6 @@
 import { useId, useState } from 'react';
 import type { SpaceView } from '../core/planning.js';
-import { requirements } from '../core/requirements.js';
+import { requirements, validXcodeVersion } from '../core/requirements.js';
 import { advise, capabilityName } from '../placement/advice.js';
 import type { FixtureCommand } from '../server/commands.js';
 import { uuid } from './api';
@@ -18,15 +18,20 @@ function Preview({ entry, disabled, save }: Props) {
   const fieldId = useId();
   const key = 'ledger.placement.' + item.id;
   // Legacy preferences are drafts until the operator explicitly shares them.
-  const [required, setRequired] = useState(() => {
+  const [draft, setRequired] = useState(() => {
     if (item.requirements) return item.requirements;
     try { return requirements(JSON.parse(localStorage.getItem(key) ?? '[]')); }
     catch { return []; }
   });
+  const xcode = draft.find(c => c.startsWith('tool.xcode'));
+  const [version, setVersion] = useState(xcode?.split('=')[1] ?? '');
+  const [exact, setExact] = useState(!!xcode?.startsWith('tool.xcode='));
+  const invalid = !!xcode && (!!version || exact) && !validXcodeVersion(version);
+  const required = draft.map(c => c === xcode ? 'tool.xcode' + (version ? (exact ? '=' : '>=') + version : '') : c);
   const dirty = JSON.stringify(required) !== JSON.stringify(item.requirements ?? []);
   const canSave = dirty || item.requirements === undefined;
   const machines = feed && feed !== 'error' ? feed.fleet.machines : [];
-  const advice = feed && feed !== 'error' ? advise(machines, feed.now, required) : undefined;
+  const advice = !invalid && feed && feed !== 'error' ? advise(machines, feed.now, required) : undefined;
   const labels = [...new Set([...required, ...machines.flatMap(m => m.capabilities)])].sort();
   const open = rows.filter(r => !r.promoted && !r.completed);
   const prompt = [item.title, ...open.map(row => '- ' + row.title)].join('\n');
@@ -40,7 +45,7 @@ function Preview({ entry, disabled, save }: Props) {
         return <div className="placement-field" key={prefix}>
           <label>{label}
             <select aria-describedby={fieldId + prefix} value={required.find(c => c.startsWith(prefix)) ?? ''} onChange={e => {
-              const rest = required.filter(c => !c.startsWith(prefix));
+              const rest = draft.filter(c => !c.startsWith(prefix));
               setRequired(requirements(e.target.value ? [...rest, e.target.value] : rest));
             }}>
               <option value="">No requirement</option>
@@ -51,13 +56,22 @@ function Preview({ entry, disabled, save }: Props) {
         </div>;
       })}
     </div>
-    <label className="tool-option"><input type="checkbox" checked={required.includes('tool.xcode')}
-      onChange={e => setRequired(requirements(e.target.checked ? [...required, 'tool.xcode'] : required.filter(c => c !== 'tool.xcode')))} />
+    <label className="tool-option"><input type="checkbox" checked={!!xcode}
+      onChange={e => setRequired(requirements(e.target.checked ? [...draft, 'tool.xcode'] : draft.filter(c => c !== xcode)))} />
       Require Xcode</label>
+    {xcode && <div className="placement-field">
+      <label>Xcode version
+        <input value={version} placeholder={exact ? "Required" : "Any version"} aria-invalid={invalid} aria-describedby={fieldId + 'xcode'}
+          onChange={e => setVersion(e.target.value)} />
+      </label>
+      <small id={fieldId + 'xcode'}>{exact ? 'Enter a version like 27.3.' : 'Minimum version, e.g. 27.3. Leave blank for any Xcode.'}</small>
+      <label className="tool-option"><input type="checkbox" checked={exact}
+        onChange={e => setExact(e.target.checked)} />Match exactly</label>
+    </div>}
     <div className="placement-actions">
       <p className={dirty ? 'draft' : undefined}>{dirty ? 'Unsaved draft. Saving changes this task in every space.' :
         item.requirements ? 'Shared across spaces · revision ' + item.revision : 'No shared requirements yet.'}</p>
-      <button className="secondary" disabled={!canSave} onClick={() => save([{
+      <button className="secondary" disabled={invalid || !canSave} onClick={() => save([{
         action: 'set-requirements', operation: uuid(), id: item.id, revision: item.revision, requirements: required,
       }])}>Save requirements</button>
     </div>
@@ -66,7 +80,7 @@ function Preview({ entry, disabled, save }: Props) {
       <p>Proposed defaults · New T3 thread · Codex · Astra 6.3 · High · Approval required</p>
       <div className="machine-advice" role="status">
         <strong>{advice?.picks.join(' or ') || 'No suggestion yet'}</strong>
-        <p>{advice?.reason ?? (feed === 'error' ? 'Fleet unavailable. Retrying…' : 'Checking machines…')}</p>
+        <p>{invalid ? 'Check the Xcode version.' : advice?.reason ?? (feed === 'error' ? 'Fleet unavailable. Retrying…' : 'Checking machines…')}</p>
         {advice?.rows.map(row => <p key={row.id}><b>{row.id}</b> · {row.reason ??
           (row.load + ' active ' + (row.load === 1 ? 'run' : 'runs') + ' · ' + row.quota + '% Codex left')}</p>)}
       </div>

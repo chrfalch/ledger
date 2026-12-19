@@ -14,12 +14,15 @@ async function directory(origin) {
   if (!Array.isArray(rows)) throw Error('Invalid canvas space list');
   const seen = new Set();
   return rows.map(row => {
-    const { id, title, revision } = row ?? {};
+    const { id, title, revision, repositories } = row ?? {};
     if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(id) || seen.has(id) ||
         typeof title !== 'string' || !title.trim() || !Number.isSafeInteger(revision) || revision < 1)
       throw Error('Invalid canvas space list');
+    if (repositories !== undefined && (!Array.isArray(repositories) || repositories.length > 64 ||
+        repositories.some(repo => typeof repo !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9._-]*\/[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(repo))))
+      throw Error('Invalid canvas space repositories');
     seen.add(id);
-    return { id, title, revision, url: origin + '/#' + id };
+    return { id, title, revision, ...(repositories && { repositories }), url: origin + '/#' + id };
   });
 }
 

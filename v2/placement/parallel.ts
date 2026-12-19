@@ -1,6 +1,6 @@
 import { constants, openSync, closeSync, fstatSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { requirements } from '../core/requirements.js';
+import { requirements, meetsRequirement } from '../core/requirements.js';
 import { rank } from '../orchestration/rank.js';
 import type { Fleet } from '../server/fleet.js';
 import { pickSubscription, validatePool, type Binding, type Pool } from '../subscriptions/pick.js';
@@ -78,7 +78,7 @@ export function parallelAdvice(input: ParallelInput, now = Date.now()) {
     const ranked = hosts.map(m => {
       const choice = provider && pickSubscription({ ...pool, bindings, reservations },
         { ...request, provider, machine: m.id, session: task.id });
-      const missing = required.filter(label => !m.capabilities.includes(label));
+      const missing = required.filter(label => !meetsRequirement(m.capabilities, label));
       const reason = freshness(m.lastSeen, now) !== 'current' ? 'Machine observation not current'
         : missing.length ? 'Unverified: ' + missing.join(', ')
         : m.runningTasks === null ? 'Load unknown'

@@ -50,7 +50,7 @@ export type ActivityEntry = { sequence: number; itemId: string; revision: number
   | { action: 'set-requirements' }
   | { action: 'create' | 'rename' | 'promote'; kind: Item['kind']; title: string }
   | { action: 'reparent'; parentId: string; rowId: string }
-  | { action: 'create-row' | 'edit-row'; rowId: string; title: string; completed: boolean }
+  | { action: 'create-row' | 'edit-row' | 'delete-row'; rowId: string; title: string; completed: boolean }
   | { action: 'promote-row'; rowId: string; childId: string }
   | { action: 'add-dependency' | 'remove-dependency'; dependsOn: string }
 );
@@ -81,6 +81,7 @@ type RowEdit = { operation: string; parentId: string; rowId: string; revision: n
 type RowFields = { title: string; link: string | null; completed: boolean };
 export type RowCommand = RowEdit & (
   | ({ action: 'create-row'; title: string } & Partial<Omit<RowFields, 'title'>>)
+  | { action: 'delete-row' }
   | ({ action: 'edit-row' } & Partial<RowFields>)
   | { action: 'promote-row'; childId: string }
 );
@@ -134,6 +135,9 @@ function canonical(input: Command): Command {
         title: input.title, link: input.link === undefined ? null : input.link,
         completed: input.completed === undefined ? false : input.completed,
       };
+      break;
+    case 'delete-row':
+      command = { operation, action, parentId: input.parentId, rowId: input.rowId, revision: input.revision };
       break;
     case 'edit-row':
       command = {
@@ -209,6 +213,7 @@ function activityFromRow(row: Record<string, SQLOutputValue>): ActivityEntry {
     case 'reparent':
       return { ...event, action, parentId: row.parentId as string, rowId: row.targetRowId as string };
     case 'create-row':
+    case 'delete-row':
     case 'edit-row':
       return { ...event, action, rowId: row.rowId as string, title: row.title as string, completed: row.completed === 1 };
     case 'promote-row':
@@ -439,6 +444,7 @@ export class PlanningStore {
   apply(input: Extract<PlacementCommand, { action: 'remove-placement' }>): RemovedPlacement;
   apply(input: PlacementCommand): Placement | RemovedPlacement;
   apply(input: Extract<RowCommand, { action: 'promote-row' }>): RowPromotion;
+  apply(input: Extract<RowCommand, { action: 'delete-row' }>): InlineRow & { deleted: true };
   apply(input: Exclude<RowCommand, { action: 'promote-row' }>): InlineRow;
   apply(input: RowCommand): InlineRow | RowPromotion;
   apply(input: Extract<DependencyCommand, { action: 'add-dependency' }>): Dependency;
@@ -501,7 +507,7 @@ export class PlanningStore {
       this.#treeGuard = command => {
         switch (command.action) {
           case 'rename': case 'set-description': case 'set-requirements': return check(command.id);
-          case 'create-row': case 'edit-row': return check(command.parentId);
+          case 'create-row': case 'edit-row': case 'delete-row': return check(command.parentId);
           case 'reparent':
             if (command.id === p.taskId) break;
             check(command.id);
@@ -668,6 +674,11 @@ export class PlanningStore {
       Boolean(this.#db.prepare('SELECT 1 FROM detached_rows WHERE rowId=?').get(rowId));
   }
 
+  #detachRow(rowId: string) {
+    this.#db.exec('CREATE TABLE IF NOT EXISTS detached_rows (rowId TEXT PRIMARY KEY REFERENCES inline_rows(id)) STRICT');
+    this.#db.prepare('INSERT INTO detached_rows (rowId) VALUES (?)').run(rowId);
+  }
+
   #reparentItem(before: Item, command: Extract<ItemCommand, { action: 'reparent' }>): Item {
     const { id, parentId, rowId, parentRevision } = command;
     if (before.kind !== 'task') throw Error('Expected a task');
@@ -689,8 +700,7 @@ export class PlanningStore {
       link = oldRow.link as string | null;
       completed = oldRow.completed as number;
       this.#db.prepare('UPDATE inline_rows SET childId=NULL WHERE id=?').run(oldRow.id as string);
-      this.#db.exec('CREATE TABLE IF NOT EXISTS detached_rows (rowId TEXT PRIMARY KEY REFERENCES inline_rows(id)) STRICT');
-      this.#db.prepare('INSERT INTO detached_rows (rowId) VALUES (?)').run(oldRow.id as string);
+      this.#detachRow(oldRow.id as string);
     }
 
     this.#db.prepare(`
@@ -758,7 +768,7 @@ export class PlanningStore {
     return { spaceId, itemId, revision, position, folded, bookmarked };
   }
 
-  #applyRow(command: RowCommand): InlineRow | RowPromotion {
+  #applyRow(command: RowCommand): InlineRow | (InlineRow & { deleted: true }) | RowPromotion {
     const { parentId, rowId } = command;
     if (this.get(parentId)?.kind !== 'task') throw Error('Expected a parent task');
     const stored = this.#db.prepare(`
@@ -781,8 +791,15 @@ export class PlanningStore {
     if (!stored || stored.parentId !== parentId || this.#isDetachedRow(rowId)) throw Error('Unknown row');
     const before = inlineRowFromRow(stored);
     if (before.revision !== command.revision) throw Error('Stale revision');
-    if (before.promoted) throw Error('Row already promoted');
+    if (before.promoted) throw Error(command.action === 'promote-row' ? 'Row already promoted' :
+      `${command.action}: rowId is promoted to a child task. Update the child task instead.`);
     const revision = before.revision + 1;
+    if (command.action === 'delete-row') {
+      // The history FK keeps the original row and reserves its ID across retries.
+      this.#db.prepare('UPDATE inline_rows SET revision=? WHERE id=?').run(revision, rowId);
+      this.#detachRow(rowId);
+      return { ...before, revision, deleted: true };
+    }
     if (command.action === 'promote-row') {
       const { childId } = command;
       const { title, link, completed } = before;

@@ -12,10 +12,11 @@ const validId = value => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.t
 
 // A validator may quote arbitrary input, including keys. Only display local
 // diagnostics or fixed vocabulary, even for authenticated JSON responses.
+const requirementRule = 'One per category, e.g. repo.owner.name, runtime.node22, tool.xcode, tool.xcode=27.3 (exact) or tool.xcode>=27.3 (minimum). Use 1–3 numeric version components with 1–3 digits each and no leading zeros.';
 const knownErrors = new Set([
   'Stale progress revision', 'Stale revision', 'Operation reused with different inputs',
   'Invalid action', 'Invalid ID', 'Invalid title', 'Invalid position', 'Invalid kind',
-  'Invalid layout flags', 'Invalid task requirements', 'Invalid task requirement',
+  'Invalid layout flags',
   'Invalid revision', 'Invalid link', 'Expected a placed task', 'Expected a parent task',
   'Description exceeds 15 KiB', 'This change would create a cycle', 'Unsupported planning operation',
   'Invalid repositories: expected up to 64 owner/name strings',
@@ -29,6 +30,22 @@ function diagnostic(message) {
   if (extra) return extra[2] + ': Unexpected field' + (knownFields.has(extra[1]) ? ': ' + extra[1] : '') + '. Check schema update-tree.';
   const revision = /^Expected an integer revision >= ([01]) for (operations\[\d+\])/.exec(message);
   if (revision) return revision[2] + ': Expected an integer revision >= ' + revision[1];
+  if (/^(edit-row|delete-row): rowId is promoted to a child task\. Update the child task instead\.$/.test(message)) return message;
+  if (/^Row already promoted(?:$|:)/.test(message)) return 'rowId is promoted to a child task. Update the child task instead.';
+  if (/^Unknown row(?:$|:)/.test(message)) return 'rowId must identify an active row belonging to parentId.';
+  if (/^Expected at least one of title, link or completed/.test(message)) return 'Supply title, link or completed for edit-row.';
+  if (/^Invalid (completion|completed flag)/.test(message)) return 'completed must be a boolean.';
+  if (/^(Invalid|Duplicate) task requirement/.test(message))
+    return 'Invalid task requirement. ' + requirementRule;
+  if (/^Invalid (?:operations\[\d+\] |root )?title$/.test(message)) return 'title must be a nonblank string.';
+  if (/^Invalid link(?: at (?!description))/.test(message)) return 'link must be a valid http, https or t3-thread URL.';
+  if (/^Expected (?:an object|a JSON object) for /.test(message)) return 'Expected a JSON object for this operation.';
+  if (/^(?:Missing action|Unsupported update-tree action|Expected command action)/.test(message)) return 'action must be a supported name from schema.';
+  if (/^Select an item placed/.test(message)) return 'Choose an item ID placed in the specified space.';
+  if (/^Wrong workspace/.test(message)) return 'spaceId must match the specified space.';
+  if (/^Expected a parent task/.test(message)) return 'parentId must identify a task.';
+  if (/^Only tasks support /.test(message)) return 'kind must be task to use rows, children, requirements or dependsOn.';
+  if (/^Invalid description field /.test(message)) return 'Unknown description field. Check schema apply set-description.';
   if (knownErrors.has(message)) return message;
   if (/^Stale (?:space )?revision for /.test(message)) return 'Stale revision. Read plan-tree again.';
   const field = /^(Invalid ID: |Unexpected field: |Invalid )(description\.)?([a-zA-Z]+)\b/.exec(message);
@@ -47,16 +64,36 @@ function diagnostic(message) {
   if (report) return 'Invalid ' + report[1] + '. Expected ' + (reportShape[report[1]] ?? reportShape['hideRevisions?']) + '.';
 }
 
-async function refusal(response, fallback) {
+// Scope a planning refusal with local schema names only. Never echo raw
+// validator text, arbitrary action names or values from the signed request.
+function planningLabel({ verb, argument }, message) {
+  if (verb !== 'apply' && verb !== 'update-tree') return verb;
+  let data;
+  try { data = JSON.parse(argument); } catch { return verb; }
+  const index = /operations\[(\d{1,5})\]/.exec(message)?.[1];
+  const action = verb === 'apply' ? data?.action :
+    data?.operations?.[index ?? (data?.operations?.length === 1 ? 0 : -1)]?.action;
+  return typeof action === 'string' && Object.hasOwn(verb === 'apply' ? applyShapes : updateShapes, action)
+    ? verb + ' ' + action : verb;
+}
+
+async function refusal(response, fallback, planning) {
   if ([400, 409].includes(response.status) && /^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type') ?? '')) {
     const data = await response.json().catch(() => null);
     const detail = diagnostic(data?.error);
+    if (planning) {
+      const label = planningLabel(planning, typeof data?.error === 'string' ? data.error : '');
+      const hint = 'Check input fields and revisions with schema ' + label + ' and plan-tree.';
+      const prefix = detail?.startsWith(label.split(' ').at(-1) + ':') ? planning.verb : label;
+      return Error(fallback + ' ' + prefix + '. ' + (detail || hint));
+    }
     if (detail) return Error(fallback + ' ' + detail);
   }
+  if (planning && response.status === 400) return Error(fallback + ' Check JSON input with schema ' + planningLabel(planning, '') + '.');
   return Error(fallback);
 }
 
-async function get(url, options) {
+async function get(url, options, planning) {
   let response;
   try {
     response = await fetch(url, { ...options, redirect: 'error', signal: AbortSignal.timeout(10000) });
@@ -67,7 +104,7 @@ async function get(url, options) {
     const hint = [401, 403].includes(response.status) ? ' Check the authorised Tailscale login.'
       : response.status === 404 && url.includes('/api/canvases/') ? ' Check that the numbered canvas is open and the target exists.'
       : response.status === 404 ? ' Check the configured space and canvas version.' : '';
-    throw await refusal(response, 'Canvas HTTP ' + response.status + '.' + hint);
+    throw await refusal(response, 'Canvas HTTP ' + response.status + '.' + hint, planning);
   }
   check(response.headers.get('content-type')?.startsWith('application/json'));
   return response.json().catch(() => { throw Error('Invalid canvas JSON response'); });
@@ -435,7 +472,7 @@ async function signedWorkspace(origin, spaceId, verb, argument, root, dryRun) {
   const response = await get(origin + '/api/spaces/' + spaceId + '/proposals', {
     method: 'POST', headers: { origin, 'content-type': 'application/json', 'x-ledger-fixture': '1',
       'x-ledger-key': keyId, 'x-ledger-signature': signature(payload) }, body,
-  });
+  }, command);
   if (dryRun) check(response?.dryRun === true && Object.hasOwn(response, 'result'));
   return response;
 }
@@ -459,6 +496,7 @@ const shared = {
   promote: item,
   'set-description': { ...item, description },
   'set-requirements': { ...item, requirements: 'requirement[]' },
+  'delete-row': promotion,
   'edit-row': { ...promotion, 'title?': 'string', 'link?': 'URL | null', 'completed?': 'boolean' },
   'add-dependency': dependency,
   'remove-dependency': dependency,
@@ -504,6 +542,7 @@ const knownFields = new Set(['action', 'repo', 'operation', 'operations', 'root'
     .flatMap(shape => Object.keys(shape).map(key => key.replace(/\?$/, '')))]);
 
 export function schema(args = []) {
+  args = args.flatMap(arg => arg.trim().split(/\s+/));
   const [command, name] = args;
   const usage = 'schema [apply|update-tree [ACTION] | create-tree | report]';
   const commands = ['apply', 'update-tree', 'create-tree', 'report'];
@@ -511,12 +550,12 @@ export function schema(args = []) {
     preview: '[--space SPACE] COMMAND --dry-run JSON|- (all-spaces-planning)' };
   const shapes = command === 'apply' ? applyShapes : command === 'update-tree' ? updateShapes : null;
   if (!commands.includes(command) || args.length > 2 || (args.length === 2 && (!shapes || !Object.hasOwn(shapes, name))))
-    throw Error('Expected ' + usage);
+    throw Error('Expected ' + usage + (shapes ? '. Valid actions: ' + Object.keys(shapes).join(', ') : ''));
   const info = { command, usage: command + ' [--dry-run] JSON|-', optional: 'Keys ending in ? are optional. Omit the ? in JSON.',
     ID: '1-128 ASCII letters, digits, underscores or hyphens' };
   if (command === 'report') return { ...info, input: reportShape,
     rules: 'Include review exactly for Review. Use Waiting for external PRs. Use hideRevisions only to correct earlier reports.' };
-  const types = { URL: 'http, https or t3-thread', requirement: 'One per category, e.g. repo.owner.name, runtime.node22, tool.xcode',
+  const types = { URL: 'http, https or t3-thread', requirement: requirementRule,
     revision: 'Use observed integers. New placements and dependencies start at 0.', operation: 'Fresh ID per edit. Reuse for identical retries.' };
   if (command === 'create-tree') return { ...info, types, Child: child, oneOf: [
     { ...treeBase, root: { ...node, 'kind?': 'task | idea' } },
@@ -528,7 +567,7 @@ export function schema(args = []) {
     const operation = command === 'apply' ? { operation: 'ID' } : action === 'add-child' ? {} : { 'operation?': 'ID' };
     actions[action] = { action, ...operation, ...fields };
   }
-  const rules = 'edit-row needs at least one of title, link or completed.';
+  const rules = 'edit-row needs at least one of title, link or completed. edit-row and delete-row require an unpromoted inline row and its current revision. For a promoted row, update the child task instead. A Verified child report counts toward parent progress.';
   if (command === 'apply') return { ...info, types, rules, actions };
   return { ...info, types, rules: rules + ' rootRevision requires rootId. Supply at least one operation.',
     input: { ...treeBase, 'rootId?': 'ID', 'rootRevision?': 'item revision', operations: 'array of actions below' },

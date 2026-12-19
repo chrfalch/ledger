@@ -1,10 +1,13 @@
-# Ledger Everywhere 0.10.0
+# Ledger Everywhere 0.11.0
 
 All-spaces planners can run `reviews [PARENT_ID]` for pending requests, including folded tasks. New Review reports require a reviewer, check and evidence as shown in the skill.
 
 The pilot gives agents an on-demand canvas reader and a short skill.
 M5 Pro 1 keeps the database. No checkout, secret, background service,
 startup hook or harness-specific SDK is required on the client.
+
+Use `spaces` to inspect configured repositories. For a scoped v1 import,
+see the [trusted host rehearsal](../migration/import-tree.md).
 
 Every profile includes an offline JSON reference. Run `ledger-v2 schema`
 to list actions or `ledger-v2 schema update-tree edit-row` for a single
@@ -17,8 +20,8 @@ Use Node 22+ on a trusted operator account with Tailscale access to the
 canvas. From this directory, package the release with
 
 ```sh
-COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.10.0.tgz install.mjs client.mjs spaces.mjs skill/SKILL.md README.md PILOT.md
-shasum -a 256 ledger-everywhere-0.10.0.tgz
+COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.11.0.tgz install.mjs client.mjs spaces.mjs skill/SKILL.md README.md PILOT.md
+shasum -a 256 ledger-everywhere-0.11.0.tgz
 ```
 
 Transfer the archive privately. Compare its SHA-256 with the approved

@@ -68,3 +68,11 @@ each cumulative counter against the response increment. Missing or inconsistent
 counters stop the import. Replaying the same packet is safe. Cached input is
 included in total tokens. The report covers imported workers only, excludes
 unattributed parent conversation usage and makes no price or quota inference.
+
+With checkout evidence enabled, a successful `xcodebuild -version` probe
+emits one label such as `tool.xcode.27.3` for the selected developer
+directory. Build IDs stay local. Legacy `tool.xcode` satisfies only the
+unversioned requirement. Quote constraints like `'tool.xcode>=27.3'` or
+`'tool.xcode=27.3'` in a shell. Placement compares one to three numeric
+components with missing parts treated as zero. Conflicting or unknown
+versions disqualify the host for either version constraint.

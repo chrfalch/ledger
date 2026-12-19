@@ -10,6 +10,16 @@ test('only verified, explicitly named checkouts and working tools leave the mach
     if (args[1] === '--verify' && cwd === '/broken') throw Error('no commit');
     return 'true';
   });
-  assert.deepEqual(result.slice(1), ['repo.org.project', 'tool.xcode']);
+  assert.deepEqual(result.slice(1), ['repo.org.project', 'tool.xcode.27.2']);
   assert.deepEqual(await tools(config, async () => { throw Error('private'); }), [result[0]]);
+});
+
+test('Xcode reports one numeric version label without build IDs or raw output', async () => {
+  for (const [output, expected] of [
+    ['Xcode 27.3.1\nBuild version 123', ['tool.xcode.27.3.1']],
+    ['Xcode 27.3 beta', []], ['Xcode 27.3-beta.1', []], ['Xcode unknown', []], ['Xcode 27.03', []],
+  ] as const) {
+    const labels = await tools('{}', async () => output);
+    assert.deepEqual(labels.slice(1), expected);
+  }
 });

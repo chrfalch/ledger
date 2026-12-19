@@ -103,7 +103,11 @@ separate from this live preview.
 
 Open a task's details and expand **Where to run this task · Codex**.
 Choose a local checkout, the worker's Node major version and optionally
-Xcode. Each selected requirement must appear in the same fresh report.
+Xcode. A fresh report must satisfy all requirements together. Leave
+the Xcode version blank for any Xcode (`tool.xcode`), enter a minimum
+(`tool.xcode>=27.3`), or select **Match exactly** (`tool.xcode=27.3`).
+Only the active developer directory counts. A machine with an unknown
+version cannot satisfy a version constraint.
 A saved requirement remains selected even when no machine reports it.
 Choose **Save requirements** to share the selection across every space
 containing the task. Old browser choices are private drafts until saved.

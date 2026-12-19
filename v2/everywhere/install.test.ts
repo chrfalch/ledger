@@ -94,13 +94,13 @@ test('all-space planning is explicit and rollback restores the prior profile', t
   assert.equal(run(cli, 'doctor').profile, 'selected-planning');
 });
 
-test('0.10.0 ships the complete planning reference offline on read-only installations', t => {
+test('0.11.0 ships the complete planning reference offline on read-only installations', t => {
   const { cli, run, install } = fixture(t);
-  assert.equal(install().version, '0.10.0');
+  assert.equal(install().version, '0.11.0');
   const index = run(cli, 'schema');
   assert.deepEqual(run(cli, '--help').planning, index);
-  assert.equal(index.apply.length, 17);
-  assert.equal(index['update-tree'].length, 15);
+  assert.equal(index.apply.length, 18);
+  assert.equal(index['update-tree'].length, 16);
   const apply = run(cli, 'schema', 'apply');
   assert.deepEqual(Object.keys(apply.actions), index.apply);
   assert.equal(apply.actions['create-row'].revision, 0);
@@ -109,6 +109,14 @@ test('0.10.0 ships the complete planning reference offline on read-only installa
   const update = run(cli, 'schema', 'update-tree', 'create-row');
   assert.deepEqual(Object.keys(update.actions), ['create-row']);
   assert.equal(update.actions['create-row']['parentRevision?'], 'item revision');
+  assert.deepEqual(run(cli, 'schema', 'update-tree create-row'), update);
+  assert.match(run(cli, 'schema', 'update-tree edit-row').rules, /promoted row.*child task/);
+  for (const verb of ['apply', 'update-tree']) {
+    const del = run(cli, 'schema', verb, 'delete-row');
+    assert.equal(del.actions['delete-row'].revision, 'row revision');
+    assert.match(del.types.requirement, /tool\.xcode>=27\.3/);
+  }
+  assert.throws(() => run(cli, 'schema', 'update-tree invalid-action'), /Valid actions.*delete-row/);
   assert.equal(run(cli, 'schema', 'create-tree').oneOf.length, 2);
   assert.match(run(cli, 'schema', 'report').input.stage, /Waiting/);
   assert.throws(() => run(cli, 'schema', 'apply', '__proto__'), /Expected schema/);

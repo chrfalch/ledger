@@ -145,6 +145,18 @@ description. Read it first and preserve context, goal, acceptanceCriteria
 (strings), links (array) and any optional repository (GitHub owner/name),
 branch and pullRequest (full GitHub PR URL) unless changing them deliberately.
 
+Use `delete-row` with parentId, rowId and the observed row revision for
+an authorised inline row removal. A promoted row represents a child task.
+Report progress on that child. Editing or deleting its source row is refused.
+A minimum Xcode version uses `tool.xcode>=27.3`, an exact version uses
+`tool.xcode=27.3`. An unversioned machine report proves neither.
+
+For a requested one-time v1 tree import, see `v2/migration/import-tree.md`
+on the trusted host. Run `node --import tsx v2/migration/import-tree.ts
+--db FILE --space ID --repo owner/name --source DIR --dry-run` on a backup
+copy first. Review identities, explicit dependencies and requirements before
+applying an authorised digest. Keep source files and preview output private.
+
 ### Inspect and resolve spaces and task trees
 
 1. Only when asked to inspect spaces or resolve an unspecified space, run

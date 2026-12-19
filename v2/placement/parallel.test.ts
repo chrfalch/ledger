@@ -129,3 +129,13 @@ test('an unfamiliar worker needs no harness integration and a missing provider o
   assert.equal(first.assignment?.provider, 'future-worker');
   assert.equal(second.assignment?.machine, 'b');
 });
+
+test('parallel placement checks Xcode version before reserving capacity', () => {
+  const input = fixture();
+  input.machines[0].capabilities.push('tool.xcode');
+  input.machines[1].capabilities.push('tool.xcode.27.10');
+  input.tasks[0].required.push('tool.xcode>=27.3');
+  assert.equal(parallelAdvice(input, now).decisions[0].assignment?.machine, 'b');
+  input.tasks[0].required = ['tool.xcode=27.3'];
+  assert.equal(parallelAdvice(input, now).decisions[0].assignment, undefined);
+});

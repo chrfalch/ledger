@@ -670,16 +670,21 @@ function executeGuardedPlan(store: PlanningStore, space: Space, plan: CompiledPl
         }
         break;
       }
+      case 'delete-row':
       case 'edit-row': {
         if (!placed.has(cmd.parentId)) throw Error(`Select an item placed in this workspace: ${cmd.parentId}`);
         const parent = getItem(cmd.parentId);
         if (parent?.kind !== 'task') throw Error(`Expected a parent task: ${cmd.parentId}`);
         const row = rows.get(cmd.rowId);
+        // A previously deleted row is absent during retry. Let the atomic writer
+        // check its exact operation receipt and reject any unknown row.
+        if (!row && !inFreshPhase) break;
         if (!row || row.parentId !== cmd.parentId) throw Error(`Unknown row: ${cmd.rowId}`);
         if (row.revision === cmd.revision) {
-          if (row.promoted) throw Error(`Row already promoted: ${cmd.rowId}`);
+          if (row.promoted) throw Error(`${cmd.action}: rowId is promoted to a child task. Update the child task instead.`);
           inFreshPhase = true;
-          row.revision += 1;
+          if (cmd.action === 'delete-row') rows.delete(cmd.rowId);
+          else row.revision += 1;
         } else if (row.revision < cmd.revision || inFreshPhase) {
           throw Error(`Stale revision for row "${cmd.rowId}": expected ${cmd.revision}, current ${row.revision}`);
         }
@@ -1274,6 +1279,15 @@ function updateTreeInTransaction(store: PlanningStore, spaceRef: string, rawInpu
           ...(rowLink !== undefined ? { link: rowLink } : {}),
           ...(step.completed !== undefined ? { completed: step.completed as boolean } : {}),
         });
+        affectedItemIds.add(parentId);
+        break;
+      }
+      case 'delete-row': {
+        assertNoExtraKeys(step, ['action', 'operation', 'parentId', 'rowId', 'revision'], label);
+        const parentId = validId(step.parentId, `${label}.parentId`);
+        const rowId = validId(step.rowId, `${label}.rowId`);
+        const revision = assertNonNegativeRevision(step.revision, `${label}.revision`, 1);
+        commands.push({ action: 'delete-row', operation: stepOp, parentId, rowId, revision });
         affectedItemIds.add(parentId);
         break;
       }

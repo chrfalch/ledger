@@ -311,6 +311,7 @@ try {
     await page.mouse.click(point.x, point.y);
     await tip.waitFor({ timeout: 3000 });
     assert.ok((await tip.innerText()).includes(description));
+    if (selector.includes('dependency:')) assert.ok(await page.locator('.edge-muted').count() > 0);
     await page.mouse.move(1, 1);
     assert.ok(await tip.isVisible());
     await page.mouse.click(point.x, point.y);

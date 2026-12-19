@@ -138,6 +138,7 @@ export function workspace(
       case 'promote-and-place':
       case 'create-row':
       case 'edit-row':
+      case 'delete-row':
         if (!command.parentId) throw Error('Invalid ID: parentId');
         entry(command.parentId);
         break;

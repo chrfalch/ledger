@@ -56,3 +56,16 @@ test('report validation identifies the field and accepted values', t => {
   assert.throws(() => store.report({ ...base, review }), /Omit review/);
   assert.throws(() => store.report({ ...base, stage: 'Review', review }), /review.check.*240/);
 });
+
+test('the report note limit counts 240 UTF-16 units, including surrogate pairs', t => {
+  const store = PlanningStore.memory();
+  t.after(() => store.close());
+  store.apply({ action: 'create-space', spaceId: 's', title: 'Space', operation: 's' });
+  store.createAndPlace({ action: 'create', id: 't', title: 'Task', kind: 'task', operation: 'new' }, 's', 'place');
+  const base = { spaceId: 's', itemId: 't', agent: 'Test', stage: 'Waiting' as const, revision: 0 };
+  for (const note of ['a'.repeat(240), '🔔'.repeat(120)]) {
+    assert.equal(store.preview(() => store.report({ ...base, note })).result, 1);
+    assert.throws(() => store.report({ ...base, note: note + 'a' }), /note.*240/);
+  }
+  assert.deepEqual(store.reportHistory('s', 't'), []);
+});

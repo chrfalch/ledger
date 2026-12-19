@@ -27,6 +27,9 @@ test('list public summaries and resolve exact IDs or unique titles per command',
   for (const [spaceId, title] of entries) store.apply({ action: 'create-space', operation: spaceId, spaceId, title });
   assert.deepEqual(await resolve('spaces'), { result: { spaces: entries.map(([id, title]) =>
     ({ id, title, revision: 1, url: url + '/#' + id })) } });
+  store.apply({ action: 'rename-space', operation: 'repo', spaceId: 'a', title: 'Project Alpha',
+    revision: 1, repositories: ['org/project'] });
+  assert.deepEqual((await resolve('spaces')).result.spaces[0].repositories, ['org/project']);
   for (const ref of ['a', ' PROJECT Alpha '])
     assert.deepEqual(await resolve('--space', ref, 'find', 'Some text'), { space: 'a', args: ['find', 'Some text'] });
   await assert.rejects(resolve('--space', 'Demo', 'selected'), /Ambiguous.*b, c/);
@@ -39,7 +42,7 @@ test('directory reads reject redirects, HTTP failures, malformed and duplicate e
   const entry = { id: 's', title: 'Title', revision: 1 };
   const replies = [
     [302, 'text/html', ''], [403, 'application/json', '[]'], [200, 'text/plain', '[]'],
-    ...['{', '{}', '[null]', JSON.stringify([entry, entry]), ...[{ id: '../evil' }, { revision: 0 }, { title: 42 }]
+    ...['{', '{}', '[null]', JSON.stringify([entry, entry]), ...[{ id: '../evil' }, { revision: 0 }, { title: 42 }, { repositories: ['bad'] }, { repositories: 'org/project' }]
       .map(change => JSON.stringify([{ ...entry, ...change }]))].map(body => [200, 'application/json', body]),
   ] as [number, string, string][];
   const server = createServer((req, res) => {

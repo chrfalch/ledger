@@ -158,6 +158,16 @@ test('trusted planning installation prepares locally, signs one selected change 
   await otherSpace('create-tree', input);
   assert.equal((await otherSpace('list')).length, 2);
   const itemId = created.tree.id;
+  const promoted = store.view('another')!.entries.find(e => e.item.id === itemId)!.rows![0];
+  for (const action of ['edit-row', 'delete-row']) {
+    const op = { action, parentId: itemId, rowId: promoted.rowId, revision: promoted.revision,
+      ...(action === 'edit-row' ? { completed: true } : {}) };
+    for (const verb of ['apply', 'update-tree']) {
+      const input = verb === 'apply' ? { ...op, operation: 'trial' } : { operation: 'trial', operations: [op] };
+      await assert.rejects(otherSpace(verb, '--dry-run', JSON.stringify(input)),
+        new RegExp('400.*' + action + '.*rowId.*child task'));
+    }
+  }
   const operations = [{ action: 'rename', id: itemId, revision: store.get(itemId)!.revision, title: 'Renamed' }];
   const editInput = JSON.stringify({ operation: 'edit-op', operations });
   assert.equal((await otherSpace('update-tree', '--dry-run', editInput)).dryRun, true);
@@ -294,6 +304,8 @@ test('HTTP refusals disclose only recognised validation details', async t => {
   for (const [error, expected] of [
     ['Invalid description.goal (expected a string)', /description.goal.*string/],
     ['Invalid ID: parentId', /parentId/],
+    ['Row already promoted: SECRET', /rowId.*child task/],
+    ['Invalid task requirement', /tool.xcode=27.3.*tool.xcode>=27.3/],
     ['operations[3]: Invalid description.goal (expected a string)', /operations.*3.*description.goal.*string/],
     ['Unexpected field "repo" in operations[2]. Allowed fields are SECRET', /operations.*2.*repo/],
     ['Stale space revision for SECRET', /Stale revision/],

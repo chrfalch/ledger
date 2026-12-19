@@ -1,3 +1,4 @@
+import { meetsRequirement } from '../core/requirements.js';
 import type { Fleet } from '../server/fleet.js';
 
 type Machine = Fleet['machines'][number];
@@ -10,6 +11,9 @@ export function freshness(lastSeen: number, now: number) {
 export function capabilityName(label: string) {
   if (label.startsWith('repo.')) return label.slice(5).replace('.', '/');
   if (label.startsWith('runtime.node')) return 'Node ' + label.slice(12);
+  if (label.startsWith('tool.xcode>=')) return 'Xcode ≥ ' + label.slice('tool.xcode>='.length);
+  if (label.startsWith('tool.xcode=')) return 'Xcode = ' + label.slice('tool.xcode='.length);
+  if (label.startsWith('tool.xcode.')) return 'Xcode ' + label.slice('tool.xcode.'.length);
   if (label === 'tool.xcode') return 'Xcode';
   if (label === 'neon.completed.24h') return 'Neon completed a run in the last 24h';
   if (label === 'codex.quota') return 'Codex CLI';
@@ -21,7 +25,7 @@ function candidate(machine: Machine, now: number, required: string[]) {
   const age = freshness(lastSeen, now);
   if (age === 'ahead') return { id, reason: 'Check the clock' } as const;
   if (age === 'stale') return { id, reason: 'Waiting for a fresh report' } as const;
-  const missing = required.filter(label => !capabilities.includes(label));
+  const missing = required.filter(label => !meetsRequirement(capabilities, label));
   if (missing.length) return { id, reason: 'Unverified: ' + missing.map(capabilityName).join(', ') } as const;
   if (subscriptionRemaining === null || !capabilities.includes('codex.quota'))
     return { id, reason: 'Codex quota unverified' } as const;
