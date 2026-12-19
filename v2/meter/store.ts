@@ -371,6 +371,7 @@ CREATE TABLE usage_records (
 ) STRICT;
 CREATE TABLE meter_events (
   ${EVENT_COLUMNS},
+  installation TEXT,
   ingested_at INTEGER NOT NULL
 ) STRICT;
 CREATE TABLE offline_gaps (
@@ -828,6 +829,11 @@ export class HubMeterStore {
         acceptedUsageKeys.push(record.dedupKey);
       }
 
+      // Old hubs did not retain the uploader. Leave those rows unknown, even on replay.
+      if (batch.events.length && !this.#db.prepare(
+        "SELECT 1 FROM pragma_table_info('meter_events') WHERE name='installation'"
+      ).get()) this.#db.exec('ALTER TABLE meter_events ADD COLUMN installation TEXT');
+
       for (const rawEvent of batch.events) {
         const event = normalizeSourceEvent(rawEvent);
         const existingRow = this.#db
@@ -840,17 +846,19 @@ export class HubMeterStore {
               INSERT INTO meter_events (
                 source_event_id, task_id, parent_task_id, kind, at, answered, started_at, ended_at,
                 session_id, run_id, attempt_id, delegate_role, workflow_version, stage, outcome,
-                attempt_status, ingested_at
-              ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                attempt_status, ingested_at, installation
+              ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             `)
             .run(
               event.sourceEventId, event.taskId, event.parentTaskId, event.kind, event.at,
               event.answered, event.startedAt, event.endedAt, event.sessionId, event.runId,
               event.attemptId, event.delegateRole, event.workflowVersion, event.stage, event.outcome,
-              event.attemptStatus, ingestedAt,
+              event.attemptStatus, ingestedAt, installation,
             );
           insertedEvents += 1;
         } else {
+          if (existingRow.installation != null && existingRow.installation !== installation)
+            throw new Error('Event installation mismatch');
           const decision = compareSourceEvent(rowToEvent(existingRow), event);
           if (decision === 'replace') {
             this.#db
@@ -1048,7 +1056,7 @@ export class HubMeterStore {
         for (const run of [rec.runId, null]) {
           for (const version of [rec.workflowVersion, null]) {
             for (const session of [rec.sessionId, null])
-              metered.add(JSON.stringify([rec.taskId, run, version, rec.attemptId, session]));
+              metered.add(JSON.stringify([rec.installation, rec.taskId, run, version, rec.attemptId, session]));
           }
         }
       }
@@ -1070,8 +1078,8 @@ export class HubMeterStore {
     let answeredClearPoints = 0;
     let sessions = 0;
     let attempts = 0;
-    const failedAttempts = new Set<string>();
-    const unresolvedAttempts = new Set<string>();
+    const failedAttempts = new Map<string, string>();
+    const unresolvedAttempts = new Map<string, string>();
     const activeIntervals: [number, number][] = [];
 
     for (const row of eventRows) {
@@ -1098,15 +1106,18 @@ export class HubMeterStore {
             activeIntervals.push([event.startedAt, event.endedAt]);
           }
           break;
-        case 'attempt':
+        case 'attempt': {
           attempts += 1;
-          if (!metered.has(JSON.stringify([event.taskId, event.runId, event.workflowVersion, event.attemptId, event.sessionId]))) unmeteredAttempt = true;
-          if (event.attemptStatus === 'failed' && event.attemptId) failedAttempts.add(event.attemptId);
-          if (event.attemptStatus === 'unresolved' && event.attemptId) unresolvedAttempts.add(event.attemptId);
+          const identity = JSON.stringify([row.installation, event.taskId, event.runId, event.workflowVersion,
+            event.attemptId, event.sessionId]);
+          if (!metered.has(identity)) unmeteredAttempt = true;
+          if (event.attemptStatus === 'failed' && event.attemptId) failedAttempts.set(identity, event.attemptId);
+          if (event.attemptStatus === 'unresolved' && event.attemptId) unresolvedAttempts.set(identity, event.attemptId);
           if (event.startedAt !== null && event.endedAt !== null) {
             activeIntervals.push([event.startedAt, event.endedAt]);
           }
           break;
+        }
       }
     }
 
@@ -1193,8 +1204,8 @@ export class HubMeterStore {
         unpricedModels: [...unpricedModels].sort(),
         missingUsageCount,
         unuploadedOfflineGaps,
-        failedAttempts: [...failedAttempts].sort(),
-        unresolvedAttempts: [...unresolvedAttempts].sort(),
+        failedAttempts: [...failedAttempts.values()].sort(),
+        unresolvedAttempts: [...unresolvedAttempts.values()].sort(),
         labels,
       }),
     });

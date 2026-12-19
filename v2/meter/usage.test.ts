@@ -1,3 +1,4 @@
+import { DatabaseSync } from 'node:sqlite';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
@@ -104,4 +105,51 @@ test('unknown providers and unmatched workflow attempts cannot establish complet
   assert.equal(task.costCoverage, 'partial');
   assert.ok(task.labels.includes('unsupported-provider'));
   assert.ok(task.labels.includes('unmetered-attempt'));
+});
+
+test('attempt status and final usage stay scoped to installation and run on replay', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'attempt-scope-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const hub = HubMeterStore.open(join(dir, 'hub.sqlite'));
+  try {
+    for (const [installation, runId] of [['one', 'first'], ['one', 'second'], ['two', 'second']]) {
+      const attribution = { installation, taskId: 'task', runId, attemptId: 'a', sessionId: 's', workflowVersion: 'v' };
+      const batch = { installation, batchId: runId,
+        usage: installation === 'two' ? [] : [extractUsageRecord({ attribution, provider: 'anthropic',
+          transcriptId: 'tx', messageId: runId, observedAt: 10, model: 'claude-opus-5-5',
+          usage: { input_tokens: 10, output_tokens: 5 } })],
+        events: [normalizeSourceEvent({ ...attribution, sourceEventId: installation + '-event-' + runId,
+          kind: 'attempt', attemptStatus: 'failed', at: 11 })] };
+      hub.ingest(batch);
+      hub.ingest(batch);
+    }
+    const { coverage } = hub.report('task');
+    assert.deepEqual(coverage.failedAttempts, ['a', 'a', 'a']);
+    assert.ok(coverage.labels.includes('unmetered-attempt'));
+    assert.equal(coverage.status, 'partial');
+  } finally { hub.close(); }
+});
+
+test('legacy event coverage stays unknown on read and upgrade, new event origins cannot change', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'legacy-meter-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'hub.sqlite');
+  const attribution = { installation: 'one', taskId: 'task', runId: 'r', attemptId: 'a', sessionId: 's', workflowVersion: 'v' };
+  const event = normalizeSourceEvent({ ...attribution, sourceEventId: 'old', kind: 'attempt', attemptStatus: 'completed', at: 11 });
+  const hub = HubMeterStore.open(file);
+  try {
+    hub.ingest({ installation: 'one', batchId: 'before', events: [event],
+      usage: [extractUsageRecord({ attribution, provider: 'anthropic', transcriptId: 'tx', messageId: 'm',
+        observedAt: 10, model: 'claude-opus-5-5', usage: { input_tokens: 10, output_tokens: 5 } })] });
+  } finally { hub.close(); }
+  const db = new DatabaseSync(file);
+  try { db.exec('ALTER TABLE meter_events DROP COLUMN installation'); } finally { db.close(); }
+  assert.ok(HubMeterStore.readReports(file, 'task').task.coverage.labels.includes('unmetered-attempt'));
+  const reopened = HubMeterStore.open(file);
+  try {
+    const batch = { installation: 'one', batchId: 'after', events: [event, {...event, sourceEventId: 'new'}], usage: [] };
+    reopened.ingest(batch);
+    assert.throws(() => reopened.ingest({...batch, installation: 'two'}), /installation mismatch/);
+    assert.ok(reopened.report('task').coverage.labels.includes('unmetered-attempt'));
+  } finally { reopened.close(); }
 });
