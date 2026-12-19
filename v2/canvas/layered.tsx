@@ -162,14 +162,16 @@ import { stage, stages, structure, type CardBox } from './groups.js';
 // mostly empty column in every other stage.
 function stageRows(vertices: Vertex[], drawing: Map<string, Position>, w: number) {
   const bands = stages.map((_, i) => vertices.filter(v => v.band === i)).filter(b => b.length);
-  const stageGap = 160;
-  const span = (v: Vertex) => roundUp((v.width ?? width) + 56);
-  const min = Math.max(...vertices.map(span));
-  const cap = Math.max(min, Math.floor((w + 56) / 20) * 20);
   for (const band of bands) band.sort((a, b) => {
     const p = drawing.get(a.id)!, q = drawing.get(b.id)!;
     return p.y - q.y || p.x - q.x;
   });
+  return packRows(bands, w);
+}
+
+function packRows(bands: Vertex[][], w: number) {
+  const span = (v: Vertex) => roundUp((v.width ?? width) + 56);
+  const cap = Math.max(...bands.flat().map(span), Math.floor((w + 56) / 20) * 20);
   const points = new Map<string, Position>();
   let y = 0;
   for (const band of bands) {
@@ -183,9 +185,29 @@ function stageRows(vertices: Vertex[], drawing: Map<string, Position>, w: number
       x += span(v);
       height = Math.max(height, roundUp(v.height));
     }
-    y += height + stageGap;
+    y += height + 160;
   }
   return points;
+}
+
+// Rank explicit prerequisite chains before packing cards with no links by status.
+function dependencyRows(vertices: Vertex[], w: number) {
+  const linked = new Set(vertices.flatMap(v => v.dependencies?.length ? [v.id, ...v.dependencies] : []));
+  let remaining = vertices.filter(v => linked.has(v.id));
+  if (!remaining.length) return undefined;
+  const pending = new Set(remaining.map(v => v.id));
+  const levels: Vertex[][] = [];
+  while (remaining.length) {
+    const level = remaining.filter(v => !v.dependencies?.some(id => pending.has(id)));
+    // Independent task chains can form a cycle when projected onto whole frames.
+    if (!level.length) return undefined;
+    levels.push(level);
+    for (const v of level) pending.delete(v.id);
+    remaining = remaining.filter(v => pending.has(v.id));
+  }
+  const loose = stages.map((_, band) => vertices.filter(v => !linked.has(v.id) && v.band === band))
+    .filter(band => band.length);
+  return packRows([...levels, ...loose], w);
 }
 
 // Lay out the direct members of each frame first. A dependency crossing
@@ -214,6 +236,7 @@ export async function arrangeTree(cards: CardBox[], w: number, h: number) {
       sizes.set(id, { width: child.width + 40, height: child.height + inset + 20, points: child.points });
     }
     const deps = new Map<string, Set<string>>();
+    const prerequisites = new Map<string, Set<string>>();
     for (const [key, id] of holder) {
       const entry = byId.get(key)!.entry;
       for (const dep of [entry.item.parentId, ...entry.dependencyIds ?? []]) {
@@ -221,14 +244,18 @@ export async function arrangeTree(cards: CardBox[], w: number, h: number) {
         if (!from || from === id) continue;
         if (!deps.has(id)) deps.set(id, new Set());
         deps.get(id)!.add(from);
+        if (dep && entry.dependencyIds?.includes(dep)) {
+          if (!prerequisites.has(id)) prerequisites.set(id, new Set());
+          prerequisites.get(id)!.add(from);
+        }
       }
     }
     const vertices = ids.map(id => ({
       id, ...sizes.get(id)!, dependencies: [...deps.get(id) ?? []],
       band: nested ? 0 : stage(byId.get(id)!.entry),
     }));
-    const drawing = await layered(vertices, available, h);
-    const positions = stageRows(vertices, drawing, available);
+    const positions = dependencyRows(vertices.map(v => ({ ...v, dependencies: [...prerequisites.get(v.id) ?? []] })), available)
+      ?? stageRows(vertices, await layered(vertices, available, h), available);
     let right = 0, bottom = 0;
     for (const [id, pos] of positions) {
       const size = sizes.get(id)!;

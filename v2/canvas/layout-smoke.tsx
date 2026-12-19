@@ -44,6 +44,19 @@ for (const [w,h] of [[1400,700],[360,700]]) {
   assert.ok(positions.get('working')!.y < positions.get('planned')!.y);
 }
 
+// Explicit prerequisites set the reading order even across task states.
+const flow = [box('start'), box('left', undefined, ['start']), box('right', undefined, ['start']),
+  box('finish', undefined, ['left', 'right'])];
+flow[3].entry.updates = [{ stage: 'Verified', agent: 'test', at: 0, revision: 1, note: 'ok' }];
+for (const w of [360, 1400]) {
+  const points = await arrangeTree(flow, w, 700);
+  for (const branch of ['left', 'right']) {
+    assert.ok(points.get('start')!.y < points.get(branch)!.y);
+    assert.ok(points.get(branch)!.y < points.get('finish')!.y);
+  }
+  if (w === 1400) assert.equal(points.get('left')!.y, points.get('right')!.y);
+}
+
 import { stageHeadings } from './headings';
 
 tree[7].entry.dependencyIds = ['verified'];
