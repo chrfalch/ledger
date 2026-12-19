@@ -77,3 +77,33 @@ Trial ID was `1d133860-67a5-4505-bc89-fe6523c55936`. The escrow copy stayed
 on M5 Pro 1. This tested loss of the database directory while the key
 remained available. It did not test loss of the entire machine. Both
 temporary workspaces were removed after comparison.
+
+## D.6 · Repeatable recovery across two hosts
+
+Run from the repository root on M5 Pro 1. The second command requires
+the existing trusted SSH alias `mini2` for M5 Pro 2 and matching platforms.
+
+```sh
+node --import tsx --test v2/recovery/*.test.ts v2/ownership/restore.test.ts
+LEDGER_D6_M5_2=1 node --import tsx --test v2/recovery/offhost.test.ts
+```
+
+The off-host test verifies the copied runtime and bundle, loses a receipt,
+reopens the worker, confirms the identical checkpoint twice, then removes
+the disposable hub. Escrow stays outside that directory on the first host.
+The retrieved checkpoint must restore the original evidence. A missing
+receipt prevents both confirmation and restore. Temporary files on both
+machines are removed on normal test teardown.
+
+The offline reconciliation trial keeps a reservation held until a trusted
+owner supplies a matching signed assessment. It can reconstruct an earlier
+pickup without returning a launch permit or settle a confirmed non-start.
+The fixture supplies the owner's public key. Keep the replacement offline
+and fence the old hub before permitting any new work.
+
+The separate ownership snapshot trial rejects stale and forked images
+against a current, independently retained pin. It checks the original
+operation, generation, owner and mandate accounting after restore.
+The pin and image are separate inputs. This trial does not replicate the
+ownership store with the execution checkpoint, recover lost escrow or
+provide automated failover.
