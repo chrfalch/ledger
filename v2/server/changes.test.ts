@@ -7,7 +7,8 @@ import test, { type TestContext } from 'node:test';
 import { handle, recent } from '../follow/recent.js';
 import { FollowStore, type Observation } from '../follow/store.js';
 import { answerNotice, postNotice } from '../follow/work.js';
-import { changes } from './changes.js';
+import { applyPrEdit } from '../client/pr-links.js';
+import { changes, clearChanges, diagnostics } from './changes.js';
 import { openFixture } from './fixture.js';
 
 function setup(t: TestContext) {
@@ -69,4 +70,38 @@ test('global PR references survive seen receipts and exclude standalone and unpl
   assert.deepEqual(changes(sources)!.references, [{ label, state: 'merged', draft: false }]);
   follow.unfollow(ref, task);
   assert.equal(changes(sources)!.references, undefined);
+});
+
+test('explicit PR routing starts at registration, deduplicates and keeps receipts separate from evidence', t => {
+  const { sources, follow } = setup(t);
+  const { store, inboxFile } = sources;
+  const current = { ...obs, at: Date.now() - 100, head: 'a'.repeat(40), draft: false, merged: false, base: 'main' };
+  follow.follow(ref);
+  follow.observe(ref, current);
+  const link = { action: 'link-pr', taskId: task, revision: 0, pr: ref, kind: 'delivery', base: 'main', operation: 'register' };
+  const register = () => applyPrEdit(store, 'canvas', link, inboxFile);
+  const receipt = register();
+  assert.deepEqual(changes(sources)!.spaces, []);
+  follow.observe(ref, { ...current, at: current.at + 1, state: 'closed' });
+  assert.deepEqual(register(), receipt);
+  const sheet = changes(sources, task, 'release')!;
+  assert.equal(sheet.details.length, 1);
+  assert.match(sheet.details[0].deliveryReason!, /closed without merging/);
+  assert.equal(sheet.details[0].url, 'https://github.com/team/project/pull/9');
+  assert.equal(changes(sources)!.spaces.length, 2);
+  assert.equal(diagnostics(sources, 'release')!.lines.at(-1)?.text, sheet.details[0].text);
+  clearChanges(sources, sheet.spaces[0]);
+  assert.deepEqual(changes(sources)!.spaces, []);
+  const history = recent(sources, 'canvas', task);
+  assert.equal(history.length, 1);
+  assert.equal(history[0].seen, true);
+  assert.equal(history[0].deliveryReason, sheet.details[0].deliveryReason);
+  follow.follow(ref, task);
+  follow.observe(ref, { ...current, at: current.at + 2 });
+  const reopened = changes(sources, task, 'canvas')!.details;
+  assert.equal(reopened.length, 1);
+  assert.match(reopened[0].text, /Reopened/);
+  assert.match(reopened[0].deliveryReason!, /Waiting for merge/);
+  follow.observe(ref, { ...current, at: current.at + 3, state: 'merged', merged: true });
+  assert.match(recent(sources, 'canvas', task)[0].deliveryReason!, /merged into/);
 });

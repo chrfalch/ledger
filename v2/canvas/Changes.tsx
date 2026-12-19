@@ -107,7 +107,7 @@ export function PullLink({ url, icon, fallback }: { url: string; icon?: boolean;
   return icon ? <PrIcon {...ref} /> : <PrReference {...ref} label={label} url={pr.url} />;
 }
 
-function ChildPreview({ space, task }: { space: string; task: string }) {
+function ChildPreview({ space, task, allowLinks }: { space: string; task: string; allowLinks?: boolean }) {
   const [summary, setSummary] = useState<Detail[] | null>();
   const receipt = useChanges().spaces.find(g => g.space === space)?.items.find(i => i.task === task);
   useEffect(() => {
@@ -120,7 +120,8 @@ function ChildPreview({ space, task }: { space: string; task: string }) {
   if (!summary) return <small>{summary === null ? 'Open task to retry' : 'Loading…'}</small>;
   // The two journals have independent clocks. Preview the latest of each.
   const last = [summary.findLast(d => !d.url), summary.findLast(d => d.url)].filter(d => !!d);
-  return <small>{last.map(entry => <ChangeVisual key={entry.url ?? 'work'} detail={entry} compact />)}
+  return <small>{last.map(entry => <ChangeVisual key={entry.url ?? 'work'}
+    detail={entry} compact={!allowLinks || !entry.deliveryReason} />)}
     {summary.length > last.length && <>+{summary.length - last.length} more</>}
     {!summary.length && 'No unseen changes'}
   </small>;
@@ -186,10 +187,10 @@ export function ChangeBadge({ space, tasks, titles }: {
       {tasks.length}
     </button>
     {mode && createPortal(<div ref={tip} className="change-preview" id={id} role="tooltip"
-      onPointerEnter={cancel} onPointerLeave={leave}>
+      onPointerEnter={cancel} onPointerLeave={leave} onClick={e => e.stopPropagation()}>
       <strong>What’s new</strong>
       {tasks.slice(0, 3).map(task => <div key={task}><b>{titles.get(task) ?? task}</b>
-        <ChildPreview space={space} task={task} /></div>)}
+        <ChildPreview space={space} task={task} allowLinks /></div>)}
       {tasks.length > 3 && <p>+{tasks.length - 3} other changed tasks</p>}
     </div>, document.body)}
   </>;

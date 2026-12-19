@@ -126,7 +126,8 @@ function PullUpdate({ detail, compact }: { detail: Detail; compact?: boolean }) 
       {outcomes.map(mark => <Badge key={mark[1]} mark={mark} />)}
     </span>}
     {head && !compact && <code title={head}>{head.slice(0, 8)}</code>}
-    {!kind && <span>{detail.text}</span>}
+    {detail.deliveryReason ? <span className="change-message">{detail.deliveryReason}</span>
+      : !kind && <span>{detail.text}</span>}
   </>;
 }
 

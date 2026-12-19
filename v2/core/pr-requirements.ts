@@ -21,6 +21,7 @@ export type PrLink = {
   condition: PrCondition | null;
   base?: string;
   baseline?: number;
+  afterCursor?: number;
 };
 export type PrHandoff = { taskId: string; revision: number; localWorkComplete: boolean };
 export type PrRequirements = { links: PrLink[]; handoffs: PrHandoff[] };
@@ -109,7 +110,7 @@ function authorize(db: DatabaseSync, spaceId: string, taskId?: string) {
 // PlanningStore owns the transaction and space access. PR commands share
 // their own receipt namespace, separate from planning events and tree batches.
 // The pair (taskId, edge) is global across placements. Never partition by space.
-export function applyPrRequirement(db: DatabaseSync, input: PrCommand, verify?: (link: Extract<PrCommand, { action: 'link-pr' }>) => void): PrLink | PrHandoff {
+export function applyPrRequirement(db: DatabaseSync, input: PrCommand, verify?: (link: Extract<PrCommand, { action: 'link-pr' }>) => number | void): PrLink | PrHandoff {
   if (!db.isTransaction) throw Error('Expected a planning transaction');
   const command = canonical(input);
   const { taskId, revision, operation } = command;
@@ -147,9 +148,9 @@ export function applyPrRequirement(db: DatabaseSync, input: PrCommand, verify?: 
     result = { ...prior, ...next, removed: true };
   } else {
     // Lost acknowledgements can be replayed after the observation expires.
-    verify?.(command);
+    const afterCursor = verify?.(command);
     result = { ...next, pr: command.pr, kind: command.kind, condition: command.condition ?? null,
-      removed: false, ...(command.base && { base: command.base }),
+      removed: false, ...(typeof afterCursor === 'number' && { afterCursor }), ...(command.base && { base: command.base }),
       ...(command.condition === 'review' && { baseline: Date.now() }) };
   }
   db.prepare('INSERT INTO pr_events(operation,taskId,edge,revision,request,result) VALUES (?,?,?,?,?,?)').run(

@@ -1,3 +1,4 @@
+import { routePulls } from '../follow/routing.js';
 import { lstatSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import type { PlanningStore } from '../core/planning.js';
@@ -30,7 +31,7 @@ function pulls(file: string | undefined, write: boolean, fn: (db: DatabaseSync) 
 
 // Keep independent receipts for tasks sharing a PR. Honour legacy operator receipts.
 const unseen = `SELECT c.cursor, c.kind, c.body, t.value AS task FROM github_changes c,
-  json_each(c.body,'$.tasks') t WHERE c.kind IN ('observe','gap','reconnect')
+  json_each(ledger_tasks(c.body,c.cursor)) t WHERE c.kind IN ('observe','gap','reconnect')
   AND NOT EXISTS (SELECT 1 FROM github_reads r WHERE r.cursor=c.cursor
     AND r.reader IN ('operator','task:' || t.value)) ORDER BY c.cursor`;
 
@@ -54,15 +55,17 @@ export function changes({ store, inboxFile, workFile, handledFile }: Sources, ta
     }
   });
   pulls(inboxFile, false, db => {
+    const links = placements.flatMap(s => store.readPrRequirements(s.id, target).links);
+    const routes = routePulls(db, links);
     for (const n of db.prepare(unseen).iterate()) {
       const task = String(n.task);
       if (target && target !== task) continue;
       add(task, 'pr', Number(n.cursor));
-      if (target) rows.push(pullDetail(n));
+      if (target) rows.push(pullDetail(n, links));
     }
     if (!target && !space) {
       for (const r of new FollowStore(db, false).list()) {
-        if (r.tasks.some(task => placements.some(s => placed(store, s.id, task)))) references.push(pullReference(r));
+        if (routes.tasks(r).some(task => placements.some(s => placed(store, s.id, task)))) references.push(pullReference(r));
       }
     }
   });
@@ -96,6 +99,7 @@ export function clearChanges({ store, inboxFile, workFile }: Sources, input: unk
   if (items.some(r => r.pr)) {
     if (!inboxFile || !lstatSync(inboxFile).isFile()) throw Error('Missing PR updates');
     pulls(inboxFile, true, db => {
+      routePulls(db, store.readPrRequirements(space).links);
       const mark = db.prepare('INSERT OR IGNORE INTO github_reads(reader,cursor) VALUES (?,?)');
       for (const n of db.prepare(unseen).all()) {
         const r = limits.get(String(n.task));
@@ -153,20 +157,22 @@ export function diagnostics({ store, inboxFile, workFile }: Sources, space: stri
   }
   try {
     pulls(inboxFile, false, db => {
+      const { links } = store.readPrRequirements(space);
+      const routes = routePulls(db, links);
       const recorded = new Set<string>();
       const rows = db.prepare(`SELECT cursor,kind,body FROM github_changes
         WHERE kind IN ('observe','gap','reconnect') AND EXISTS
-        (SELECT 1 FROM json_each(body,'$.tasks') WHERE value IN (SELECT value FROM json_each(?)))
+        (SELECT 1 FROM json_each(ledger_tasks(body,cursor)) WHERE value IN (SELECT value FROM json_each(?)))
         ORDER BY cursor DESC LIMIT 60`).all(scope);
       for (const row of rows.reverse()) {
-        const pull = pullDetail(row).detail;
+        const pull = pullDetail(row, links).detail;
         recorded.add(pull.label + '@' + pull.observedAt);
         timed.push({ key: 'pr-' + row.cursor, source: 'PR', at: pull.observedAt, pull,
-          text: pull.text, tasks: tasks(...JSON.parse(String(row.body)).tasks) });
+          text: pull.text, tasks: tasks(...routes.tasks(JSON.parse(String(row.body)), Number(row.cursor))) });
       }
       // Unchanged polls advance the latest observation without emitting a notification.
       for (const record of new FollowStore(db, false).list()) {
-        const refs = tasks(...record.tasks);
+        const refs = tasks(...routes.tasks(record));
         if (!refs.length) continue;
         const pull = pullDetail({ body: JSON.stringify(record), kind: record.gapAt === null ? 'observe' : 'gap', cursor: 0 }).detail;
         const key = pull.label + '@' + pull.observedAt;

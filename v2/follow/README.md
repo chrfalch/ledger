@@ -178,3 +178,16 @@ result waits. A failed required result blocks until a subsequent refresh.
 Record the local handoff explicitly with `set-pr-handoff`. Once all delivery
 requirements pass, the task displays Ready for verification in the Waiting
 filter. Reports and task prerequisites remain unchanged.
+
+### Delivery changes
+
+Linking a PR records the current observer cursor. Subsequent observations,
+gaps and reconnects appear in What's New on each linked task. A task that
+also follows the same PR receives one entry per change. Its placements share
+a receipt, while another task waiting on the PR keeps its own receipt.
+Marking a change seen leaves the delivery gate intact.
+
+The reason describes the evidence at the time of the event. Read
+`pr-links TASK` for current evidence. Unlinking stops routing via that link,
+including past events in the task view. The underlying journal and any
+independent follows remain intact. Linking does not start a background poll.

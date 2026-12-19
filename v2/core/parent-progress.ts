@@ -30,10 +30,12 @@ export function usesChildProgress(entry: Entry): boolean {
 }
 
 export function displayStage(entry: Entry) {
+  if (entry.foldedDelivery) return entry.foldedDelivery.stage;
   return usesChildProgress(entry) ? entry.childrenProgress?.inherited : ownPath(entry, entry.updates?.[0]?.stage).stage;
 }
 
 export function readyForVerification(entry: Entry): boolean {
+  if (entry.foldedDelivery) return !!entry.foldedDelivery.ready;
   return usesChildProgress(entry) ? !!entry.childrenProgress?.ready : !!ownPath(entry, entry.updates?.[0]?.stage).ready;
 }
 
@@ -100,6 +102,12 @@ export function parentProgress(entries: Entry[], reports: Map<string, Update[]>,
       result = inherit ? { stage: inherited, incomplete, ready } : own.stage ? own : planned(entry);
     } else {
       result = own.stage ? own : planned(entry);
+    }
+    // A folded task can still be opened through What's New. Keep only
+    // its status, without projecting hidden PRs or prerequisite details.
+    if (!visible.has(id) && entry.delivery) {
+      const status = children?.length && derives(entry, report) ? result : own;
+      entry.foldedDelivery = { stage: status.stage, ready: status.ready };
     }
     resolved.set(id, result);
     return result;

@@ -41,6 +41,7 @@ export type RemovedDependency = DependencyEdge & { revision: number; removed: tr
 type SpaceEntry = {
   updates?: Update[];
   delivery?: Delivery;
+  foldedDelivery?: { stage?: Update['stage']; ready?: boolean };
   childrenProgress?: { ready?: boolean; verified: number; total: number; incomplete?: boolean; inherited?: Update['stage'] };
   item: Item;
   placement: Placement;

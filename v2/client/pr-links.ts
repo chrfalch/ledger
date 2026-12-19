@@ -18,7 +18,7 @@ export function applyPrEdit(store: PlanningStore, spaceId: string, raw: Record<s
     try {
       ref = access(file, false, inbox => {
         const resolved = resolvePr(inbox, link.pr.repo + '#' + link.pr.number);
-        return { ...resolved, record: inbox.get(resolved) };
+        return { ...resolved, record: inbox.get(resolved), afterCursor: inbox.cursor() };
       });
     } catch { ref = null; }
     if (!ref) throw Error('Refresh the followed PR before linking');
@@ -33,6 +33,7 @@ export function applyPrEdit(store: PlanningStore, spaceId: string, raw: Record<s
         ? 'Refresh required checks with check-required before linking'
         : 'Refresh complete review evidence before linking');
     }
+    return ref.afterCursor;
   });
 }
 

@@ -20,6 +20,7 @@ export type Observation = {
   checks: string; reviews: string; comments: string;
 };
 export type Followed = Ref & {
+  reopened?: boolean;
   changes?: string[];
   changedReviews?: ReviewState[];
   standalone: boolean; tasks: string[]; active: boolean;
@@ -43,9 +44,9 @@ function differences(old: Observation, next: Observation) {
     old[key] !== next[key] || (key === 'state' && old.draft !== undefined && next.draft !== undefined &&
       old.draft !== next.draft));
   if (old.base !== undefined && next.base !== undefined && old.base !== next.base) changes.push('base');
-  if (!changes.includes('checks') && old.checksEvidence && next.checksEvidence &&
-      JSON.stringify(old.checksEvidence.required) !== JSON.stringify(next.checksEvidence.required)) changes.push('checks');
-  if (!changes.includes('reviews') && old.reviewEvidence && next.reviewEvidence &&
+  if (!changes.includes('checks') &&
+      JSON.stringify(old.checksEvidence?.required) !== JSON.stringify(next.checksEvidence?.required)) changes.push('checks');
+  if (!changes.includes('reviews') &&
       JSON.stringify(old.reviewEvidence) !== JSON.stringify(next.reviewEvidence)) changes.push('reviews');
   return changes;
 }
@@ -73,6 +74,10 @@ export class FollowStore {
   get(key: Key): Followed | undefined {
     const row = this.db.prepare('SELECT body FROM github_follows WHERE id=?').get(keyOf(key));
     return row && decode(row.body);
+  }
+
+  cursor() {
+    return Number(this.db.prepare('SELECT COALESCE(MAX(cursor),0) AS last FROM github_changes').get()!.last);
   }
 
   list() {
@@ -149,7 +154,8 @@ export class FollowStore {
           const changedReviews = changes?.includes('reviews') && previous && current
             ? next?.reviewStates?.filter((_, i) => !previous.includes(current[i])) : undefined;
           this.db.prepare('INSERT INTO github_changes(kind,body) VALUES (?,?)')
-            .run(kind, JSON.stringify({ ...record, changes, changedReviews }));
+            .run(kind, JSON.stringify({ ...record, changes, changedReviews,
+              ...(old?.state === 'closed' && next?.state === 'open' && { reopened: true }) }));
         }
       }
       this.db.exec('COMMIT');
