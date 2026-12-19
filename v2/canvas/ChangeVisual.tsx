@@ -59,7 +59,7 @@ function lifecycle({ state, draft }: PrState): Mark {
   return ['git-pull-request', 'Unknown', 'neutral'];
 }
 
-function Icon({ name }: { name: keyof typeof paths }) {
+export function Icon({ name }: { name: keyof typeof paths }) {
   return <svg className="change-icon" width="16" height="16" viewBox="0 0 16 16" fill="currentColor"
     aria-hidden="true" focusable="false"><path d={paths[name]} /></svg>;
 }

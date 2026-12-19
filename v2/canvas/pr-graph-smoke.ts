@@ -62,15 +62,37 @@ try {
   assert.equal(await link.getAttribute('href'), 'https://github.com/expo/expo/pull/42');
   assert.match(await first.innerText(), /Draft/);
   assert.match(await second.innerText(), /Stale/);
+  assert.deepEqual(await first.evaluate(el => [el.clientWidth,el.clientHeight]), [186,96]);
+  const summary = first.getByRole('button', { name: /Details for/ });
+  await summary.hover();
+  const details = page.locator('.pull-tip');
+  await details.getByText(/Checked/).waitFor();
+  await page.keyboard.press('Escape');
+  await details.waitFor({ state: 'hidden' });
   const edges = page.locator('.react-flow__edge-pull');
   await edges.nth(2).waitFor({ state: 'attached' });
   assert.equal(await edges.count(), 3);
+  assert.equal(await edges.locator('.react-flow__edge-path[marker-end]').count(), 2);
+  assert.equal(await page.locator('.tracking .react-flow__edge-path[marker-end]').count(), 0);
+  for (const [edge, target] of [
+    [edges.first(), first],
+    [page.locator('.react-flow__edge-dependency').first(), page.locator('.react-flow__node[data-id=compile]')],
+  ]) {
+    const end = await edge.locator('.react-flow__edge-path').evaluate(el => {
+      const path = el as SVGPathElement;
+      const point = path.getPointAtLength(path.getTotalLength()).matrixTransform(path.getScreenCTM()!);
+      return { x: point.x, y: point.y };
+    });
+    const rect = (await target.boundingBox())!;
+    assert.ok(end.x >= rect.x - 10 && end.x <= rect.x + rect.width + 10 &&
+      end.y >= rect.y - 10 && end.y <= rect.y + rect.height + 10, 'Arrow lands at the requirement');
+  }
   assert.equal(store.view('s')!.entries.find(e => e.item.id === 'root')!.childrenProgress?.total, 2);
   const merge = first.getByRole('button', { name: /compile requires merge/ });
   const tip = page.locator('.edge-tip');
   const point = await edges.first().locator('.react-flow__edge-interaction').evaluate(el => {
     const path = el as SVGPathElement;
-    const screen = path.getPointAtLength(30).matrixTransform(path.getScreenCTM()!);
+    const screen = path.getPointAtLength(path.getTotalLength() - 12).matrixTransform(path.getScreenCTM()!);
     return { x: screen.x, y: screen.y };
   });
   await page.mouse.move(point.x, point.y);
@@ -122,6 +144,10 @@ try {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.reload();
   await page.getByTitle('Fit to view').click();
+  await summary.tap();
+  await details.getByText(/Checked/).waitFor();
+  await summary.tap();
+  await details.waitFor({ state: 'hidden' });
   await merge.tap();
   await tip.waitFor();
   assert.match(await tip.innerText(), /compile requires merge/);

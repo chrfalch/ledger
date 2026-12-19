@@ -178,8 +178,11 @@ function Card({ positionAbsoluteX, data, id, height, width: cardWidth }: NodePro
 
 const nodeTypes = { card: Card, pull: PullRequest };
 
-function Curve({ sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition, markerEnd, interactionWidth }: EdgeProps) {
-  const [path] = getBezierPath({ sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition });
+function Curve({ data, sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition, markerEnd, interactionWidth }: EdgeProps) {
+  // Leave a straight landing segment for the condition label and arrow.
+  const stem = Number(data?.stem ?? 0);
+  const [curve] = getBezierPath({ sourceX, sourceY, sourcePosition, targetX, targetY: targetY - stem, targetPosition });
+  const path = stem ? curve + ' L ' + targetX + ' ' + targetY : curve;
   return <BaseEdge path={path} markerEnd={markerEnd} interactionWidth={interactionWidth} />;
 }
 
@@ -571,7 +574,7 @@ export function Canvas({ prNodes, camera, recordCamera, filterLayout, recordLayo
       const start = visible.get(a) ?? from;
       const end = visible.get(b) ?? to;
       edges.push({
-        id: `dependency:${source}:${id}`, source: start.id, target: end.id, data: { task: id }, ...anchors(start, end), zIndex: edgeZ(start.id, end.id),
+        id: `dependency:${source}:${id}`, source: end.id, target: start.id, data: { task: id }, ...anchors(end, start), zIndex: edgeZ(start.id, end.id),
         type: 'dependency', className: 'dependency', ariaLabel: `${item.title} waits for ${from.data.item.title}`,
         markerEnd: { type: MarkerType.ArrowClosed, color: 'var(--dependency)', width: 16, height: 16 },
       });

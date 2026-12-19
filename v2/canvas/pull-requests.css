@@ -1,47 +1,58 @@
 .pull-node {
+  position: relative;
   height: 100%;
   background: var(--surface);
   color: var(--text);
   border: 1px solid var(--border-strong);
-  border-radius: 12px;
-  padding: 10px 12px;
-  font-size: 13px;
+  border-radius: 8px;
+  padding: 6px 9px;
   pointer-events: auto;
 }
 .pull-node .react-flow__handle { visibility: hidden; }
-.pull-node .pr-reference { display: flex; height: 26px; }
+.pull-node .pr-reference { display: flex; height: 22px; }
 .pull-node .pr-state { margin-left: auto; flex: none; }
-.pull-node strong {
+.pull-node .pull-summary {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  font: 12px/16px system-ui;
+  cursor: help;
+}
+.pull-summary strong {
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
   overflow-wrap: anywhere;
-  font-size: 15px;
-  line-height: 19px;
-  height: 38px;
-  margin: 4px 0;
+  font-size: 13px;
+  font-weight: 600;
+  height: 32px;
+  margin: 4px 0 6px;
 }
-.pull-node > span:not(.pr-reference) { display: block; line-height: 18px; color: var(--muted); }
-.pull-node a, .pull-node > span:not(.pr-reference), .pull-node button span {
+.pull-signals { display: flex; gap: 8px; color: var(--muted); }
+.pull-signals span {
   white-space: nowrap;
   text-overflow: ellipsis;
   overflow: hidden;
 }
-.pull-node button {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  width: 100%;
-  height: 40px;
-  border: none;
-  border-top: 1px solid var(--border);
-  border-radius: 0;
-  padding: 0 2px;
-  background: transparent;
-  color: var(--text);
-  font-size: 13px;
+.pull-signals svg { width: 13px; height: 13px; vertical-align: -2px; margin-right: 4px; }
+.pull-node .pull-condition {
+  position: absolute;
+  transform: translateX(-50%);
+  background: var(--surface);
+  border: 1px solid color-mix(in srgb, currentColor 45%, transparent);
+  border-radius: 99px;
+  color: var(--dependency);
+  padding: 0 9px;
+  min-height: 26px;
+  height: 26px;
+  font: 600 12px/1 system-ui;
+  text-transform: capitalize;
 }
-.pull-node button b { color: var(--accent); text-transform: capitalize; }
-.pull-node button:hover, .pull-node button[aria-pressed=true] { background: var(--muted-bg); }
+.pull-condition[data-tracking=true] { color: var(--accent); }
+.pull-node .pull-condition:hover, .pull-node .pull-condition[aria-pressed=true] { border-color: currentColor; }
 .tracking .react-flow__edge-path { stroke-dasharray: 2 5; }
