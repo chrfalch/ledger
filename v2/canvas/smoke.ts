@@ -753,7 +753,7 @@ try {
   await spaces.click();
   await button('New space').waitFor();
   await page.keyboard.press('End');
-  await button('Rename space').and(page.locator(':focus')).waitFor();
+  await button('Removed spaces').and(page.locator(':focus')).waitFor();
   await page.keyboard.press('Home');
   await page.locator('.space-option').first().and(page.locator(':focus')).waitFor();
   assert.deepEqual(await graph.boundingBox(), bounds);

@@ -22,7 +22,7 @@ function snapshot(row: Row, now: number): CanvasSnapshot {
 // Session tokens never leave the browser registration path. The public
 // identity fences reuse of a number; neither is an access credential.
 export class CanvasRegistry {
-  constructor(private db: DatabaseSync, private clock = Date.now) {}
+  constructor(private db: DatabaseSync, private clock = Date.now, private archived = (_id: string) => false) {}
 
   private write(fn: () => CanvasSnapshot) {
     const nested = this.db.isTransaction;
@@ -41,7 +41,7 @@ export class CanvasRegistry {
     if (!Number.isInteger(number) || number < 1 || number > 999) throw new CanvasError(400, 'Invalid canvas number');
     const exists = this.db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='canvas_sessions'").get();
     const row = exists && this.db.prepare('SELECT * FROM canvas_sessions WHERE number=?').get(number) as Row | undefined;
-    if (!row || now - row.lastSeen >= activeMs || now < row.lastSeen)
+    if (!row || this.archived(row.spaceId) || now - row.lastSeen >= activeMs || now < row.lastSeen)
       throw new CanvasError(404, 'Canvas unavailable');
     return row;
   }
@@ -75,7 +75,7 @@ export class CanvasRegistry {
       throw new CanvasError(400, 'Invalid canvas session');
     return this.write(() => {
       const now = this.clock();
-      if (!this.db.prepare('SELECT 1 FROM spaces WHERE id=?').get(spaceId)) throw new CanvasError(404, 'Unknown space');
+      if (this.archived(spaceId) || !this.db.prepare('SELECT 1 FROM spaces WHERE id=?').get(spaceId)) throw new CanvasError(404, 'Unknown space');
       this.db.exec(`
         CREATE TABLE IF NOT EXISTS canvas_sessions (
           number INTEGER PRIMARY KEY CHECK(number BETWEEN 1 AND 999),
@@ -129,7 +129,7 @@ export class CanvasRegistry {
         if (!id(target) || (action !== 'open' && action !== 'highlight' && action !== 'focus'))
           throw new CanvasError(400, 'Invalid canvas command');
         const open = action === 'open';
-        const found = open ? this.db.prepare('SELECT 1 FROM spaces WHERE id=?').get(target)
+        const found = open ? !this.archived(target) && this.db.prepare('SELECT 1 FROM spaces WHERE id=?').get(target)
           : this.db.prepare('SELECT 1 FROM placements WHERE spaceId=? AND itemId=? AND removed=0').get(row.spaceId, target);
         if (!found) throw new CanvasError(404, 'Unknown canvas target');
         row.cue = JSON.stringify({ action, space: open ? target : row.spaceId, id: open ? undefined : target, nonce: randomUUID() });

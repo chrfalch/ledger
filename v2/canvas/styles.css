@@ -721,3 +721,20 @@ main { --dependency: light-dark(#a04409, #fbbf77); }
   .agent-badge { bottom: 72px; }
   .agent-badge button { min-height: 44px; min-width: 44px; }
 }
+
+dialog.space-removal {
+  margin: auto;
+  width: min(400px, calc(100% - 32px));
+  height: auto;
+  max-height: 85dvh;
+  padding: 22px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  overflow-wrap: anywhere;
+}
+.space-removal h2 { font-size: 18px; }
+.space-removal p { margin-top: 12px; line-height: 1.5; }
+.space-removal footer, .space-removal > div {
+  display: flex; gap: 12px; align-items: center; justify-content: space-between; margin-top: 18px;
+}
+.space-removal footer { justify-content: flex-end; flex-wrap: wrap; }

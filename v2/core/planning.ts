@@ -445,7 +445,7 @@ export class PlanningStore {
     return this.#transaction(() => this.#record(command));
   }
 
-  get canvases() { return new CanvasRegistry(this.#db); }
+  get canvases() { return new CanvasRegistry(this.#db, Date.now, id => this.#archived(id)); }
 
   #checkProposal(p: Proposal | TreeProposal, replay: boolean) {
     let selection;
@@ -597,6 +597,7 @@ export class PlanningStore {
       if (this.#treeGuard || prior.request !== request) throw Error('Operation reused with different inputs');
       return JSON.parse(String(prior.result)) as Result;
     }
+    if ('spaceId' in command && this.#archived(command.spaceId)) throw Error('Space removed');
     let item: string | null = null;
     let space: string | null = null;
     let rowId: string | null = null;
@@ -927,7 +928,7 @@ export class PlanningStore {
   // Provision lazily on write so opening an older fixture remains read-only.
   preferences(space: string, viewer: string, update?: import('./preferences.js').Preferences) {
     return this.#transaction(() => {
-      if (!this.#db.prepare('SELECT 1 FROM spaces WHERE id=?').get(space)) return undefined;
+      if (this.#archived(space) || !this.#db.prepare('SELECT 1 FROM spaces WHERE id=?').get(space)) return undefined;
       if (update) {
         this.#db.exec(`CREATE TABLE IF NOT EXISTS view_preferences (
           space TEXT NOT NULL REFERENCES spaces(id), viewer TEXT NOT NULL,
@@ -943,13 +944,42 @@ export class PlanningStore {
     }, update ? 'write' : 'read');
   }
 
+  // Keep archived placements intact so restoring a space also restores its layout.
+  // Older schema-4 stores may be opened read-only before the first removal.
+  #archiveExists() {
+    return !!this.#db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='removed_spaces'").get();
+  }
+
+  #archived(id: string) {
+    return this.#archiveExists() && !!this.#db.prepare('SELECT 1 FROM removed_spaces WHERE id=?').get(id);
+  }
+
+  removedSpaces() {
+    return this.#transaction(() => this.#archiveExists() ? this.#db.prepare(
+      'SELECT id,title,revision FROM spaces JOIN removed_spaces USING(id) ORDER BY title,id'
+    ).all().map(row => ({ id: String(row.id), title: String(row.title), revision: Number(row.revision) })) : [], 'read');
+  }
+
+  setSpaceRemoved(id: string, revision: number, removed: boolean) {
+    return this.#transaction(() => {
+      if (this.#archived(id) === removed ||
+          !this.#db.prepare('UPDATE spaces SET revision=revision+1 WHERE id=? AND revision=?').run(id, revision).changes)
+        throw Error('Stale revision');
+      this.#db.exec('CREATE TABLE IF NOT EXISTS removed_spaces(id TEXT PRIMARY KEY REFERENCES spaces(id)) STRICT');
+      this.#db.prepare(removed ? 'INSERT INTO removed_spaces VALUES (?)' : 'DELETE FROM removed_spaces WHERE id=?').run(id);
+      return { id, revision: revision + 1, removed };
+    });
+  }
+
   listSpaces(): Space[] {
-    return this.#transaction(() => this.#db.prepare('SELECT id, title, revision FROM spaces ORDER BY id').all()
+    return this.#transaction(() => this.#db.prepare(`SELECT id, title, revision FROM spaces
+      ${this.#archiveExists() ? 'WHERE id NOT IN (SELECT id FROM removed_spaces)' : ''} ORDER BY id`).all()
       .map(row => ({ ...row, ...this.#repositories(row.id as string) }) as Space), 'read');
   }
 
   report(input: Parameters<typeof guardReport>[2]) {
     return this.#transaction(() => {
+      if (this.#archived(input.spaceId)) throw Error('Space removed');
       guardReport(this.#db, this.#reportLocks, input);
       return report(this.#db, input);
     });
@@ -966,6 +996,7 @@ export class PlanningStore {
   }
 
   #view(spaceId: string, pending = false): SpaceView | undefined {
+    if (this.#archived(spaceId)) return undefined;
     const activeRowFilter = this.#hasDetachedRows() ? ' AND r.id NOT IN (SELECT rowId FROM detached_rows)' : '';
     const rows = this.#db.prepare(`
       SELECT s.id AS spaceId, s.title AS spaceTitle, s.revision AS spaceRevision,
@@ -1047,7 +1078,7 @@ export class PlanningStore {
 
   #selection(spaceId: string, update: AgentSelections | undefined, legacy: boolean): AgentSelections | undefined {
     return this.#transaction(() => {
-      if (!this.#db.prepare('SELECT 1 FROM spaces WHERE id=?').get(spaceId)) return undefined;
+      if (this.#archived(spaceId) || !this.#db.prepare('SELECT 1 FROM spaces WHERE id=?').get(spaceId)) return undefined;
       const exists = this.#db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='agentSelections'").get();
       const row = exists && this.#db.prepare('SELECT revision, itemId FROM agentSelections WHERE spaceId=?').get(spaceId);
       const revision = (row?.revision as number | undefined) ?? 0;
@@ -1122,6 +1153,7 @@ export class PlanningStore {
 
   // Removed placements retain their last revision so re-adds can reject stale writes.
   getPlacement(spaceId: string, itemId: string): Placement | RemovedPlacement | undefined {
+    if (this.#archived(spaceId)) return undefined;
     const row = this.#db.prepare(`
       SELECT spaceId, itemId, revision, x, y, folded, bookmarked, removed
       FROM placements WHERE spaceId=? AND itemId=?

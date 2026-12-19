@@ -1,3 +1,4 @@
+import { SpaceRemoval } from './SpaceRemoval';
 import { ChangeProvider } from './Changes';
 import { AgentSelection, AgentBadge } from './AgentSelection';
 import { loadPreferences, readRoute, savePreferences } from './navigation';
@@ -42,6 +43,7 @@ function App() {
   const [filter, setFilter] = useState<StateFilter>(cardStates);
   const [related, setRelated] = useState<string>();
   const [focusId, setFocusId] = useState<string>();
+  const [removal, setRemoval] = useState<'remove' | 'restore'>();
   const [busy, setBusy] = useState(true);
   const [gesturing, setGesturing] = useState(false);
   const [problem, setProblem] = useState<Problem>();
@@ -50,7 +52,7 @@ function App() {
   const bookmarks = entries.filter(entry => entry.placement.bookmarked);
   const ideas = entries.filter(entry => entry.item.kind === 'idea').length;
   const selected = panel && 'id' in panel ? entries.find(entry => entry.item.id === panel.id) : undefined;
-  const disabled = busy || !!problem?.retry;
+  const disabled = busy || !!removal || !!problem?.retry;
   const [explicit, setExplicit] = useState(false);
   const open = (id: string, user = true) => {
     setExplicit(user);
@@ -169,7 +171,14 @@ function App() {
   const detailId = panel?.type === 'details' ? selected?.item.id : undefined;
   const drawer = machinesOpen ? panel.type : undefined;
   useEffect(() => {
-    if (!space) return;
+    if (!space) {
+      if (!busy && currentHash.current) {
+        history.replaceState(null, '', location.pathname + location.search);
+        currentHash.current = '';
+        navigating.current = false;
+      }
+      return;
+    }
     const restoring = navigating.current;
     navigating.current = false;
     const hash = '#' + space.id + (detailId ? '?task=' + encodeURIComponent(detailId) : '');
@@ -195,14 +204,14 @@ function App() {
   useEffect(() => {
     function navigate() {
       if (location.hash === currentHash.current) return;
-      if (busy || gesturing || dirty.current || (panel && !drawerOpen && panel.type !== 'details')) {
+      if (busy || removal || gesturing || dirty.current || (panel && !drawerOpen && panel.type !== 'details')) {
         history.replaceState(null, '', currentHash.current);
         setProblem({ message: 'Finish the current action or close the panel before following a task link.' });
       } else followLink();
     }
     window.addEventListener('hashchange', navigate);
     return () => window.removeEventListener('hashchange', navigate);
-  }, [panel, busy, gesturing, drawerOpen, space?.id]);
+  }, [panel, busy, removal, gesturing, drawerOpen, space?.id]);
 
   useEffect(() => {
     if (disabled || (panel && panel.type !== 'details') || gesturing) return;
@@ -214,6 +223,10 @@ function App() {
         if (document.hidden) return;
         const next = await load(space?.id, signal);
         if (signal.aborted || document.hidden) return;
+        if (next.view?.space.id !== space?.id) {
+          if (!dirty.current) void refresh(next.view?.space.id);
+          return;
+        }
         if (panel?.type === 'details') {
           // Refresh only coordinator notes. Drafts and their revision guards
           // must stay attached to the version that the operator opened.
@@ -294,6 +307,11 @@ function App() {
 
   return (
     <div onInputCapture={event => { if ((event.target as Element).closest('dialog:not(.topbar-sheet)')) dirty.current = true; }} className="app" aria-busy={busy}>
+      {removal && <SpaceRemoval view={removal === 'remove' ? view : undefined} tag={viewTag}
+        close={() => setRemoval(undefined)} done={id => {
+          setRemoval(undefined);
+          void refresh(id);
+        }} />}
       <ChangeProvider view={view}>
       <AgentSelection onCue={receiveCue} primary={primary} spaceId={space?.id}>
       <main>
@@ -318,6 +336,7 @@ function App() {
           overflowButton={overflowButton}
           onSelectSpace={id => refresh(id)}
           onCreateSpace={() => setPanel({ type: 'create-space' })}
+          onManageSpaces={setRemoval}
           onRenameSpace={() => setPanel({ type: 'rename-space' })}
           onVisit={visit}
           onFilterChange={next => { setRestored({ epoch: restored.epoch }); setRelated(undefined); setFilter(next); }}

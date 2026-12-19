@@ -32,6 +32,7 @@ type TopBarProps = {
   overflowButton: RefObject<HTMLButtonElement | null>;
   onSelectSpace: (id: string) => void;
   onCreateSpace: () => void;
+  onManageSpaces: (action: 'remove' | 'restore') => void;
   onRenameSpace: () => void;
   onVisit: (id: string) => void;
   onFilterChange: (next: StateFilter) => void;
@@ -332,6 +333,7 @@ export function TopBar({
   overflowButton,
   onSelectSpace,
   onCreateSpace,
+  onManageSpaces,
   onRenameSpace,
   onVisit,
   onFilterChange,
@@ -622,6 +624,14 @@ export function TopBar({
                 <span className="overlay-item-label">Rename space</span>
               </button>
             )}
+            {space && <button className="overlay-item" disabled={disabled || !viewTag}
+              onClick={() => { closeMenu('spaces', false); onManageSpaces('remove'); }}>
+              <Icon name="minus" /><span className="overlay-item-label">Remove space</span>
+            </button>}
+            <button className="overlay-item" disabled={disabled}
+              onClick={() => { closeMenu('spaces', false); onManageSpaces('restore'); }}>
+              <Icon name="refresh" /><span className="overlay-item-label">Removed spaces</span>
+            </button>
           </div>
         </TopBarOverlay>
       )}

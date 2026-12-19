@@ -222,6 +222,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
         const fleet = await readFleet(fleetFile).catch(() => { throw new RequestError(503, 'Machine feed unavailable'); });
         return json(response, 200, fleet);
       }
+      if (path === '/api/removed-spaces') return json(response, 200, store.removedSpaces());
       if (path === '/api/spaces') return json(response, 200, store.listSpaces());
       const space = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})$/.exec(path);
       if (space) {
@@ -303,7 +304,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       }
       return serveStatic(path, staticRoot, response);
     }
-    if (request.method !== 'POST' || (path !== '/api/changes/seen' && path !== '/api/commands' && path !== '/api/arrange' && path !== '/api/work-inbox/read' && path !== '/api/pr-inbox/read' && !canvas && !preferences && !proposals)) throw new RequestError(404, 'Not found');
+    if (request.method !== 'POST' || (path !== '/api/removed-spaces' && path !== '/api/changes/seen' && path !== '/api/commands' && path !== '/api/arrange' && path !== '/api/work-inbox/read' && path !== '/api/pr-inbox/read' && !canvas && !preferences && !proposals)) throw new RequestError(404, 'Not found');
     if (!proposals && (request.headersDistinct['x-ledger-key'] || request.headersDistinct['x-ledger-signature'])) {
       throw new RequestError(403, 'Expected signed proposal route');
     }
@@ -315,6 +316,26 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
     }
     const arrangement = path === '/api/arrange';
     const command = await readCommand(request, arrangement || !!preferences || path === '/api/changes/seen');
+    if (path === '/api/removed-spaces') {
+      const { action, id, revision, tag } = command as unknown as Record<string, unknown>;
+      if ((action !== 'remove' && action !== 'restore') || typeof id !== 'string' ||
+          typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 1)
+        throw new RequestError(400, 'Invalid space action');
+      try {
+        const result = store.writeBatch(() => {
+          if (action === 'remove') {
+            const view = store.view(id);
+            if (!view || viewTag(view) !== tag) throw Error('Stale revision');
+          }
+          return store.setSpaceRemoved(id, revision, action === 'remove');
+        });
+        return json(response, 200, result);
+      } catch (error) {
+        if (error instanceof Error && error.message === 'Stale revision')
+          throw new RequestError(409, 'Space changed. Refresh and review it before trying again.');
+        throw error;
+      }
+    }
     if (path === '/api/changes/seen') {
       try { return json(response, 200, clearChanges({ store, inboxFile, workFile }, command)); }
       catch (error) {

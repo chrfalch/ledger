@@ -5,8 +5,13 @@ import type { FixtureCommand } from '../server/commands.js';
 export class Rejected extends Error {}
 export type ItemHistoryEntry = Pick<Item, 'revision' | 'kind' | 'title'>;
 
+type SpaceChange = { action: 'remove' | 'restore'; id: string; revision: number; tag?: string | null };
+export const changeSpace = (command: SpaceChange) => request('/api/removed-spaces', { command });
+export const removedSpaces = async (signal: AbortSignal) =>
+  (await request<Space[]>('/api/removed-spaces', { signal })).data;
+
 async function request<T>(path: string, options: {
-  command?: FixtureCommand; signal?: AbortSignal; viewTag?: string;
+  command?: FixtureCommand | SpaceChange; signal?: AbortSignal; viewTag?: string;
 } = {}) {
   const { command, signal, viewTag } = options;
   const timeout = AbortSignal.timeout(15000);
@@ -37,7 +42,7 @@ async function request<T>(path: string, options: {
 export async function load(spaceId?: string, signal?: AbortSignal) {
   const { data: spaces } = await request<Space[]>('/api/spaces', { signal });
   const remembered = spaces.find(space => space.id === location.hash.slice(1).split('?')[0]);
-  const id = spaceId ?? remembered?.id ?? spaces[0]?.id;
+  const id = spaces.find(s => s.id === spaceId)?.id ?? remembered?.id ?? spaces[0]?.id;
   const result = id ? await request<SpaceView>(`/api/spaces/${encodeURIComponent(id)}`, { signal }) : undefined;
   return { spaces, view: result?.data, viewTag: result?.viewTag };
 }
