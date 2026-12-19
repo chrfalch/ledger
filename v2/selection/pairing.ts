@@ -588,6 +588,10 @@ export class PlanningPairingVerifier {
   private readonly operators = new Map<string, KeyObject>();
   private readonly evidenceVerifiers = new Map<string, KeyObject>();
 
+  private readonly isolationChanges = new Map<string, {
+    at: number;
+    versions?: Readonly<Record<BrowserSurface, string>>;
+  }>();
   private readonly highWaterGenerations = new Map<string, number>();
   private readonly pendingByChallengeId = new Map<string, PendingChallengeRecord>();
   private readonly pendingByThread = new Map<string, string>();
@@ -627,14 +631,19 @@ export class PlanningPairingVerifier {
     return checkTimestamp(this.now(), 'clock timestamp');
   }
 
-  private terminatePairing(record: ActivePairingRecord): void {
+  private detachPairing(record: ActivePairingRecord): (() => void)[] {
     this.activeByPairingId.delete(record.snapshot.pairingId);
     if (this.activeByThread.get(record.threadKey) === record.snapshot.pairingId) {
       this.activeByThread.delete(record.threadKey);
     }
     const listeners = [...record.closeListeners];
     record.closeListeners.clear();
-    for (const listener of listeners) {
+    return listeners;
+  }
+
+  private terminatePairing(...records: ActivePairingRecord[]): void {
+    // Detach the whole affected set before a close callback can re-enter.
+    for (const listener of records.flatMap(record => this.detachPairing(record))) {
       try {
         listener();
       } catch {
@@ -674,7 +683,7 @@ export class PlanningPairingVerifier {
     for (const record of this.activeByPairingId.values()) {
       if (record.snapshot.expiresAt <= now) expired.push(record);
     }
-    for (const record of expired) this.terminatePairing(record);
+    this.terminatePairing(...expired);
   }
 
   enrollInstallation(installation: string, publicKey: KeyObject): void {
@@ -692,9 +701,8 @@ export class PlanningPairingVerifier {
     for (const pending of [...this.pendingByChallengeId.values()]) {
       if (pending.identity.installation === id) this.clearPendingForThread(pending.threadKey);
     }
-    for (const record of [...this.activeByPairingId.values()]) {
-      if (record.snapshot.identity.installation === id) this.terminatePairing(record);
-    }
+    this.terminatePairing(...[...this.activeByPairingId.values()].filter(record =>
+      record.snapshot.identity.installation === id));
     return existed;
   }
 
@@ -710,9 +718,8 @@ export class PlanningPairingVerifier {
   revokeOperator(operatorId: string): boolean {
     const id = checkId(operatorId, 'operatorId');
     const existed = this.operators.delete(id);
-    for (const record of [...this.activeByPairingId.values()]) {
-      if (record.snapshot.operatorId === id) this.terminatePairing(record);
-    }
+    this.terminatePairing(...[...this.activeByPairingId.values()].filter(record =>
+      record.snapshot.operatorId === id));
     return existed;
   }
 
@@ -728,28 +735,34 @@ export class PlanningPairingVerifier {
   revokeEvidenceVerifier(verifierId: string): boolean {
     const id = checkId(verifierId, 'verifierId');
     const existed = this.evidenceVerifiers.delete(id);
-    for (const record of [...this.activeByPairingId.values()]) {
-      if (record.verifierIds[0] === id || record.verifierIds[1] === id) {
-        this.terminatePairing(record);
-      }
-    }
+    this.terminatePairing(...[...this.activeByPairingId.values()].filter(record =>
+      record.verifierIds[0] === id || record.verifierIds[1] === id));
     return existed;
   }
 
-  invalidateIsolation(installation: string, environment: string): number {
+  // Trusted harness notification on a permission or browser change.
+  // Both surfaces must be re-tested, even if only one version changed.
+  invalidateIsolation(installation: string, environment: string,
+    versions?: Readonly<Record<BrowserSurface, string>>): number {
     const inst = checkId(installation, 'installation');
     const env = checkId(environment, 'environment');
-    let count = 0;
-    for (const record of [...this.activeByPairingId.values()]) {
-      if (
-        record.snapshot.identity.installation === inst &&
-        record.snapshot.identity.environment === env
-      ) {
-        this.terminatePairing(record);
-        count += 1;
-      }
+    const key = JSON.stringify([inst, env]);
+    const previous = this.isolationChanges.get(key);
+    this.isolationChanges.set(key, {
+      at: Math.max(this.currentNow(), previous?.at ?? 0),
+      versions: versions === undefined ? previous?.versions : {
+        integrated: checkId(versions.integrated, 'integrated browser version'),
+        separate: checkId(versions.separate, 'separate browser version'),
+      },
+    });
+    const affected = (identity: RuntimeIdentity) =>
+      identity.installation === inst && identity.environment === env;
+    for (const pending of this.pendingByChallengeId.values()) {
+      if (affected(pending.identity)) this.clearPendingForThread(pending.threadKey);
     }
-    return count;
+    const revoked = [...this.activeByPairingId.values()].filter(r => affected(r.snapshot.identity));
+    this.terminatePairing(...revoked);
+    return revoked.length;
   }
 
   revokePairing(pairingId: string): boolean {
@@ -765,10 +778,8 @@ export class PlanningPairingVerifier {
     this._authorityEpoch += 1;
     this.pendingByChallengeId.clear();
     this.pendingByThread.clear();
-    for (const record of [...this.activeByPairingId.values()]) {
-      this.terminatePairing(record);
-    }
     this.highWaterGenerations.clear();
+    this.terminatePairing(...this.activeByPairingId.values());
     return this._authorityEpoch;
   }
 
@@ -909,6 +920,10 @@ export class PlanningPairingVerifier {
         `${expectedSurface} browser isolation evidence does not match installation, environment or adapterVersion`,
         [gateName],
       );
+    }
+    const change = this.isolationChanges.get(JSON.stringify([installation, environment]));
+    if (change && (testedAt <= change.at || (change.versions && change.versions[surface] !== browserVersion))) {
+      throw new PairingError('isolation-unproven', 'Browser isolation requires a fresh test for the current version', [gateName]);
     }
     if (testedAt > now || expiresAt <= now || expiresAt <= testedAt || expiresAt - testedAt > this.maxEvidenceLifetimeMs) {
       throw new PairingError('expired', `${expectedSurface} browser isolation evidence is stale or invalid`, [gateName]);
