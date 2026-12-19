@@ -86,7 +86,7 @@ drag it. A retry preserves later moves. Standalone `promote-row` still
 creates a child without placing it.
 
 Follow a dashed arrow from a task to its prerequisite or required PR.
-The label above the PR names the condition. Dotted lines show tracking only.
+Hover over or tap the arrow to see the condition. Dotted lines show tracking only.
 Hover over or tap a PR title for details and the last check time. Open the
 PR number to visit GitHub. Solid lines connect parents to
 children. Open the waiting task and use **Prerequisites** to add or remove a visible task.

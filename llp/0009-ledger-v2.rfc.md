@@ -200,8 +200,9 @@ requiring its merge. Show the reason and a deduplicated **What's new**
 badge. Marking it seen leaves the blocker in place. On reopen, re-evaluate
 the condition and clear only the blocker caused by closure.
 
-Draw arrows from tasks to their requirements. Show the condition on the
-line leading to a compact PR card. Keep tracking and parent-child lines
+Draw arrows from tasks to their requirements. Show the condition in the
+line tooltip on hover or tap. Keep checks, reviews and freshness visible
+on the compact PR card. Keep tracking and parent-child lines
 free of arrowheads. Provide PR details on hover, keyboard focus and tap.
 
 Store the condition on the relationship. Guard changes and removals with

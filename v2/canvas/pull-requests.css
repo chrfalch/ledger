@@ -33,26 +33,11 @@
   height: 32px;
   margin: 4px 0 6px;
 }
-.pull-signals { display: flex; gap: 8px; color: var(--muted); }
+.pull-signals { display: grid; color: var(--muted); }
 .pull-signals span {
   white-space: nowrap;
   text-overflow: ellipsis;
   overflow: hidden;
 }
 .pull-signals svg { width: 13px; height: 13px; vertical-align: -2px; margin-right: 4px; }
-.pull-node .pull-condition {
-  position: absolute;
-  transform: translateX(-50%);
-  background: var(--surface);
-  border: 1px solid color-mix(in srgb, currentColor 45%, transparent);
-  border-radius: 99px;
-  color: var(--dependency);
-  padding: 0 9px;
-  min-height: 26px;
-  height: 26px;
-  font: 600 12px/1 system-ui;
-  text-transform: capitalize;
-}
-.pull-condition[data-tracking=true] { color: var(--accent); }
-.pull-node .pull-condition:hover, .pull-node .pull-condition[aria-pressed=true] { border-color: currentColor; }
 .tracking .react-flow__edge-path { stroke-dasharray: 2 5; }

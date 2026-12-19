@@ -62,7 +62,11 @@ try {
   assert.equal(await link.getAttribute('href'), 'https://github.com/expo/expo/pull/42');
   assert.match(await first.innerText(), /Draft/);
   assert.match(await second.innerText(), /Stale/);
-  assert.deepEqual(await first.evaluate(el => [el.clientWidth,el.clientHeight]), [186,96]);
+  assert.deepEqual(await first.evaluate(el => [el.clientWidth,el.clientHeight]), [186,128]);
+  assert.match(await first.innerText(), /Checks · Pending/);
+  assert.match(await first.innerText(), /Reviews · Requested/);
+  assert.match(await first.innerText(), /Checked ·/);
+  assert.equal(await page.locator('.pull-condition').count(), 0);
   const summary = first.getByRole('button', { name: /Details for/ });
   await summary.hover();
   const details = page.locator('.pull-tip');
@@ -88,13 +92,14 @@ try {
       end.y >= rect.y - 10 && end.y <= rect.y + rect.height + 10, 'Arrow lands at the requirement');
   }
   assert.equal(store.view('s')!.entries.find(e => e.item.id === 'root')!.childrenProgress?.total, 2);
-  const merge = first.getByRole('button', { name: /compile requires merge/ });
+  const merge = edges.first();
   const tip = page.locator('.edge-tip');
-  const point = await edges.first().locator('.react-flow__edge-interaction').evaluate(el => {
+  const linePoint = () => merge.locator('.react-flow__edge-interaction').evaluate(el => {
     const path = el as SVGPathElement;
     const screen = path.getPointAtLength(path.getTotalLength() - 12).matrixTransform(path.getScreenCTM()!);
     return { x: screen.x, y: screen.y };
   });
+  const point = await linePoint();
   await page.mouse.move(point.x, point.y);
   await tip.waitFor();
   assert.match(await tip.innerText(), /compile requires merge/);
@@ -148,9 +153,12 @@ try {
   await details.getByText(/Checked/).waitFor();
   await summary.tap();
   await details.waitFor({ state: 'hidden' });
-  await merge.tap();
+  const tap = await linePoint();
+  await page.touchscreen.tap(tap.x, tap.y);
   await tip.waitFor();
   assert.match(await tip.innerText(), /compile requires merge/);
+  await page.touchscreen.tap(tap.x, tap.y);
+  await tip.waitFor({ state: 'hidden' });
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

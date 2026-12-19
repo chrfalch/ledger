@@ -178,11 +178,8 @@ function Card({ positionAbsoluteX, data, id, height, width: cardWidth }: NodePro
 
 const nodeTypes = { card: Card, pull: PullRequest };
 
-function Curve({ data, sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition, markerEnd, interactionWidth }: EdgeProps) {
-  // Leave a straight landing segment for the condition label and arrow.
-  const stem = Number(data?.stem ?? 0);
-  const [curve] = getBezierPath({ sourceX, sourceY, sourcePosition, targetX, targetY: targetY - stem, targetPosition });
-  const path = stem ? curve + ' L ' + targetX + ' ' + targetY : curve;
+function Curve({ sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition, markerEnd, interactionWidth }: EdgeProps) {
+  const [path] = getBezierPath({ sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition });
   return <BaseEdge path={path} markerEnd={markerEnd} interactionWidth={interactionWidth} />;
 }
 
@@ -366,7 +363,7 @@ export function Canvas({ prNodes, camera, recordCamera, filterLayout, recordLayo
   useEffect(() => {
     if (!selectedEdge && !hoverEdge) return;
     const dismiss = (event: PointerEvent) => {
-      if (!(event.target instanceof Element && event.target.closest('.react-flow__edge, .pull-node button'))) setSelectedEdge(undefined);
+      if (!(event.target instanceof Element && event.target.closest('.react-flow__edge'))) setSelectedEdge(undefined);
     };
     const escape = (event: KeyboardEvent) => {
       if (event.key === 'Escape') { setSelectedEdge(undefined); setHoverEdge(undefined); }
