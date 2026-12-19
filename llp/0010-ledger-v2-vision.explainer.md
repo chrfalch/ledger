@@ -5,7 +5,7 @@
 **Systems:** visualiser, ledger CLI, ledger serve, ledger store, ledger-t3 mod
 **Author:** Codex, from the operator interview
 **Date:** 2026-12-16
-**Updated:** 2026-12-18
+**Updated:** 2026-12-19
 **Related:** LLP 0001, LLP 0002, LLP 0004, LLP 0005, LLP 0006, LLP 0008, LLP 0009, LLP 0011, LLP 0012
 
 ## What comes first
@@ -198,6 +198,11 @@ Claude to coordinate Codex workers, reverse the roles, or use another
 agent. Ledger provides the same task record and reservation checks in
 each case. The agent uses the tools it already has. If those tools cannot
 delegate, it can still plan and tell me what remains pending.
+
+I trust the current orchestrator to check who ran the work, where it ran
+and whether it finished. If a reply disappears, investigate before trying
+again. Keep the assignment reserved while uncertain. Show me which facts
+the orchestrator reported and which Ledger verified independently.
 
 Show the resolved defaults before launch and allow changes within policy. The operator should be able to say
 “Use one agent for up to an hour” on a research child or “Prioritise mobile

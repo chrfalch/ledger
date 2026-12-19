@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 export type Event = { operation?: string; incarnation?: string; revision: number; actor: string; generation: number; action: string; args: string[] };
 type Instruction = { relay: Event; acknowledgements: Event[]; outcome?: Event };
 type Question = { asked: Event; decision?: Event };
-export type Handoff = { intent: Event; report?: Event; resolution?: Event };
+export type Handoff = { intent: Event; report?: Event; supervision?: Event[]; resolution?: Event };
 type Tree = {
   handoffs: Handoff[];
   root: string; revision: number; owner: string; generation: number; lost: boolean;
@@ -72,6 +72,19 @@ function transition(tree: Tree, e: Event) {
     check(tree.instructions.every(i => i.outcome || i.acknowledgements.some(a => a.generation === generation)) &&
       tree.questions.every(q => q.decision), 'Pending guidance');
     tree.handoffs.push({ intent: e });
+  } else if (action === 'supervise') {
+    check(!tree.lost && actor === tree.owner, 'Owner unavailable or fenced');
+    const handoff = tree.handoffs.find(h => String(h.intent.revision) === target);
+    const [, operation, worker, digest, outcome, reference] = args;
+    check(handoff && !handoff.resolution && args.length === 6 && id(operation) &&
+      operation === handoff.intent.operation && worker === handoff.intent.args[2] &&
+      digest === handoff.intent.args[3] && id(reference), 'Expected exact held assignment and review reference');
+    check(['uncertain', 'running', 'finished', 'stopped', 'never-started'].includes(outcome),
+      'Unknown supervision outcome');
+    check(outcome !== 'never-started' || !handoff.report &&
+      !handoff.supervision?.some(entry => entry.args[4] === 'running'), 'Conflicting start evidence');
+    (handoff.supervision ??= []).push(e);
+    if (outcome !== 'uncertain' && outcome !== 'running') handoff.resolution = e;
   } else if (action === 'report' || action === 'reconcile') {
     const handoff = tree.handoffs.find(h => String(h.intent.revision) === target);
     check(handoff && !handoff.resolution && args.length === 2 && id(args[1]), 'Expected held intent and evidence reference');
@@ -140,7 +153,7 @@ export function ownership(file: string, root: string, ...command: string[]) {
     if (read) check(!rest.length, 'Unexpected arguments');
     else if (verb !== 'init') {
       const [revision, generation, action, ...args] = rest;
-      check(!['intent', 'report', 'reconcile', 'transfer'].includes(action), 'Signed handoff required');
+      check(!['intent', 'report', 'reconcile', 'transfer', 'supervise'].includes(action), 'Signed handoff required');
       check(id(verb) && args.every(a => a.trim() && a.length <= 2000), 'Expected actor and nonempty fields');
       check(String(view.generation) === generation, 'Stale generation');
       check(!view.transfers.some(e => e.action === 'lost' && e.args[0] === verb) || (verb === view.owner && !view.lost),

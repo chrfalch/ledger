@@ -1,3 +1,4 @@
+import { settleSupervised } from './settle.js';
 import { DatabaseSync } from 'node:sqlite';
 import { ExecutionJournal, FixtureWitness } from '../execution/journal.js';
 import { SubscriptionRegistry } from '../subscriptions/index.js';
@@ -178,7 +179,8 @@ test('choosing an assigned worker as successor cannot convert its own report int
   assert.equal(held.resolution, undefined);
 });
 
-test('signed handoff retains the last subscription slot after lost pickup and parent replacement', t => {
+for (const source of ['supervised', 'independent']) test(
+  `signed handoff retains the last slot until ${source} recovery after parent replacement`, t => {
   const { file, policy, address, keys, submit, edit, approve, show } = fixture(t);
   const witness = new FixtureWitness(file + '.witness');
   let db = new DatabaseSync(file + '.journal');
@@ -236,8 +238,32 @@ test('signed handoff retains the last subscription slot after lost pickup and pa
   };
   const resolve = edit('helper', 'reconcile', '2', 'test-stop');
   assert.throws(() => submit(resolve), /Independent/);
-  journal.reconcile(first.operation, first.installation, 'finished', 'test-stop', (_, pin) => registry.release(pin));
-  submit(resolve);
+  if (source === 'supervised') {
+    const assignment = ['2', first.operation, 'worker', digest];
+    const pending = edit('helper', 'supervise', ...assignment, 'uncertain', 'looking-up');
+    const waiting = apply(file, keys.hub, pending, policy);
+    assert.throws(() => settleSupervised(journal, address, first.operation, pending, waiting,
+      () => assert.fail('Released pending assignment')), /No supervised/);
+    assert.ok(registry.isPinned(op.pin!));
+    const outcome = edit('helper', 'supervise', ...assignment, 'finished', 'checked-worker');
+    submit(outcome); // Lose the reply. Only a durable resolution may release the pin.
+    const read = request(address, 'helper', keys.helper, null);
+    const receipt = apply(file, keys.hub, read, policy);
+    assert.throws(() => settleSupervised(journal, address, first.operation, read, { ...receipt, signature: '' }, undefined),
+      /signature/);
+    assert.throws(() => settleSupervised(journal, address, next.operation, read, receipt, undefined), /No supervised/);
+    assert.throws(() => settleSupervised(journal, address, first.operation, read, receipt, () => false), /release failed/);
+    assert.ok(registry.isPinned(op.pin!));
+    let releases = 0;
+    for (let retry = 0; retry < 2; retry++) {
+      settleSupervised(journal, address, first.operation, read, receipt,
+        (_, pin) => { releases++; return registry.release(pin); });
+    }
+    assert.equal(releases, 1);
+  } else {
+    journal.reconcile(first.operation, first.installation, 'finished', 'test-stop', (_, pin) => registry.release(pin));
+    submit(resolve);
+  }
   assert.equal(reserve(next).state, 'queued');
 });
 
@@ -259,4 +285,54 @@ test('conversational approval is limited to the exact transfer and never authori
   assert.throws(() => submit(edit('helper', 'decision', '5', 'yes')), /Operator/);
   assert.throws(() => submit(edit('operator', 'decision', '5', 'yes')), /confirmation/);
   assert.deepEqual(show().unanswered, [5]);
+});
+
+test('only the current owner can attest an exact assignment after investigating an interruption', t => {
+  const { edit, policy, submit, show } = fixture(t);
+  policy.reserved = () => true;
+  policy.conversationalSuccessor = () => true;
+  const digest = 'd'.repeat(64);
+  submit(edit('parent', 'intent', 'task', 'expo/expo', 'worker', digest));
+  const intent = show().handoffs[0].intent;
+  const assignment = ['2', intent.operation!, 'worker', digest];
+  const finished = [...assignment, 'finished', 'review-1'];
+  assert.throws(() => submit(edit('worker', 'supervise', ...finished)), /fenced/);
+  assert.throws(() => submit(edit('helper', 'supervise', ...finished)), /fenced/);
+  submit(edit('worker', 'report', '2', 'claimed-done'));
+  submit(edit('parent', 'supervise', ...assignment, 'uncertain', 'lost-reply'));
+  const stale = edit('parent', 'supervise', ...finished);
+  submit(edit('helper', 'transfer', 'parent', 'helper', 'confirmed-in-conversation'));
+  assert.throws(() => submit(stale), /Fenced/);
+  assert.throws(() => submit(edit('helper', 'supervise', ...assignment, 'never-started', 'wrong')), /Conflicting/);
+  for (const index of [0, 1, 2, 3, 4]) {
+    const wrong = [...finished];
+    wrong[index] = 'wrong';
+    assert.throws(() => submit(edit('helper', 'supervise', ...wrong)), /assignment|outcome/);
+  }
+  submit(edit('helper', 'supervise', ...assignment, 'running', 'checked-session'));
+  assert.throws(() => submit(edit('helper', 'intent', 'task', 'expo/expo', 'worker', 'b'.repeat(64))), /held/);
+  const done = edit('helper', 'supervise', ...finished);
+  submit(done);
+  const retry = submit(done);
+  assert.equal(retry.replay, true);
+  const [record] = retry.view.handoffs;
+  assert.equal(record.report?.actor, 'worker');
+  assert.deepEqual(record.supervision?.map(e => e.args[4]), ['uncertain', 'running', 'finished']);
+  assert.equal(record.resolution?.action, 'supervise');
+  assert.equal(record.resolution?.actor, 'helper');
+  assert.equal(record.resolution?.generation, 2);
+  assert.throws(() => submit(edit('helper', 'supervise', ...finished)), /held/);
+  submit(edit('helper', 'intent', 'task', 'expo/expo', 'worker', 'b'.repeat(64)));
+});
+
+test('trusted stop and confirmed non-start resolve without declaring task success', t => {
+  const { edit, policy, submit, show } = fixture(t);
+  policy.reserved = () => true;
+  for (const outcome of ['never-started', 'stopped']) {
+    const digest = (outcome === 'stopped' ? 'a' : 'b').repeat(64);
+    submit(edit('parent', 'intent', 'task', 'expo/expo', 'worker', digest));
+    const { intent } = show().handoffs.at(-1)!;
+    submit(edit('parent', 'supervise', String(intent.revision), intent.operation!, 'worker', digest, outcome, 'review'));
+    assert.equal(show().handoffs.at(-1)?.resolution?.args[4], outcome);
+  }
 });

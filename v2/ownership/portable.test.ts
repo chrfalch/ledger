@@ -1,6 +1,8 @@
+import { createPrivateKey } from 'node:crypto';
+import { apply, request } from './signed.js';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -22,13 +24,29 @@ test('independent shell clients exchange signed changes without a harness or sha
   run('key', 'hub.pem');
   const setup = { root: 'release', owner: 'parent', repositories: ['expo/expo', 'facebook/react-native'], members };
   write('roster.json', setup);
-  write('address.json', run('init', 'tree.db', 'hub.pem', 'roster.json'));
+  const address = run('init', 'tree.db', 'hub.pem', 'roster.json');
+  write('address.json', address);
   function exchange(actor: string, revision?: number, action?: string, ...args: string[]) {
     if (revision) write('edit.json', { revision, generation: 1, action, args });
     write('request.json', run('request', 'address.json', actor, actor + '.pem', ...(revision ? ['edit.json'] : [])));
     write('receipt.json', run(...hub));
     return run('inspect', 'address.json', 'request.json', 'receipt.json').view;
   }
+  // Seed a separate disposable, reserved handoff through the library.
+  // The CLI never grants itself a reservation.
+  const other = run('init', 'held.db', 'hub.pem', 'roster.json');
+  const key = (name: string) => createPrivateKey(readFileSync(join(cwd, name + '.pem')));
+  const digest = 'a'.repeat(64);
+  const start = request(other, 'parent', key('parent'), { revision: 1, generation: 1,
+    action: 'intent', args: ['task', 'expo/expo', 'helper', digest] }, Date.now(), 'op-trial');
+  apply(join(cwd, 'held.db'), key('hub'), start, { active: () => true, reserved: () => true });
+  write('other.json', other);
+  write('edit.json', { revision: 2, generation: 1, action: 'supervise',
+    args: ['2', 'op-trial', 'helper', digest, 'finished', 'checked-result'] });
+  write('request.json', run('request', 'other.json', 'parent', 'parent.pem', 'edit.json'));
+  write('receipt.json', run('receive', 'held.db', 'hub.pem', 'roster.json', 'request.json'));
+  const settled = run('inspect', 'other.json', 'request.json', 'receipt.json');
+  assert.equal(settled.view.handoffs[0].resolution.action, 'supervise');
   assert.equal(exchange('helper').revision, 1);
   exchange('helper', 1, 'relay', '*', 'Coordinate the release');
   run(...hub); // Simulate a lost reply and a restarted receiver.

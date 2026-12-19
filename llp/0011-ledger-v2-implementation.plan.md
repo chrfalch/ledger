@@ -3,7 +3,7 @@
 **Type:** Plan
 **Status:** Draft
 **Date:** 2026-12-16
-**Updated:** 2026-12-18
+**Updated:** 2026-12-19
 **Related:** LLP 0002, LLP 0008, LLP 0009, LLP 0010, LLP 0012
 
 ## Development roadmap
@@ -148,7 +148,7 @@ Keep the existing task IDs and links to the original experiments.
 |---|---|---|
 | D.1 Reservations | Fair readiness and atomic claims under contention, with fresh budgets and no dispatch on capacity return | R1, O2 |
 | D.2 Subscriptions | Verify the actual worker binding, reserve once across hosts and require authorised handoff to a fresh session | R2b |
-| D.3 Delegation receipts | One recorded intent, authenticated outcome or visible hold after a lost reply, no duplicate delegation | W1a, R2 |
+| D.3 Delegation receipts | One intent, signed current-owner assessment or visible hold, no duplicate delegation or release. Independent worker evidence is optional under LLP 0012 | W1a, R2 |
 | D.4 Continuation | One applied answer and a fenced checkpoint across reset and takeover without automatic wake | O1 |
 | D.5 Access | Enrolment, scoped reads, browser confinement and live revocation | P1, S1, C2 |
 | D.6 Recovery | Restore acknowledged work after hub loss with an offline worker | R2a, M1 |

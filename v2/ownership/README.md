@@ -62,7 +62,7 @@ generation and owner. Older ownership fixtures without an incarnation can
 still be inspected but cannot admit work through this wrapper. After a lost
 reply, reopen the journal and inspect the original generation with
 `recoverOwned`. A successor can inspect predecessor work. Queued and
-uncertain reservations keep their task and subscription until independent
+uncertain reservations keep their task and subscription until
 reconciliation. Never resubmit an uncertain operation as a fresh launch.
 
 The wrapper assumes a trusted coordinator controls the owner file and
@@ -158,16 +158,32 @@ the reservation against the tree, operation ID, owner generation and
 assignment. Keep that operation ID for reconciliation. A signed receipt
 describes stored state and never grants permission to launch.
 
-An assigned worker can `report` an evidence reference against the intent
-revision. Only the current owner can `reconcile` it, with independent proof
-that the worker stopped or the attempt never started. A lost reply,
-restart, worker report or change of owner leaves the task held. Even after
-reconciliation the original reservation digest cannot be reused.
+A worker can `report` progress. Only the current owner can settle an
+assignment. After checking the actual target, permissions and outcome
+with its own tools, the owner signs a `supervise` edit. Use the intent
+revision, original operation ID, assigned worker and reservation digest
+from the signed read. Supply an outcome and an opaque review reference.
+For example, replace the placeholders in this edit before signing.
 
-The standalone receiver has no reservation or stop verifier. The tests
-supply synthetic evidence and make zero native delegation calls. This
-trial exercises the record within one tree. Cross-tree exclusion, runtime
-attestation and real resource release still require the shared authority.
+```json
+{"revision":5,"generation":2,"action":"supervise","args":["2","op-trial","helper","RESERVATION_SHA256","finished","review-42"]}
+```
+
+`running` and `uncertain` retain the hold. After interruption investigate
+the original attempt. Never infer a stop from a timeout or takeover.
+`finished`, `stopped` and `never-started` settle the handoff once. A worker
+report or previous running observation conflicts with a non-start.
+The separate `reconcile` path accepts independent stop evidence when
+available. Both paths preserve task review and protected approvals.
+
+The standalone receiver can record supervision for a previously reserved
+intent. Only the library supplies the reservation and independent stop
+verifiers. The [journal bridge](settle.ts) accepts a hub-signed resolution
+or fresh read, matches the original queued snapshot and uses the journal's
+idempotent pin release. A crash between the two commits leaves capacity
+held until recovery. The journal's finished state means execution ended,
+including a stopped worker. Check the owner report for the outcome.
+These are isolated trials with disposable reservations and no live agents.
 
 ### D.3 physical process test
 

@@ -5,7 +5,7 @@
 **Systems:** ledger CLI, ledger serve, ledger store, ledger mod, ledger-t3 mod, visualiser
 **Author:** Codex
 **Date:** 2026-12-15
-**Updated:** 2026-12-18
+**Updated:** 2026-12-19
 **Related:** LLP 0000, LLP 0001, LLP 0002, LLP 0003, LLP 0004, LLP 0005, LLP 0006, LLP 0008, LLP 0010, LLP 0011, LLP 0012
 
 ## Proposal
@@ -18,6 +18,10 @@ Git remains the home of source code and an optional export of Ledger data.
 [LLP 0012](0012-agent-owned-execution.decision.md) governs execution.
 Ledger owns the shared record and validates reservations. The authorised
 orchestrator chooses work and uses its own tools to delegate and recover.
+For routine supervision Ledger accepts the current orchestrator’s signed
+assessment of the exact handoff, including recovery after interruption.
+Independent worker attestation is optional under LLP 0012. Keep uncertainty
+held and preserve the separate proof required for protected actions.
 Earlier proposals for Ledger to run sessions, dispatch, wake or retry
 workers are retained as experiments only. Their safety requirements
 still apply to equivalent real effects.

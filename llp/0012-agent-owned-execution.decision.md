@@ -3,6 +3,7 @@
 **Type:** Decision
 **Status:** Accepted
 **Date:** 2026-12-18
+**Updated:** 2026-12-19
 **Related:** LLP 0004, LLP 0007, LLP 0009, LLP 0010, LLP 0011
 
 ## Decision
@@ -34,10 +35,33 @@ A Claude parent can delegate to Codex or the reverse. Neither name
 belongs in the coordination protocol. A plain shell and the documented
 commands must suffice. Optional probes translate available signals into
 scoped observations. A new harness needs no plugin or startup hook.
-Missing usage means unknown cost. Missing proof of a required constraint
+Missing usage means unknown cost. An unconfirmed required constraint
 blocks that action. Never use the parent's login, quota or permission as
 evidence for a worker. Never promise to enforce a runtime limit the
 executing tool cannot enforce.
+
+## Trust the current orchestrator to supervise workers
+
+For everyday delegation the operator trusts the current orchestrator to
+check the worker, target, model, account and required permissions using
+its own tools. It monitors progress, verifies results and reports whether
+work stopped. Ledger authenticates the reporting owner and checks the
+exact assignment and generation. A signed owner assessment is sufficient
+for ordinary recovery. Independent runtime evidence is optional. Retain
+it when available and investigate conflicting signals before release.
+This supersedes prior universal requirements for independent worker
+attestation across the v2 proposals.
+
+After interruption, inspect the original operation before reporting.
+A successor has the same responsibility and needs no extra operator
+approval for routine reconciliation. Record who checked, what they
+concluded and a review reference. Keep running or uncertain work held.
+A confirmed finish, stop or non-start can settle that handoff once.
+The worker's own update alone never releases it. Distinguish owner
+reports from independent observations. Finishing a handoff does not
+verify the task, approve a merge, publish code or delete a checkout.
+Keep separate requirements for protected actions and explicit operator
+constraints. Never represent unavailable runtime details as verified.
 
 ## Conversational approval for changing the orchestrator
 
@@ -59,7 +83,7 @@ outstanding guidance before acting.
 
 This exception covers only the choice of orchestrator. It grants no new
 execution, worktree, answer, cleanup, publication or merge authority.
-Independent evidence and all other approval requirements still apply.
+Separate evidence and approval requirements for protected actions still apply.
 
 ## One handoff
 
@@ -81,9 +105,9 @@ Independent evidence and all other approval requirements still apply.
 4. **Handle uncertainty.** If the call may have succeeded, hold the claim
    and reconcile the same operation using available evidence. A timeout,
    stale heartbeat, fresh conversation or ownership transfer cannot prove
-   the worker stopped. Without proof, show the unresolved risk and ask
+   the worker stopped. While uncertain, show the unresolved risk and ask
    for reconciliation. Fence old writers before reassignment. If the
-   original owner provably never attempted delegation, release safely.
+   current owner confirms delegation never started, release safely.
 5. **Review and release.** Record the result, review evidence, remaining
    questions and checkpoint. Release capacity after the worker stops.
    Preserve dirty or local-only work. Follow the existing approval rules
@@ -100,7 +124,7 @@ an ambiguous call may be a visible hold.
 
 - Run the same plan and reservation flow from different harnesses and a
   shell without provider tools. Host ranking still works with no provider.
-  Proposals require explicit worker evidence. Unknown quota stays unknown.
+  The orchestrator checks the proposed worker. Unknown quota stays unknown.
 - Race competing owners, lose the delegation reply and restart the parent.
   Recover one verified outcome or keep one visible unresolved claim. Show
   that no second delegation, answer or release occurs.
