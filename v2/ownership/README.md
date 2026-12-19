@@ -201,3 +201,14 @@ real operator consent. Replacing the scratch directory loses its local
 duplicate guard. Never create a fresh directory to retry an uncertain
 production handoff. No production reservation, execution or release
 authority uses this test.
+
+The supervisor pins the hub address at setup. Under the target write lock,
+it checks that the signed original intent receipt matches the assignment,
+observer, owner generation and time window before claiming the attempt.
+This verifies a snapshot. It cannot rule out a later ownership change or
+replace a live reservation check. Recovery reads the assignment by its
+committed digest, restores the pinned observer key and rechecks the saved
+proof. Target reads distinguish absent, conflicting, held and recorded
+attempts. Only a verified matching stop allows reconciliation. The local
+fault test exits immediately after the durable claim and checks that a
+retry cannot execute the program.

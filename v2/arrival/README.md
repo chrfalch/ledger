@@ -75,3 +75,18 @@ independent enforcement evidence or a verified subscription. This was
 a capability probe outside Ledger. Do not retry an uncertain launch
 based on this result. The [interrupted pickup trial](../pickup-trial/README.md)
 uses synthetic authorities only.
+
+## D.3 capability recheck on 2026-12-19
+
+A read-only review of T3 CLI 0.1.17 help and the available MCP schemas
+still found no independent read mapping a lost client request ID to a
+unique launch. With a known task ID, retain the environment, thread,
+run, provider instance and executed model when available. Compare them
+with the original assignment. A matching project path or configured
+mode cannot establish the effective sandbox, network policy, subscription
+or that a worker stopped. A thread's read-only flag concerns messaging.
+Missing evidence leaves the handoff held. Do not launch again to look it up.
+
+The [physical D.3 process trial](../ownership/README.md#d3-physical-process-test)
+covers a fixed Node program only. Its supervisor cannot attest an agent
+session. LLP 0012 keeps the evidence requirement independent of the harness.

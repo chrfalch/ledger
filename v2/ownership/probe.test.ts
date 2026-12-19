@@ -8,7 +8,7 @@ import test from 'node:test';
 import { promisify } from 'node:util';
 import { buildSync } from 'esbuild';
 import { apply, initialise, inspect, publicKey, request, type Policy } from './signed.js';
-import { expected, provesStop, sha, type Assignment, type Proof } from './probe.js';
+import { checkAssignment, expected, provesStop, sha, type Assignment, type Proof } from './probe.js';
 
 const remote = process.env.LEDGER_D3_M5_2 === '1';
 const ssh = ['-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=5', 'mini2'];
@@ -16,7 +16,9 @@ function shell(cmd: string, input?: Buffer) {
   return execFileSync('ssh', [...ssh, cmd], { input, timeout: 60000, encoding: 'utf8' }).trim();
 }
 
-test('D.3 fixed worker: lose first reply, reopen, reject duplicate and recover independently', async t => {
+for (const interrupt of remote ? [false] : [false, true]) test(interrupt
+  ? 'D.3 crash immediately after target claim keeps the attempt held'
+  : 'D.3 fixed worker: lose first reply, reopen, reject duplicate and recover independently', async t => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'd3-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const file = join(root, 'authority.sqlite');
@@ -40,29 +42,43 @@ test('D.3 fixed worker: lose first reply, reopen, reject duplicate and recover i
   const command = (verb: string): [string, string[]] => remote ?
     ['ssh', [...ssh, `cd ${cwd} && /usr/bin/env -i ./node observer.mjs ${verb}`]] :
     [process.execPath, [bundle, verb]];
-  function run(verb: string, a?: Assignment) {
-    return JSON.parse(execFileSync(...command(verb), { cwd: root, input: JSON.stringify(a), encoding: 'utf8', timeout: 15000 }));
+  function run(verb: string, a: unknown) {
+    return JSON.parse(execFileSync(...command(verb), { cwd: root, input: JSON.stringify(a), stdio: 'pipe', encoding: 'utf8', timeout: 15000 }));
   }
-  const target = run('init');
-  assert.equal(target.host, remote ? 'mac-mini-m5-pro-2' : hostname());
-  assert.equal(target.cwd, cwd);
-  assert.equal(target.node, remote ? cwd + '/node' : process.execPath);
-  assert.equal(target.version, process.version);
-  const observer = createPublicKey({ key: Buffer.from(target.observer, 'base64'), format: 'der', type: 'spki' });
   const key = () => generateKeyPairSync('ed25519').privateKey;
   const keys = { parent: key(), helper: key(), alternate: key(), worker: key(), operator: key() };
   const hub = key();
   const members = Object.fromEntries(Object.entries(keys).map(([id, k]) => [id, publicKey(k)]));
   const address = initialise(file, { root: 'mobile', owner: 'parent', members, repositories: ['expo/expo'] }, hub);
+  const target = run('init', address);
+  assert.equal(target.host, remote ? 'mac-mini-m5-pro-2' : hostname());
+  assert.equal(target.cwd, cwd);
+  assert.equal(target.node, remote ? cwd + '/node' : process.execPath);
+  assert.equal(target.version, process.version);
+  const observer = createPublicKey({ key: Buffer.from(target.observer, 'base64'), format: 'der', type: 'spki' });
   const a: Assignment = { ...target, incarnation: address.incarnation, operation: 'op-' + randomUUID(),
     actor: 'parent', generation: 1, repo: 'expo/expo', task: 'fixed-probe', worker: 'worker' };
   const args = [a.task, a.repo, a.worker, sha(expected(a))];
-  let proof: Proof | undefined;
+  const assignmentPath = join(root, args[3] + '.json');
+  writeFileSync(assignmentPath, JSON.stringify(a), { flag: 'wx', mode: 0o600, flush: true });
+  function reload(digest: string): Assignment {
+    assert.match(digest, /^[a-f0-9]{64}$/);
+    const saved = JSON.parse(readFileSync(join(root, digest + '.json'), 'utf8'));
+    assert.equal(sha(expected(saved)), digest);
+    return saved;
+  }
+  const proofPath = join(root, 'receipt.json');
   const policy: Policy = {
     active: () => true, conversationalSuccessor: () => true,
     reserved: (_, e) => e.operation === a.operation && e.actor === a.actor && e.generation === a.generation &&
       JSON.stringify(e.args) === JSON.stringify(args),
-    stopped: (scope, held, ref) => provesStop(scope, held, ref, a, observer, proof),
+    stopped: (scope, held, ref) => {
+      try {
+        const pinned = reload(held.intent.args[3]);
+        const key = createPublicKey({ key: Buffer.from(pinned.observer, 'base64'), format: 'der', type: 'spki' });
+        return provesStop(scope, held, ref, pinned, key, JSON.parse(readFileSync(proofPath, 'utf8')));
+      } catch { return false; }
+    },
   };
   const send = (actor: keyof typeof keys, revision: number, generation: number, action: string,
     values: string[], operation: string = randomUUID()) => {
@@ -88,14 +104,28 @@ test('D.3 fixed worker: lose first reply, reopen, reject duplicate and recover i
     }));
   }
   const original = parentPacket('parent', { revision: 1, generation: 1, action: 'intent', args }, a.operation);
-  assert.equal(inspect(original, apply(file, hub, original, policy), address).replay, false);
-  assert.equal(run('read', a), null);
+  const receipt = apply(file, hub, original, policy);
+  checkAssignment(address, a, original, receipt);
+  assert.throws(() => checkAssignment(address, a, original, receipt, Date.now() + 130000), /Unmatched/);
+  assert.throws(() => checkAssignment(address, a, original, apply(file, hub, original, policy)), /Unmatched/);
+  assert.throws(() => checkAssignment(address, a, original, { ...receipt, signature: '' }), /signature/);
+  assert.throws(() => checkAssignment(address, { ...a, worker: 'other' }, original, receipt), /Unmatched/);
+  assert.throws(() => run('attempt', { assignment: { ...a, generation: 2 }, original, receipt }), /Unmatched/);
+  assert.deepEqual(run('read', a), { state: 'absent' });
+  if (interrupt) {
+    const packet = { assignment: a, original, receipt };
+    assert.throws(() => run('interrupt', packet), { status: 73 });
+    assert.deepEqual(run('attempt', packet), { inserted: false });
+    assert.deepEqual(run('read', a), { state: 'held' });
+    assert.throws(() => send('parent', 2, 1, 'reconcile', ['2', 'absent']), /Independent/);
+    return;
+  }
   const attempt = () => new Promise<boolean>((resolve, reject) => {
     const child = execFile(...command('attempt'), { cwd: root, timeout: 15000 }, (err, stdout) => {
       if (err) return reject(err);
       try { resolve(JSON.parse(stdout).inserted); } catch (err) { reject(err); }
     });
-    child.stdin!.end(JSON.stringify(a));
+    child.stdin!.end(JSON.stringify({ assignment: a, original, receipt }));
   });
   // Deliberately withhold both responses from the parents. Only the test
   // harness counts insertions. Reopen the parent and recover by read alone.
@@ -138,16 +168,22 @@ test('D.3 fixed worker: lose first reply, reopen, reject duplicate and recover i
   const held = takeover.view.handoffs[0];
   const reconcile = (ref: string) => send(owner, 3, 2, 'reconcile', ['2', ref]);
   assert.throws(() => reconcile('no-evidence'), /Independent/);
-  assert.equal(run('read', { ...a, operation: 'op-unrelated' }), null);
-  const recovered: Proof = run('read', a);
-  assert.ok(recovered);
+  assert.deepEqual(run('read', { ...a, operation: 'op-unrelated' }), { state: 'conflict' });
+  const result = run('read', reload(held.intent.args[3]));
+  assert.equal(result.state, 'recorded');
+  const recovered: Proof = result.proof;
   const ref = sha(recovered.signature);
   for (const field of ['operation', 'host', 'worker', 'repo', 'node', 'cwd', 'version', 'observer']) {
     assert.equal(provesStop(address, held, ref, { ...a, [field]: 'wrong' }, observer, recovered), false);
   }
-  proof = { ...recovered, signature: Buffer.alloc(64).toString('base64') };
-  assert.throws(() => reconcile(sha(proof!.signature)), /Independent/);
-  proof = recovered;
+  for (const signature of [Buffer.alloc(64).toString('base64'), recovered.signature + ' ']) {
+    writeFileSync(proofPath, JSON.stringify({ ...recovered, signature }));
+    assert.throws(() => reconcile(sha(signature)), /Independent/);
+  }
+  writeFileSync(proofPath, JSON.stringify(recovered), { flush: true });
+  writeFileSync(assignmentPath, JSON.stringify({ ...a, observer: members.worker }));
+  assert.throws(() => reconcile(ref), /Independent/);
+  writeFileSync(assignmentPath, JSON.stringify(a), { flush: true });
   assert.throws(() => reconcile('wrong-ref'), /Independent/);
   assert.equal(reconcile(ref).view.handoffs[0].resolution?.args[1], ref);
   t.diagnostic(`${hostname()} -> ${a.host} ${a.version}: one committed attempt, verified stop`);
