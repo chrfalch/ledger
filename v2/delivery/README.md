@@ -77,7 +77,12 @@ without target records and stale hub backups are outside the guarantee.
 For the retirement rehearsal, supplying a trusted local `mirror` to
 `RetirementHub` adds a read-only Git check to the simulated guards.
 It checks the child tip, retained reviewed head, ancestry and destination
-again during the dry run and before simulated cleanup. No fetch or Git
+at the dry run, when accepting a Retire decision and before simulated
+cleanup, including owner recovery. The dry run pins the merge and inclusion
+proof. An owner acknowledgement must match its archived report, operation
+and owner generation. A retired child needs a matching report receipt at
+the parent before parent archival. The restart trial reopens the SQLite
+owner journal while the simulated hub and archive store remain available. No fetch or Git
 deletion is performed by this check. A trusted caller still has to bind
 the repository identity and current destination and confirm the forge's
 merge record, especially for squash and rebase. Ancestry does not prove

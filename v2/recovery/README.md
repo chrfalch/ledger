@@ -107,3 +107,30 @@ operation, generation, owner and mandate accounting after restore.
 The pin and image are separate inputs. This trial does not replicate the
 ownership store with the execution checkpoint, recover lost escrow or
 provide automated failover.
+
+### Combined D.6 checkpoint and reconciliation fence
+
+The off-host test above now stages a single encrypted packet containing the
+execution journal and witness, a planning task with an operator decision,
+prior usage, and both review evidence stores. The fixture closes every
+database under a single writer before reading its bytes. A pending WAL or
+rollback journal, or any image change at confirmation, withholds the
+acknowledgement. The combined format has its own authenticated context.
+The original two-file CLI rehearsal remains supported.
+
+After losing the primary, the trial checks the original continuation token,
+decision, evidence digest and usage totals on a replacement. A separate
+SQLite witness retains the receipt, owner verification key, holder directory
+and generation. The primary is frozen. Exactly one replacement can take
+over for that receipt. A resurrected primary, an incorrect owner key or a
+second takeover cannot reconcile. The reservation remains held until the
+signed non-start assessment. Retrying settlement and replaying usage have
+one effect each.
+
+The independent witness and escrow survive the simulated loss on the test
+host. The fence protects the trial's reconciliation entry point only. It
+assumes trusted local paths and cooperative callers. It cannot stop direct
+database writes, and the trial does not cover hot snapshots, concurrent
+service failover or loss of the authority store. The signed ownership store
+still has its own restore test. Running without the environment opt-in
+exercises the storage worker locally in a separate process.

@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { buildSync } from 'esbuild';
-import { assessmentBytes, reconcileOffline } from './offline.js';
-import { confirm, prepare, restore } from './checkpoint.js';
+import { stageCombined, freezePrimary, checkReplacement } from './combined.js';
+import { confirm, restore } from './checkpoint.js';
 
 const remote = process.env.LEDGER_D6_M5_2 === '1';
 const digest = (data: Buffer) => createHash('sha256').update(data).digest('hex');
@@ -45,9 +45,10 @@ test(`D.6 encrypted checkpoint on ${remote ? 'M5-2' : 'local worker'} survives l
   run('worker', 'worker');
   const enrollment = join(root, 'enrollment');
   writeFileSync(enrollment, retrieve('enrollment'), { mode: 0o600 });
-  const staged = prepare(hub, enrollment);
+  const { staged, expected: domains } = stageCombined(hub, enrollment);
   assert.equal(staged.status, 'unconfirmed');
   const packet = readFileSync(join(hub, 'packet'));
+  assert.equal(packet.includes('Checkpoint demo'), false);
   assert.equal(digest(packet), staged.digest);
   if (remote) ssh(`umask 077; cd ${dir} && cat > incoming`, packet);
   else writeFileSync(join(root, 'incoming'), packet, { mode: 0o600 });
@@ -59,6 +60,7 @@ test(`D.6 encrypted checkpoint on ${remote ? 'M5-2' : 'local worker'} survives l
   assert.equal(store(), proof);
   const expected = confirm(hub, proof);
   assert.deepEqual(confirm(hub, proof), expected);
+  const lease = freezePrimary(root, hub, expected);
   const escrow = join(root, 'escrow');
   renameSync(join(hub, 'escrow'), escrow);
   rmSync(hub, { recursive: true });
@@ -70,12 +72,5 @@ test(`D.6 encrypted checkpoint on ${remote ? 'M5-2' : 'local worker'} survives l
   assert.equal(existsSync(replacement), false);
   const saved = restore(replacement, escrow, checkpoint, proof);
   assert.deepEqual(saved, expected);
-  // The vault's receipt cannot authorize a launch or free the reservation.
-  const owner = generateKeyPairSync('ed25519');
-  assert.equal(reconcileOffline(replacement, saved, owner.publicKey).state, 'queued');
-  const assessment = { outcome: 'unused', review: 'fixture-no-dispatch' } as const;
-  const report = { ...assessment, proof: sign(null, assessmentBytes(saved, assessment), owner.privateKey) };
-  const released = reconcileOffline(replacement, saved, owner.publicKey, report);
-  assert.equal(released.state, 'unused');
-  assert.deepEqual(reconcileOffline(replacement, saved, owner.publicKey, report), released);
+  checkReplacement(root, hub, replacement, saved, domains, lease);
 });

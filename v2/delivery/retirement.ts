@@ -55,7 +55,7 @@ export type DryRunPlan = Readonly<{
   dryRunPlanId: string; runId: string; taskId: string; role: TaskRole; planRevision: number;
   ownerId: string; ownerGeneration: number; branchRef: string; expectedBranchTip: string | null;
   worktreePath: string; evidenceArtifactId: string; evidenceDigest: string;
-  inclusionVerified: boolean; blockers: readonly Blocker[]; eligibleForRetire: boolean; createdAtMs: number;
+  inclusionDigest: string; inclusionVerified: boolean; blockers: readonly Blocker[]; eligibleForRetire: boolean; createdAtMs: number;
 }>;
 
 export type DecisionActor = Readonly<{ kind: ActorKind; id: string; grantId?: string }>;
@@ -240,7 +240,8 @@ export class SyntheticArchiveStore {
 
   writeArchive(input: Omit<ArchiveManifest, 'archiveRevision' | 'archiveDigest'>): ArchiveManifest {
     const archiveRevision = ++this.#nextRevision;
-    const body = { ...input, archiveRevision };
+    const body = { ...input, archiveRevision, report: Object.freeze({ ...input.report }),
+      sourceAttribution: Object.freeze({ ...input.sourceAttribution }) };
     const manifest = Object.freeze({ ...body, archiveDigest: sha256Hex(body) });
     this.#manifests.set(`${manifest.taskId}:${archiveRevision}`, manifest);
     return manifest;
@@ -397,6 +398,7 @@ export class RetirementHub {
       ownerId: task.ownerId, ownerGeneration: task.ownerGeneration, branchRef: task.branchRef,
       expectedBranchTip: this.repo.getBranchTip(task.branchRef), worktreePath: task.worktreePath,
       evidenceArtifactId: task.evidenceArtifactId, evidenceDigest: task.expectedEvidenceDigest,
+      inclusionDigest: this.#inclusionDigest(run, task),
       inclusionVerified: !blockers.some((b) => inclusionCodes.has(b.code)),
       blockers: Object.freeze(blockers), eligibleForRetire: blockers.length === 0, createdAtMs: this.#clockMs(),
     });
@@ -451,6 +453,8 @@ export class RetirementHub {
     if (!task.latestDryRun || task.latestDryRun.dryRunPlanId !== d.dryRunPlanId || task.latestDryRun.planRevision !== d.planRevision || d.ownerId !== task.ownerId || d.ownerGeneration !== task.ownerGeneration) {
       return { ok: false, reason: 'stale-approval-requires-new-dry-run' };
     }
+    if (task.latestDryRun.inclusionDigest !== this.#inclusionDigest(run, task))
+      return { ok: false, reason: 'stale-approval-requires-new-dry-run' };
     const blockers = this.#evaluateTaskBlockers(run, task, d.expectedBranchTip);
     if (blockers.length > 0) return { ok: false, reason: blockers[0]!.code, blockers };
     return {
@@ -467,11 +471,22 @@ export class RetirementHub {
     const task = this.#requireTask(run, req.taskId);
     if (task.ownerId !== req.ownerId || task.ownerGeneration !== req.ownerGeneration) return { ok: false, reason: 'owner-mismatch' };
     if (!task.decision || task.decision.choice !== 'retire' || task.decision.planRevision !== req.planRevision) return { ok: false, reason: 'missing-matching-retire-decision' };
+    if (task.latestDryRun?.planRevision !== req.planRevision ||
+        task.latestDryRun.inclusionDigest !== this.#inclusionDigest(run, task))
+      return { ok: false, reason: 'stale-approval-requires-new-dry-run' };
     if (!this.isOperatorGrantActive(task.decision.operatorGrantId, task.decision.operatorId)) return { ok: false, reason: 'operator-grant-revoked' };
     const rep = validateArchiveReport(req.report);
     if (!rep.ok) return rep;
     const manifest = this.archiveStore.getManifest(req.taskId, req.archiveRevision);
-    if (!manifest || manifest.archiveDigest !== req.archiveDigest || manifest.runId !== req.runId) return { ok: false, reason: 'archive-manifest-mismatch' };
+    if (!manifest || manifest.archiveDigest !== req.archiveDigest || manifest.runId !== req.runId ||
+        manifest.role !== task.role || manifest.landedSha !== task.landedSha || manifest.ownerId !== req.ownerId ||
+        manifest.sourceAttribution.taskId !== task.taskId ||
+        manifest.sourceAttribution.operationId !== req.operationId || manifest.sourceAttribution.ownerId !== req.ownerId ||
+        manifest.sourceAttribution.ownerGeneration !== req.ownerGeneration ||
+        manifest.evidenceDigest !== task.expectedEvidenceDigest || manifest.evidenceArtifactId !== task.evidenceArtifactId ||
+        manifest.reviewedIntegrationHeadSha !== run.confirmedMerge?.reviewedIntegrationHeadSha ||
+        manifest.mergeCommitSha !== run.confirmedMerge.mergeCommitSha ||
+        sha256Hex(manifest.report) !== sha256Hex(req.report)) return { ok: false, reason: 'archive-manifest-mismatch' };
     if (task.role === 'parent') {
       const gate = this.#checkParentArchiveGate(run);
       if (gate.length > 0) return { ok: false, reason: gate[0]!.code };
@@ -487,7 +502,7 @@ export class RetirementHub {
       if (!run.parentReportOps.has(parentReportOperationId)) {
         run.parentReportOps.set(parentReportOperationId, {
           operationId: parentReportOperationId, parentRunId: run.runId, childId: task.taskId,
-          archiveRevision: req.archiveRevision, archiveDigest: req.archiveDigest, report: req.report,
+          archiveRevision: req.archiveRevision, archiveDigest: req.archiveDigest, report: manifest.report,
           sourceAttribution: manifest.sourceAttribution, ownerId: parent.ownerId, ownerGeneration: parent.ownerGeneration,
           status: 'pending', processedAtMs: null,
         });
@@ -518,7 +533,8 @@ export class RetirementHub {
     const rep = validateArchiveReport(req.report);
     if (!rep.ok) return rep;
     const manifest = this.archiveStore.getManifest(req.childId, req.archiveRevision);
-    if (!manifest || manifest.archiveDigest !== req.archiveDigest) return { ok: false, reason: 'archive-manifest-mismatch' };
+    if (!manifest || manifest.archiveDigest !== req.archiveDigest ||
+        sha256Hex(manifest.report) !== sha256Hex(req.report)) return { ok: false, reason: 'archive-manifest-mismatch' };
 
     const now = this.#clockMs();
     if (!run.retiredChildMarks.has(req.childId)) {
@@ -530,7 +546,7 @@ export class RetirementHub {
     if (!run.parentChildReports.some((r) => r.childId === req.childId && r.archiveRevision === req.archiveRevision)) {
       run.parentChildReports.push(Object.freeze({
         childId: req.childId, archiveRevision: req.archiveRevision, archiveDigest: req.archiveDigest,
-        report: req.report, sourceAttribution: op.sourceAttribution, recordedAtMs: now,
+        report: manifest.report, sourceAttribution: op.sourceAttribution, recordedAtMs: now,
       }));
     }
     op.status = 'processed';
@@ -617,7 +633,16 @@ export class RetirementHub {
     if (plan.dryRunPlanId !== req.dryRunPlanId || plan.planRevision !== req.planRevision) return { ok: false, reason: 'stale-dry-run-plan' };
     if (plan.ownerId !== task.ownerId || plan.ownerGeneration !== task.ownerGeneration) return { ok: false, reason: 'owner-changed-since-dry-run' };
     if (req.choice === 'retire' && !plan.eligibleForRetire) return { ok: false, reason: `blockers-present:${plan.blockers[0]?.code ?? 'unknown'}` };
+    if (req.choice === 'retire') {
+      if (plan.inclusionDigest !== this.#inclusionDigest(run, task)) return { ok: false, reason: 'stale-dry-run-plan' };
+      const [blocker] = this.#evaluateTaskBlockers(run, task, plan.expectedBranchTip);
+      if (blocker) return { ok: false, reason: 'blockers-present:' + blocker.code };
+    }
     return { ok: true, run, task, plan, operatorGrantId: req.actor.grantId };
+  }
+
+  #inclusionDigest(run: ManagedRun, task: ManagedTask) {
+    return sha256Hex([run.confirmedMerge, run.inclusionProofs.get(task.taskId)]);
   }
 
   #checkMergeAndInclusion(run: ManagedRun, task: ManagedTask): Blocker[] {
@@ -653,7 +678,10 @@ export class RetirementHub {
       const mark = run.retiredChildMarks.get(childId);
       const report = run.parentChildReports.find((r) => r.childId === childId && r.archiveRevision === child.archiveRevision);
       const manifest = child.archiveRevision !== null ? this.archiveStore.getManifest(childId, child.archiveRevision) : null;
-      if (!mark || !report || !manifest || mark.archiveRevision !== child.archiveRevision || mark.archiveDigest !== manifest.archiveDigest || report.archiveDigest !== manifest.archiveDigest) {
+      if (!mark || !report || !manifest ||
+          manifest.reviewedIntegrationHeadSha !== run.confirmedMerge?.reviewedIntegrationHeadSha ||
+          manifest.mergeCommitSha !== run.confirmedMerge.mergeCommitSha ||
+          mark.archiveRevision !== child.archiveRevision || mark.archiveDigest !== manifest.archiveDigest || report.archiveDigest !== manifest.archiveDigest) {
         blockers.push({ code: 'child-report-unverified', detail: `${childId} mark/report unverified` });
       }
     }

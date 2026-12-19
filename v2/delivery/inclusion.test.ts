@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import {
   chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync,
 } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -174,7 +175,7 @@ test('refuses when a ref moves during the check or ancestry cannot be read', (t)
   refused(f.request, 'refs-changed');
 });
 
-test('retirement dry run checks the actual retained ref again after owner reconciliation', async t => {
+async function retirementFixture(t: TestContext) {
   const { repo: path, git, request, landed, head } = setup(t);
   const { RetirementHub, SyntheticArchiveStore, SyntheticGitRepo } = await import('./retirement.js');
   const repo = new SyntheticGitRepo('fixture');
@@ -197,10 +198,80 @@ test('retirement dry run checks the actual retained ref again after owner reconc
     integrationRef: INTEGRATION, protectedMergeEnabled: false });
   assert.ok(hub.acknowledgeChildCompletion({ runId, childId: taskId, ownerId, ownerGeneration: 1 }).ok);
   const dry = () => hub.runDryRun({ runId, ownerId, taskId, ownerGeneration: 1 });
+  return { hub, repo, git, path, landed, head, runId, taskId, dry, request };
+}
+
+test('retirement dry run checks the actual retained ref again after owner reconciliation', async t => {
+  const { dry, git, landed } = await retirementFixture(t);
   const before = dry();
   assert.ok(before.ok && before.plan.inclusionVerified && before.plan.eligibleForRetire);
   git('update-ref', '-d', RECOVERY);
   const after = dry();
   assert.ok(after.ok && !after.plan.inclusionVerified && !after.plan.eligibleForRetire);
   assert.equal(git('rev-parse', CHILD), landed);
+});
+
+test('reviewed Git proof is pinned at consent and checked again after owner restart before parent archival', async t => {
+  const { RetirementOwnerNode } = await import('./retirement.js');
+  const { hub, repo, git, path, landed, head, runId, taskId, dry, request } = await retirementFixture(t);
+  const actor = { kind: 'operator' as const, id: 'alice', grantId: 'grant' };
+  hub.grantOperatorAuthority(actor.grantId, actor.id);
+  const proposal = dry();
+  assert.ok(proposal.ok && proposal.plan.eligibleForRetire);
+  const consent = { runId, taskId, actor, requestId: 'approval', interface: 'cli' as const, choice: 'retire' as const,
+    dryRunPlanId: proposal.plan.dryRunPlanId, planRevision: proposal.plan.planRevision };
+  git('update-ref', RECOVERY, landed);
+  assert.deepEqual(hub.recordDecision(consent), { ok: false, reason: 'blockers-present:inclusion-head-mismatch' });
+  git('update-ref', RECOVERY, head);
+  assert.ok(hub.recordDecision(consent).ok);
+
+  const file = join(path, '..', 'owner.sqlite');
+  let db = new DatabaseSync(file);
+  t.after(() => db.close());
+  const restart = () => {
+    db.close();
+    db = new DatabaseSync(file);
+    return new RetirementOwnerNode('worker', undefined, db);
+  };
+  const report = { kind: 'empty' as const, explicitEmpty: true as const, reason: 'No additional notes' };
+  const result = new RetirementOwnerNode('worker', undefined, db)
+    .executeApprovedRetirement(hub, runId, taskId, report, { failAfterStep: 'archive-evidence' });
+  assert.equal(result.status, 'interrupted');
+  git('update-ref', RECOVERY, landed);
+  assert.equal(restart().reconcile(hub).resumedRetirements[0]?.status, 'blocked');
+  git('update-ref', RECOVERY, head);
+  const replacement = RECOVERY + '-other';
+  git('update-ref', replacement, head);
+  repo.pinRecoveryRef(replacement, head, [landed]);
+  hub.recordInclusionProof(runId, { ...request.proof, recoveryRef: replacement });
+  const stale = restart().reconcile(hub).resumedRetirements[0];
+  assert.ok(stale && !stale.ok && stale.reason === 'stale-approval-requires-new-dry-run');
+  assert.equal(repo.worktreeRemoveCount, 0);
+  assert.equal(repo.branchDeleteCount, 0);
+
+  hub.recordInclusionProof(runId, request.proof);
+  // A separate parent owner processes reports, even when the child has already acknowledged cleanup.
+  hub.reassignOwner(runId, 'parent', 'supervisor');
+  repo.setBranch(INTEGRATION, head);
+  const retried = restart().reconcile(hub).resumedRetirements[0];
+  assert.ok(retried?.ok && retried.archiveRevision === 1);
+  assert.equal(hub.getRunStatus(runId).parentEligibleForRetirement, false);
+  const op = hub.getPendingParentReportOps('supervisor')[0]!;
+  const forged = hub.processParentChildReport({ operationId: op.operationId, parentRunId: runId,
+    parentOwnerId: 'supervisor', parentOwnerGeneration: op.ownerGeneration, childId: taskId,
+    archiveRevision: op.archiveRevision, archiveDigest: op.archiveDigest, report: { ...report, reason: 'changed' } });
+  assert.deepEqual(forged, { ok: false, reason: 'archive-manifest-mismatch' });
+  assert.equal(hub.getRunStatus(runId).parentEligibleForRetirement, false);
+  const parent = new RetirementOwnerNode('supervisor');
+  assert.equal(parent.reconcile(hub).processedReports.length, 1);
+  assert.equal(restart().reconcile(hub).resumedRetirements.length, 0);
+  assert.equal(hub.getParentRecord(runId).childReports.length, 1);
+  const plan = parent.runDryRun(hub, runId, 'parent');
+  assert.ok(plan.ok && plan.plan.eligibleForRetire);
+  assert.ok(hub.recordDecision({ ...consent, taskId: 'parent', requestId: 'parent-approval',
+    dryRunPlanId: plan.plan.dryRunPlanId, planRevision: plan.plan.planRevision }).ok);
+  assert.ok(parent.executeApprovedRetirement(hub, runId, 'parent', report).ok);
+  assert.equal(hub.getRunStatus(runId).phase, 'retired');
+  assert.equal(git('rev-parse', CHILD), landed);
+  assert.equal(git('rev-parse', RECOVERY), head);
 });

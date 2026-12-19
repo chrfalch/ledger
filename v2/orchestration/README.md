@@ -148,3 +148,15 @@ hub inspection at admission and pickup. Computing the digest is not consent.
 A changed account rolls back its provisional pin. A replacement that expires
 before pickup still requires approval for a new attempt. The tests simulate
 approval and target observations. They do not enrol accounts or run agents.
+
+### D.1 capacity and interruption trial
+
+Run `node --import tsx --test v2/integration/capacity.test.ts` for two local
+clients. Prefix with `LEDGER_D1_M5_2=1` on M5 Pro 1 to use a second client
+over the pinned SSH alias `mini2`. Both clients issue a claim after a barrier.
+Independent hub processes compete for one parent slot in a disposable SQLite
+journal. The active priority wins, the client loses its reply, and the reopened
+journal holds the uncertain operation until reconciliation. The other task
+can be picked up only on request. No remote files or actual launches.
+Capacity observations and the completion receipt are fixtures. SSH binds
+the peer in this trial and does not establish a provider account.

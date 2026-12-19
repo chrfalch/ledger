@@ -66,3 +66,18 @@ active registry pin and positive fresh quota. See the [replacement
 approval protocol](../orchestration/README.md#reservation-and-subscription-checks)
 for journaled sessions. Direct registry rebalance is a lower-level fixture
 and does not reconcile journal state.
+
+### D.2 worker verification boundary
+
+Treat the CLI sample, the machine's enrolled planner key and the running
+worker as three distinct observations. A signed plan proves which planner
+submitted it. A CLI sample describes that CLI's quota pool. Neither proves
+which account a separate worker will use. The M5 Pro 2 session check found
+a provider and model but no independent subscription binding.
+
+For a native handoff require a trusted observation of the actual worker
+instance, installation, session and subscription tied to the reservation
+at pickup. Compare that observation to the pin and recheck fresh quota.
+If the runtime cannot provide it, leave the handoff blocked. Keep the pin
+on interrupted attempts until the original operation is reconciled. Never
+fall back to a machine name, a prompt assertion or a different CLI account.

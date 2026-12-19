@@ -1,6 +1,6 @@
 import { createCipheriv, createDecipheriv, createHash, generateKeyPairSync, randomBytes,
   randomUUID, sign, verify } from 'node:crypto';
-import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { ExecutionJournal, FixtureWitness, type Start } from '../execution/journal.js';
@@ -80,6 +80,14 @@ function requireRevoked(db: DatabaseSync, trial: string, old: Identity) {
 const binding = { machine: 'worker', provider: 'fixture', instance: 'one', subscription: 'pool' };
 const files = ['hub.sqlite', 'witness.sqlite'];
 
+// Closed stores in one quiescent fixture. Never take paths from an incoming packet.
+const combined = [...files, 'planning.sqlite', 'usage.sqlite', 'evidence.sqlite', 'replica.sqlite'];
+function image(dir: string, name: string) {
+  const path = join(dir, name);
+  if (['-wal', '-journal'].some(suffix => existsSync(path + suffix))) throw Error('Unsettled database');
+  return readFileSync(path).toString('base64');
+}
+
 function stage(dir: string, enrollment: Enrollment) {
   const { trial, old, current } = enrollment;
   const db = new DatabaseSync(join(dir, files[0]));
@@ -105,39 +113,44 @@ function stage(dir: string, enrollment: Enrollment) {
       return { kind: 'ready', policyRevision: '1', validUntil: Date.now() + 60000, hostLimit: 1, outside: 0 };
     }, tx => new SubscriptionRegistry(tx).reserveNew({ machine: binding.machine, provider: binding.provider,
       session: start.session!, now: 1, maxAgeMs: 10 }));
-    return start.operation;
+    return start;
   } finally { db.close(); }
 }
 
-type Trust = { enrollment: Enrollment; key: string; digest: string };
-const context = (trial: string) => Buffer.from(JSON.stringify(['ledger-r2-v1', trial, 2]));
+type Trust = { enrollment: Enrollment; key: string; digest: string; complete?: boolean };
+const context = (trial: string, complete = false) =>
+  Buffer.from(JSON.stringify([complete ? 'ledger-d6-v1' : 'ledger-r2-v1', trial, 2]));
 
-export function prepare(dir: string, enrollmentPath: string) {
+export function prepare(dir: string, enrollmentPath: string, populate?: (start: Start) => void) {
   fresh(dir);
   const enrollment: Enrollment = JSON.parse(read(enrollmentPath));
-  const operation = stage(dir, enrollment);
-  const images = files.map(name => readFileSync(join(dir, name)).toString('base64'));
+  const start = stage(dir, enrollment);
+  const { operation } = start;
+  const complete = !!populate;
+  if (populate) populate(start);
+  const images = (complete ? combined : files).map(name => image(dir, name));
   const key = randomBytes(32);
   const nonce = randomBytes(12);
   const cipher = createCipheriv('aes-256-gcm', key, nonce);
-  cipher.setAAD(context(enrollment.trial));
-  const packet = Buffer.concat([context(enrollment.trial), nonce, cipher.update(JSON.stringify({ operation, images })),
+  cipher.setAAD(context(enrollment.trial, complete));
+  const packet = Buffer.concat([context(enrollment.trial, complete), nonce, cipher.update(JSON.stringify({ operation, images })),
     cipher.final(), cipher.getAuthTag()]);
   const digest = hash(packet);
-  save(join(dir, 'escrow'), JSON.stringify({ enrollment, key: key.toString('hex'), digest }));
+  save(join(dir, 'escrow'), JSON.stringify({ enrollment, key: key.toString('hex'), digest, complete }));
   save(join(dir, 'packet'), packet);
   return { status: 'unconfirmed', digest };
 }
 
-function receiptMessage(trial: string, digest: string) {
-  return JSON.stringify(['stored', context(trial).toString(), digest]);
+function receiptMessage(trial: string, digest: string, complete = false) {
+  return JSON.stringify(['stored', context(trial, complete).toString(), digest]);
 }
 
 // The operator supplies the hub digest over the trusted pairing channel.
 export function store(dir: string, packetPath: string, expected: string) {
   const { trial, verifier }: Enrollment = JSON.parse(read(join(dir, 'enrollment')));
   const packet = readFileSync(packetPath);
-  if (hash(packet) !== expected || !packet.subarray(0, context(trial).length).equals(context(trial))) throw Error('Wrong transfer');
+  const complete = packet.subarray(0, context(trial, true).length).equals(context(trial, true));
+  if (hash(packet) !== expected || !packet.subarray(0, context(trial, complete).length).equals(context(trial, complete))) throw Error('Wrong transfer');
   const path = join(dir, 'checkpoint');
   try { save(path, packet); } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
@@ -145,24 +158,26 @@ export function store(dir: string, packetPath: string, expected: string) {
     sync(dir);
   }
   if (hash(readFileSync(path)) !== expected) throw Error('Checkpoint conflict');
-  const message = receiptMessage(trial, expected);
+  const message = receiptMessage(trial, expected, complete);
   const proof = signature(read(join(dir, 'signer')), message);
   check(verifier, message, proof);
   return proof;
 }
 
 function verified(escrow: string, packetPath: string, proof: string) {
-  const { enrollment, key, digest }: Trust = JSON.parse(read(escrow));
-  check(enrollment.verifier, receiptMessage(enrollment.trial, digest), proof);
+  const { enrollment, key, digest, complete }: Trust = JSON.parse(read(escrow));
+  check(enrollment.verifier, receiptMessage(enrollment.trial, digest, complete), proof);
   const packet = readFileSync(packetPath);
   if (hash(packet) !== digest) throw Error('Checkpoint mismatch');
-  const body = packet.subarray(context(enrollment.trial).length);
+  const body = packet.subarray(context(enrollment.trial, complete).length);
   const decipher = createDecipheriv('aes-256-gcm', Buffer.from(key, 'hex'), body.subarray(0, 12));
-  decipher.setAAD(context(enrollment.trial));
+  decipher.setAAD(context(enrollment.trial, complete));
   decipher.setAuthTag(packet.subarray(-16));
   const data = Buffer.concat([decipher.update(body.subarray(12, -16)), decipher.final()]);
   const { operation, images }: { operation: string; images: string[] } = JSON.parse(data.toString());
-  return { operation, images, enrollment, receipt: hash(Buffer.from(proof, 'base64')) };
+  const names = complete ? combined : files;
+  if (images.length !== names.length) throw Error('Incomplete checkpoint');
+  return { operation, images, names, enrollment, receipt: hash(Buffer.from(proof, 'base64')) };
 }
 
 function inspect(dir: string, snapshot: ReturnType<typeof verified>) {
@@ -186,8 +201,8 @@ function inspect(dir: string, snapshot: ReturnType<typeof verified>) {
 
 export function confirm(dir: string, proof: string) {
   const snapshot = verified(join(dir, 'escrow'), join(dir, 'packet'), proof);
-  for (const [i, name] of files.entries()) {
-    if (readFileSync(join(dir, name)).toString('base64') !== snapshot.images[i]) throw Error('Hub changed');
+  for (const [i, name] of snapshot.names.entries()) {
+    if (image(dir, name) !== snapshot.images[i]) throw Error('Hub changed');
   }
   const evidence = inspect(dir, snapshot);
   const path = join(dir, 'recorded');
@@ -202,6 +217,6 @@ export function confirm(dir: string, proof: string) {
 export function restore(dir: string, escrow: string, checkpoint: string, proof: string) {
   const snapshot = verified(escrow, checkpoint, proof);
   fresh(dir);
-  files.forEach((name, i) => save(join(dir, name), Buffer.from(snapshot.images[i], 'base64')));
+  snapshot.names.forEach((name, i) => save(join(dir, name), Buffer.from(snapshot.images[i], 'base64')));
   return inspect(dir, snapshot);
 }
