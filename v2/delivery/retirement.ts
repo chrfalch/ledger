@@ -3,6 +3,7 @@
 // @ref LLP 0009#evidence-from-remote-workers
 // @ref LLP 0011#work-breakdown
 
+import { verifyChildInclusion } from './inclusion.js';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -286,7 +287,10 @@ export class RetirementHub {
   readonly #offlineOwners = new Set<string>();
   readonly #clockMs: () => number;
 
-  constructor(opts: { readonly repo: SyntheticGitRepo; readonly archiveStore: SyntheticArchiveStore; readonly nowMs?: () => number }) {
+  // Optional local mirror of the named repository. Never used for mutations.
+  readonly #mirror?: { readonly id: string; readonly path: string };
+  constructor(opts: { readonly mirror?: { readonly id: string; readonly path: string }; readonly repo: SyntheticGitRepo; readonly archiveStore: SyntheticArchiveStore; readonly nowMs?: () => number }) {
+    this.#mirror = opts.mirror && { ...opts.mirror };
     this.repo = opts.repo;
     this.archiveStore = opts.archiveStore;
     this.#clockMs = opts.nowMs ?? (() => 1_700_000_000_000);
@@ -626,6 +630,10 @@ export class RetirementHub {
     if (task.role === 'child') {
       const proof = run.inclusionProofs.get(task.taskId);
       if (!proof) { blockers.push({ code: 'missing-inclusion-proof', detail: `No inclusion proof for ${task.taskId}` }); return blockers; }
+      if (this.#mirror && (this.#mirror.id !== run.destinationRepo ||
+          !verifyChildInclusion({ repo: this.#mirror.path, childRef: task.branchRef, proof, merge }).ok)) {
+        blockers.push({ code: 'inclusion-head-mismatch', detail: 'Local Git inclusion is unproven' });
+      }
       if (proof.reviewedIntegrationHeadSha !== merge.reviewedIntegrationHeadSha) {
         blockers.push({ code: 'merge-head-mismatch', detail: 'Inclusion head does not match merged head' });
       }

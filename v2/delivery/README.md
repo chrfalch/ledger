@@ -62,3 +62,24 @@ output digest to `prepareDraftHandoff` before simulating publication.
 It requires current branch and destination names even when both commit IDs
 still match. A successful payload carries `publish: false`. The receiving
 parent must still verify authority and recheck the refs before acting.
+
+## D.7 · Combined review, restart and Git inclusion
+
+The combined fixture rechecks the exact reviewed handoff immediately
+before publication, including diff bytes, passing test evidence, both
+refs and the destination. The draft trial reserves the repository and
+branch before dispatch. A lost reply leaves this pair held even if a new
+request changes run or operation. There is no automatic release, including
+after a confirmed draft. Use a fresh branch for a different run. This
+assumes one current hub database with the new records. Older attempts
+without target records and stale hub backups are outside the guarantee.
+
+For the retirement rehearsal, supplying a trusted local `mirror` to
+`RetirementHub` adds a read-only Git check to the simulated guards.
+It checks the child tip, retained reviewed head, ancestry and destination
+again during the dry run and before simulated cleanup. No fetch or Git
+deletion is performed by this check. A trusted caller still has to bind
+the repository identity and current destination and confirm the forge's
+merge record, especially for squash and rebase. Ancestry does not prove
+that later commits preserved all the child's changes. Keep the separate
+checks for clean worktrees, operator approval and owner archive receipts.
