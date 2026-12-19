@@ -8,7 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { DraftTrial, type DraftRequest } from './draft.js';
 import { EvidenceStore } from './evidence.js';
-import { prepareDraftHandoff } from './prepare.js';
+import { prepareDraftHandoff, type TestOutcome } from './prepare.js';
 import { LandingJournal } from './landing.js';
 
 test('two child landings, retained combined review and one draft across two lost replies', t => {
@@ -27,9 +27,10 @@ test('two child landings, retained combined review and one draft across two lost
     rmSync(root, { recursive: true, force: true });
   });
   const env = { PATH: process.env.PATH, HOME: root, GIT_CONFIG_NOSYSTEM: '1' };
-  const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=Fixture',
+  const gitRaw = (...args: string[]) => execFileSync('git', ['-c', 'user.name=Fixture',
     '-c', 'user.email=test@example.invalid', '-c', 'core.hooksPath=/dev/null', ...args],
-    { cwd: repo, env, encoding: 'utf8' }).trim();
+    { cwd: repo, env, encoding: 'utf8' });
+  const git = (...args: string[]) => gitRaw(...args).trim();
   git('init', '-q', '-b', 'main');
   git('commit', '-qm', 'base', '--allow-empty');
   const base = git('rev-parse', 'HEAD');
@@ -66,33 +67,70 @@ test('pending', () => assert.deepEqual(feature.pending(tasks), tasks.slice(1)));
   assert.equal(landings.length, 2);
   git('switch', '-q', '--detach', head);
   const revision = { run, task, installation: 'worker', attempt: 'combined', base, head };
-  const payload = { diff: git('diff', base, head), tests: testHead() };
+  const payload = { diff: gitRaw('diff', base, head), tests: testHead() };
   assert.match(payload.tests, /# pass 2/);
   const { digest } = files.publish('worker', 'review', revision, payload);
   const request: DraftRequest = { run, task, base, head, principal: 'operator', account: 'bot',
     repo: 'fixture', operation: 'draft', owner: 'worker', branch: ref.slice('refs/heads/'.length),
     destination: 'main', manifest: digest, title: 'Feature', body: 'Combined change', action: 'draft' };
+  const passed: TestOutcome = { status: 'passed', command: 'node --test --test-reporter=tap feature.test.mjs',
+    base, head, passed: 2, failed: 0, exitCode: 0, outputSha256: createHash('sha256').update(payload.tests).digest('hex') };
+  let tests = passed;
+  function prepare(candidate: DraftRequest) {
+    const currentBase = git('rev-parse', baseRef);
+    const currentHead = git('rev-parse', ref);
+    return prepareDraftHandoff({
+      request: candidate, evidence: { store: files, reader: 'reviewer', upload: 'review', revision },
+      pinned: { destination: baseRef.slice('refs/heads/'.length), branch: ref.slice('refs/heads/'.length),
+        base: currentBase, head: currentHead, diff: gitRaw('diff', currentBase, currentHead) },
+      tests,
+    });
+  }
+  const result = prepare(request);
+  if (!result.ok) assert.fail(JSON.stringify(result.blockers));
+  assert.equal(result.handoff.publish, false);
+  const reviewed = result.handoff;
   const draft = new DraftTrial(hub, forge, () => ({
     principal: 'operator', account: 'bot', repo: 'fixture', run, owner: 'worker',
     namespace: 'ledger', tasks: [task], destinations: ['main'], expires: Date.now() + 60000,
     revoked: false, allowDraft: true,
-  }), r => git('rev-parse', baseRef) === r.base && landing.recover(run).head === r.head &&
-    files.read('reviewer', 'review', revision, r.manifest).diff === git('diff', r.base, r.head));
-  const result = prepareDraftHandoff({
-    request, evidence: { store: files, reader: 'reviewer', upload: 'review', revision },
-    pinned: { destination: baseRef.slice('refs/heads/'.length), branch: ref.slice('refs/heads/'.length),
-      base: git('rev-parse', baseRef), head: git('rev-parse', ref), diff: git('diff', baseRef, ref) },
-    tests: { status: 'passed', command: 'node --test --test-reporter=tap feature.test.mjs',
-      base, head, passed: 2, failed: 0, exitCode: 0, outputSha256: createHash('sha256').update(payload.tests).digest('hex') },
+  }), candidate => {
+    // Review must still match when the single-use grant is about to be consumed.
+    const current = prepare(candidate);
+    return current.ok && current.handoff.handoffDigest === reviewed.handoffDigest &&
+      landing.recover(run).head === candidate.head;
   });
-  if (!result.ok) assert.fail(JSON.stringify(result.blockers));
-  assert.equal(result.handoff.publish, false);
-  draft.grant(result.handoff.request);
+  draft.grant(reviewed.request);
+  function blocked(code: string, candidate = request) {
+    const check = prepare(candidate);
+    assert.ok(!check.ok && check.blockers.some(b => b.code === code), code);
+    assert.throws(() => draft.publish(candidate), /Stale or missing review evidence/);
+    assert.equal(forge.prepare('SELECT count(*) AS n FROM drafts').get()!.n, 0);
+    assert.equal(hub.prepare('SELECT consumed FROM draft_grants').get()!.consumed, 0);
+  }
+  blocked('destination-changed', { ...request, destination: 'release' });
+  tests = { ...passed, status: 'failed', passed: 1, failed: 1, exitCode: 1 };
+  blocked('tests-failed');
+  tests = passed;
+  // Same commits, different diff bytes from checkout-local Git configuration.
+  git('config', 'diff.noprefix', 'true');
+  blocked('diff-changed');
+  git('config', '--unset', 'diff.noprefix');
+  const firstHead = git('rev-parse', 'first');
+  for (const [branch, original, reason] of [[baseRef, base, 'base-changed'], [ref, head, 'head-changed']] as const) {
+    git('update-ref', branch, firstHead, original);
+    blocked(reason);
+    git('update-ref', branch, original, firstHead);
+  }
   assert.throws(() => draft.publish(request, 'after-create'), /Lost forge reply/);
   files.close();
   rmSync(repo, { recursive: true });
   files = evidence();
-  assert.deepEqual(files.read('reviewer', 'review', revision, digest), payload);
+  const retained = files.read('reviewer', 'review', revision, digest);
+  assert.deepEqual(retained, payload);
+  for (const kind of ['diff', 'tests'] as const) {
+    assert.equal(createHash('sha256').update(retained[kind]).digest('hex'), reviewed.evidence[kind].sha256);
+  }
   assert.equal(draft.reconcile(request), 1);
   assert.equal(draft.reconcile(request), 1);
 });
