@@ -742,8 +742,7 @@ dialog.space-removal {
 }
 .space-removal footer { justify-content: flex-end; flex-wrap: wrap; }
 
-/* Flow is a private projection. Colour belongs to the frame and the
-   status pill, leaving a quiet surface for the task title. */
+/* Flow reserves green for completed work, including verified groups. */
 main { --flow-line: light-dark(#46749d, #85b8e5); }
 .flow-line .react-flow__edge-path { stroke: var(--flow-line); stroke-width: 2; }
 .card[data-flow] { box-shadow: none; --card-title-size: 14px; }
@@ -792,7 +791,41 @@ main { --flow-line: light-dark(#46749d, #85b8e5); }
 
 .card[data-flow].nest .child-progress { border: none; background: transparent; padding: 0; color: var(--text); font-size: 12px; }
 .card[data-flow].nest .chips { gap: 10px; }
-.card[data-flow].task.state-verified:not(.nest) { border-color: color-mix(in srgb, var(--green) 44%, var(--border)); }
+.card[data-flow].state-working, .card[data-flow] .chip.report.Working {
+  --working: light-dark(#6941ce, #b69dfc);
+}
+.card[data-flow].task:is(.state-working, .state-waiting, .state-review, .state-blocked):not(.nest) {
+  background: color-mix(in srgb, var(--area) 14%, var(--surface));
+}
+.card[data-flow].task.state-review:not(.nest) { background: color-mix(in srgb, var(--attention) 22%, var(--surface)); }
+.card[data-flow].state-verified {
+  --area: var(--green);
+  border-color: light-dark(#63af87, #34775a);
+}
+.card[data-flow].state-verified:not(.nest) { background: light-dark(#d4f3df, #163c30); }
+.card[data-flow].state-verified.nest { background: light-dark(#ecf8ef, #102720); }
+.card[data-flow].state-verified.nest .content,
+.card[data-flow].state-verified.nest .content:hover:enabled { background: light-dark(#afe5c3, #1a503b); }
+.card[data-flow] .chip.report.Verified {
+  --pill-bg: var(--green);
+  --pill-fg: var(--on-area);
+  box-shadow: none;
+}
+.flow-done { display: none; }
+/* Scale the completion mark at overview zoom without resizing the node. */
+[data-overview] .card[data-flow].task.state-verified .content:is(button, :hover:enabled) {
+  position: relative;
+  padding-left: 60px;
+}
+[data-overview] .card[data-flow].state-verified .flow-done {
+  display: block;
+  position: absolute;
+  width: 40px;
+  height: 40px;
+  left: 10px;
+  top: calc(50% - 20px);
+}
+[data-overview] .card[data-flow].state-verified:not(.nest) .chip.report.Verified { visibility: hidden; }
 .card[data-flow].state-verified strong { color: var(--text); }
 .card[data-flow].task:not(.nest):not(.folded) .chip.report { padding-inline: 5px; gap: 3px; }
 .card[data-flow].task:not(.nest):not(.folded) .chip.needs { padding-inline: 4px; }

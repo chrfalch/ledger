@@ -143,6 +143,11 @@ function Card({ positionAbsoluteX, data, id, height, width: cardWidth }: NodePro
         onClick={event => (multiple || event.shiftKey) && item.kind === 'task' ? toggle() : open(item.id)}
         title={latest ? `${item.title}\n${label} · ${latest.agent}: ${latest.note}` : item.title}>
         {!folded && !data.group && !data.flow && <code>{item.id}</code>}
+        {data.flow && state === 'verified' && <svg className="flow-done" aria-hidden="true" viewBox="0 0 40 40">
+          <circle cx="20" cy="20" r="20" fill="var(--green)" />
+          <path d="M10 20l7 7 13-15" fill="none" stroke="var(--on-area)" strokeWidth="5"
+            strokeLinecap="round" strokeLinejoin="round" />
+        </svg>}
         <strong>{item.title}</strong>
         {summary && <span className="flow-summary" title={summary}>{summary}</span>}
         {!folded && item.kind === 'idea' && item.description?.context &&
@@ -235,6 +240,7 @@ function Zoom({ flow, toggleFlow, recordCamera, restored, readFromTop, temporary
     const flow = controls.current?.closest<HTMLElement>('.react-flow');
     // Boost distant headings, capped at 1.6 times the card title size.
     if (!flow) return;
+    flow.toggleAttribute('data-overview', zoom <= 0.45);
     flow.style.setProperty('--stage-size', Math.min(24, Math.max(14, 7 / zoom)) + 'px');
     const measure = () => {
       flow.style.setProperty('--stage-view-left', (16 - x) / zoom + 'px');
