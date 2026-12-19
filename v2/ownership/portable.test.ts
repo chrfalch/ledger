@@ -48,7 +48,12 @@ test('independent shell clients exchange signed changes without a harness or sha
   const settled = run('inspect', 'other.json', 'request.json', 'receipt.json');
   assert.equal(settled.view.handoffs[0].resolution.action, 'supervise');
   assert.equal(exchange('helper').revision, 1);
+  const summary = run('check-in', 'address.json', 'request.json', 'receipt.json');
+  assert.equal(summary.paused, false);
+  assert.deepEqual(summary.held, []);
+  assert.equal(summary.budget, null);
   exchange('helper', 1, 'relay', '*', 'Coordinate the release');
+  assert.throws(() => run('check-in', 'address.json', 'request.json', 'receipt.json'), /refused/);
   run(...hub); // Simulate a lost reply and a restarted receiver.
   const received = exchange('parent');
   assert.deepEqual(received.repositories, setup.repositories);

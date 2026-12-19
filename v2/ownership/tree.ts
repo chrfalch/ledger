@@ -1,13 +1,18 @@
+import { startDeadline, extendDeadline, type Deadline } from './deadline.js';
 import { randomUUID } from 'node:crypto';
 import { closeSync, openSync, lstatSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 
 export type Event = { operation?: string; incarnation?: string; revision: number; actor: string; generation: number; action: string; args: string[] };
 type Instruction = { relay: Event; acknowledgements: Event[]; outcome?: Event };
-type Question = { asked: Event; decision?: Event };
+type Question = { asked: Event; decision?: Event; consumed?: Event };
 export type Handoff = { intent: Event; report?: Event; supervision?: Event[]; resolution?: Event };
 type Tree = {
   handoffs: Handoff[];
+  deadline?: Deadline;
+  checkpoint?: Event;
+  resumed?: Event;
+  paused: boolean;
   root: string; revision: number; owner: string; generation: number; lost: boolean;
   repositories: string[]; instructions: Instruction[]; questions: Question[];
 };
@@ -22,7 +27,7 @@ export function project(events: Event[]) {
   const start = events[0];
   check(start?.action === 'init', 'Expected an ownership trial');
   const [root, owner, ...repositories] = start.args;
-  const tree: Tree = { root, owner, repositories, generation: 1, lost: false,
+  const tree: Tree = { root, owner, repositories, generation: 1, lost: false, paused: false,
     revision: 1, instructions: [], questions: [], handoffs: [] };
   for (const event of events.slice(1)) transition(tree, event);
   return {
@@ -31,6 +36,7 @@ export function project(events: Event[]) {
       instruction: i.relay.revision,
       needsAck: !i.acknowledgements.some(a => a.generation === tree.generation),
     })),
+    unconsumed: tree.deadline ? tree.questions.filter(q => q.decision && !q.consumed).map(q => q.asked.revision) : [],
     unanswered: tree.questions.filter(q => !q.decision).map(q => q.asked.revision),
     transfers: events.filter(e => e.action === 'lost' || e.action === 'succeed' || e.action === 'transfer'),
   };
@@ -40,7 +46,42 @@ function transition(tree: Tree, e: Event) {
   const { actor, action, args, generation } = e;
   const [target] = args;
   check(e.revision === tree.revision + 1 && generation === tree.generation, 'Stale tree or generation');
-  if (action === 'transfer') {
+  if (action === 'budget' || action === 'extend') {
+    check(actor === operator && args.length === 2, 'Operator choice required');
+    if (action === 'budget') {
+      check(!tree.deadline && !tree.questions.some(q => q.decision), 'Budget must precede decisions');
+      tree.deadline = startDeadline(target, args[1]);
+    } else {
+      check(tree.deadline, 'Missing budget');
+      tree.deadline = extendDeadline(tree.deadline, target, args[1]);
+    }
+  } else if (action === 'checkpoint' || action === 'consume' || action === 'resume') {
+    check(!tree.lost && actor === tree.owner, 'Owner unavailable or fenced');
+    check(tree.deadline, 'Missing budget');
+    if (action === 'checkpoint') {
+      check(!tree.paused && id(target) && (args.length === 1 || args.length === 4), 'Invalid checkpoint');
+      tree.checkpoint = e;
+      tree.paused = true;
+      delete tree.resumed;
+      tree.generation++;
+    } else if (action === 'consume') {
+      const q = tree.questions.find(q => String(q.asked.revision) === target);
+      check(q?.decision && !q.consumed && args.length === 4 && String(q.decision.revision) === args[1] &&
+        q.decision.args[1] === args[2] && id(args[3]) && !tree.questions.some(other => other.consumed?.args[3] === args[3]),
+        'Expected unconsumed decision and unique receipt');
+      const instruction = tree.instructions.find(i => String(i.relay.revision) === q.asked.args[0]);
+      check(instruction?.acknowledgements.some(a => a.generation === generation), 'Acknowledge before consuming');
+      q.consumed = e;
+    } else {
+      check(tree.paused && args.length === 1 && tree.checkpoint?.args[0] === target, 'Expected paused checkpoint');
+      check(tree.instructions.every(i => i.outcome || i.acknowledgements.some(a => a.generation === generation)),
+        'Review pending instructions first');
+      check(tree.questions.every(q => q.consumed), 'Pending question or unconsumed decision');
+      check(tree.handoffs.every(h => h.resolution), 'Unresolved handoff');
+      tree.paused = false;
+      tree.resumed = e;
+    }
+  } else if (action === 'transfer') {
     check(args.length === 3 && target === tree.owner && actor !== target && actor !== operator &&
       actor === args[1] && args[2] === 'confirmed-in-conversation', 'Expected confirmed incoming owner');
     tree.owner = actor;
@@ -65,12 +106,13 @@ function transition(tree: Tree, e: Event) {
   } else if (action === 'intent') {
     const [task, repo, worker, digest] = args;
     check(!tree.lost && actor === tree.owner, 'Owner unavailable or fenced');
+    check(!tree.paused, 'Checkpoint paused');
     check(args.length === 4 && id(task) && tree.repositories.includes(repo) && id(worker) &&
       worker !== operator && worker !== actor && /^[0-9a-f]{64}$/.test(digest), 'Invalid handoff scope');
     check(!tree.handoffs.some(h => h.intent.args[3] === digest), 'Reservation already recorded');
     check(!tree.handoffs.some(h => h.intent.args[0] === task && !h.resolution), 'Task held for reconciliation');
     check(tree.instructions.every(i => i.outcome || i.acknowledgements.some(a => a.generation === generation)) &&
-      tree.questions.every(q => q.decision), 'Pending guidance');
+      tree.questions.every(q => tree.deadline ? q.consumed : q.decision), 'Pending guidance');
     tree.handoffs.push({ intent: e });
   } else if (action === 'supervise') {
     check(!tree.lost && actor === tree.owner, 'Owner unavailable or fenced');
@@ -110,10 +152,11 @@ function transition(tree: Tree, e: Event) {
       check(acknowledged && args.length === 2, 'Acknowledge before asking');
       tree.questions.push({ asked: e });
     } else {
+      check(!tree.paused, 'Checkpoint paused');
       check(action === 'outcome' && args.length === 2, 'Expected outcome and summary');
       check(tree.instructions.every(i => i.outcome || i.acknowledgements.some(a => a.generation === generation)),
         'Review pending instructions first');
-      check(tree.questions.every(q => q.decision), 'Unanswered question');
+      check(tree.questions.every(q => tree.deadline ? q.consumed : q.decision), 'Unanswered question');
       i.outcome = e;
     }
   }
@@ -153,7 +196,7 @@ export function ownership(file: string, root: string, ...command: string[]) {
     if (read) check(!rest.length, 'Unexpected arguments');
     else if (verb !== 'init') {
       const [revision, generation, action, ...args] = rest;
-      check(!['intent', 'report', 'reconcile', 'transfer', 'supervise'].includes(action), 'Signed handoff required');
+      check(!['intent', 'report', 'reconcile', 'transfer', 'supervise', 'checkpoint', 'consume', 'resume', 'budget', 'extend'].includes(action), 'Signed handoff required');
       check(id(verb) && args.every(a => a.trim() && a.length <= 2000), 'Expected actor and nonempty fields');
       check(String(view.generation) === generation, 'Stale generation');
       check(!view.transfers.some(e => e.action === 'lost' && e.args[0] === verb) || (verb === view.owner && !view.lost),

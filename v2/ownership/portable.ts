@@ -60,6 +60,24 @@ function run([verb, ...args]: string[]) {
       },
     });
   }
+  if (verb === 'check-in' && args.length === 3) {
+    const packet = json(args[1]);
+    const { view } = inspect(packet, json(args[2]), json(args[0]));
+    const [, sent] = JSON.parse(packet.body);
+    const now = Date.now();
+    if (sent.edit !== null || sent.expires <= now) throw Error('Fresh read required');
+    const budget = view.deadline;
+    return {
+      root: view.root, owner: view.owner, generation: view.generation, revision: view.revision,
+      lost: view.lost, paused: view.paused, checkpoint: view.checkpoint?.args ?? null,
+      resumedAtRevision: view.resumed?.revision ?? null,
+      budget: budget ? { ...budget, remainingMs: Math.max(0, budget.deadline - now),
+        overrunMs: Math.max(0, now - budget.deadline) } : null,
+      needsAck: view.pending.filter(i => i.needsAck).map(i => i.instruction),
+      unanswered: view.unanswered, unconsumed: view.unconsumed,
+      held: view.handoffs.filter(h => !h.resolution).map(h => h.intent.operation),
+    };
+  }
   if (verb === 'inspect' && args.length === 3)
     return inspect(json(args[1]), json(args[2]), json(args[0]));
   throw Error('Invalid arguments');

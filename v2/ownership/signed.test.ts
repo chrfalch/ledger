@@ -337,3 +337,30 @@ test('trusted stop and confirmed non-start resolve without declaring task succes
     assert.equal(show().handoffs.at(-1)?.resolution?.args[4], outcome);
   }
 });
+
+test('paused or expired trees cannot bypass resume with an intent or outcome', t => {
+  const { edit, policy, approve, submit, show, file, keys } = fixture(t);
+  const now = Date.now();
+  approve(edit('operator', 'budget', String(now - 1000), String(now + 60000)));
+  submit(edit('helper', 'relay', '*', 'Check release'));
+  submit(edit('parent', 'checkpoint', 'first', 'Compared targets', 'No matching tag', 'Ask about version'));
+  submit(edit('parent', 'ack', '3'));
+  const intent = () => edit('parent', 'intent', 'task', 'expo/expo', 'worker', 'a'.repeat(64));
+  policy.reserved = () => true;
+  assert.throws(() => submit(intent()), /paused/);
+  assert.throws(() => submit(edit('parent', 'outcome', '3', 'done')), /paused/);
+  submit(edit('parent', 'resume', 'first'));
+  let at = Date.now();
+  policy.reserved = () => { at = now + 60000; return true; };
+  assert.throws(() => apply(file, keys.hub, intent(), policy, () => at), /Deadline/);
+  assert.equal(show().handoffs.length, 0);
+  policy.reserved = () => true;
+  const recorded = submit(intent()).view.revision;
+  submit(edit('parent', 'checkpoint', 'second'));
+  submit(edit('parent', 'ack', '3'));
+  assert.throws(() => submit(edit('parent', 'resume', 'second')), /Unresolved handoff/);
+  policy.stopped = () => true;
+  submit(edit('parent', 'reconcile', String(recorded), 'stopped'));
+  submit(edit('parent', 'resume', 'second'));
+  assert.throws(() => submit(edit('parent', 'checkpoint', 'first')), /already recorded/);
+});

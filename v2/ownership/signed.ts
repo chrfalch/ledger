@@ -1,3 +1,4 @@
+import { requireTime } from './deadline.js';
 import { createHash, createPublicKey, randomUUID, sign, verify, type KeyObject } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { closeSync, lstatSync, openSync } from 'node:fs';
@@ -130,6 +131,9 @@ export function apply(file: string, hub: KeyObject, packet: Envelope, policy: Po
       if (!prior) {
         check(edit.revision === view.revision && edit.generation === view.generation, 'Stale snapshot');
         const { action, args, generation } = edit;
+        if (action === 'checkpoint') {
+          check(!events.some(e => e.action === 'checkpoint' && e.args[0] === args[0]), 'Checkpoint already recorded');
+        }
         if (action === 'succeed') {
           keyOf(args[0]);
           check(!view.transfers.some(e => (e.action === 'lost' || e.action === 'transfer') && e.args[0] === args[0]), 'Fenced successor');
@@ -149,10 +153,13 @@ export function apply(file: string, hub: KeyObject, packet: Envelope, policy: Po
         if (action === 'reconcile') {
           check(held && policy.stopped?.(address, held, args[1]) === true, 'Independent stop evidence required');
         }
-        if (['lost', 'succeed', 'decision'].includes(action)) {
+        if (['lost', 'succeed', 'decision', 'budget', 'extend'].includes(action)) {
           check(policy.confirm?.(hash, JSON.parse(packet.body)[1]) === true && input.expires > clock(), 'Operator confirmation required');
         }
-        check(input.expires > clock(), 'Expired request');
+        const commitTime = clock();
+        check(input.expires > commitTime, 'Expired request');
+        if (view.deadline && ['resume', 'consume', 'intent', 'outcome'].includes(action))
+          requireTime(view.deadline, commitTime);
         db.prepare('INSERT INTO ledger_events VALUES(?,?,?,?)').run(event.revision, input.operation, hash, JSON.stringify(event));
       }
     }

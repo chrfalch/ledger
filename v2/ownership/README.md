@@ -228,3 +228,37 @@ proof. Target reads distinguish absent, conflicting, held and recorded
 attempts. Only a verified matching stop allows reconciliation. The local
 fault test exits immediately after the durable claim and checks that a
 retry cannot execute the program.
+
+## D.4 · Continue on request
+
+This is a signed, disposable ownership trial. A checkpoint does not start
+an agent, schedule a wake or release a worker reservation. The unsigned
+CLI cannot issue these edits. Trees without a budget retain E8 behavior.
+
+1. Before decisions, the operator signs `budget [firstExecutionAt, deadline]`
+   once. Both values are decimal UTC millisecond strings. The hub must
+   confirm the exact request digest through its policy. Tests supply a
+   simulated confirmation. Portable receive alone cannot approve it.
+2. The owner sends `checkpoint [reference]` or includes three more strings
+   for progress, failed approaches and next action. Use a unique reference.
+   The checkpoint pauses the tree and advances the generation. Old pending
+   writes become stale. Transfer ownership to fence the old identity.
+3. On request, obtain a fresh signed read and run
+   `node owner.mjs check-in address.json request.json reply.json`.
+   The summary shows pending acknowledgements, unanswered and unconsumed
+   question revisions, held assignments and time remaining or overrun.
+   Use `inspect` for the corresponding events. The client clock is advisory.
+   A read cannot acknowledge, consume or resume anything.
+4. The current owner acknowledges outstanding instructions again in the
+   current generation. For each operator decision, send
+   `consume [questionRevision, decisionRevision, decisionReference, receiptReference]`.
+   The signed hub receipt records the owner's acknowledgement once. Retry
+   the identical packet within its validity window after a lost reply.
+   After expiry, read back the question before doing anything else.
+   The event proves consumption in Ledger only. External delivery or a
+   worker acting on the answer requires separate evidence.
+5. Send `resume [checkpointReference]` explicitly after all decisions are
+   consumed and outstanding worker handoffs reconciled. At or after expiry,
+   consumption, resume, new intents and outcomes require an operator-signed,
+   independently confirmed `extend [laterDeadline, uniqueReference]`.
+   An extension preserves the original start and leaves a paused tree idle.
