@@ -431,7 +431,6 @@ dialog.details-sheet::backdrop { background: transparent; }
 
 .surface .react-flow { --xy-edge-stroke: var(--accent); --xy-edge-stroke-width: 2; }
 .card .react-flow__handle { visibility: hidden; }
-.card .frame-children-handle { top: 58px; bottom: auto; left: 50%; }
 .progress { font-variant-numeric: tabular-nums; letter-spacing: 0; }
 .subtasks { margin: 0 9px; box-shadow: 0 -1px color-mix(in srgb, var(--area) 22%, var(--border)); font-size: 12px; }
 .card .subtasks svg { color: currentColor; }

@@ -125,7 +125,6 @@ function Card({ positionAbsoluteX, data, id, height, width: cardWidth }: NodePro
       <Handle id="left" type="source" position={Side.Left} isConnectable={false} />
       <Handle id="right" type="target" position={Side.Right} isConnectable={false} />
       <Handle id="parent" type="target" position={Side.Top} isConnectable={false} />
-      {data.group && <Handle id="frame-children" className="frame-children-handle" type="source" position={Side.Bottom} isConnectable={false} />}
       <Handle id="children" type="source" position={Side.Bottom} isConnectable={false} />
       <Handle id="waits" type="target" position={Side.Left} isConnectable={false} />
       <Handle id="prerequisite" type="source" position={Side.Right} isConnectable={false} />
@@ -173,8 +172,8 @@ function Card({ positionAbsoluteX, data, id, height, width: cardWidth }: NodePro
 
 const nodeTypes = { card: Card };
 
-function Curve({ sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition, markerEnd, interactionWidth, data }: EdgeProps) {
-  const [path] = getBezierPath({ sourceX: typeof data?.frameCenter === 'number' ? data.frameCenter : sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition });
+function Curve({ sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition, markerEnd, interactionWidth }: EdgeProps) {
+  const [path] = getBezierPath({ sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition });
   return <BaseEdge path={path} markerEnd={markerEnd} interactionWidth={interactionWidth} />;
 }
 
@@ -546,12 +545,9 @@ export function Canvas({ camera, recordCamera, filterLayout, recordLayout, cue, 
   for (const to of nodes) {
     const { id, data: { item, dependencyIds } } = to;
     const parent = item.parentId && visible.get(item.parentId);
-    if (parent) edges.push({
+    if (parent && (focus || owner.get(id) !== parent.id)) edges.push({
       id: `parent:${id}`, source: parent.id, target: id,
-      ...(owner.get(id) === parent.id && !focus
-        ? { sourceHandle: 'frame-children', targetHandle: 'parent', data: { frameCenter: parent.position.x + parent.width! / 2 } }
-        : anchors(parent, to)),
-      zIndex: edgeZ(parent.id, id),
+      ...anchors(parent, to), zIndex: edgeZ(parent.id, id),
       ariaLabel: `${parent.data.item.title} is parent of ${item.title}`, type: 'parent',
     });
     for (const source of dependencyIds ?? []) {
