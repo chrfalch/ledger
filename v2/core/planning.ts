@@ -3,6 +3,10 @@ import { CanvasRegistry } from './canvas-registry.js';
 import { validateProposal, validateScope, type TreeProposal, type Proposal } from './proposal.js';
 import { description, validateLink, type Description } from './description.js';
 import { applyPrRequirement, readPrRequirements, type PrCommand } from './pr-requirements.js';
+import { deliveries, type Delivery } from './pr-delivery.js';
+import { projectPrNodes } from './pr-graph.js';
+import type { Followed } from '../follow/store.js';
+import type { PrLink } from './pr-requirements.js';
 import { parentProgress } from './parent-progress.js';
 import { audit, report, recent, type Update } from './progress.js';
 import { requirements } from './requirements.js';
@@ -36,7 +40,8 @@ export type Dependency = DependencyEdge & { revision: number; removed?: never };
 export type RemovedDependency = DependencyEdge & { revision: number; removed: true };
 type SpaceEntry = {
   updates?: Update[];
-  childrenProgress?: { verified: number; total: number; incomplete?: boolean; inherited?: Update['stage'] };
+  delivery?: Delivery;
+  childrenProgress?: { ready?: boolean; verified: number; total: number; incomplete?: boolean; inherited?: Update['stage'] };
   item: Item;
   placement: Placement;
   rows?: InlineRow[];
@@ -1046,14 +1051,8 @@ export class PlanningStore {
     return this.#transaction(() => this.#view(spaceId), 'read');
   }
 
-  canvasSnapshot(spaceId: string) {
-    return this.#transaction(() => {
-      const view = this.#view(spaceId);
-      if (!view) return;
-      const visible = visibleTaskIds(view.entries);
-      const links = readPrRequirements(this.#db, spaceId).links.filter(link => visible.has(link.taskId));
-      return { view, links };
-    }, 'read');
+  canvasSnapshot(spaceId: string, observe: (links: PrLink[]) => Followed[]) {
+    return this.#transaction(() => this.#view(spaceId, false, observe), 'read');
   }
 
   // Trusted planners must see outstanding requests even under a folded parent.
@@ -1062,7 +1061,7 @@ export class PlanningStore {
     return this.#transaction(() => this.#view(spaceId, true), 'read');
   }
 
-  #view(spaceId: string, pending = false): SpaceView | undefined {
+  #view(spaceId: string, pending = false, observe?: (links: PrLink[]) => Followed[]): SpaceView | undefined {
     if (this.#archived(spaceId)) return undefined;
     const activeRowFilter = this.#hasDetachedRows() ? ' AND r.id NOT IN (SELECT rowId FROM detached_rows)' : '';
     const rows = this.#db.prepare(`
@@ -1107,13 +1106,22 @@ export class PlanningStore {
       }
       if (row.rowId !== null) (entry.rows ??= []).push(inlineRowFromRow(row));
     }
-    const view = { space, entries: [...entries.values()] };
+    const view: SpaceView = { space, entries: [...entries.values()] };
     const visible = visibleTaskIds(view.entries);
     for (const { item } of view.entries) {
       if (item.kind === 'task' && !visible.has(item.id)) delete item.description;
     }
     const reports = recent(this.#db, spaceId, new Set(entries.keys()));
+    if (observe) {
+      const requirements = readPrRequirements(this.#db, spaceId);
+      const records = observe(requirements.links);
+      const now = Date.now();
+      const nodes = projectPrNodes(requirements.links.filter(link => visible.has(link.taskId)), records, now);
+      if (nodes.length) view.prNodes = nodes;
+      for (const [id, delivery] of deliveries(requirements, records, now)) entries.get(id)!.delivery = delivery;
+    }
     parentProgress(view.entries, reports, visible, dependencies);
+    for (const entry of view.entries) if (!visible.has(entry.item.id)) delete entry.delivery;
     for (const [id, updates] of reports) {
       if (visible.has(id)) entries.get(id)!.updates = updates;
       else if (pending && updates[0]?.stage === 'Review') entries.get(id)!.updates = [updates[0]];

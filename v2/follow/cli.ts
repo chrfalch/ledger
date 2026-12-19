@@ -1,12 +1,13 @@
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
-import { readGitHub } from './github.js';
+import { readChecksEvidence } from './checks-gate.js';
+import { gh, readGitHub } from './github.js';
 import { parseReference } from './reference.js';
 import { FollowStore } from './store.js';
 
-const usage = 'Expected FILE list | unread READER | inbox READER [CURSOR] | item READER CURSOR [SPACE] | mark-read READER CURSOR | changes [CURSOR] | follow REF [TASK] | check REF | unfollow REF [TASK]';
+const usage = 'Expected FILE list | unread READER | inbox READER [CURSOR] | item READER CURSOR [SPACE] | mark-read READER CURSOR | changes [CURSOR] | follow REF [TASK] | check REF | check-required REF | unfollow REF [TASK]';
 
-export async function run(store: FollowStore, args: string[], read = readGitHub) {
+export async function run(store: FollowStore, args: string[], read = readGitHub, runner = gh) {
   const [action, input, task] = args;
   if (action === 'unread' && args.length === 2) return store.unread(input);
   if (action === 'inbox' && (args.length === 2 || (args.length === 3 && /^\d+$/.test(task))))
@@ -23,8 +24,8 @@ export async function run(store: FollowStore, args: string[], read = readGitHub)
   if (action === 'list' && args.length === 1) return store.list();
   if (action === 'changes' && args.length <= 2 && (input === undefined || /^\d+$/.test(input)))
     return store.changes(Number(input ?? 0));
-  if (!['follow', 'unfollow', 'check'].includes(action) || !input || args.length > 3 ||
-      (task !== undefined && (action === 'check' || !/^[a-zA-Z0-9_-]{1,128}$/.test(task)))) throw Error(usage);
+  if (!['follow', 'unfollow', 'check', 'check-required'].includes(action) || !input || args.length > 3 ||
+      (task !== undefined && (action.startsWith('check') || !/^[a-zA-Z0-9_-]{1,128}$/.test(task)))) throw Error(usage);
   const ref = parseReference(input);
   const current = store.list().filter(r => r.repo === ref.repo && r.number === ref.number);
   if (current.length > 1) throw Error('Ambiguous PR identity');
@@ -47,7 +48,13 @@ export async function run(store: FollowStore, args: string[], read = readGitHub)
     throw error;
   }
   if (action === 'follow') store.follow(result.ref, task);
-  return store.observe(result.ref, result.observation);
+  const { observation, ref: key } = result;
+  if (action === 'check-required' && observation.base) {
+    const { head, base, at } = observation;
+    const checksEvidence = await readChecksEvidence(runner, { ...key, head, base, at });
+    return store.observe(key, { ...observation, checksEvidence });
+  }
+  return store.observe(key, observation);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

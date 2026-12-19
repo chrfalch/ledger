@@ -17,8 +17,9 @@ and `schema apply set-description` for task repository, branch and PR fields.
 All-spaces planners can inspect `ledger-v2 --space SPACE pr-links TASK_ID`.
 See `schema apply link-pr`, `schema apply unlink-pr` and
 `schema apply set-pr-handoff`. The [host observer](../follow/README.md)
-must explicitly refresh a PR before registration. Delivery requires merge
-into the pinned branch. Tracking links and description URLs never gate work.
+must explicitly refresh a PR before registration. Delivery defaults to merge
+into the pinned branch. Review, approval and required checks are explicit choices
+when the observer can establish their evidence. Tracking links and description URLs never gate work.
 
 ## Prepare and install
 

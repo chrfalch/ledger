@@ -16,7 +16,11 @@ for (const id of ['compile', 'docs']) {
 store.apply({ action: 'update-placement', operation: 'pin', spaceId: 's', itemId: 'root', revision: 1,
   folded: false, bookmarked: false, position: { x: 120, y: 140 } });
 store.apply({ action: 'add-dependency', operation: 'stack', taskId: 'docs', dependsOn: 'compile', revision: 0 });
-store.report({ spaceId: 's', itemId: 'compile', revision: 0, stage: 'Waiting', note: 'Await merge', agent: 'Codex' });
+store.report({ spaceId: 's', itemId: 'compile', revision: 0, stage: 'Working', note: 'Prepare local changes', agent: 'Codex' });
+store.applyPrRequirement({ action: 'link-pr', operation: 'merge-42', spaceId: 's', taskId: 'compile',
+  kind: 'delivery', revision: 0, pr: { forge: 'github.com', repo: 'expo/expo', repoId: 'a', number: 42 }, base: 'main' });
+store.applyPrRequirement({ action: 'set-pr-handoff', operation: 'complete', spaceId: 's', taskId: 'compile',
+  revision: 0, localWorkComplete: true });
 const prs: PrNode[] = [
   { repoId: 'a', repo: 'expo/expo', number: 42, title: 'Compile Siri skills', state: 'draft', checks: 'Pending',
     reviews: 'Requested', fresh: true, observedAt: Date.now(),
@@ -35,7 +39,12 @@ try {
     const request = route.request();
     const path = new URL(request.url()).pathname;
     if (path === '/api/spaces') return route.fulfill({ json: store.listSpaces() });
-    if (path === '/api/spaces/s') return route.fulfill({ json: { ...store.view('s'), prNodes: prs } });
+    if (path === '/api/spaces/s') return route.fulfill({ json: { ...store.canvasSnapshot('s', () => [{
+      repo: 'expo/expo', repoId: 'a', number: 42, standalone: true, tasks: [], active: true, gapAt: null,
+      observation: { at: Date.now(), head: 'a'.repeat(40), base: 'main', draft: false,
+        state: prs[0].state === 'closed' ? 'closed' : prs[0].state === 'merged' ? 'merged' : 'open',
+        merged: prs[0].state === 'merged', checks: 'SUCCESS', reviews: 'r', comments: 'c' },
+    }]), prNodes: prs } });
     if (['/api/commands', '/api/arrange'].includes(path)) {
       const command = request.postDataJSON();
       if (command.action === 'arrange') moves = command.moves.map((m: { itemId: string }) => m.itemId);
@@ -81,6 +90,13 @@ try {
   await first.getByText('Open', { exact: true }).waitFor();
   assert.equal(await camera(), before);
   assert.deepEqual(store.view('s')!.entries.find(e => e.item.id === 'root')!.placement.position, { x: 120, y: 140 });
+  const compile = page.locator('.react-flow__node[data-id=compile]');
+  for (const [state, label] of [['closed', 'Blocked'], ['open', 'Waiting'], ['merged', 'Ready for verification']] as const) {
+    prs[0].state = state;
+    await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+    await compile.getByText(label, { exact: true }).waitFor();
+  }
+  assert.equal(store.view('s')!.entries.find(e => e.item.id === 'compile')!.updates?.[0].stage, 'Working');
   const filter = page.getByRole('button', { name: /^Task state:/ });
   await filter.click();
   await page.getByRole('button', { name: 'Select none' }).click();

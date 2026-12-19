@@ -4,7 +4,6 @@ import { signedProposal } from './planning-grant.js';
 import { historyPage, type Journal } from '../follow/recent.js';
 import { changes, clearChanges, diagnostics } from './changes.js';
 import { pending, see, type Notice } from '../follow/work.js';
-import { projectPrNodes } from '../core/pr-graph.js';
 import { observedPrs, readInbox, markRead } from './pr-inbox.js';
 import { validPreferences } from '../core/preferences.js';
 import { readWorktree } from '../worktrees/report.js';
@@ -134,11 +133,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
     throw Error('Expected Tailscale Serve hostname with port and login');
   }
   function canvasView(id: string): SpaceView | undefined {
-    const snapshot = store.canvasSnapshot(id);
-    if (!snapshot) return;
-    const { view, links } = snapshot;
-    if (!links.some(link => !link.removed)) return view;
-    return { ...view, prNodes: projectPrNodes(links, observedPrs(inboxFile, links)) };
+    return store.canvasSnapshot(id, links => observedPrs(inboxFile, links));
   }
   const server = createServer({ requestTimeout: 10_000, headersTimeout: 5_000 }, (request, response) => {
     response.setHeader('Cache-Control', 'no-store');

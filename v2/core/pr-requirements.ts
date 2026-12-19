@@ -20,6 +20,7 @@ export type PrLink = {
   kind: 'tracking' | 'delivery';
   condition: PrCondition | null;
   base?: string;
+  baseline?: number;
 };
 export type PrHandoff = { taskId: string; revision: number; localWorkComplete: boolean };
 export type PrRequirements = { links: PrLink[]; handoffs: PrHandoff[] };
@@ -148,7 +149,8 @@ export function applyPrRequirement(db: DatabaseSync, input: PrCommand, verify?: 
     // Lost acknowledgements can be replayed after the observation expires.
     verify?.(command);
     result = { ...next, pr: command.pr, kind: command.kind, condition: command.condition ?? null,
-      removed: false, ...(command.base && { base: command.base }) };
+      removed: false, ...(command.base && { base: command.base }),
+      ...(command.condition === 'review' && { baseline: Date.now() }) };
   }
   db.prepare('INSERT INTO pr_events(operation,taskId,edge,revision,request,result) VALUES (?,?,?,?,?,?)').run(
     operation,

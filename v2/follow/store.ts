@@ -1,3 +1,5 @@
+import { validReviewEvidence, type ReviewEvidence } from './review-gate.js';
+import { validChecksEvidence, type ChecksEvidence } from './checks-gate.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { parseReference } from './reference.js';
 
@@ -8,6 +10,8 @@ export type Ref = Key & { repo: string };
 export const reviewStates = ['PENDING', 'COMMENTED', 'APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'] as const;
 export type ReviewState = typeof reviewStates[number];
 export type Observation = {
+  reviewEvidence?: ReviewEvidence;
+  checksEvidence?: ChecksEvidence;
   draft?: boolean;
   base?: string; title?: string; merged?: boolean;
   reviewStates?: ReviewState[];
@@ -39,6 +43,10 @@ function differences(old: Observation, next: Observation) {
     old[key] !== next[key] || (key === 'state' && old.draft !== undefined && next.draft !== undefined &&
       old.draft !== next.draft));
   if (old.base !== undefined && next.base !== undefined && old.base !== next.base) changes.push('base');
+  if (!changes.includes('checks') && old.checksEvidence && next.checksEvidence &&
+      JSON.stringify(old.checksEvidence.required) !== JSON.stringify(next.checksEvidence.required)) changes.push('checks');
+  if (!changes.includes('reviews') && old.reviewEvidence && next.reviewEvidence &&
+      JSON.stringify(old.reviewEvidence) !== JSON.stringify(next.reviewEvidence)) changes.push('reviews');
   return changes;
 }
 
@@ -189,7 +197,9 @@ export class FollowStore {
 
   observe(key: Key & { repo?: string }, input: Observation) {
     const { at, head, state, checks, reviews, comments, draft, merged, title, base, reviewStates: states, reviewFingerprints: prints } = input;
-    if ((merged !== undefined && merged !== (state === 'merged')) ||
+    if ((input.reviewEvidence !== undefined && !validReviewEvidence(input.reviewEvidence)) ||
+        (input.checksEvidence !== undefined && !validChecksEvidence(input.checksEvidence)) ||
+        (merged !== undefined && merged !== (state === 'merged')) ||
         (base !== undefined && (typeof base !== 'string' || !base || /[\x00-\x20\x7f]/.test(base))) ||
         (title !== undefined && typeof title !== 'string') ||
         (draft !== undefined && typeof draft !== 'boolean') ||
@@ -212,6 +222,8 @@ export class FollowStore {
         record.repo = parseReference(key.repo + '#' + key.number).repo;
       }
       const next: Observation = { at, head, state, checks, reviews, comments };
+      if (input.reviewEvidence) next.reviewEvidence = input.reviewEvidence;
+      if (input.checksEvidence) next.checksEvidence = input.checksEvidence;
       if (draft !== undefined) next.draft = draft;
       if (base !== undefined) next.base = base;
       if (title !== undefined) next.title = title;

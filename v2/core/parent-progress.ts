@@ -3,11 +3,24 @@ import type { Update } from './progress.js';
 
 type Entry = SpaceView['entries'][number];
 type Stage = Update['stage'];
-type Path = { stage?: Stage; incomplete?: boolean };
+type Path = { stage?: Stage; incomplete?: boolean; ready?: boolean };
+
+function decision(report?: Stage) {
+  return report === 'Blocked' || report === 'Review' || report === 'Deferred' || report === 'Verified';
+}
+
+// A report belongs to the planning journal. External observations are a
+// reversible projection, never a new report or a reason to release dependents.
+function ownPath(entry: Entry, report?: Stage): Path {
+  const delivery = entry.delivery;
+  if (!delivery?.requirements.length || decision(report)) return { stage: report };
+  if (delivery.requirements.some(r => r.outcome === 'blocked')) return { stage: 'Blocked' };
+  if (!delivery.localWorkComplete) return { stage: report };
+  return { stage: 'Waiting', ready: delivery.requirements.every(r => r.outcome === 'satisfied') };
+}
 
 function derives(entry: Entry, report?: Stage) {
-  if (entry.item.containerOnly === true)
-    return report !== 'Blocked' && report !== 'Review' && report !== 'Deferred';
+  if (entry.item.containerOnly === true) return !decision(report);
   return entry.item.containerOnly === undefined && !report &&
     !entry.rows?.some(row => !row.promoted) && !entry.item.requirements?.length;
 }
@@ -17,7 +30,11 @@ export function usesChildProgress(entry: Entry): boolean {
 }
 
 export function displayStage(entry: Entry) {
-  return usesChildProgress(entry) ? entry.childrenProgress?.inherited : entry.updates?.[0]?.stage;
+  return usesChildProgress(entry) ? entry.childrenProgress?.inherited : ownPath(entry, entry.updates?.[0]?.stage).stage;
+}
+
+export function readyForVerification(entry: Entry): boolean {
+  return usesChildProgress(entry) ? !!entry.childrenProgress?.ready : !!ownPath(entry, entry.updates?.[0]?.stage).ready;
 }
 
 function aggregate(paths: Path[]): Stage | undefined {
@@ -58,6 +75,7 @@ export function parentProgress(entries: Entry[], reports: Map<string, Update[]>,
     if (cached) return cached;
     resolved.set(id, unknown); // Do not claim a wait through a cyclic path.
     const report = reports.get(id)?.[0]?.stage;
+    const own = ownPath(entry, report);
     const children = entry.rows?.filter(row => row.promoted);
     let result: Path;
     if (children?.length) {
@@ -69,13 +87,19 @@ export function parentProgress(entries: Entry[], reports: Map<string, Update[]>,
       const verified = paths.filter(path => path.stage === 'Verified').length;
       const incomplete = paths.some(path => path.incomplete);
       const inherit = derives(entry, report);
-      const inherited = inherit ? aggregate(paths) : undefined;
+      // A parent's own delivery is a separate gate, never an extra child.
+      // A ready child can be verified even while a sibling waits, but a
+      // parent's own delivery cannot be ready before all children finish.
+      const gates = entry.delivery?.requirements.length ? [...paths, own] : paths;
+      const inherited = inherit ? aggregate(gates) : undefined;
+      const ready = inherited === 'Waiting' &&
+        (paths.some(path => path.ready) || (verified === total && !!own.ready));
       if (visible.has(id)) entry.childrenProgress = {
-        verified, total, inherited, ...(incomplete && { incomplete: true }),
+        verified, total, inherited, ...(incomplete && { incomplete: true }), ...(ready && { ready: true }),
       };
-      result = inherit ? { stage: inherited, incomplete } : report ? { stage: report } : planned(entry);
+      result = inherit ? { stage: inherited, incomplete, ready } : own.stage ? own : planned(entry);
     } else {
-      result = report ? { stage: report } : planned(entry);
+      result = own.stage ? own : planned(entry);
     }
     resolved.set(id, result);
     return result;

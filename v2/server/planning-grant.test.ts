@@ -351,3 +351,58 @@ test('signed and local PR registration share evidence, projection, receipts and 
   allow();
   assert.equal((await send(link)).status, 403);
 });
+
+test('three signed delivery gates require current evidence and a separate local handoff', async t => {
+  const { url, directory, store, allow, responseFor, signature } = await fixture(t);
+  allow({ access: 'all-spaces', spaceId: undefined });
+  const db = new DatabaseSync(join(directory, 'pr-inbox.sqlite'));
+  t.after(() => db.close());
+  const inbox = new FollowStore(db);
+  const at = Date.now() - 10_000;
+  const head = 'a'.repeat(40);
+  const pr = (number: number) => ({ repoId: 'stable', repo: 'org/app', number });
+  const send = async (input: object) => {
+    const command = { action: 'workspace', spaceId: 's', verb: 'apply', argument: JSON.stringify(input),
+      expiresAt: Date.now() + 60000 };
+    const response = await responseFor({ command }, { 'x-ledger-signature': signature(command) });
+    assert.equal(response.status, 200, JSON.stringify(response.body));
+    return response.body;
+  };
+  const entry = async () => {
+    const response = await fetch(url + '/api/spaces/s', { headers: { 'x-ledger-fixture': '1' } });
+    return (await response.json() as import('../core/planning.js').SpaceView).entries[0];
+  };
+  const observation = { at, head, state: 'open' as const, draft: false, merged: false, base: 'main',
+    checks: 'SUCCESS', reviews: 'r', comments: 'c' };
+  const reviewEvidence = { head, base: 'main', decision: 'APPROVED' as const, submittedAt: at, approvedAt: at };
+  const checksEvidence = { ...pr(3), at, head, base: 'main', required: ['passed' as const] };
+  store.report({ spaceId: 's', itemId: 't', agent: 'Codex', revision: 0, stage: 'Working', note: 'Prepare the release' });
+  for (const number of [1, 2, 3]) {
+    inbox.follow(pr(number));
+    inbox.observe(pr(number), { ...observation, ...(number === 3 ? { checksEvidence } : { reviewEvidence }) });
+    const condition = ['review', 'approval', 'checks'][number - 1];
+    const link = { action: 'link-pr', taskId: 't', operation: condition, pr: pr(number), revision: 0,
+      base: 'main', kind: 'delivery', condition };
+    const receipt = await send(link);
+    assert.deepEqual(await send(link), receipt);
+  }
+  const { displayStage, readyForVerification } = await import('../core/parent-progress.js');
+  assert.equal(displayStage(await entry()), 'Working');
+  await send({ action: 'set-pr-handoff', operation: 'done', taskId: 't', revision: 0, localWorkComplete: true });
+  assert.equal(displayStage(await entry()), 'Waiting');
+  assert.equal(readyForVerification(await entry()), false);
+  const baseline = store.readPrRequirements('s', 't').links[0].baseline!;
+  assert.ok(baseline > at);
+  const observed = Date.now();
+  assert.ok(observed > baseline);
+  inbox.observe(pr(1), { ...observation, at: observed, reviewEvidence: { ...reviewEvidence, submittedAt: observed } });
+  assert.equal(readyForVerification(await entry()), true);
+  inbox.observe(pr(3), { ...observation, at: at + 1, checksEvidence: { ...checksEvidence, at: at + 1, required: ['failed'] } });
+  assert.equal(displayStage(await entry()), 'Blocked');
+  inbox.gap(pr(3), at + 2);
+  const uncertain = await entry();
+  assert.equal(uncertain.delivery?.requirements[2].outcome, 'unknown');
+  assert.equal(readyForVerification(uncertain), false);
+  assert.equal(uncertain.updates?.[0].stage, 'Working');
+  assert.equal(uncertain.updates?.length, 1);
+});

@@ -1,7 +1,7 @@
 # On-demand GitHub PR follow-up
 
 Use a separate SQLite file in a private directory. Run from the Ledger checkout.
-Only follow and check read GitHub, using the authenticated gh CLI. No background
+Only follow, check and check-required read GitHub, using the authenticated gh CLI. No background
 process, model wake, review submission or merge is involved.
 
 ```sh
@@ -25,7 +25,7 @@ comments, review threads and comments per thread, a 2 MiB response and a
 
 Observations include the draft flag when available and one GitHub state per
 review. Reviews are ordered by identifier for stable comparisons. Only their
-states and fingerprints persist, without raw review IDs, authors or bodies.
+states, fingerprints and current-head submission timestamps persist, without raw review IDs, authors or bodies.
 Each review change lists the states of added or edited reviews in
 `changedReviews`. An empty list means removals only. Older snapshots lack this
 detail, so the first read after upgrading establishes a baseline without
@@ -152,3 +152,29 @@ repository or number, and base drift leave the outcome unknown. Refresh
 legacy follows explicitly before registration. The freshness limit does
 not start a timer or authorize a GitHub action. Review counts and check
 summaries are informational. No outcome verifies a task.
+
+### Review, approval and required checks
+
+Use the host's explicit follow or check command to refresh review data.
+Registration of a review requirement records the host time once. A submitted
+review on the current head after that time qualifies, including a request for
+changes. A comment outside a submitted review does not count. Approval needs
+GitHub's current approval decision and an approval on the current head.
+Incomplete pages or inaccessible decisions cannot establish approval.
+
+For a checks requirement, refresh an existing follow with the additional
+policy read before registration and on subsequent checks.
+
+```sh
+node --import tsx v2/follow/cli.ts ./follow.sqlite check-required 'owner/repo#123'
+```
+
+The extra GitHub query reads the target branch rules and individual check
+contexts. Unavailable policy, required workflows, more than 100 rules or
+contexts, and missing evidence give an unknown result. A regular check
+without the policy read discards older checks evidence. A missing required
+result waits. A failed required result blocks until a subsequent refresh.
+
+Record the local handoff explicitly with `set-pr-handoff`. Once all delivery
+requirements pass, the task displays Ready for verification in the Waiting
+filter. Reports and task prerequisites remain unchanged.

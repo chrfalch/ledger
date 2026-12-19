@@ -118,8 +118,14 @@ before submitting the same authorised JSON via `apply -`. Example only:
 ```
 
 Replace all example values. Use a fresh operation ID for each edit and
-reuse it only for identical retries. Delivery requires merge into the
-specified base. Other conditions are unavailable. For tracking, omit
+reuse it only for identical retries. Delivery defaults to merge into the
+specified base. Choose `condition` explicitly for other outcomes. A `review`
+requires a submission on the current head after registration. An `approval`
+requires the current GitHub policy decision and a current-head approval.
+For `checks`, request a host `check-required` refresh to read the applicable
+rules and results. Missing or stale evidence cannot satisfy any requirement.
+Use `pr-links` to inspect reasons. Ready for verification still requires
+a separate verification decision. For tracking, omit
 both `base` and `condition`. Change an existing link with `link-pr`
 and its latest revision. Detach with `unlink-pr`, using only `repoId`
 and `number` inside `pr`. Use `set-pr-handoff` with its own revision and

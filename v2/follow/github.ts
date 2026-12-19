@@ -1,3 +1,4 @@
+import { parseReviewEvidence, reviewFields } from './review-gate.js';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
@@ -11,6 +12,7 @@ const query = `query LedgerFollow($owner:String!, $name:String!, $number:Int!) {
     id databaseId nameWithOwner
     pullRequest(number:$number) {
       number state isDraft headRefOid title baseRefName merged
+      ${reviewFields}
       commits(last:1) { nodes { commit { oid statusCheckRollup { state } } } }
       reviews(first:100) { totalCount nodes { id state updatedAt } }
       comments(first:100) { totalCount nodes { id updatedAt } }
@@ -22,7 +24,7 @@ const query = `query LedgerFollow($owner:String!, $name:String!, $number:Int!) {
 }`;
 
 type Runner = (args: string[]) => Promise<string>;
-const gh: Runner = async args => (await promisify(execFile)('gh', args, {
+export const gh: Runner = async args => (await promisify(execFile)('gh', args, {
   timeout: 15_000, killSignal: 'SIGKILL', maxBuffer: 2 * 1024 * 1024, encoding: 'utf8',
   env: { ...process.env, GH_PROMPT_DISABLED: '1' },
 })).stdout;
@@ -84,6 +86,7 @@ export async function readGitHub(ref: ReturnType<typeof parseReference>, run: Ru
   requireData(pr.title === undefined || typeof pr.title === 'string');
   requireData(pr.baseRefName === undefined || (typeof pr.baseRefName === 'string' &&
     pr.baseRefName.length > 0 && !/[\x00-\x20\x7f]/.test(pr.baseRefName)));
+  const reviewEvidence = parseReviewEvidence(pr, head);
   const reviews = rows(pr.reviews, n => {
     const state = token(n.state) as ReviewState;
     requireData(reviewStates.includes(state));
@@ -102,6 +105,7 @@ export async function readGitHub(ref: ReturnType<typeof parseReference>, run: Ru
       ...(pr.merged !== undefined && { merged: pr.merged }),
       ...(pr.title !== undefined && { title: pr.title }),
       ...(pr.baseRefName !== undefined && { base: pr.baseRefName }),
+      ...(reviewEvidence && { reviewEvidence }),
       reviewStates: reviews.map(row => JSON.parse(row)[1] as ReviewState),
       reviewFingerprints: reviews.map(digest),
       reviews: digest(reviews), comments: digest([comments(pr.comments), threads]),

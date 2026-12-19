@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { PlanningStore, type SpaceView } from './planning.js';
 import type { Update } from './progress.js';
-import { displayStage, parentProgress, usesChildProgress } from './parent-progress.js';
+import { displayStage, parentProgress, readyForVerification, usesChildProgress } from './parent-progress.js';
 
 test('nested progress follows folded children without exposing reports or changing the parent', t => {
   const store = PlanningStore.memory();
@@ -162,4 +162,131 @@ test('folded dependencies contribute to a container without exposing unplaced ta
   assert.ok(!JSON.stringify(store.view(spaceId)).includes('external'));
   store.apply({ action: 'set-container', id: 'root', containerOnly: false, revision: 2, operation: 'own' });
   assert.equal(displayStage(root()), 'Working');
+});
+
+type Requirement = NonNullable<Entry['delivery']>['requirements'][number];
+function delivery(...outcomes: Requirement['outcome'][]): NonNullable<Entry['delivery']> {
+  return { localWorkComplete: true, requirements: outcomes.map((outcome, i) => ({
+    repo: 'example/project', number: i + 1, condition: 'merge', outcome, reason: outcome,
+  })) };
+}
+
+test('handoff requires all live conditions and never fabricates a report or verification', () => {
+  const item = task('feature', 'Working');
+  const original = structuredClone(item.updates);
+  for (const outcome of ['waiting', 'unknown', 'satisfied'] as const) {
+    item.delivery = delivery('satisfied', outcome);
+    item.delivery.localWorkComplete = false;
+    assert.equal(displayStage(item), 'Working');
+    assert.equal(readyForVerification(item), false);
+    item.delivery.localWorkComplete = true;
+    assert.equal(displayStage(item), 'Waiting');
+    assert.equal(readyForVerification(item), outcome === 'satisfied');
+  }
+  item.delivery = delivery('satisfied', 'unknown');
+  assert.equal(readyForVerification(item), false);
+  item.delivery = delivery();
+  assert.equal(displayStage(item), 'Working');
+  assert.equal(readyForVerification(item), false);
+  assert.deepEqual(item.updates, original);
+  delete item.updates;
+  item.delivery = delivery('waiting');
+  assert.equal(displayStage(item), 'Waiting');
+  item.delivery.localWorkComplete = false;
+  assert.equal(displayStage(item), undefined);
+});
+
+test('a closed merge blocks until reopen, without overriding explicit decisions', () => {
+  const item = task('task', 'Working');
+  item.delivery = delivery('blocked', 'unknown');
+  item.delivery.localWorkComplete = false;
+  assert.equal(displayStage(item), 'Blocked');
+  item.delivery = delivery('waiting');
+  assert.equal(displayStage(item), 'Waiting');
+  item.delivery.localWorkComplete = false;
+  assert.equal(displayStage(item), 'Working');
+  for (const stage of ['Blocked', 'Review', 'Deferred', 'Verified'] as const) {
+    item.updates![0].stage = stage;
+    for (const outcome of ['blocked', 'satisfied', 'waiting'] as const) {
+      item.delivery = delivery(outcome);
+      assert.equal(displayStage(item), stage);
+      assert.equal(readyForVerification(item), false);
+    }
+  }
+});
+
+test('dependent planned work propagates an external wait without releasing the next task', () => {
+  const { root, pr, docs, guide, project } = release();
+  pr.updates![0].stage = 'Working';
+  pr.delivery = delivery('waiting');
+  assert.equal(project(), 'Waiting');
+  pr.delivery = delivery('blocked');
+  assert.equal(project(), 'Blocked');
+  pr.delivery = delivery('satisfied');
+  assert.equal(project(), 'Waiting');
+  assert.equal(readyForVerification(root), true);
+  assert.equal(root.childrenProgress?.verified, 1);
+  assert.equal(displayStage(docs), undefined);
+  assert.equal(readyForVerification(guide), false);
+  guide.dependencyIds = [];
+  assert.equal(project(), undefined);
+  assert.equal(readyForVerification(root), false);
+  assert.equal(readyForVerification(pr), true);
+  assert.equal(pr.updates![0].stage, 'Working');
+});
+
+test('a parent delivery remains a separate gate even when every child is verified', () => {
+  const { root, pr, docs, guide, project } = release();
+  docs.updates = guide.updates = task('completed', 'Verified').updates;
+  root.delivery = delivery('satisfied');
+  assert.equal(project(), 'Waiting');
+  assert.equal(readyForVerification(root), false);
+  pr.updates![0].stage = 'Verified';
+  for (const mode of [true, undefined] as const) {
+    if (mode === undefined) {
+      delete root.item.containerOnly;
+      delete root.updates;
+    }
+    for (const outcome of ['waiting', 'unknown', 'blocked', 'satisfied'] as const) {
+      root.delivery = delivery(outcome);
+      assert.equal(project(), outcome === 'blocked' ? 'Blocked' : 'Waiting');
+      assert.equal(root.childrenProgress?.total, 4);
+      assert.equal(root.childrenProgress?.verified, 4);
+      assert.equal(readyForVerification(root), outcome === 'satisfied');
+    }
+  }
+  delete root.delivery;
+  assert.equal(project(), 'Verified');
+  assert.equal(readyForVerification(root), false);
+});
+
+test('folded child evidence updates a container without revealing reports, titles or links', t => {
+  const store = PlanningStore.memory();
+  t.after(() => store.close());
+  const spaceId = 's';
+  store.apply({ action: 'create-space', operation: 's', spaceId, title: 'Demo' });
+  store.createAndPlace({ action: 'create', operation: 'p', id: 'p', title: 'Parent', kind: 'task' }, spaceId, 'place-p');
+  store.apply({ action: 'create-row', operation: 'r', rowId: 'r', parentId: 'p', revision: 0, title: 'Child' });
+  store.promoteAndPlace({ action: 'promote-row', operation: 'c', parentId: 'p', rowId: 'r', childId: 'c', revision: 1 },
+    spaceId, 'place-c');
+  store.report({ spaceId, itemId: 'c', revision: 0, stage: 'Working', agent: 'Test', note: 'Private report' });
+  store.apply({ action: 'update-placement', operation: 'fold', spaceId, itemId: 'p', revision: 1, folded: true,
+    bookmarked: false, position: null });
+  const pr = { repoId: 'example', number: 123, repo: 'hidden/repo', forge: 'github.com' } as const;
+  const scope = { spaceId, taskId: 'c', revision: 0 };
+  store.applyPrRequirement({ ...scope, operation: 'link', action: 'link-pr', kind: 'delivery', pr, base: 'main' });
+  function project(state: 'open' | 'closed' | 'merged', gapAt: number | null = null) {
+    const view = store.canvasSnapshot(spaceId, () => [{ ...pr, standalone: true, active: true, tasks: [], gapAt,
+      observation: { at: Date.now(), state, merged: state === 'merged', draft: false, base: 'main', title: 'Private title',
+        checks: 'SUCCESS', comments: 'none', reviews: 'none', head: 'a'.repeat(40) } }])!;
+    assert.doesNotMatch(JSON.stringify(view), /Private|hidden\/repo/);
+    return view.entries.find(e => e.item.id === 'p')!;
+  }
+  assert.equal(displayStage(project('open')), 'Working');
+  store.applyPrRequirement({ ...scope, operation: 'handoff', action: 'set-pr-handoff', localWorkComplete: true });
+  assert.equal(displayStage(project('closed')), 'Blocked');
+  assert.equal(displayStage(project('open')), 'Waiting');
+  assert.equal(readyForVerification(project('merged')), true);
+  assert.equal(readyForVerification(project('merged', Date.now())), false);
+  assert.equal(displayStage(store.view(spaceId)!.entries.find(e => e.item.id === 'p')!), 'Working');
 });

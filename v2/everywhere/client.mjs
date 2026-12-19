@@ -20,7 +20,7 @@ const knownErrors = new Set([
   'Expected an active PR link', 'Unexpected PR command fields', 'Invalid PR identity',
   'Invalid PR revision', 'Invalid PR repository', 'Invalid PR base', 'Expected tracking or delivery',
   'Tracking links cannot require an outcome', 'localWorkComplete must be a boolean',
-  'Delivery requires base', 'Only merge is qualified', 'PR identity or base differs from the latest observation',
+  'Delivery requires base', 'Refresh required checks with check-required before linking', 'Refresh complete review evidence before linking', 'PR identity or base differs from the latest observation',
   'Refresh the followed PR before linking',
   'Invalid revision', 'Invalid link', 'Expected a placed task', 'Expected a parent task',
   'Description exceeds 15 KiB', 'This change would create a cycle', 'Unsupported planning operation',
@@ -520,7 +520,7 @@ const prKey = { repoId: 'stable GitHub repository ID', number: 'positive PR numb
 const prEdge = { taskId: 'ID', revision: 'link revision from pr-links, 0 only if never linked' };
 const applyShapes = {
   'link-pr': { ...prEdge, pr: { ...prKey, repo: 'owner/repo' }, kind: 'tracking | delivery',
-    'condition?': 'merge (delivery default). Omit for tracking.',
+    'condition?': 'merge (delivery default) | review | approval | checks. Omit for tracking.',
     'base?': 'Target branch required for delivery. Omit for tracking.' },
   'unlink-pr': { ...prEdge, pr: prKey },
   'set-pr-handoff': { taskId: 'ID', revision: 'handoff revision from pr-links or 0 for first handoff', localWorkComplete: 'boolean' },
@@ -587,7 +587,7 @@ export function schema(args = []) {
   }
   const rules = 'edit-row needs at least one of title, link or completed. edit-row and delete-row require an unpromoted inline row and its current revision. For a promoted row, update the child task instead. A Verified child report counts toward parent progress.';
   if (command === 'apply') {
-    const prRules = 'Read pr-links TASK_ID first. Use link-pr to attach or change a PR. Use a fresh, explicitly refreshed observation for the repository ID and delivery base. Only merge is supported for delivery. Tracking imposes no requirement. Description URLs are passive.';
+    const prRules = 'Read pr-links TASK_ID first. Use link-pr to attach or change a PR. Use a fresh, explicitly refreshed observation for the repository ID and delivery base. Delivery defaults to merge. Review requires a new submission after registration. Approval and checks require current policy evidence. Tracking imposes no requirement. Description URLs are passive.';
     const prAction = ['link-pr', 'unlink-pr', 'set-pr-handoff'].includes(name);
     return { ...info, types, rules: prAction ? prRules : name ? rules : rules + ' ' + prRules, actions };
   }

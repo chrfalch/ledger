@@ -236,6 +236,7 @@ export type TreeNode = {
   dependencyRevisions?: Record<string, number>;
   updates?: SpaceEntry['updates'];
   containerOnly?: boolean;
+  delivery?: SpaceEntry['delivery'];
   childrenProgress?: SpaceEntry['childrenProgress'];
   rows: InlineRow[];
   children: TreeNode[];
@@ -251,10 +252,11 @@ export type TreeInspection = {
   links: TaskLink[];
 };
 
-export function inspectTree(store: PlanningStore, spaceRef: string, rootRef?: string, canvasUrl?: string): TreeInspection {
+export function inspectTree(store: PlanningStore, spaceRef: string, rootRef?: string, canvasUrl?: string,
+  observe?: Parameters<PlanningStore['canvasSnapshot']>[1]): TreeInspection {
   const base = normalizeCanvasUrl(canvasUrl);
   const space = resolveSpace(store, spaceRef);
-  const view = store.view(space.id)!;
+  const view = observe ? store.canvasSnapshot(space.id, observe)! : store.view(space.id)!;
   const byId = new Map(view.entries.map(entry => [entry.item.id, entry]));
   const childMap = new Map<string, SpaceEntry[]>();
 
@@ -312,6 +314,7 @@ export function inspectTree(store: PlanningStore, spaceRef: string, rootRef?: st
       ...(entry.dependencyIds ? { dependencyIds: entry.dependencyIds } : {}),
       ...(entry.dependencyRevisions ? { dependencyRevisions: entry.dependencyRevisions } : {}),
       ...(entry.updates ? { updates: entry.updates } : {}),
+      ...(entry.delivery ? { delivery: entry.delivery } : {}),
       ...(entry.childrenProgress ? { childrenProgress: entry.childrenProgress } : {}),
       rows: entry.rows ?? [],
       children,

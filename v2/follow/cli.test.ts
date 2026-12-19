@@ -94,3 +94,35 @@ test('connector identity requires a matching numeric repository ID', async t => 
   assert.equal(store.get(ref)?.observation?.state, 'open');
   await assert.rejects(run(store, args, async () => ({ ...await read(), databaseId: 124 })), /identity/);
 });
+
+test('only explicit check-required fetches branch rules and a later plain refresh drops prior evidence', async t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  const store = new FollowStore(db);
+  const ref = { repo: 'org/demo', repoId: 'R_1', number: 2 };
+  const target = 'org/demo#2';
+  const head = 'a'.repeat(40);
+  let at = 10;
+  const read = async () => ({ ref, observation: { at: at++, head, base: 'main', merged: false,
+    state: 'open' as const, draft: false, checks: 'SUCCESS', comments: 'c', reviews: 'r' } });
+  let calls = 0;
+  const connection = (nodes: object[]) => ({ nodes, totalCount: nodes.length, pageInfo: { hasNextPage: false } });
+  const runner = async () => {
+    calls++;
+    return JSON.stringify({ data: { repository: { id: ref.repoId, pullRequest: {
+      number: ref.number, headRefOid: head, baseRefName: 'main',
+      baseRef: { branchProtectionRule: { requiresStatusChecks: true, requiredStatusChecks: [{ context: 'test', app: null }] },
+        rules: connection([]) },
+      commits: { nodes: [{ commit: { oid: head, statusCheckRollup: { contexts: connection([
+        { __typename: 'StatusContext', context: 'test', isRequired: true, state: 'PENDING' },
+      ]) } } }] },
+    } } } });
+  };
+  await run(store, ['follow', target], read, runner);
+  assert.equal(calls, 0);
+  await run(store, ['check-required', target], read, runner);
+  assert.deepEqual(store.get(ref)?.observation?.checksEvidence?.required, ['pending']);
+  await run(store, ['check', target], read, runner);
+  assert.equal(store.get(ref)?.observation?.checksEvidence, undefined);
+  assert.equal(calls, 1);
+});

@@ -1,3 +1,4 @@
+import { observedPrs } from '../server/pr-inbox.js';
 import { applyPrEdit, inspectPrLinks } from './pr-links.js';
 import { schema } from '../everywhere/client.mjs';
 import { readFileSync } from 'node:fs';
@@ -232,7 +233,8 @@ export function workspace(
         legacy: !update.review, link: formatTaskLink(space.id, item.id, item.title, canvasUrl) }];
     }).sort((a, b) => (a.review?.since ?? a.at) - (b.review?.since ?? b.at) || a.itemId.localeCompare(b.itemId));
   }
-  const view = store.view(space.id)!;
+  const view = action === 'show' ? store.canvasSnapshot(space.id, links => observedPrs(options.inboxFile, links))!
+    : store.view(space.id)!;
   const exactEntry = (id: string) => {
     const match = view.entries.find(e => e.item.id === id);
     if (!match) throw Error('Select an item placed in this workspace');
@@ -264,7 +266,7 @@ export function workspace(
     };
   }
   if (action === 'tree') {
-    return inspectTree(store, space.id, arg, canvasUrl);
+    return inspectTree(store, space.id, arg, canvasUrl, links => observedPrs(options.inboxFile, links));
   }
   if (action === 'link') {
     if (!arg) throw Error('Expected an item ID or name');

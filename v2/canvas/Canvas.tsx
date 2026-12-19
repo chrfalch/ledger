@@ -1,3 +1,4 @@
+import { deliveryNote, stateLabel } from './delivery';
 import { PullRequest, pullGraph, type PullNode } from './PullRequests';
 import { ChangeBadge, PullLink, useChanges } from './Changes';
 import { useAgentSelection } from './AgentSelection';
@@ -86,9 +87,13 @@ function Card({ positionAbsoluteX, data, id, height, width: cardWidth }: NodePro
   const folded = !data.focused && (placement.folded || !!data.autoFolded);
   const progress = data.childrenProgress;
   const count = progress && `${progress.verified}/${progress.total} verified`;
-  const latest = usesChildProgress(data) ? (progress?.inherited && {
-    stage: progress.inherited, agent: 'Children', note: count,
-  }) : data.updates?.[0];
+  const stage = displayStage(data);
+  const label = stateLabel(data);
+  const report = data.updates?.[0];
+  const derived = usesChildProgress(data) || stage !== report?.stage || label !== stage;
+  const latest = stage && (derived
+    ? { stage, agent: usesChildProgress(data) ? 'Children' : 'PR', note: deliveryNote(data) || count }
+    : report);
   const checklist = rows.filter(row => !row.promoted);
   const done = checklist.filter(row => row.completed).length;
   const allChecked = checklist.length > 0 && done === checklist.length;
@@ -99,7 +104,7 @@ function Card({ positionAbsoluteX, data, id, height, width: cardWidth }: NodePro
   const prereqNames = data.dependencyIds?.map(depId => data.titles.get(depId) ?? depId).join(', ');
   const summaryParts = [
     item.title,
-    latest ? `${latest.stage} (${latest.agent})` : item.kind === 'idea' ? 'Idea' : 'Task',
+    latest ? `${label} (${latest.agent})` : item.kind === 'idea' ? 'Idea' : 'Task',
   ];
   if (count) summaryParts.push(count);
   if (data.hiddenChildren) summaryParts.push(data.hiddenChildren.tooltip);
@@ -132,7 +137,7 @@ function Card({ positionAbsoluteX, data, id, height, width: cardWidth }: NodePro
       <button id={'card-' + item.id} className="content" disabled={busy}
         aria-description={item.kind === 'task' ? 'Shift-click to toggle agent selection' : undefined}
         onClick={event => (multiple || event.shiftKey) && item.kind === 'task' ? toggle() : open(item.id)}
-        title={latest ? `${item.title}\n${latest.stage} · ${latest.agent}: ${latest.note}` : item.title}>
+        title={latest ? `${item.title}\n${label} · ${latest.agent}: ${latest.note}` : item.title}>
         {!folded && !data.group && <code>{item.id}</code>}
         <strong>{item.title}</strong>
         {!folded && item.kind === 'idea' && item.description?.context &&
@@ -153,8 +158,8 @@ function Card({ positionAbsoluteX, data, id, height, width: cardWidth }: NodePro
             {!folded && !latest ? `${needs} ${needs === 1 ? 'prereq' : 'prereqs'}` :
               <><span aria-hidden="true">↳</span>{needs}<span className="sr-only"> {needs === 1 ? 'prerequisite' : 'prerequisites'}</span></>}
           </span>}
-          {latest && <span className={'chip report ' + latest.stage} title={`${latest.stage} · ${latest.agent}: ${latest.note}`}>
-            <span className="chip-text">{latest.stage}{!folded && !progress?.inherited && ' · ' + latest.agent}</span>
+          {latest && <span className={'chip report ' + latest.stage} title={`${label} · ${latest.agent}: ${latest.note}`}>
+            <span className="chip-text">{label}{!folded && !derived && ' · ' + latest.agent}</span>
           </span>}
           {!latest && !folded && <span className="chip kind"><Icon name={item.kind} />{item.kind}</span>}
         </span>

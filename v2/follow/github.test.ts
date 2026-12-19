@@ -125,3 +125,17 @@ test('read the PR title, destination and explicit merge evidence from the same r
     await assert.rejects(readGitHub(ref, async () => json({ ...pr, ...patch })), /Incomplete/);
   }
 });
+
+test('review policy is bound to the observed head and persisted without review IDs', async () => {
+  const pr = { ...fixture(), baseRefName: 'main', merged: false, reviewDecision: 'APPROVED',
+    gateReviews: { totalCount: 1, pageInfo: { hasNextPage: false }, nodes: [
+      { id: 'private-review', state: 'APPROVED', submittedAt: updatedAt, commit: { oid } },
+    ] } };
+  const { observation } = await readGitHub(ref, async args => {
+    assert.match(args[5], /reviewDecision/);
+    return json(pr);
+  });
+  assert.deepEqual(observation.reviewEvidence, { head: oid, base: 'main', decision: 'APPROVED',
+    submittedAt: Date.parse(updatedAt), approvedAt: Date.parse(updatedAt) });
+  assert.doesNotMatch(JSON.stringify(observation), /private-review/);
+});

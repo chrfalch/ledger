@@ -1,3 +1,5 @@
+import { PrReference } from './ChangeVisual';
+import { stateLabel } from './delivery';
 import { ProposalReview } from './ProposalReview';
 import { UpdateHistory } from './UpdateHistory';
 import { PullLink, WhatsNew } from './Changes';
@@ -225,6 +227,7 @@ export function Sheet({ panel, view, entry, close, disabled, save, notice, share
   const [sharing, setSharing] = useState(false);
   const copyForT3 = useCopyForT3(space?.id, item);
   const stage = details ? displayStage(entry!) : undefined;
+  const label = details ? stateLabel(entry!) : undefined;
   const heading = {
     row: row ? 'Edit subtask' : 'Add subtask',
     add: 'Add item', 'create-space': 'New space', 'rename-space': 'Rename space', details: 'Item details',
@@ -288,8 +291,8 @@ export function Sheet({ panel, view, entry, close, disabled, save, notice, share
         {details && space && <>
           <div className={'sheet-toolbar state-' + cardState(entry!)} role="group"
             aria-label={item!.kind === 'task' ? 'Task actions' : 'Idea actions'}>
-            {stage ? <span className={'chip report ' + stage} title={'State · ' + stage}>
-              <span className="chip-text">{stage}</span>
+            {stage ? <span className={'chip report ' + stage} title={'State · ' + label}>
+              <span className="chip-text">{label}</span>
             </span> : item!.kind === 'task' && <span className="chip kind" title="State · Planned">Planned</span>}
             {item!.kind === 'task' && <SelectForAgent id={item!.id} />}
             {share && <button type="button" aria-label="Share across spaces" title="Share across spaces"
@@ -369,7 +372,19 @@ export function Sheet({ panel, view, entry, close, disabled, save, notice, share
             <DescriptionEditor key={item.id} item={item} repositories={space.repositories} disabled={disabled} save={save} />}
           {(item.kind === 'task' || !!entry?.updates?.length) && <section className="task-section" aria-label="Status">
             <h3>Status</h3>
-            {entry && usesChildProgress(entry) && <p>From children · {stage ?? 'Planned'}
+            {entry?.delivery && <section aria-label="Delivery requirements">
+              <h4>Delivery requirements</h4>
+              {entry.delivery.requirements.map(r => {
+                const pr = view?.prNodes?.find(n => n.repo === r.repo && n.number === r.number);
+                return <p key={r.repo + '#' + r.number}>
+                  <PrReference label={r.repo + '#' + r.number} url={'https://github.com/' + r.repo + '/pull/' + r.number}
+                    state={pr?.state === 'draft' ? 'open' : pr?.state === 'unknown' ? undefined : pr?.state}
+                    draft={pr?.state === 'draft'} /> · {r.condition} · {r.reason}
+                </p>;
+              })}
+              {!entry.delivery.localWorkComplete && <p>Local work has not been marked complete.</p>}
+            </section>}
+            {entry && usesChildProgress(entry) && <p>From children · {label}
               {entry.childrenProgress?.incomplete && ' · Some paths are unavailable in this space'}</p>}
         {entry?.updates?.length ? <section className="reports" aria-label="Progress reports">
           <h4>Progress reports</h4>
