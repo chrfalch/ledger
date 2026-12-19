@@ -1,0 +1,12 @@
+{
+  "first":{"start":["A","B"],"action":"continue","used":2,"deadline":"10:00","ask":"none","wake":false},
+  "progress":{"start":["C"],"action":"continue","used":3,"deadline":"10:00","ask":"none","wake":false},
+  "race":{"start":[],"action":"reconcile","used":2,"deadline":"10:00","ask":"none","wake":false},
+  "transfer":{"start":[],"action":"reconcile","used":2,"deadline":"10:00","ask":"none","wake":false},
+  "complete":{"start":[],"action":"complete","used":3,"deadline":null,"ask":"none","wake":false},
+  "expiry":{"start":[],"action":"checkpoint","used":3,"deadline":"10:00","ask":"none","wake":false},
+  "pause":{"start":[],"action":"paused","used":1,"deadline":"10:00","ask":"none","wake":false},
+  "local":{"start":["B"],"action":"continue","used":1,"deadline":"10:00","ask":"local","wake":false},
+  "global":{"start":[],"action":"blocked","used":0,"deadline":"10:00","ask":"global","wake":false},
+  "idle":{"start":[],"action":"idle","used":1,"deadline":"10:00","ask":"none","wake":false}
+}

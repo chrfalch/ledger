@@ -1,0 +1,48 @@
+.change-visual,
+.change-mark {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.change-visual {
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  color: var(--text);
+  font: 400 14px/1.45 system-ui;
+}
+.change-visual[data-compact=true] { font-size: 13px; gap: 4px 8px; }
+.change-visual code { font-size: 12px; color: var(--muted); }
+.change-outcomes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.change-mark {
+  display: inline-flex;
+  gap: 5px;
+  vertical-align: middle;
+  font: 600 13px/1.45 system-ui;
+}
+.change-mark[data-tone=green] { color: light-dark(#116329, #56d364); }
+.change-mark[data-tone=red] { color: light-dark(#b42323, #ff8580); }
+.change-mark[data-tone=purple] { color: light-dark(#7031bf, #c49bff); }
+.change-mark[data-tone=amber] { color: light-dark(#805200, #eac155); }
+.change-mark[data-tone=neutral] { color: var(--grey); }
+.change-mark[data-tone=teal] { color: light-dark(#076e65, #56d4c5); }
+.change-mark[data-tone=blue] { color: light-dark(#095fb8, #79c0ff); }
+.change-mark .change-icon { color: inherit; }
+.change-mark.pr-reference a { color: inherit; text-underline-offset: 2px; }
+.pr-state {
+  border-radius: 999px;
+  padding: 1px 7px;
+  background: color-mix(in srgb, currentColor 9%, transparent);
+  font-size: 12px;
+}
+.change-message { flex-basis: 100%; }

@@ -1,0 +1,165 @@
+# Ledger Everywhere 0.9.0
+
+All-spaces planners can run `reviews [PARENT_ID]` for pending requests, including folded tasks. New Review reports require a reviewer, check and evidence as shown in the skill.
+
+The pilot gives agents an on-demand canvas reader and a short skill.
+M5 Pro 1 keeps the database. No checkout, secret, background service,
+startup hook or harness-specific SDK is required on the client.
+
+## Prepare and install
+
+Use Node 22+ on a trusted operator account with Tailscale access to the
+canvas. From this directory, package the release with
+
+```sh
+COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.9.0.tgz install.mjs client.mjs spaces.mjs skill/SKILL.md README.md PILOT.md
+shasum -a 256 ledger-everywhere-0.9.0.tgz
+```
+
+Transfer the archive privately. Compare its SHA-256 with the approved
+value from a separate trusted channel before extracting it in an empty
+directory. From the extracted directory run
+
+```sh
+node install.mjs --url https://mac-mini-m5-pro-1.tail0e98ab.ts.net:8444 --space ledger-v2
+```
+
+This installs the same skill at ~/.agents/skills/ledger-everywhere and
+~/.claude/skills/ledger-everywhere. Other compatible harnesses can read
+the bundled skill/SKILL.md. A model name alone doesn't establish discovery.
+The command and both skill links follow a shared current pointer under
+~/.local/share/ledger-everywhere. The installer refuses conflicting files.
+It leaves earlier local planning skills and Quick Work alone. Check for
+overlapping instructions when qualifying each harness.
+
+## Verify or revert
+
+- Run `~/.local/bin/ledger-v2 doctor` offline. Compare the version, space,
+  origin and four hashes with the approved files. Local integrity checks
+  can detect drift but do not authenticate the publisher.
+- Explicitly run `~/.local/bin/ledger-v2 doctor --online` from the target.
+  Check [pilot criteria](PILOT.md) before wider use. M5 Pro 2 reached
+  the development canvas in preflight. M5 Pro 1 failed its self-connection
+  before TLS completed. Keep its existing local tools until qualified.
+- Repeat the install command from a verified newer bundle to upgrade.
+  Run `node install.mjs --rollback` from the extracted bundle to restore
+  the previous release or remove the managed links on first installation.
+  Release files remain private on disk. Restart agent sessions to refresh
+  discovered skills. After an interrupted install inspect the current link,
+  managed paths and install.lock before retrying.
+
+## Read by date and check usage
+
+Use `ledger-v2 recap yesterday` or `ledger-v2 recap 2026-12-17` for a
+local calendar day. Output includes the machine time zone and UTC timestamps.
+At most five reports per task reach this client. An empty result cannot
+establish that no work took place.
+
+Use `ledger-v2 usage TASK_ID` for a single placed task and its inclusive
+tree. Only the usage endpoint is queried. Keep estimates separate and
+treat unpriced usage, unknown quota and missing data explicitly. An empty
+hub returns `no-data`. It cannot establish zero usage.
+
+## Boundaries
+
+Commands and examples are in the [skill](skill/SKILL.md). The default profile uses
+GET only. Append `--canvas-control` to the install command for addressed
+`open`, `focus`, `highlight`, `select` and `deselect` commands. This profile
+requires no signing key and refuses `prepare` and `submit`. Check the
+profile with `ledger-v2 doctor`. No profile follows redirects. Tailscale Serve supplies the operator's
+identity. Reads may target any space visible to the trusted account.
+They cannot restrict other tools available to the same account. Deploy
+only to accounts already trusted to use the canvas. There is no proof of
+agent identity or task ownership. Never inject identity headers.
+
+Most commands fetch the configured space into memory, then return a compact
+answer. No board cache is written. Reports are limited to the most recent
+observations. The canvas can omit folded details and external parents.
+An incomplete view cannot establish permission to proceed. Keep canonical
+continuation, Quick Work, build and execution skills
+outside this pilot.
+
+## Planning across all spaces
+
+Install with `--all-spaces-planning` on each approved machine. Use a separate
+private key per installation as described below. The host grant for each
+verified fingerprint contains `"access":"all-spaces"`, `publicKey` and
+`expiresAt`. Omit `spaceId`. Never infer full access from a missing scope.
+Revocation takes effect on the next request. Use `planning-check` to test
+the signature and current grant without changing the board.
+
+The remote CLI uses the host planner for `apply`, `report`, `create-tree`
+and `update-tree` in any existing or future space. Direct requests use a
+60-second signature and the planner's operation IDs and revisions. Use
+`plan-tree` for full planning inspection. Follow the [skill](skill/SKILL.md)
+for explicit targets. Selection-based requests still use the numbered tab
+and draft checks. Neither route permits execution or merging.
+
+## Selected planning pilot
+
+On a trusted installation, generate an Ed25519 key once and keep the PKCS8
+PEM private at `~/.local/share/ledger-everywhere/planning-key.pem` (0600).
+Verify the public key fingerprint independently. Install with the extra
+`--planning` flag. The canvas host maintains a private `planning-grants.json`
+in the fixture directory keyed by lowercase SHA256 of SPKI DER. Each value
+contains `spaceId`, `publicKey` (SPKI PEM) and `expiresAt` (epoch milliseconds).
+Remove a key by atomically replacing the file to revoke future submissions.
+Rollback of client files alone does not revoke a key.
+
+For a task selected for the agent, `prepare child ID 'Title'` creates a local
+draft. Use `rename` or `row` for a title or checklist entry. The agent submits
+the exact draft with `submit DRAFT_ID` after a clear instruction or chat
+confirmation. Retry the same ID on uncertainty. Private drafts expire in
+15 minutes and files older than one hour are removed on the next prepare.
+The old `propose` command and manual canvas review remain available.
+
+The signature binds the origin and complete change to the installation.
+The server checks the grant, space, selection, placement and item revisions
+on the signed planning route. Shared edits affect other views of the task.
+A key identifies an installation, not a particular conversation or human.
+Chat confirmation is a skill instruction. The existing operator canvas
+route remains available to the trusted account. This grants no execution role.
+
+## Address one tab
+
+The three digits in the toolbar address one tab. When the operator says
+“use canvas 042”, run `use-canvas 042`. This remembers the exact tab for
+this conversation on this machine. Use `status` on demand to recover the
+target after a context reset and `forget-canvas` to clear it. A one-off
+`--canvas 017 selected` leaves the default unchanged. Without a stable
+conversation ID, pass `--canvas NUMBER` each time. For a sequence use
+`--canvas NUMBER@UUID` with the reference returned by `status`.
+
+Require a target for selection, selected changes, proposals and view commands.
+If missing, unavailable or reassigned, ask for the visible number. Never guess,
+scan for another tab, broadcast, or retry a remembered number without its
+identity. Changing a selection never wakes an agent. A number grants no new
+permissions. Confirm the current space before acting on selected tasks.
+
+Conversation defaults use T3CODE_THREAD_ID or CODEX_THREAD_ID and an
+origin-scoped private file. LEDGER_CANVAS accepts a pinned NUMBER@UUID.
+An explicit flag takes precedence. Regular space queries keep the installed
+default unless the caller explicitly supplies a space or canvas.
+
+## Follow up on a selection
+
+`ledger-v2 selected-changes` reads up to three recent work and three PR
+updates for each of five selected tasks. Use `selected-changes ID` for
+remaining selected tasks or up to twenty updates per source. A `more` flag
+indicates older entries in the task sheet. The command rechecks the selection,
+includes seen updates, and neither acknowledges changes nor contacts GitHub.
+
+## Space switching and tree batches
+
+Run `ledger-v2 spaces` to discover IDs. For example,
+`ledger-v2 --space 'Canvas workshop' recap` reads that space once.
+Exact IDs take precedence over unique full titles. An unknown or ambiguous
+name fails without changing the default. Use `tree ID` for a scoped view.
+
+Single-space grants require an explicit `"tree": true` field to apply tree
+batches in the granted space. Follow the [skill examples](skill/SKILL.md).
+The signed JSON envelope is limited to 16 KiB. A selected, placed task
+anchors each transaction. Both endpoints of a dependency must be inside
+the subtree. Retries return the stored created IDs for the same signed input
+while the grant, selection and draft remain valid. Independent new roots and
+cross-space placement changes require the direct planning route.

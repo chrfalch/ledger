@@ -15,7 +15,13 @@
     "llp": "tsx tools/llp-refs.ts",
     "test": "files=$(tsx tools/quick-tests.ts) && tsx --test $files",
     "test:full": "tsx --test tests/*.test.ts web/src/*.test.ts docs/graph-demo/*.test.ts",
-    "typecheck": "tsc --noEmit && tsc -p web --noEmit"
+    "typecheck": "tsc --noEmit && tsc -p web --noEmit",
+    "test:v2": "tsx --test \"v2/**/*.test.ts\"",
+    "test:v2:fast": "tsx --test --test-skip-pattern='^captures full B1 baseline' \"v2/**/*.test.ts\"",
+    "typecheck:v2": "tsc -p v2 --noEmit && tsc -p v2/canvas --noEmit",
+    "build:v2": "vite build v2/canvas",
+    "canvas:v2": "npm run build:v2 && tsx v2/server/main.ts",
+    "smoke:v2": "npm run build:v2 && tsx v2/canvas/layout-smoke.tsx && tsx v2/canvas/smoke.ts && tsx v2/server/canvas-smoke.ts && tsx v2/canvas/share-smoke.ts && tsx v2/canvas/description-smoke.ts && tsx v2/canvas/worktree-smoke.ts && tsx v2/canvas/diagnostics-smoke.ts && tsx v2/canvas/pr-inbox-smoke.ts && tsx v2/canvas/proposal-smoke.ts && tsx v2/canvas/agent-selection-smoke.ts && tsx v2/server/agent-selection-smoke.ts"
   },
   "dependencies": {
     "@clack/prompts": "^1.8.1",
@@ -34,6 +40,7 @@
   },
   "devDependencies": {
     "@types/node": "^26.6.3",
+    "esbuild": "0.28.2",
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
     "playwright": "^1.65.2",

@@ -1,0 +1,387 @@
+import { workspace } from '../client/workspace.js';
+import { applySignedTree } from './signed-tree.js';
+import { signedProposal } from './planning-grant.js';
+import { historyPage, type Journal } from '../follow/recent.js';
+import { changes, clearChanges, diagnostics } from './changes.js';
+import { pending, see, type Notice } from '../follow/work.js';
+import { readInbox, markRead } from './pr-inbox.js';
+import { validPreferences } from '../core/preferences.js';
+import { readWorktree } from '../worktrees/report.js';
+import { CanvasError } from '../core/canvas-registry.js';
+import { createHash } from 'node:crypto';
+import { open, readFile, realpath } from 'node:fs/promises';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { resolve } from 'node:path';
+import { PlanningGraphError, type ActivityQuery, type PlanningStore, type SpaceView } from '../core/planning.js';
+import { readUsage } from '../meter/usage-report.js';
+import { constants, lstatSync } from 'node:fs';
+import { project } from '../lab/timeline.js';
+import { readFleet } from './fleet.js';
+import { applyFixtureCommand, type FixtureCommand } from './commands.js';
+
+const loopback = '127.0.0.1';
+const bodyLimit = 16 * 1024;
+const assetTypes = new Map([
+  ['js', 'text/javascript'],
+  ['css', 'text/css'],
+  ['png', 'image/png'],
+  ['webp', 'image/webp'],
+  ['svg', 'image/svg+xml'],
+  ['woff2', 'font/woff2'],
+]);
+
+class RequestError extends Error {
+  constructor(readonly status: number, message: string) { super(message); }
+}
+
+function activityQuery(search?: string) {
+  const query: ActivityQuery = {};
+  for (const pair of search?.split('&') ?? []) {
+    const match = /^(limit|before)=([1-9][0-9]*)$/.exec(pair);
+    if (!match) throw new RequestError(400, 'Invalid activity query');
+    const key = match[1] as keyof ActivityQuery;
+    const value = Number(match[2]);
+    if (key in query || !Number.isSafeInteger(value) || (key === 'limit' && value > 100)) {
+      throw new RequestError(400, 'Invalid activity ' + key);
+    }
+    query[key] = value;
+  }
+  return query;
+}
+
+// The space revision alone doesn't change when a card is folded or removed.
+function viewTag(view: SpaceView) {
+  return createHash('sha256').update(JSON.stringify(view)).digest('hex');
+}
+
+function json(response: ServerResponse, status: number, data: unknown) {
+  response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+  response.end(JSON.stringify(data));
+}
+
+async function readCommand(request: IncomingMessage, arrangement: boolean): Promise<FixtureCommand> {
+  const limit = arrangement ? 512 * 1024 : bodyLimit;
+  if (Number(request.headers['content-length']) > limit) {
+    throw new RequestError(413, 'Command body too large');
+  }
+  const chunks: Buffer[] = [];
+  let size = 0;
+  // Keep the socket open long enough to send a 413 if a streamed body exceeds the limit.
+  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+    const buffer = chunk as Buffer;
+    size += buffer.length;
+    if (size > limit) throw new RequestError(413, 'Command body too large');
+    chunks.push(buffer);
+  }
+  try {
+    const value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)));
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error();
+    return value as FixtureCommand;
+  } catch {
+    throw new RequestError(400, 'Expected a JSON command object');
+  }
+}
+
+async function serveStatic(path: string, root: string, response: ServerResponse) {
+  const asset = /^\/assets\/([a-zA-Z0-9_-]+\.([a-z0-9]+))$/.exec(path);
+  const index = path === '/' || path === '/index.html';
+  const type = index ? 'text/html; charset=utf-8' : asset && assetTypes.get(asset[2]);
+  if (!type) throw new RequestError(404, 'Not found');
+  let data: Buffer;
+  try {
+    const directory = await realpath(root);
+    const file = resolve(directory, index ? 'index.html' : path.slice(1));
+    if (await realpath(file) !== file) throw new RequestError(404, 'Not found');
+    data = await readFile(file);
+  } catch (error) {
+    if (['ENOENT', 'ENOTDIR', 'EISDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) {
+      throw new RequestError(404, 'Not found');
+    }
+    throw error;
+  }
+  response.writeHead(200, { 'Content-Type': type });
+  response.end(data);
+}
+
+// Meter trees can span spaces. Expose totals without descendant or attempt identifiers.
+function usageCounts({ includedTaskIds, failedAttempts, unresolvedAttempts, ...summary }: ReturnType<typeof readUsage>['task']) {
+  return {
+    ...summary, includedTaskCount: includedTaskIds.length,
+    failedAttempts: failedAttempts.length, unresolvedAttempts: unresolvedAttempts.length,
+  };
+}
+
+function taskUsage(file: string | undefined, taskId: string) {
+  if (!file) return null;
+  try {
+    const stat = lstatSync(file, { throwIfNoEntry: false });
+    if (!stat) return null;
+    if (!stat.isFile()) throw Error();
+    const { task, tree, quota } = readUsage(file, taskId);
+    // Every usage record and event has a timestamp. Offline gaps can exist by themselves.
+    if (tree.elapsedMs === null && !tree.offlineGaps) return null;
+    return { taskId, quota, task: usageCounts(task), tree: usageCounts(tree) };
+  } catch {
+    throw new RequestError(503, 'Usage unavailable');
+  }
+}
+
+export async function startFixtureServer(store: PlanningStore, staticRoot: string, port = 0,
+  serve?: { host: string; login: string }, fleetFile?: string, timelines?: string, _attentionFile?: string, worktrees?: string,
+  meterFile?: string, inboxFile?: string, workFile?: string, handledFile?: string, grantFile?: string) {
+  if (serve && (!/^[a-z0-9.-]+\.ts\.net:[1-9][0-9]{0,4}$/.test(serve.host) || !serve.login.trim())) {
+    throw Error('Expected Tailscale Serve hostname with port and login');
+  }
+  const server = createServer({ requestTimeout: 10_000, headersTimeout: 5_000 }, (request, response) => {
+    response.setHeader('Cache-Control', 'no-store');
+    response.setHeader('X-Content-Type-Options', 'nosniff');
+    void handle(request, response).catch((error: unknown) => {
+      response.setHeader('Connection', 'close');
+      if (error instanceof RequestError || error instanceof CanvasError) json(response, error.status, { error: error.message });
+      else json(response, 500, { error: 'Fixture server error' });
+    });
+  });
+
+  async function handle(request: IncomingMessage, response: ServerResponse) {
+    const host = serve?.host ?? `${loopback}:${request.socket.localPort}`;
+    const origin = `${serve ? 'https' : 'http'}://${host}`;
+    if (serve) {
+      const logins = request.headersDistinct['tailscale-user-login'];
+      if (logins?.length !== 1 || logins[0] !== serve.login ||
+          (request.method === 'POST' && !request.headers.origin)) {
+        throw new RequestError(403, 'Expected authorised Tailscale Serve request');
+      }
+      response.setHeader('Content-Security-Policy', "frame-ancestors 'none'");
+    }
+    const origins = request.headersDistinct.origin;
+    if (request.headersDistinct.host?.length !== 1 || request.headers.host !== host ||
+        (origins && (origins.length !== 1 || origins[0] !== origin))) {
+      throw new RequestError(403, 'Invalid host or origin');
+    }
+    const path = request.url ?? '';
+    const proposals = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/proposals$/.exec(path);
+    const preferences = /^\/api\/preferences\/([a-zA-Z0-9_-]{1,128})$/.exec(path);
+    const canvas = /^\/api\/canvases(?:\/([0-9]{1,3}))?$/.exec(path);
+    function visible({ space, task }: Pick<Notice, 'space' | 'task'>) {
+      const placement = store.getPlacement(space, task);
+      return !!placement && !('removed' in placement) && store.get(task)?.kind === 'task';
+    }
+    const viewer = request.headers['x-ledger-viewer'];
+    if (preferences && (typeof viewer !== 'string' || !/^[a-f0-9]{32}$/.test(viewer))) {
+      throw new RequestError(400, 'Invalid viewer');
+    }
+    if (request.method === 'GET') {
+      if (canvas?.[1]) return json(response, 200, store.canvases.read(Number(canvas[1])));
+      const log = /^\/api\/spaces\/([A-Za-z0-9_-]{1,128})\/diagnostics$/.exec(path);
+      if (log) {
+        const result = diagnostics({ store, inboxFile, workFile }, log[1]);
+        if (!result) throw new RequestError(404, 'Unknown space');
+        return json(response, 200, result);
+      }
+      const updates = /^\/api\/spaces\/([A-Za-z0-9_-]{1,128})\/items\/([A-Za-z0-9_-]{1,128})\/updates\/(work|pr|questions|conversations|tree)(?:\?before=([1-9][0-9]*))?$/.exec(path);
+      if (updates) {
+        const [, space, task, journal, cursor] = updates;
+        if (!visible({ space, task })) throw new RequestError(404, 'Unknown task');
+        const before = cursor ? Number(cursor) : undefined;
+        if (cursor && !Number.isSafeInteger(before)) throw new RequestError(400, 'Invalid update cursor');
+        try {
+          if (journal === 'tree') {
+            const page = store.activity(space, { before, limit: 20 }, task);
+            if (!page) return json(response, 404, { error: 'Task not visible' });
+            return json(response, 200, page);
+          }
+          return json(response, 200, historyPage({ store, inboxFile, workFile, handledFile }, space, task, journal as Journal, before));
+        } catch { throw new RequestError(503, 'Task updates unavailable'); }
+      }
+      const changed = /^\/api\/changes(?:\/([A-Za-z0-9_-]+)\/([A-Za-z0-9_-]+))?$/.exec(path);
+      if (changed) {
+        const snapshot = changes({ store, inboxFile, workFile, handledFile }, changed[2], changed[1]);
+        if (!snapshot) throw new RequestError(404, 'Unknown task');
+        return json(response, 200, snapshot);
+      }
+      const notices = /^\/api\/work-inbox(?:\?after=(0|[1-9][0-9]*))?$/.exec(path);
+      if (notices) {
+        const after = Number(notices[1] ?? 0);
+        if (!Number.isSafeInteger(after)) throw new RequestError(400, 'Invalid inbox cursor');
+        try { return json(response, 200, pending(workFile, after, visible)); }
+        catch { throw new RequestError(503, 'Task inbox unavailable'); }
+      }
+      const inbox = /^\/api\/pr-inbox(?:\?after=(0|[1-9][0-9]*))?$/.exec(path);
+      if (inbox) {
+        const after = Number(inbox[1] ?? 0);
+        if (!Number.isSafeInteger(after)) throw new RequestError(400, 'Invalid inbox cursor');
+        try { return json(response, 200, readInbox(inboxFile, after)); }
+        catch { throw new RequestError(503, 'PR inbox unavailable'); }
+      }
+      if (preferences) {
+        const value = store.preferences(preferences[1], String(viewer));
+        if (value === undefined) throw new RequestError(404, 'Unknown space');
+        return json(response, 200, value);
+      }
+      if (path === '/api/fleet') {
+        const fleet = await readFleet(fleetFile).catch(() => { throw new RequestError(503, 'Machine feed unavailable'); });
+        return json(response, 200, fleet);
+      }
+      if (path === '/api/spaces') return json(response, 200, store.listSpaces());
+      const space = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})$/.exec(path);
+      if (space) {
+        const view = store.view(space[1]);
+        if (!view) throw new RequestError(404, 'Unknown space');
+        response.setHeader('X-Ledger-View', viewTag(view));
+        return json(response, 200, view);
+      }
+      const activity = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/activity(?:\?(.*))?$/.exec(path);
+      if (activity) {
+        const [, spaceId, search] = activity;
+        const page = store.activity(spaceId, activityQuery(search));
+        if (!page) throw new RequestError(404, 'Unknown space');
+        const expected = request.headers['x-ledger-view'];
+        if (expected !== undefined && expected !== viewTag(store.view(spaceId)!)) {
+          throw new RequestError(409, 'Space view changed');
+        }
+        return json(response, 200, page);
+      }
+      const usage = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/items\/([a-zA-Z0-9_-]{1,128})\/usage$/.exec(path);
+      if (usage) {
+        const [, spaceId, itemId] = usage;
+        const placement = store.getPlacement(spaceId, itemId);
+        if (!placement || 'removed' in placement || store.get(itemId)?.kind !== 'task') {
+          throw new RequestError(404, 'Unknown task');
+        }
+        return json(response, 200, taskUsage(meterFile, itemId));
+      }
+      const worktree = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/items\/([a-zA-Z0-9_-]{1,128})\/worktree$/.exec(path);
+      if (worktree) {
+        const [, spaceId, itemId] = worktree;
+        const placement = store.getPlacement(spaceId, itemId);
+        if (!placement || 'removed' in placement) throw new RequestError(404, 'Unknown item');
+        if (!worktrees) return json(response, 200, null);
+        try { return json(response, 200, await readWorktree(worktrees, spaceId, itemId)); }
+        catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return json(response, 200, null);
+          throw new RequestError(503, 'Worktree status unavailable');
+        }
+      }
+      const execution = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/items\/([a-zA-Z0-9_-]{1,128})\/execution$/.exec(path);
+      if (execution) {
+        const [, spaceId, itemId] = execution;
+        const placement = store.getPlacement(spaceId, itemId);
+        if (!placement || 'removed' in placement) throw new RequestError(404, 'Unknown item');
+        if (!timelines) return json(response, 200, null);
+        try {
+          const file = await open(resolve(timelines, spaceId, itemId + '.json'),
+            constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+          try {
+            const stat = await file.stat();
+            if (!stat.isFile() || stat.size > 1024 * 1024) throw Error();
+            return json(response, 200, project(JSON.parse(await file.readFile('utf8'))));
+          } finally { await file.close(); }
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return json(response, 200, null);
+          throw new RequestError(503, 'Execution history unavailable');
+        }
+      }
+      const placements = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/items\/([a-zA-Z0-9_-]{1,128})\/placements$/.exec(path);
+      if (placements) {
+        const [, spaceId, itemId] = placements;
+        const placement = store.getPlacement(spaceId, itemId);
+        if (!placement || 'removed' in placement) throw new RequestError(404, 'Unknown item');
+        return json(response, 200, store.listSpaces().map(({ id }) => {
+          const current = store.getPlacement(id, itemId);
+          return { spaceId: id, revision: current?.revision ?? 0, placed: !!current && !('removed' in current) };
+        }));
+      }
+      const history = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/items\/([a-zA-Z0-9_-]{1,128})\/history$/.exec(path);
+      if (history) {
+        const [, spaceId, itemId] = history;
+        const placement = store.getPlacement(spaceId, itemId);
+        if (!placement || 'removed' in placement) throw new RequestError(404, 'Unknown item');
+        const entries = store.history(itemId);
+        if (!entries.length) throw new RequestError(404, 'Unknown item');
+        // Never spread store results; promoted child history carries origin and link fields.
+        return json(response, 200, entries.map(({ revision, kind, title }) => ({ revision, kind, title })));
+      }
+      return serveStatic(path, staticRoot, response);
+    }
+    if (request.method !== 'POST' || (path !== '/api/changes/seen' && path !== '/api/commands' && path !== '/api/arrange' && path !== '/api/work-inbox/read' && path !== '/api/pr-inbox/read' && !canvas && !preferences && !proposals)) throw new RequestError(404, 'Not found');
+    if (!proposals && (request.headersDistinct['x-ledger-key'] || request.headersDistinct['x-ledger-signature'])) {
+      throw new RequestError(403, 'Expected signed proposal route');
+    }
+    const fixture = request.headersDistinct['x-ledger-fixture'];
+    if (fixture?.length !== 1 || fixture[0] !== '1') throw new RequestError(403, 'Expected fixture header');
+    const contentType = request.headersDistinct['content-type'];
+    if (contentType?.length !== 1 || !/^application\/json(?:\s*;\s*charset\s*=\s*(?:"utf-8"|utf-8))?$/i.test(contentType[0])) {
+      throw new RequestError(415, 'Expected application/json');
+    }
+    const arrangement = path === '/api/arrange';
+    const command = await readCommand(request, arrangement || !!preferences || path === '/api/changes/seen');
+    if (path === '/api/changes/seen') {
+      try { return json(response, 200, clearChanges({ store, inboxFile, workFile }, command)); }
+      catch (error) {
+        if (error instanceof Error && error.message === 'Invalid receipt') throw new RequestError(400, error.message);
+        throw new RequestError(503, 'Could not mark changes seen');
+      }
+    }
+    if (canvas) {
+      if (canvas[1]) return json(response, 200, store.canvases.send(Number(canvas[1]), command));
+      const { session, spaceId, ...rest } = command as unknown as Record<string, unknown>;
+      const fields = Object.keys(rest);
+      if (typeof session !== 'string' || typeof spaceId !== 'string' ||
+          (fields.length && (fields.length !== 2 || !('revision' in rest) || !('itemIds' in rest))))
+        throw new RequestError(400, 'Invalid canvas registration');
+      return json(response, 200, store.canvases.sync(session, spaceId,
+        fields.length ? rest as { revision: number; itemIds: string[] } : undefined));
+    }
+    if (path === '/api/pr-inbox/read' || path === '/api/work-inbox/read') {
+      if (Object.keys(command).length !== 1 || !('cursor' in command) ||
+          typeof command.cursor !== 'number' || !Number.isSafeInteger(command.cursor) || command.cursor <= 0)
+        throw new RequestError(400, 'Expected one inbox cursor');
+      let receipt;
+      try { receipt = path === '/api/work-inbox/read' ? see(workFile, command.cursor, visible) : markRead(inboxFile, command.cursor); }
+      catch { throw new RequestError(503, 'PR inbox unavailable'); }
+      if (!receipt) throw new RequestError(404, 'Unknown inbox entry');
+      return json(response, 200, receipt);
+    }
+    if (preferences) {
+      if (!validPreferences(command)) throw new RequestError(400, 'Invalid view preferences');
+      const result = store.preferences(preferences[1], String(viewer), command);
+      if (!result) throw new RequestError(404, 'Unknown space');
+      return json(response, 200, result);
+    }
+    if (arrangement !== (command.action === 'arrange')) throw new RequestError(400, 'Wrong command route');
+    let result;
+    try {
+      result = proposals ? store.writeBatch(() => {
+        const proposal = signedProposal(grantFile, request, origin, proposals[1], command);
+        if (!proposal) throw new RequestError(403, 'Invalid planning grant or signature');
+        if (proposal.action === 'workspace') {
+          if (!store.listSpaces().some(space => space.id === proposal.spaceId)) throw new RequestError(404, 'Unknown space');
+          if (proposal.verb === 'check') return { access: 'all-spaces', spaceId: proposal.spaceId };
+          return workspace(store, proposal.spaceId, proposal.verb, proposal.argument, { canvasUrl: origin });
+        }
+        return proposal.action === 'apply-proposal' ? store.applyProposal(proposal) : applySignedTree(store, proposal);
+      }) : applyFixtureCommand(store, command);
+    } catch (error) {
+      if (!(error instanceof Error) || 'code' in error) throw error;
+      if (error instanceof RequestError) throw error;
+      // The validator's witness may include tasks outside the current space.
+      if (error instanceof PlanningGraphError) throw new RequestError(400, 'This change would create a cycle');
+      const message = error.message;
+      const status = message.startsWith('Unknown ') ? 404 :
+        /^(Stale revision|Operation reused|.* already exists)/.test(message) ? 409 : 400;
+      throw new RequestError(status, message);
+    }
+    json(response, 200, result);
+  }
+
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, loopback, () => {
+      server.off('error', reject);
+      resolve();
+    });
+  });
+  const address = server.address();
+  if (!address || typeof address === 'string') throw Error('Expected loopback listener');
+  return { server, url: `http://${loopback}:${address.port}` };
+}

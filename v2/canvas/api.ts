@@ -1,0 +1,106 @@
+import type { ActivityPage, Command, InlineRow, Item, Layout, Placement, Space, SpaceView } from '../core/planning.js';
+import type { Fleet } from '../server/fleet.js';
+import type { FixtureCommand } from '../server/commands.js';
+
+export class Rejected extends Error {}
+export type ItemHistoryEntry = Pick<Item, 'revision' | 'kind' | 'title'>;
+
+async function request<T>(path: string, options: {
+  command?: FixtureCommand; signal?: AbortSignal; viewTag?: string;
+} = {}) {
+  const { command, signal, viewTag } = options;
+  const timeout = AbortSignal.timeout(15000);
+  const response = await fetch(path, {
+    cache: 'no-store',
+    signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
+    headers: viewTag ? { 'X-Ledger-View': viewTag } : undefined,
+    ...(command && {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Ledger-Fixture': '1' },
+      body: JSON.stringify(command),
+    }),
+  });
+  const data = await response.json().catch((error: unknown) => {
+    if (!(error instanceof SyntaxError)) throw error;
+    // A proxy can return an empty body or HTML while the service restarts.
+    // Keep writes retryable with their original operation ID.
+    if (response.status >= 500) throw new Error(`Canvas service unavailable (HTTP ${response.status}). Try again shortly.`);
+    throw new Error(`Unexpected canvas response (HTTP ${response.status}).`);
+  });
+  // A server error can arrive after a write committed. Only a definite
+  // rejection should allow a new operation instead of replaying the old one.
+  if (response.status >= 500) throw new Error(data.error || 'Fixture unavailable');
+  if (!response.ok) throw new Rejected(data.error || `Request failed (${response.status})`);
+  return { data: data as T, viewTag: response.headers.get('X-Ledger-View') };
+}
+
+export async function load(spaceId?: string, signal?: AbortSignal) {
+  const { data: spaces } = await request<Space[]>('/api/spaces', { signal });
+  const remembered = spaces.find(space => space.id === location.hash.slice(1).split('?')[0]);
+  const id = spaceId ?? remembered?.id ?? spaces[0]?.id;
+  const result = id ? await request<SpaceView>(`/api/spaces/${encodeURIComponent(id)}`, { signal }) : undefined;
+  return { spaces, view: result?.data, viewTag: result?.viewTag };
+}
+
+export async function loadFleet(signal: AbortSignal) {
+  return (await request<Fleet>('/api/fleet', { signal })).data;
+}
+
+export async function loadActivity(spaceId: string, viewTag: string, signal: AbortSignal, before?: number) {
+  const query = new URLSearchParams({ limit: '12' });
+  if (before !== undefined) query.set('before', String(before));
+  const result = await request<ActivityPage>(
+    `/api/spaces/${encodeURIComponent(spaceId)}/activity?${query}`, { signal, viewTag },
+  );
+  return result.data;
+}
+
+export async function loadHistory(spaceId: string, itemId: string, signal?: AbortSignal) {
+  const result = await request<ItemHistoryEntry[]>(
+    `/api/spaces/${encodeURIComponent(spaceId)}/items/${encodeURIComponent(itemId)}/history`,
+    { signal },
+  );
+  return result.data;
+}
+
+export const send = (command: FixtureCommand) => request<unknown>(command.action === 'arrange' ? '/api/arrange' : '/api/commands', { command });
+export const uuid = () => crypto.randomUUID();
+
+export function promoteRow(spaceId: string, { parentId, rowId, revision }: InlineRow): FixtureCommand {
+  return {
+    action: 'promote-and-place', operation: uuid(), parentId, rowId, revision, childId: uuid(),
+    spaceId, placementOperation: uuid(),
+  };
+}
+
+export function newItem(spaceId: string, kind: Item['kind'], title: string): FixtureCommand {
+  return { action: 'create-and-place', operation: uuid(), id: uuid(), kind, title, spaceId, placementOperation: uuid() };
+}
+
+export function update(placement: Placement, changes: Partial<Layout>): Command {
+  return { action: 'update-placement', operation: uuid(), ...placement, ...changes };
+}
+
+export function prerequisite(action: 'add-dependency' | 'remove-dependency',
+  task: SpaceView['entries'][number], dependsOn: string): Command {
+  const revisions = task.dependencyRevisions;
+  const revision = revisions && Object.hasOwn(revisions, dependsOn) ? revisions[dependsOn] : 0;
+  return { action, operation: uuid(), taskId: task.item.id, dependsOn, revision };
+}
+
+export async function loadExecution(space: string, item: string, signal: AbortSignal) {
+  const path = `/api/spaces/${encodeURIComponent(space)}/items/${encodeURIComponent(item)}/execution`;
+  return (await request<import('../lab/timeline.js').Timeline | null>(path, { signal })).data;
+}
+
+export type SpacePlacement = { spaceId: string; revision: number; placed: boolean };
+
+export async function loadPlacements(spaceId: string, itemId: string, signal: AbortSignal) {
+  const path = `/api/spaces/${encodeURIComponent(spaceId)}/items/${encodeURIComponent(itemId)}/placements`;
+  return (await request<SpacePlacement[]>(path, { signal })).data;
+}
+
+export function shareItem(itemId: string, target: SpacePlacement): FixtureCommand {
+  // A removed placement retains its revision, even though it is absent from the canvas.
+  return { action: 'add-placement', operation: uuid(), itemId, spaceId: target.spaceId, revision: target.revision };
+}
