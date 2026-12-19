@@ -150,16 +150,37 @@ test('trusted planning installation prepares locally, signs one selected change 
   await direct('apply', JSON.stringify({ action: 'create-space', operation: 'newspace', spaceId: 'another', title: 'Another' }));
   const otherSpace = (...args: string[]) => direct('--space', 'another', ...args);
   const input = JSON.stringify({ operation: 'root-op', root: { title: 'Fresh', children: [{ title: 'Nested' }] } });
+  const preview = await otherSpace('create-tree', '--dry-run', input);
+  assert.equal(preview.dryRun, true);
+  assert.deepEqual(await otherSpace('list'), []);
   const created = await otherSpace('create-tree', input);
+  assert.equal(created.tree.id, preview.result.tree.id);
   await otherSpace('create-tree', input);
   assert.equal((await otherSpace('list')).length, 2);
   const itemId = created.tree.id;
   const operations = [{ action: 'rename', id: itemId, revision: store.get(itemId)!.revision, title: 'Renamed' }];
-  await otherSpace('update-tree', JSON.stringify({ operation: 'edit-op', operations }));
+  const editInput = JSON.stringify({ operation: 'edit-op', operations });
+  assert.equal((await otherSpace('update-tree', '--dry-run', editInput)).dryRun, true);
+  assert.equal(store.get(itemId)?.title, 'Fresh');
+  await otherSpace('update-tree', editInput);
   assert.equal(store.get(itemId)?.title, 'Renamed');
   await assert.rejects(otherSpace('update-tree', JSON.stringify({ operation: 'stale-op', operations })), /409/);
   assert.equal(await otherSpace('report', JSON.stringify({ itemId, revision: 0, stage: 'Review', review: { reviewer: 'orchestrator', check: 'Compare layout with the fixture', evidence: 'Layout smoke results' }, agent: 'Test', note: 'Ready' })), 1);
   assert.equal((await otherSpace('reviews', itemId))[0].review.reviewer, 'orchestrator');
+  const description = { context: '', goal: 'Review', acceptanceCriteria: '', links: [],
+    repository: 'owner/repo', branch: 'feature/work', pullRequest: 'https://github.com/owner/repo/pull/12' };
+  const editDescription = (value: unknown) => otherSpace('apply', '--dry-run', JSON.stringify({
+    operation: 'description', action: 'set-description', id: itemId, revision: store.get(itemId)!.revision, description: value,
+  }));
+  await assert.rejects(editDescription({ ...description, goal: [] }), /400.*description.goal.*string/);
+  assert.deepEqual((await editDescription(description)).result.description, description);
+  assert.equal(store.get(itemId)?.description, undefined);
+  const correction = { itemId, agent: 'Worker', revision: 1, stage: 'Waiting', note: 'Await external PR', hideRevisions: [1] };
+  await assert.rejects(otherSpace('report', '--dry-run', JSON.stringify({ ...correction, note: '' })), /400.*note/);
+  assert.deepEqual(await otherSpace('report', '--dry-run', JSON.stringify(correction)), { dryRun: true, result: 2 });
+  assert.equal((await otherSpace('reviews', itemId)).length, 1);
+  assert.equal(await otherSpace('report', JSON.stringify(correction)), 2);
+  assert.deepEqual(await otherSpace('reviews', itemId), []);
   assert.deepEqual(await direct('reviews'), []);
   assert.equal((await otherSpace('plan-tree', itemId)).root.title, 'Renamed');
   assert.equal(store.get('t')?.title, 'Task');
@@ -255,4 +276,75 @@ test('conversation defaults route only addressed commands, fence reuse and never
   assert.deepEqual(await call(['--canvas', status.reference, 'status']), {
     ...store.canvases.read(a.number), reference: status.reference,
   });
+});
+
+test('HTTP refusals disclose only recognised validation details', async t => {
+  let body = '';
+  let status = 400;
+  const server = createServer((_req, res) => {
+    res.writeHead(status, { 'content-type': 'application/json' });
+    res.end(body);
+  });
+  server.listen(0, '127.0.0.1');
+  await new Promise<void>(resolve => server.once('listening', resolve));
+  t.after(() => { server.close(); });
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const call = () => run('http://127.0.0.1:' + address.port, 's', ['recap']);
+  for (const [error, expected] of [
+    ['Invalid description.goal (expected a string)', /description.goal.*string/],
+    ['Invalid ID: parentId', /parentId/],
+    ['operations[3]: Invalid description.goal (expected a string)', /operations.*3.*description.goal.*string/],
+    ['Unexpected field "repo" in operations[2]. Allowed fields are SECRET', /operations.*2.*repo/],
+    ['Stale space revision for SECRET', /Stale revision/],
+    ['Unexpected field: repo', /field: repo/],
+    ['Review requires reviewer, check and evidence. review.check must be one line', /review.check/],
+    ['stage must be one of SECRET', /stage.*Waiting/],
+    ['Unexpected field: SECRET', /Unexpected field/],
+    ['Invalid description.repository: SECRET', /repository.*owner/],
+    ['Invalid title\nSECRET', /HTTP 400\.$/],
+    ['SECRET', /HTTP 400\.$/],
+  ] as const) {
+    body = JSON.stringify({ error, extra: 'SECRET' });
+    await assert.rejects(call(), (err: Error) => {
+      assert.match(err.message, expected);
+      assert.doesNotMatch(err.message, /SECRET/);
+      return true;
+    });
+  }
+  body = 'SECRET';
+  await assert.rejects(call(), /HTTP 400\.$/);
+  status = 409;
+  body = JSON.stringify({ error: 'Stale progress revision' });
+  await assert.rejects(call(), /409.*Stale progress revision/);
+  status = 403;
+  await assert.rejects(call(), /403.*Tailscale login\.$/);
+});
+
+test('dry-run signs the preview flag for each write and rejects invalid flags before posting', async t => {
+  const { generateKeyPairSync, verify } = await import('node:crypto');
+  const { writeFileSync } = await import('node:fs');
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  const root = mkdtempSync(join(tmpdir(), 'planning-preview-'));
+  t.after(() => rmSync(root, { recursive: true }));
+  writeFileSync(join(root, 'planning-key.pem'), privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 });
+  const posted: string[] = [];
+  const origin = 'https://test.invalid';
+  t.mock.method(globalThis, 'fetch', async (_url: string, options: RequestInit) => {
+    const { command } = JSON.parse(String(options.body));
+    const signature = new Headers(options.headers).get('x-ledger-signature')!;
+    assert.ok(verify(null, Buffer.from(JSON.stringify(['ledger-planning-v1', origin, command])),
+      publicKey, Buffer.from(signature, 'base64')));
+    assert.equal(command.dryRun, true);
+    assert.equal(command.argument, '{}');
+    posted.push(command.verb);
+    return Response.json({ dryRun: true, result: 1 });
+  });
+  const call = (...args: string[]) => dispatch(origin, 's', args, root, 'all-spaces-planning', {});
+  const verbs = ['apply', 'update-tree', 'create-tree', 'report'];
+  for (const verb of verbs) assert.deepEqual(await call(verb, '--dry-run', '{}'), { dryRun: true, result: 1 });
+  await call('apply', '{}', '--dry-run');
+  for (const args of [['apply', '--dry-run'], ['apply', '--dry-run=false'], ['report', '--dry-run', '{}', '--dry-run'],
+    ['list', '--dry-run'], ['apply', '--dry-rnu', '{}']]) await assert.rejects(call(...args), /Expected/);
+  assert.deepEqual(posted, [...verbs, 'apply']);
 });

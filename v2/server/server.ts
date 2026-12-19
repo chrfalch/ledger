@@ -378,7 +378,8 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
         if (proposal.action === 'workspace') {
           if (!store.listSpaces().some(space => space.id === proposal.spaceId)) throw new RequestError(404, 'Unknown space');
           if (proposal.verb === 'check') return { access: 'all-spaces', spaceId: proposal.spaceId };
-          return workspace(store, proposal.spaceId, proposal.verb, proposal.argument, { canvasUrl: origin });
+          const execute = () => workspace(store, proposal.spaceId, proposal.verb, proposal.argument, { canvasUrl: origin });
+          return proposal.dryRun ? store.preview(execute) : execute();
         }
         return proposal.action === 'apply-proposal' ? store.applyProposal(proposal) : applySignedTree(store, proposal);
       }) : applyFixtureCommand(store, command);
@@ -389,7 +390,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       if (error instanceof PlanningGraphError) throw new RequestError(400, 'This change would create a cycle');
       const message = error.message;
       const status = message.startsWith('Unknown ') ? 404 :
-        /^(Stale revision|Operation reused|.* already exists)/.test(message) ? 409 : 400;
+        /^(Stale (?:(?:progress|space) )?revision|Operation reused|.* already exists)/.test(message) ? 409 : 400;
       throw new RequestError(status, message);
     }
     json(response, 200, result);

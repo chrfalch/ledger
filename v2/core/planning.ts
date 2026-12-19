@@ -3,7 +3,7 @@ import { CanvasRegistry } from './canvas-registry.js';
 import { validateProposal, validateScope, type TreeProposal, type Proposal } from './proposal.js';
 import { description, validateLink, type Description } from './description.js';
 import { parentProgress } from './parent-progress.js';
-import { report, recent, type Update } from './progress.js';
+import { audit, report, recent, type Update } from './progress.js';
 import { requirements } from './requirements.js';
 import { createHash } from 'node:crypto';
 import { closeSync, openSync } from 'node:fs';
@@ -153,19 +153,14 @@ function canonical(input: Command): Command {
   if ((input.action === 'create-space' || input.action === 'rename-space') && input.repositories !== undefined) {
     const repos = input.repositories;
     if (!Array.isArray(repos) || repos.length > 64 || repos.some(r => typeof r !== 'string' ||
-        !/^[a-zA-Z0-9][a-zA-Z0-9._-]*\/[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(r))) throw Error('Invalid repository');
+        !/^[a-zA-Z0-9][a-zA-Z0-9._-]*\/[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(r))) throw Error('Invalid repositories: expected up to 64 owner/name strings');
     (command as SpaceCommand).repositories = [...new Set(repos)];
   }
-  if (Object.keys(input).some(key => !Object.hasOwn(command, key))) throw Error('Unexpected field');
-  const ids = [operation];
-  if ('id' in command) ids.push(command.id);
-  if ('spaceId' in command) ids.push(command.spaceId);
-  if ('itemId' in command) ids.push(command.itemId);
-  if ('rowId' in command) ids.push(command.parentId, command.rowId);
-  if ('childId' in command) ids.push(command.childId);
-  if ('taskId' in command) ids.push(command.taskId, command.dependsOn);
-  for (const value of ids) {
-    if (typeof value !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(value)) throw Error('Invalid ID');
+  const extra = Object.keys(input).find(key => !Object.hasOwn(command, key));
+  if (extra !== undefined) throw Error('Unexpected field' + (/^[A-Za-z][A-Za-z0-9_]{0,39}$/.test(extra) ? ': ' + extra : ''));
+  for (const [key, value] of Object.entries(command)) {
+    if (['operation','id','spaceId','itemId','parentId','rowId','childId','taskId','dependsOn'].includes(key) &&
+        (typeof value !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(value))) throw Error('Invalid ID: ' + key);
   }
   if ('title' in command && !(action === 'edit-row' && command.title === undefined) && (typeof command.title !== 'string' ||
       !command.title.trim() || /[\uD800-\uDFFF]/u.test(command.title) || command.title.includes('\0'))) throw Error('Invalid title');
@@ -178,7 +173,7 @@ function canonical(input: Command): Command {
   if (command.action === 'create' && command.kind !== 'idea' && command.kind !== 'task') throw Error('Invalid kind');
   const firstRevision = action === 'add-placement' || action === 'create-row' || action === 'add-dependency' ? 0 : 1;
   if ('revision' in command && (!Number.isSafeInteger(command.revision) || command.revision < firstRevision)) {
-    throw Error('Invalid revision');
+    throw Error('Invalid revision: expected an integer >= ' + firstRevision);
   }
   if ('parentRevision' in command && command.parentRevision !== undefined &&
       (!Number.isSafeInteger(command.parentRevision) || command.parentRevision < 1)) {
@@ -402,7 +397,16 @@ export class PlanningStore {
     });
   }
 
-  #transaction<T>(execute: () => T, mode: 'read' | 'write' = 'write'): T {
+  // Run the real writer, including guards and receipts, in a rollback-only transaction.
+  preview<T>(execute: () => T) {
+    return this.#transaction(() => {
+      const result = execute();
+      if (typeof (result as PromiseLike<unknown> | null)?.then === 'function') throw Error('Expected synchronous preview');
+      return { dryRun: true, result };
+    }, 'preview');
+  }
+
+  #transaction<T>(execute: () => T, mode: 'read' | 'write' | 'preview' = 'write'): T {
     const nested = this.#inTransaction;
     if (nested && mode === 'read') return execute();
     // A nested command can write multiple rows before failing. Preserve its
@@ -411,7 +415,8 @@ export class PlanningStore {
     this.#inTransaction = true;
     try {
       const result = execute();
-      this.#db.exec(nested ? 'RELEASE command' : 'COMMIT');
+      if (mode === 'preview') this.#db.exec(nested ? 'ROLLBACK TO command; RELEASE command' : 'ROLLBACK');
+      else this.#db.exec(nested ? 'RELEASE command' : 'COMMIT');
       return result;
     } catch (error) {
       try {
@@ -975,6 +980,16 @@ export class PlanningStore {
     return this.#transaction(() => this.#db.prepare(`SELECT id, title, revision FROM spaces
       ${this.#archiveExists() ? 'WHERE id NOT IN (SELECT id FROM removed_spaces)' : ''} ORDER BY id`).all()
       .map(row => ({ ...row, ...this.#repositories(row.id as string) }) as Space), 'read');
+  }
+
+  reportHistory(spaceId: string, itemId: string) {
+    return this.#transaction(() => {
+      if (this.#archived(spaceId)) throw Error('Space removed');
+      const task = this.#db.prepare(`SELECT 1 FROM placements p JOIN items i ON i.id=p.itemId
+        WHERE p.spaceId=? AND p.itemId=? AND p.removed=0 AND i.kind='task'`).get(spaceId, itemId);
+      if (!task) throw Error('Expected a placed task');
+      return audit(this.#db, spaceId, itemId);
+    }, 'read');
   }
 
   report(input: Parameters<typeof guardReport>[2]) {

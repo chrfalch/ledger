@@ -11,6 +11,9 @@ const fields = [
   ['goal', 'Goal', 2, 'Describe the outcome this task should achieve.'],
   ['acceptanceCriteria', 'Acceptance criteria', 3, 'List the observable checks that show the work is complete.'],
   ['links', 'Links (one per line)', 2, 'Add relevant issues, pull requests, documents, or T3 threads. Put one URL on each line.'],
+  ['repository', 'Repository', 1, 'Optional GitHub repository in owner/name format. Suggestions come from this space.'],
+  ['branch', 'Branch', 1, 'Optional Git branch name, such as feature/login.'],
+  ['pullRequest', 'Pull request', 1, 'Optional GitHub URL such as https://github.com/owner/name/pull/123.'],
 ] as const;
 
 export function FieldHelp({ label, text }: { label: string; text: string }) {
@@ -24,12 +27,13 @@ export function FieldHelp({ label, text }: { label: string; text: string }) {
 }
 
 function values(item: Item) {
-  const { context = '', goal = '', acceptanceCriteria = '', links = [] } = item.description ?? {};
-  return { context, goal, acceptanceCriteria, links: links.join('\n') };
+  const { context = '', goal = '', acceptanceCriteria = '', links = [], repository = '', branch = '', pullRequest = '' } = item.description ?? {};
+  return { context, goal, acceptanceCriteria, links: links.join('\n'), repository, branch, pullRequest };
 }
 
-export function DescriptionEditor({ item, disabled, save }: {
+export function DescriptionEditor({ item, repositories, disabled, save }: {
   item: Item;
+  repositories?: string[];
   disabled: boolean;
   save: (commands: FixtureCommand[]) => void;
 }) {
@@ -37,16 +41,22 @@ export function DescriptionEditor({ item, disabled, save }: {
   const [draft, setDraft] = useState<{ revision: number; fields: ReturnType<typeof values> }>();
   const current = values(item);
   const input = draft?.fields ?? current;
+  function change(key: keyof typeof input, value: string) {
+    setDraft({ revision: draft?.revision ?? item.revision, fields: { ...input, [key]: value } });
+  }
   let next: ReturnType<typeof description> | undefined;
   let error;
   try {
-    next = description({ ...input, links: input.links.split('\n').map(link => link.trim()).filter(Boolean) });
+    next = description({ ...input,
+      repository: input.repository.trim() || undefined,
+      branch: input.branch.trim() || undefined,
+      pullRequest: input.pullRequest.trim() || undefined,
+      links: input.links.split('\n').map(link => link.trim()).filter(Boolean) });
   } catch (cause) {
-    error = cause instanceof Error && cause.message === 'Invalid link'
-      ? 'Use one http://, https:// or t3-thread:// link per line.' : 'Check the description text and keep it within 15 KiB.';
+    error = cause instanceof Error ? cause.message : 'Check the description.';
   }
-  const dirty = !next || next.context !== current.context || next.goal !== current.goal ||
-    next.acceptanceCriteria !== current.acceptanceCriteria || next.links.join('\n') !== current.links;
+  const dirty = !next || fields.some(([key]) =>
+    (key === 'links' ? next.links.join('\n') : next[key] ?? '') !== current[key]);
   if (draft && draft.revision !== item.revision && !dirty) setDraft(undefined);
   const stale = dirty && draft && draft.revision !== item.revision;
   return <fieldset className="description-editor" data-unsaved-description={dirty} disabled={disabled}>
@@ -57,11 +67,15 @@ export function DescriptionEditor({ item, disabled, save }: {
         <label htmlFor={fieldId + key}>{label}</label>
         <FieldHelp label={label} text={help} />
       </div>
-      <textarea id={fieldId + key} rows={rows} value={input[key]} onChange={event => setDraft({
-        revision: draft?.revision ?? item.revision, fields: { ...input, [key]: event.target.value },
-      })} />
+      {rows === 1 ? <input id={fieldId + key} value={input[key]}
+        list={key === 'repository' ? fieldId + 'repos' : undefined}
+        onChange={event => change(key, event.target.value)} /> :
+        <textarea id={fieldId + key} rows={rows} value={input[key]} onChange={event => change(key, event.target.value)} />}
     </div>)}
-    {item.description?.links.map((url,i) => <PullLink key={i} url={url} />)}
+    <datalist id={fieldId + 'repos'}>{repositories?.map(repo => <option key={repo} value={repo} />)}</datalist>
+    {current.repository && <a href={'https://github.com/' + current.repository} target="_blank" rel="noreferrer">{current.repository}</a>}
+    {current.pullRequest && <PullLink url={current.pullRequest} />}
+    {item.description?.links.map((url,i) => url !== current.pullRequest && <PullLink key={i} url={url} />)}
     {error && <p role="alert">{error}</p>}
     {stale && <div role="alert">
       <p>This item changed. Compare your draft with the saved description before editing again.</p>

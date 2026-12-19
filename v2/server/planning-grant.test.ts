@@ -33,15 +33,17 @@ async function fixture(t: TestContext) {
     title: 'Child', expiresAt: Date.now() + 900000 };
   const signature = (value: unknown = command, origin = url) =>
     sign(null, Buffer.from(JSON.stringify(['ledger-planning-v1', origin, value])), privateKey).toString('base64');
-  async function post(body: unknown = { command }, headers = {}, route = '/api/spaces/s/proposals') {
+  async function responseFor(body: unknown = { command }, headers = {}, route = '/api/spaces/s/proposals') {
     const response = await fetch(url + route, { method: 'POST', headers: {
       'content-type': 'application/json', 'x-ledger-fixture': '1', origin: url, 'x-ledger-key': id,
       'x-ledger-signature': signature(), ...headers,
     }, body: JSON.stringify(body) });
-    await response.text();
-    return response.status;
+    return { status: response.status, body: await response.json() };
   }
-  return { command, file, allow, post, store, signature, directory, database };
+  async function post(...args: Parameters<typeof responseFor>) {
+    return (await responseFor(...args)).status;
+  }
+  return { command, file, allow, post, responseFor, store, signature, directory, database };
 }
 
 test('grant activation and revocation apply immediately even to retries', async t => {
@@ -190,6 +192,7 @@ test('shared installation grants cannot report as a previous coordinator after t
       assert.throws(() => store.report(first), /coordinator/);
     });
   } finally { rival.close(); }
+  assert.throws(() => store.report({ ...first, hideRevisions: [1] }), /coordinator/);
   assert.equal(await send(first), 200);
   store.writeBatch(() => {
     store.report(first);
@@ -219,4 +222,50 @@ test('shared installation grants cannot report as a previous coordinator after t
   assert.equal(await send({ ...report, itemId: 'o' }), 200);
   writeFileSync(roster, JSON.stringify({ members: {} }));
   assert.equal(await send(current), 400);
+});
+
+test('a preview signature cannot authorize a write and the preview does not consume the operation', async t => {
+  const { allow, command, signature, post, store } = await fixture(t);
+  allow({ access: 'all-spaces', spaceId: undefined });
+  const before = store.view('s');
+  const rename = { action: 'rename', operation: 'edit', id: 't', revision: 1, title: 'Proposed' };
+  const write = { action: 'workspace', spaceId: 's', verb: 'apply', expiresAt: Date.now() + 60000,
+    argument: JSON.stringify(rename) };
+  const preview = { ...write, dryRun: true };
+  const send = (value: object, signed = value) => post({ command: value }, { 'x-ledger-signature': signature(signed) });
+  assert.equal(await send(write, preview), 403);
+  assert.equal(await send(preview, write), 403);
+  for (const invalid of [{ ...preview, verb: 'list' }, { ...preview, dryRun: 'true' }, { ...preview, dryRun: false },
+    { ...preview, dryrun: true }, { ...command, dryRun: true }])
+    assert.equal(await send(invalid), 403);
+  assert.equal(await send(preview), 200);
+  assert.deepEqual(store.view('s'), before);
+  assert.equal(await send({ ...write, argument: JSON.stringify({ ...rename, title: 'Final' }) }), 200);
+  assert.equal(store.get('t')?.title, 'Final');
+  assert.equal(store.get('t')?.revision, 2);
+});
+
+test('signed previews and writes share field diagnostics and stale guards without changing history', async t => {
+  const { allow, signature, responseFor, store } = await fixture(t);
+  allow({ access: 'all-spaces', spaceId: undefined });
+  const before = store.view('s');
+  for (const mode of [{ dryRun: true }, {}]) {
+    async function refused(verb: string, input: object, status: number, rule: RegExp) {
+      const command = { action: 'workspace', spaceId: 's', verb, argument: JSON.stringify(input),
+        expiresAt: Date.now() + 60000, ...mode };
+      const response = await responseFor({ command }, { 'x-ledger-signature': signature(command) });
+      assert.equal(response.status, status, JSON.stringify(response.body));
+      assert.match((response.body as { error: string }).error, rule);
+    }
+    await refused('create-tree', { operation: 'new', spaceRevision: 2, root: { title: 'New' } }, 409, /Stale space revision/);
+    await refused('update-tree', { operation: 'change', operations: [
+      { action: 'rename', id: 't', revision: 2, title: 'Late' }] }, 409, /Stale revision/);
+    await refused('apply', { action: 'rename', id: 't', revision: 1, operation: 'bad', title: 'New', repo: 'a/b' },
+      400, /Unexpected field: repo/);
+    const report = { itemId: 't', revision: 0, stage: 'Working', agent: 'Test', note: 'Ready' };
+    await refused('report', { ...report, revision: 1 }, 409, /Stale progress revision/);
+    await refused('report', { ...report, stage: 'Review' }, 400, /Review requires/);
+    await refused('report', { ...report, note: 'x'.repeat(300) }, 400, /note must/);
+    assert.deepEqual(store.view('s'), before);
+  }
 });

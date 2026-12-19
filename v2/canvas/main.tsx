@@ -135,7 +135,9 @@ function App() {
         setLive(false);
         const value = saved ?? { collapsed: false, states: [...cardStates] };
         preferences.current = saved === undefined || !nextSpace ? null : { space: nextSpace, value };
-        setFilter(cardStates.filter(s => value.states.includes(s)));
+        // Legacy unfiltered views included every state available before Waiting.
+        setFilter(saved && !saved.stateVersion && saved.states.length === cardStates.length - 1 && !saved.states.includes('waiting')
+          ? cardStates : cardStates.filter(s => value.states.includes(s)));
         setRelated(snapshot.view?.entries.find(e => e.item.id === value.related)?.item.id);
         // Only resume on entry. Following history back to the bare current
         // space dismisses the sheet. A specific link always wins, even if stale.
@@ -195,7 +197,7 @@ function App() {
     const old = active.value;
     const changedGraph = old.related !== related || old.states.join() !== filter.join();
     if (!changedGraph && old.panel === drawer && old.selected === detailId) return;
-    active.value = { collapsed: old.collapsed, states: [...filter], related, selected: detailId, panel: drawer,
+    active.value = { stateVersion: 2, collapsed: old.collapsed, states: [...filter], related, selected: detailId, panel: drawer,
       filterLayout: old.states.join() === filter.join() ? old.filterLayout : undefined,
       camera: old.related !== related ? undefined : old.camera };
     savePreferences(active.space, active.value);

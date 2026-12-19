@@ -93,3 +93,24 @@ test('all-space planning is explicit and rollback restores the prior profile', t
   run(installer, '--rollback');
   assert.equal(run(cli, 'doctor').profile, 'selected-planning');
 });
+
+test('0.10.0 ships the complete planning reference offline on read-only installations', t => {
+  const { cli, run, install } = fixture(t);
+  assert.equal(install().version, '0.10.0');
+  const index = run(cli, 'schema');
+  assert.deepEqual(run(cli, '--help').planning, index);
+  assert.equal(index.apply.length, 17);
+  assert.equal(index['update-tree'].length, 15);
+  const apply = run(cli, 'schema', 'apply');
+  assert.deepEqual(Object.keys(apply.actions), index.apply);
+  assert.equal(apply.actions['create-row'].revision, 0);
+  assert.equal(apply.actions['set-description'].description.goal, 'string');
+  assert.match(apply.actions['set-description'].description['repository?'], /owner/);
+  const update = run(cli, 'schema', 'update-tree', 'create-row');
+  assert.deepEqual(Object.keys(update.actions), ['create-row']);
+  assert.equal(update.actions['create-row']['parentRevision?'], 'item revision');
+  assert.equal(run(cli, 'schema', 'create-tree').oneOf.length, 2);
+  assert.match(run(cli, 'schema', 'report').input.stage, /Waiting/);
+  assert.throws(() => run(cli, 'schema', 'apply', '__proto__'), /Expected schema/);
+  assert.throws(() => run(cli, 'report', '--dry-run', '{}'), /Requires all-spaces/);
+});

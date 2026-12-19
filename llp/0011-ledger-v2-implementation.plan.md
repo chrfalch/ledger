@@ -495,6 +495,14 @@ everyday canvas and trusted agent workflows on the separate v2 store.
 Keep the disposable rehearsals and the outcome comparison available.
 A successful fixture run alone never authorises a live move.
 
+For one selected tree, use the [scoped import rehearsal](../v2/migration/import-tree.md).
+Preview the selected JSON files against a backup, verify identities and
+historical statuses, then apply only the reviewed digest to the same
+destination state. Keep PR waits separate from internal review. Preserve
+corrections in report history. Require discoverable field schemas, specific
+validation errors and rollback-only previews on both local and signed
+planning paths. Whole-store migration still requires the checks below.
+
 For the one-time job, the coordinating agent records each step in a
 private migration manifest outside the stores being replaced.
 

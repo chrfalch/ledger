@@ -8,6 +8,7 @@ type WorkspaceRequest = {
   spaceId: string;
   verb: 'apply' | 'create-tree' | 'update-tree' | 'report' | 'list' | 'tree' | 'reviews' | 'link' | 'check';
   argument?: string;
+  dryRun?: true;
   expiresAt: number;
 };
 
@@ -24,7 +25,7 @@ export function signedProposal(file: string | undefined, request: IncomingMessag
   const command = (envelope as { command?: Proposal | TreeProposal | WorkspaceRequest })?.command;
   const tree = command?.action === 'create-tree' || command?.action === 'update-tree';
   if (!command || (!tree && command.action !== 'apply-proposal' && command.action !== 'workspace') || command.spaceId !== spaceId ||
-      Object.keys(envelope as object).length !== 1) return;
+      (command.action !== 'workspace' && 'dryRun' in command) || Object.keys(envelope as object).length !== 1) return;
   try {
     const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     let grant;
@@ -41,7 +42,9 @@ export function signedProposal(file: string | undefined, request: IncomingMessag
       const now = Date.now();
       if (!['apply', 'create-tree', 'update-tree', 'report', 'list', 'tree', 'reviews', 'link', 'check'].includes(command.verb) ||
           (command.argument !== undefined && typeof command.argument !== 'string') ||
-          Object.keys(command).length !== (command.argument === undefined ? 4 : 5) ||
+          (command.dryRun !== undefined && (command.dryRun !== true ||
+            !['apply', 'report', 'create-tree', 'update-tree'].includes(command.verb))) ||
+          Object.keys(command).some(key => !['action', 'spaceId', 'verb', 'argument', 'expiresAt', 'dryRun'].includes(key)) ||
           !Number.isSafeInteger(command.expiresAt) || command.expiresAt <= now || command.expiresAt > now + 120_000) return;
     }
     if (!Number.isSafeInteger(grant.expiresAt) ||

@@ -41,6 +41,12 @@ try {
     await page.getByLabel('Links (one per line)', { exact: true }).fill('javascript:alert(1)');
     assert.equal(await save.isDisabled(), true);
     await page.getByLabel('Links (one per line)', { exact: true }).fill('https://example.org');
+    await page.getByLabel('Repository', { exact: true }).fill('org/repo');
+    await page.getByLabel('Branch', { exact: true }).fill('feature/login');
+    const pullRequest = page.getByLabel('Pull request', { exact: true });
+    await pullRequest.fill('org/repo#3');
+    assert.equal(await save.isDisabled(), true);
+    await pullRequest.fill('https://github.com/org/repo/pull/3');
     store.apply({ action: 'set-description', id, revision: 1, operation: 'external-' + id,
       description: { context: 'concurrent edit', goal: '', acceptanceCriteria: '', links: [] } });
     await save.click();
@@ -52,6 +58,8 @@ try {
     await page.getByText('Shared across spaces · revision 3', { exact: true }).first().waitFor();
     assert.equal(store.get(id)?.description?.context, 'draft\nnotes');
     await page.reload();
+    await page.getByRole('link', { name: 'org/repo#3' }).waitFor();
+    assert.equal(await page.getByLabel('Branch', { exact: true }).inputValue(), 'feature/login');
     assert.equal(await context.inputValue(), 'draft\nnotes');
   }
 } finally {

@@ -125,6 +125,26 @@ to include full copyable `url` and `markdown` task links alongside `#SPACE?task=
 fragments. Any existing `#...` fragment on `--canvas-url` is stripped automatically;
 never include credentials in the URL.
 
+### Check fields and preview edits
+
+Run `"$plan" schema` offline before guessing fields. Narrow it with
+`schema apply set-description`, `schema update-tree create-row`,
+`schema create-tree` or `schema report`. Use the chosen verb's schema.
+For example, `apply create-row` needs a fresh rowId and revision 0.
+An `update-tree` create-row step can generate its rowId.
+
+Preview uncertain edits with `"$plan" --space SPACE update-tree --dry-run -`
+and the JSON on stdin. This also works for `apply`, `create-tree` and
+`report`. Check for `dryRun: true`. The preview rolls back, consumes no
+revision and grants no approval. Only submit an authorised edit. Recheck
+guards after conflicts. Never probe the live history with test writes.
+
+Spaces accept `repositories` as an array of GitHub owner/name strings on
+create-space and rename-space. A task's set-description replaces the entire
+description. Read it first and preserve context, goal, acceptanceCriteria
+(strings), links (array) and any optional repository (GitHub owner/name),
+branch and pullRequest (full GitHub PR URL) unless changing them deliberately.
+
 ### Inspect and resolve spaces and task trees
 
 1. Only when asked to inspect spaces or resolve an unspecified space, run
@@ -382,6 +402,16 @@ include folded tasks. Check current scope and guards before acting.
 Triage legacy entries from their last report. The orchestrator handles
 routine checks. Use `independent` for a second agent or `operator` for
 a decision only the operator can make. A request grants no permissions.
+
+Report against the latest progress revision in this space, starting at 0.
+A first report can use any valid stage. Keep note to one nonblank line of
+at most 240 UTF-16 code units. Use `Waiting` for external feedback, such as
+a PR awaiting review, and omit the review object.
+
+To correct mistakes, inspect `"$plan" --space SPACE report-history TASK_ID`
+on the trusted host. Include `"hideRevisions":[1,2]` in a new report with
+the exact erroneous revisions and the latest progress revision as `revision`.
+Ordinary views hide those entries. The audit retains all reports and corrections.
 
 Submit a ready result using `report -` with the latest progress revision.
 

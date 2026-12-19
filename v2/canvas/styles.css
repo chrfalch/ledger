@@ -133,6 +133,7 @@ h1, .card code, .folded strong { white-space: nowrap; text-overflow: ellipsis; o
 :is(.card, .parent-action).state-idea { --area: var(--violet); }
 :is(.card, .parent-action).state-planned { --area: var(--planned); }
 :is(.card, .parent-action).state-working { --area: var(--working); }
+:is(.card, .parent-action).state-waiting { --area: var(--teal); }
 :is(.card, .parent-action).state-review { --area: var(--amber); }
 .card.state-review {
   --wash: light-dark(color-mix(in srgb, var(--attention) 22%, var(--surface)), color-mix(in srgb, var(--attention) 24%, var(--surface)));
@@ -221,6 +222,8 @@ h1, .card code, .folded strong { white-space: nowrap; text-overflow: ellipsis; o
   background: conic-gradient(currentColor var(--part, 0%), transparent 0);
 }
 .chip.report.Working { --area: var(--working); --part: 25%; --pill-bg: var(--area); --pill-fg: var(--on-area); }
+.chip.report.Waiting { --area: var(--teal); --pill-bg: var(--surface-muted); --pill-fg: var(--area); }
+.chip.report.Waiting::before { background: linear-gradient(currentColor 0 0) 50% 25% / 1px 4px no-repeat, linear-gradient(currentColor 0 0) 75% 50% / 3px 1px no-repeat; }
 .chip.report.Review { --area: var(--amber); --part: 50%; --pill-bg: var(--attention); --pill-fg: var(--on-attention); }
 .chip.report.Blocked {
   --area: var(--red);

@@ -1,3 +1,4 @@
+import { description } from '../core/description.js';
 import { createHash } from 'node:crypto';
 import {
   PlanningGraphError,
@@ -35,7 +36,7 @@ function validId(value: unknown, label: string): string {
 function assertNoExtraKeys(value: Record<string, unknown>, allowed: readonly string[], label: string) {
   const allow = new Set(allowed);
   for (const key of Object.keys(value)) {
-    if (!allow.has(key)) throw Error(`Unexpected field "${key}" in ${label}`);
+    if (!allow.has(key)) throw Error(`Unexpected field "${key}" in ${label}. Allowed fields are ${allowed.join(', ')}`);
   }
 }
 
@@ -81,30 +82,11 @@ function assertValidPosition(value: unknown, label: string): Position | null {
 }
 
 function assertValidDescription(value: unknown, label: string): NonNullable<Item['description']> {
-  const obj = assertObject(value, `${label}.description`);
-  assertNoExtraKeys(obj, ['context', 'goal', 'acceptanceCriteria', 'links'], `${label}.description`);
-  for (const key of ['context', 'goal', 'acceptanceCriteria'] as const) {
-    const text = obj[key];
-    if (typeof text !== 'string' || /[\uD800-\uDFFF\u0000]/u.test(text)) {
-      throw Error(`Invalid description.${key} at ${label}`);
-    }
+  try {
+    return description(value);
+  } catch (error) {
+    throw Error(`${label}: ${error instanceof Error ? error.message : String(error)}`);
   }
-  if (!Array.isArray(obj.links)) throw Error(`Invalid description.links at ${label}`);
-  const links = obj.links.map((entry, idx) => {
-    const checked = assertValidRowLink(entry, `${label}.description.links[${idx}]`);
-    if (checked === null) throw Error(`Invalid link at ${label}.description.links[${idx}]`);
-    return checked;
-  });
-  const result = {
-    context: obj.context as string,
-    goal: obj.goal as string,
-    acceptanceCriteria: obj.acceptanceCriteria as string,
-    links,
-  };
-  if (new TextEncoder().encode(JSON.stringify(result)).length > 15 * 1024) {
-    throw Error(`Description exceeds 15 KiB at ${label}`);
-  }
-  return result;
 }
 
 function deriveId(prefix: string, operation: string, path: string, length = 32): string {

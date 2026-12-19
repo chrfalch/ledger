@@ -946,7 +946,7 @@ test('local progress survives restart, scoped to one space without changing plan
   assert.equal(first.report(report), 1);
   assert.equal(first.report(report), 1);
   assert.throws(() => first.report({ ...report, note: 'Changed' }), /Stale/);
-  assert.throws(() => first.report({ ...report, note: ' ' }), /Invalid/);
+  assert.throws(() => first.report({ ...report, note: ' ' }), /note must be one nonblank line of at most 240 characters/);
   assert.throws(() => first.report({ ...report, spaceId: 'elsewhere' }), /placed/);
   for (let revision = 1; revision <= 6; revision++) first.report({ ...report, revision });
   first.close();

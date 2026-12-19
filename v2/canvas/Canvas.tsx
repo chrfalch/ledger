@@ -6,7 +6,7 @@ import {
   useReactFlow, useUpdateNodeInternals, useViewport, type Viewport, type Edge, type EdgeProps, type Node, type NodeProps,
 } from '@xyflow/react';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
-import type { FilterLayout } from '../core/preferences.js';
+import { cardStates, type FilterLayout } from '../core/preferences.js';
 import type { Position, SpaceView } from '../core/planning.js';
 import type { FixtureCommand } from '../server/commands.js';
 import { promoteRow, update, uuid } from './api';
@@ -26,7 +26,7 @@ type Actions = {
 };
 type CardNode = Node<Entry & Actions & { titles: Map<string, string>; group?: number; hiddenChildren?: { count: number; tooltip: string }; heading?: StageHeading; autoFolded?: boolean; expand?: () => void; focused?: boolean }, 'card'>;
 
-export const cardStates = ['idea', 'planned', 'working', 'review', 'blocked', 'deferred', 'verified'] as const;
+export { cardStates };
 type CardState = typeof cardStates[number];
 export type StateFilter = readonly CardState[];
 
@@ -39,6 +39,7 @@ export function cardState(entry: Entry): CardState {
 const stageState: Record<NonNullable<Entry['updates']>[number]['stage'], CardState> = {
   Working: 'working',
   Review: 'review',
+  Waiting: 'waiting',
   Blocked: 'blocked',
   Deferred: 'deferred',
   Verified: 'verified',

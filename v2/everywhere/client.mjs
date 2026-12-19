@@ -10,6 +10,52 @@ function check(ok) {
 
 const validId = value => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(value);
 
+// A validator may quote arbitrary input, including keys. Only display local
+// diagnostics or fixed vocabulary, even for authenticated JSON responses.
+const knownErrors = new Set([
+  'Stale progress revision', 'Stale revision', 'Operation reused with different inputs',
+  'Invalid action', 'Invalid ID', 'Invalid title', 'Invalid position', 'Invalid kind',
+  'Invalid layout flags', 'Invalid task requirements', 'Invalid task requirement',
+  'Invalid revision', 'Invalid link', 'Expected a placed task', 'Expected a parent task',
+  'Description exceeds 15 KiB', 'This change would create a cycle', 'Unsupported planning operation',
+  'Invalid repositories: expected up to 64 owner/name strings',
+  'Invalid revision: expected an integer >= 0', 'Invalid revision: expected an integer >= 1',
+]);
+function diagnostic(message) {
+  if (typeof message !== 'string' || message.length > 512 || /[\p{C}\p{Zl}\p{Zp}]/u.test(message)) return;
+  const nested = /^(operations\[\d+\])(?:\.description)?: (.+)$/.exec(message);
+  if (nested) return nested[1] + ': ' + (diagnostic(nested[2]) || 'Check schema update-tree.');
+  const extra = /^Unexpected field "([a-zA-Z]+)" in (operations\[\d+\])/.exec(message);
+  if (extra) return extra[2] + ': Unexpected field' + (knownFields.has(extra[1]) ? ': ' + extra[1] : '') + '. Check schema update-tree.';
+  const revision = /^Expected an integer revision >= ([01]) for (operations\[\d+\])/.exec(message);
+  if (revision) return revision[2] + ': Expected an integer revision >= ' + revision[1];
+  if (knownErrors.has(message)) return message;
+  if (/^Stale (?:space )?revision for /.test(message)) return 'Stale revision. Read plan-tree again.';
+  const field = /^(Invalid ID: |Unexpected field: |Invalid )(description\.)?([a-zA-Z]+)\b/.exec(message);
+  if (field && knownFields.has(field[3])) {
+    const expected = field[2] && (description[field[3]] ?? description[field[3] + '?']);
+    return field[0] + (expected ? '. Expected ' + expected + '.' : '. Check schema for the expected shape.');
+  }
+  if (message.startsWith('Invalid link at description.links[')) return 'Invalid description.links entry. Use http, https or t3-thread URLs.';
+  if (message.startsWith('Unexpected field')) return 'Unexpected field. Check schema for allowed keys.';
+  if (message.startsWith('Review requires')) {
+    const detail = /\. review\.(reviewer|check|evidence) must/.exec(message);
+    return detail ? 'Invalid review.' + detail[1] + '. Check schema report.'
+      : 'Review requires reviewer, check and evidence. Omit review for other stages.';
+  }
+  const report = /^(agent|note|revision|stage|hideRevisions) (?:must|includes)\b/.exec(message);
+  if (report) return 'Invalid ' + report[1] + '. Expected ' + (reportShape[report[1]] ?? reportShape['hideRevisions?']) + '.';
+}
+
+async function refusal(response, fallback) {
+  if ([400, 409].includes(response.status) && /^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type') ?? '')) {
+    const data = await response.json().catch(() => null);
+    const detail = diagnostic(data?.error);
+    if (detail) return Error(fallback + ' ' + detail);
+  }
+  return Error(fallback);
+}
+
 async function get(url, options) {
   let response;
   try {
@@ -21,10 +67,10 @@ async function get(url, options) {
     const hint = [401, 403].includes(response.status) ? ' Check the authorised Tailscale login.'
       : response.status === 404 && url.includes('/api/canvases/') ? ' Check that the numbered canvas is open and the target exists.'
       : response.status === 404 ? ' Check the configured space and canvas version.' : '';
-    throw Error('Canvas HTTP ' + response.status + '.' + hint);
+    throw await refusal(response, 'Canvas HTTP ' + response.status + '.' + hint);
   }
   check(response.headers.get('content-type')?.startsWith('application/json'));
-  return response.json();
+  return response.json().catch(() => { throw Error('Invalid canvas JSON response'); });
 }
 
 function localDate(date) {
@@ -78,6 +124,10 @@ function preference(root, origin, env) {
 }
 
 export async function dispatch(origin, defaultSpace, args, root, profile, env = process.env) {
+  if (args[0] === 'schema') return schema(args.slice(1));
+  if (args.length === 1 && ['--help', '-h', 'help'].includes(args[0]))
+    return { usage: 'ledger-v2 [--space SPACE | --canvas NUMBER] COMMAND', planning: schema([]),
+      profile, discovery: 'doctor, spaces, find TEXT, show ID, tree ID, recap, selected, status' };
   const explicit = args[0] === '--canvas';
   const ref = explicit ? args[1] : undefined;
   if (explicit) args = args.slice(2);
@@ -90,6 +140,12 @@ export async function dispatch(origin, defaultSpace, args, root, profile, env = 
   }
   const spaceOverride = args[0] === '--space';
   args = resolved.args;
+  const dryRun = args.includes('--dry-run');
+  if (dryRun) {
+    args = args.filter(arg => arg !== '--dry-run');
+    if (resolved.args.length !== 3 || args.length !== 2 || !['apply', 'update-tree', 'create-tree', 'report'].includes(args[0]))
+      throw Error('Expected apply|update-tree|create-tree|report --dry-run JSON|-');
+  }
   const [action, target] = args;
   if (action === 'use-canvas' || action === 'forget-canvas') {
     if (explicit || spaceOverride || args.length !== (action === 'use-canvas' ? 2 : 1))
@@ -116,9 +172,10 @@ export async function dispatch(origin, defaultSpace, args, root, profile, env = 
     const json = ['apply', 'create-tree', 'update-tree', 'report'].includes(action);
     if (args.length !== ((json || action === 'link') ? 2 : ['plan-tree', 'reviews'].includes(action) && target ? 2 : 1))
       throw Error('Expected a planning command and its exact arguments');
+    if (json && target.startsWith('--')) throw Error('Expected JSON or - after the planning command');
     const verb = action === 'planning-check' ? 'check' : action === 'plan-tree' ? 'tree' : action;
     const argument = json && target === '-' ? readFileSync(0, 'utf8') : target;
-    return signedWorkspace(origin, resolved.space, verb, argument, root);
+    return signedWorkspace(origin, resolved.space, verb, argument, root, dryRun);
   }
   if (controls.includes(action) && !full && !['canvas-control', 'selected-planning'].includes(profile))
     throw Error('Read-only installation');
@@ -350,8 +407,8 @@ export async function planning(origin, space, args, root, canvas) {
       return { applied: true, operation: command.operation, url: link(target), created };
     }
   } catch { /* A lost reply can follow a committed transaction. */ }
-  if (response?.status === 409) throw Error('Stale or conflicting draft. Check the task before preparing another edit.');
-  if (response && response.status >= 400 && response.status < 500) throw Error('Planning request refused (HTTP ' + response.status + ')');
+  if (response?.status === 409) throw await refusal(response, 'Stale or conflicting draft. Check the task before preparing another edit.');
+  if (response && response.status >= 400 && response.status < 500) throw await refusal(response, 'Planning request refused (HTTP ' + response.status + ')');
   throw Error('Unconfirmed. Retry only submit ' + id);
 }
 
@@ -369,14 +426,111 @@ async function signer(root) {
   return { keyId, signature: body => sign(null, Buffer.from(body), key).toString('base64') };
 }
 
-async function signedWorkspace(origin, spaceId, verb, argument, root) {
+async function signedWorkspace(origin, spaceId, verb, argument, root, dryRun) {
   const { keyId, signature } = await signer(root);
-  const command = { action: 'workspace', spaceId, verb, argument, expiresAt: Date.now() + 60_000 };
+  const command = { action: 'workspace', spaceId, verb, argument, ...(dryRun ? { dryRun: true } : {}), expiresAt: Date.now() + 60_000 };
   const payload = JSON.stringify(['ledger-planning-v1', origin, command]);
   const body = JSON.stringify({ command });
   if (Buffer.byteLength(body) > 16384) throw Error('Planning request exceeds 16 KiB');
-  return get(origin + '/api/spaces/' + spaceId + '/proposals', {
+  const response = await get(origin + '/api/spaces/' + spaceId + '/proposals', {
     method: 'POST', headers: { origin, 'content-type': 'application/json', 'x-ledger-fixture': '1',
       'x-ledger-key': keyId, 'x-ledger-signature': signature(payload) }, body,
   });
+  if (dryRun) check(response?.dryRun === true && Object.hasOwn(response, 'result'));
+  return response;
+}
+
+// Keep the offline reference in the existing installation manifest.
+const layout = { position: 'null | {x:number,y:number}', folded: 'boolean', bookmarked: 'boolean' };
+const description = { context: 'string', goal: 'string', acceptanceCriteria: 'string', links: 'URL[]',
+  'repository?': 'GitHub owner/name', 'branch?': 'Git branch name', 'pullRequest?': 'https://github.com/owner/name/pull/123' };
+const row = { title: 'string', 'rowId?': 'ID', 'link?': 'URL | null', 'completed?': 'boolean' };
+const node = { title: 'string', 'id?': 'ID', 'ref?': 'string', 'description?': description,
+  'requirements?': 'requirement[]', 'bookmarked?': 'boolean', 'folded?': 'boolean', 'position?': layout.position,
+  'dependsOn?': '(ID | ref)[]', 'rows?': [row], 'children?': 'Child[]' };
+const child = { ...node, ...row };
+const item = { id: 'ID', revision: 'item revision' };
+const placement = { itemId: 'ID', revision: 'placement revision' };
+const promotion = { parentId: 'ID', rowId: 'ID', revision: 'row revision' };
+const dependency = { taskId: 'ID', dependsOn: 'ID', revision: 'dependency revision' };
+const space = { spaceId: 'ID', title: 'string', 'repositories?': 'owner/repo[]' };
+const shared = {
+  rename: { ...item, title: 'string' },
+  promote: item,
+  'set-description': { ...item, description },
+  'set-requirements': { ...item, requirements: 'requirement[]' },
+  'edit-row': { ...promotion, 'title?': 'string', 'link?': 'URL | null', 'completed?': 'boolean' },
+  'add-dependency': dependency,
+  'remove-dependency': dependency,
+};
+
+function placements(spaceKey) {
+  const target = { [spaceKey]: 'ID', ...placement };
+  return { 'add-placement': target, 'remove-placement': target, 'update-placement': { ...target, ...layout } };
+}
+
+const applyShapes = {
+  ...shared, ...placements('spaceId'),
+  'create-space': space,
+  'rename-space': { ...space, revision: 'space revision' },
+  'create-and-place': { spaceId: 'ID', placementOperation: 'ID', id: 'ID', kind: 'task | idea',
+    title: 'string', 'description?': description },
+  reparent: { ...item, parentId: 'ID', 'parentRevision?': 'item revision', rowId: 'ID' },
+  'create-row': { parentId: 'ID', rowId: 'ID', revision: 0, title: 'string', 'link?': 'URL | null', 'completed?': 'boolean' },
+  'promote-and-place': { ...promotion, spaceId: 'ID', placementOperation: 'ID', childId: 'ID' },
+  arrange: { spaceId: 'ID', moves: [{ ...placement, ...layout }] },
+};
+const parent = { parentId: 'ID', 'parentRevision?': 'item revision' };
+const updateShapes = {
+  ...shared, ...placements('spaceId?'),
+  'create-and-place': { 'spaceId?': 'ID', 'placementOperation?': 'ID', 'id?': 'ID', 'ref?': 'string',
+    'kind?': 'task | idea', title: 'string', 'description?': description },
+  reparent: { ...item, ...parent, 'rowId?': 'ID' },
+  'create-row': { ...parent, ...row },
+  'promote-and-place': { ...promotion, 'spaceId?': 'ID', 'placementOperation?': 'ID', 'childId?': 'ID' },
+  'add-child': { ...parent, ...child },
+};
+const treeBase = { operation: 'ID', 'spaceId?': 'ID', 'spaceRevision?': 'space revision' };
+const reportShape = {
+  itemId: 'ID', revision: 'latest progress revision or 0 for first report', agent: '1-24 letters, digits, spaces, . _ -',
+  stage: 'Working | Waiting | Review | Blocked | Deferred | Verified', note: 'one line, 1-240 UTF-16 units',
+  'hideRevisions?': 'distinct positive progress revisions up to revision (array)',
+  'review?': { reviewer: 'orchestrator | independent | operator', check: 'one line, 1-240 UTF-16 units',
+    evidence: 'one line, 1-240 UTF-16 units' },
+};
+
+const knownFields = new Set(['action', 'repo', 'operation', 'operations', 'root', 'rootId', 'rootRevision',
+  ...[...Object.values(applyShapes), ...Object.values(updateShapes), treeBase, node, description, reportShape]
+    .flatMap(shape => Object.keys(shape).map(key => key.replace(/\?$/, '')))]);
+
+export function schema(args = []) {
+  const [command, name] = args;
+  const usage = 'schema [apply|update-tree [ACTION] | create-tree | report]';
+  const commands = ['apply', 'update-tree', 'create-tree', 'report'];
+  if (!args.length) return { usage, commands, apply: Object.keys(applyShapes), 'update-tree': Object.keys(updateShapes),
+    preview: '[--space SPACE] COMMAND --dry-run JSON|- (all-spaces-planning)' };
+  const shapes = command === 'apply' ? applyShapes : command === 'update-tree' ? updateShapes : null;
+  if (!commands.includes(command) || args.length > 2 || (args.length === 2 && (!shapes || !Object.hasOwn(shapes, name))))
+    throw Error('Expected ' + usage);
+  const info = { command, usage: command + ' [--dry-run] JSON|-', optional: 'Keys ending in ? are optional. Omit the ? in JSON.',
+    ID: '1-128 ASCII letters, digits, underscores or hyphens' };
+  if (command === 'report') return { ...info, input: reportShape,
+    rules: 'Include review exactly for Review. Use Waiting for external PRs. Use hideRevisions only to correct earlier reports.' };
+  const types = { URL: 'http, https or t3-thread', requirement: 'One per category, e.g. repo.owner.name, runtime.node22, tool.xcode',
+    revision: 'Use observed integers. New placements and dependencies start at 0.', operation: 'Fresh ID per edit. Reuse for identical retries.' };
+  if (command === 'create-tree') return { ...info, types, Child: child, oneOf: [
+    { ...treeBase, root: { ...node, 'kind?': 'task | idea' } },
+    { ...treeBase, ...parent, 'rows?': [row], 'children?': 'Child[]' },
+  ], rules: 'When attaching, supply at least one row or child.' };
+  const actions = {};
+  for (const [action, fields] of Object.entries(shapes)) {
+    if (name && action !== name) continue;
+    const operation = command === 'apply' ? { operation: 'ID' } : action === 'add-child' ? {} : { 'operation?': 'ID' };
+    actions[action] = { action, ...operation, ...fields };
+  }
+  const rules = 'edit-row needs at least one of title, link or completed.';
+  if (command === 'apply') return { ...info, types, rules, actions };
+  return { ...info, types, rules: rules + ' rootRevision requires rootId. Supply at least one operation.',
+    input: { ...treeBase, 'rootId?': 'ID', 'rootRevision?': 'item revision', operations: 'array of actions below' },
+    ...(!name || name === 'add-child' ? { Child: child } : {}), actions };
 }

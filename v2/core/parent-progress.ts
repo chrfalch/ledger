@@ -35,6 +35,7 @@ export function parentProgress(entries: Entry[], reports: Map<string, Update[]>,
       else if (stages.includes('Blocked')) inherited = 'Blocked';
       else if (stages.includes('Working')) inherited = 'Working';
       else if (stages.includes('Review')) inherited = 'Review';
+      else if (stages.includes('Waiting')) inherited = 'Waiting';
       else if (stages.every(s => s === 'Deferred' || s === 'Verified')) inherited = 'Deferred';
       else if (verified) inherited = 'Working';
     }

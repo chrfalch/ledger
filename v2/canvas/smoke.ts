@@ -180,7 +180,7 @@ try {
   await button('Save name').click();
   await page.getByText(/Stale revision/).waitFor();
   assert.equal(await page.locator('dialog h2').textContent(), 'Newer title');
-  assert.equal(await page.locator('input').inputValue(), 'My change');
+  assert.equal(await page.getByRole('textbox', { name: 'Title', exact: true }).inputValue(), 'My change');
   await historyRegion.getByText('r2').waitFor();
   await historyRegion.getByText('Newer title').waitFor();
   await button('Save name').click();
@@ -479,6 +479,7 @@ try {
     ['st-open', 'Open planned task', 'task'],
     ['st-checked', 'Task with checked checklist', 'task'],
     ['st-working', 'Working task with long agent and chips', 'task'],
+    ['st-waiting', 'Waiting on external pull request', 'task'],
     ['st-review', 'Task awaiting operator review', 'task'],
     ['st-blocked', 'Blocked task held on issue', 'task'],
     ['st-deferred', 'Future experiment', 'task'],
@@ -495,6 +496,7 @@ try {
   store.apply({ action: 'add-dependency', operation: 'dep-open', taskId: 'st-open', dependsOn: 'st-checked', revision: 0 });
   store.apply({ action: 'add-dependency', operation: 'dep-wrk', taskId: 'st-working', dependsOn: 'st-open', revision: 0 });
   store.report({ itemId: 'st-working', spaceId: 'states', revision: 0, agent: 'CoordinatorLongAgentName', stage: 'Working', note: 'Active implementation' });
+  store.report({ itemId: 'st-waiting', spaceId: 'states', revision: 0, agent: 'Neon', stage: 'Waiting', note: 'PR #123' });
   store.report({ itemId: 'st-review', spaceId: 'states', revision: 0, agent: 'Neon', stage: 'Review', review: { reviewer: 'orchestrator', check: 'Compare layout with the fixture', evidence: 'Layout smoke results' }, note: 'Ready for operator review' });
   store.report({ itemId: 'st-deferred', spaceId: 'states', revision: 0, agent: 'Codex', stage: 'Deferred', note: 'Later experiment' });
   store.report({ itemId: 'st-blocked', spaceId: 'states', revision: 0, agent: 'Codex', stage: 'Blocked', note: 'Waiting on upstream fix' });
@@ -510,9 +512,9 @@ try {
   await stateToggle('Verified').uncheck();
   await node('st-verified').waitFor({ state: 'detached' });
   assert.equal(await filter.getAttribute('aria-label'), 'Task state: Except Verified');
-  assert.equal(await page.locator('.card').count(), 7);
+  assert.equal(await page.locator('.card').count(), 8);
   await stateToggle('Blocked').uncheck();
-  assert.equal(await page.locator('.card').count(), 6);
+  assert.equal(await page.locator('.card').count(), 7);
   await page.keyboard.press('Escape');
   assert.equal(await filter.getAttribute('aria-expanded'), 'false');
   await page.waitForFunction(() => document.querySelector('.arrange:enabled'));
@@ -524,11 +526,11 @@ try {
   await page.getByRole('option', { name: /Verified completed task/ }).click();
   await page.getByText('Hidden by the current task state filter.').waitFor();
   await button('Close').click();
-  assert.equal(await page.locator('.card').count(), 6);
+  assert.equal(await page.locator('.card').count(), 7);
   await filter.click();
   await button('Select all').click();
-  assert.equal(await page.locator('.card').count(), 8);
-  for (const state of ['idea', 'working', 'review', 'blocked', 'deferred', 'verified']) {
+  assert.equal(await page.locator('.card').count(), 9);
+  for (const state of ['idea', 'working', 'review', 'waiting', 'blocked', 'deferred', 'verified']) {
     await selectOnly(state);
     await node('st-' + state).waitFor();
     assert.equal(await page.locator('.card').count(), 1);
@@ -632,7 +634,7 @@ try {
         };
       }
       return { surface, cards };
-    }, ['st-idea', 'st-open', 'st-checked', 'st-working', 'st-review', 'st-blocked', 'st-deferred', 'st-verified']);
+    }, ['st-idea', 'st-open', 'st-checked', 'st-working', 'st-review', 'st-waiting', 'st-blocked', 'st-deferred', 'st-verified']);
     const enrich = (id: string) => ({
       ...raw.cards[id],
       chips: raw.cards[id].chips.map(c => ({ ...c, contrast: contrastRatio(c.fg, c.bg) })),
@@ -643,6 +645,7 @@ try {
       open: enrich('st-open'),
       checked: enrich('st-checked'),
       working: enrich('st-working'),
+      waiting: enrich('st-waiting'),
       review: enrich('st-review'),
       blocked: enrich('st-blocked'),
       deferred: enrich('st-deferred'),

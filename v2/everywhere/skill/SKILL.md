@@ -63,6 +63,15 @@ Selection and prior reports grant no permission to act. Stop after answering.
 Never claim, launch or approve work. If access fails,
 report the error without trying other identities, hosts or databases.
 
+## Planning reference
+
+From 0.10.0, use `schema` offline on any profile for supported commands
+and actions. Narrow it with `schema report`, `schema create-tree`,
+`schema apply set-description` or `schema update-tree add-child`.
+Keys ending in `?` are optional. Remove the suffix in actual JSON.
+The shapes describe direct planning. Selected drafts use the shorter
+inputs below.
+
 ## Requested planning changes
 
 Check `doctor` for the installed profile on request. A question or a
@@ -74,6 +83,13 @@ With `all-spaces-planning`, use `planning-check` to verify the current
 grant without editing. For an explicitly named space or task, prefix
 commands with `--space ID`. Use `list`, `link ID` and `plan-tree [ID]` for
 IDs, links and exact revision guards. No active browser is required.
+Preview a proposed edit with `apply --dry-run -`, `create-tree --dry-run -`,
+`update-tree --dry-run -` or `report --dry-run -`. These signed requests
+send the JSON to the host for validation and roll back the change. A
+`dryRun: true` result reserves no revision. For an authorised edit, send
+the same input without the flag. If preview fails, inspect the field
+diagnostic and schema. Never retry without the flag to test a failure.
+
 Use `apply -`, `create-tree -`, `update-tree -` or `report -` with one JSON
 object on stdin. Example inputs follow. Replace examples with real IDs,
 fresh operation IDs and observed revisions.
@@ -85,6 +101,18 @@ fresh operation IDs and observed revisions.
 - `update-tree` accepts `{"operation":"op4","rootId":"task","rootRevision":1,"operations":[{"action":"rename","id":"task","revision":1,"title":"New title"}]}`.
 - `report` accepts `{"itemId":"task","revision":0,"agent":"Codex","stage":"Working","note":"Starting checks"}`.
   Use the latest report revision, zero only for the first report.
+
+For task metadata, read the full description before `set-description`.
+Keep context, goal and acceptanceCriteria as strings and links as a URL
+array. Preserve existing optional fields unless explicitly changing them.
+Use `repository` for GitHub owner/name, `branch` for the Git branch name
+and `pullRequest` for the full GitHub PR URL.
+
+Use `Waiting` without `review` when an external PR needs a response.
+For a requested correction, include `"hideRevisions":[2,3]` with the new
+report, replacing the example numbers with the exact erroneous progress
+revisions on that task in this space. They remain in the audit history.
+Keep `revision` at the latest progress revision before the correction.
 
 Retry an uncertain write only with identical input. On conflict, read again
 and reconcile. Link the result. Never use a direct command to bypass stale

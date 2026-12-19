@@ -11,7 +11,8 @@ type Proof = { generation: number; expires: number; signature: string };
 function payload(address: Address, report: Report, generation: number, expires: number) {
   const { spaceId, itemId, revision, agent, stage, note, review } = report;
   return Buffer.from(JSON.stringify(['ledger-progress-v1', address.root, address.incarnation, address.hub,
-    generation, expires, spaceId, itemId, revision, agent, stage, note, review ?? null]));
+    generation, expires, spaceId, itemId, revision, agent, stage, note, review ?? null,
+    ...(report.hideRevisions === undefined ? [] : [report.hideRevisions])]));
 }
 
 export function signReport(address: Address, report: Report, generation: number, key: KeyObject) {

@@ -366,7 +366,7 @@ export function Sheet({ panel, view, entry, close, disabled, save, notice, share
         </form>}
         {!editingRow && item && placement && space && <>
           {(item.kind === 'idea' || visibleTaskIds(view!.entries).has(item.id)) &&
-            <DescriptionEditor key={item.id} item={item} disabled={disabled} save={save} />}
+            <DescriptionEditor key={item.id} item={item} repositories={space.repositories} disabled={disabled} save={save} />}
           {(item.kind === 'task' || !!entry?.updates?.length) && <section className="task-section" aria-label="Status">
             <h3>Status</h3>
         {entry?.updates?.length ? <section className="reports" aria-label="Progress reports">

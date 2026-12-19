@@ -29,7 +29,9 @@ test('nested progress follows folded children without exposing reports or changi
   store.report({ ...report, revision: 2, stage: 'Deferred' });
   assert.equal(displayStage(root()), 'Deferred');
   assert.equal(root().childrenProgress?.verified, 0);
-  store.report({ ...report, revision: 3, stage: 'Verified' });
+  store.report({ ...report, revision: 3, stage: 'Waiting' });
+  assert.equal(displayStage(root()), 'Waiting');
+  store.report({ ...report, revision: 4, stage: 'Verified' });
   store.apply({ action: 'create-row', parentId: 'root', rowId: 'own', title: 'Parent work', revision: 0, operation: 'own' });
   assert.equal(root().childrenProgress?.verified, 1);
   assert.equal(displayStage(root()), undefined);

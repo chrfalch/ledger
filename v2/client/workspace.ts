@@ -1,3 +1,4 @@
+import { schema } from '../everywhere/client.mjs';
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { recent, handle } from '../follow/recent.js';
@@ -74,7 +75,10 @@ Commands (planning only — no task launches or execution):
   activity              Show recent visible activity in the target space
   create-tree JSON|-    Create a new task tree or attach rows/children under an existing task
   update-tree JSON|-    Apply revision-guarded tree edits (pre-validated, replay-safe)
+  --dry-run             Validate apply, create-tree, update-tree or report and roll back
+  schema [VERB [ACTION]]  Show offline planning fields and examples
   apply JSON|-          Apply one low-level planning command
+  report-history TASK_ID  Audit all progress revisions including hidden reports
   report JSON|-         Record a space-scoped coordinator observation
   open [SPACE]          Switch the addressed canvas to a space (explicit request only)
   highlight ID_OR_NAME  Pulse an item on the addressed canvas
@@ -134,6 +138,7 @@ export function workspace(
       case 'promote-and-place':
       case 'create-row':
       case 'edit-row':
+        if (!command.parentId) throw Error('Invalid ID: parentId');
         entry(command.parentId);
         break;
       case 'set-requirements':
@@ -144,6 +149,7 @@ export function workspace(
         break;
       case 'reparent':
         entry(command.id);
+        if (!command.parentId) throw Error('Invalid ID: parentId');
         entry(command.parentId);
         break;
       case 'add-placement':
@@ -262,6 +268,10 @@ export function workspace(
   if (action === 'report') {
     if (!arg) throw Error('Expected report JSON');
     const data = parseJsonObject(arg, 'report');
+    if (!data.itemId) throw Error('Invalid ID: itemId');
+    const extra = Object.keys(data).find(k => !['itemId','spaceId','agent','revision','stage','note','review','hideRevisions','ownerProof'].includes(k));
+    if (extra !== undefined) throw Error('Unexpected field' + (/^[A-Za-z][A-Za-z0-9_]{0,39}$/.test(extra) ? ': ' + extra : ''));
+    if ('spaceId' in data && data.spaceId !== space.id) throw Error('Wrong workspace');
     exactEntry(data.itemId);
     return store.report({ ...data, spaceId: space.id });
   }
@@ -319,9 +329,15 @@ export function runLocal(
   let revision: number | undefined;
   const positionals: string[] = [];
   let stopFlags = false;
+  let dryRun = false;
 
   for (let i = 0; i < rest.length; i++) {
     const token = rest[i];
+    if (!stopFlags && token === '--dry-run') {
+      if (dryRun) throw Error('Duplicate --dry-run');
+      dryRun = true;
+      continue;
+    }
     if (!stopFlags && token === '--') {
       stopFlags = true;
       continue;
@@ -376,6 +392,8 @@ export function runLocal(
   }
 
   const [action, ...args] = positionals;
+  if (dryRun && !['apply', 'report', 'create-tree', 'update-tree'].includes(action)) throw Error('Unsupported --dry-run action');
+  if (action === 'schema') return { data: schema(args) };
   if (!action) throw Error('Expected DATABASE SPACE ACTION [ARG]');
   if (action === 'help' && args.length === 0) return { help: localUsage };
   assertNoLaunchAction(action);
@@ -392,7 +410,7 @@ export function runLocal(
 
   const noArgActions = new Set(['status', 'forget-canvas', 'spaces', 'list', 'activity', 'selected', 'selected-changes', 'deselect']);
   const oneArgActions = new Set([
-    'use-canvas', 'find', 'show', 'link', 'apply', 'create-tree', 'update-tree', 'report', 'highlight', 'focus', 'handled',
+    'report-history', 'use-canvas', 'find', 'show', 'link', 'apply', 'create-tree', 'update-tree', 'report', 'highlight', 'focus', 'handled',
   ]);
   const jsonActions = new Set(['handled', 'apply', 'create-tree', 'update-tree', 'report']);
 
@@ -419,7 +437,7 @@ export function runLocal(
     arg = readStdin();
   }
 
-  const store = ['selected-changes', 'selected', 'status', 'use-canvas', 'forget-canvas'].includes(action) ? PlanningStore.openReadOnly(file) : PlanningStore.open(file);
+  const store = ['report-history', 'selected-changes', 'selected', 'status', 'use-canvas', 'forget-canvas'].includes(action) ? PlanningStore.openReadOnly(file) : PlanningStore.open(file);
   try {
     const routing = canvasTarget(store.canvases, canvasUrl ? new URL(canvasUrl).origin : file, env);
     if (action === 'use-canvas' || action === 'forget-canvas') {
@@ -483,9 +501,14 @@ export function runLocal(
         identity: canvas!.identity, spaceId: space.id, action, target: entry.item.id,
       }), action, space: space.id, id: entry.item.id } };
     }
-    return {
-      data: workspace(store, targetSpace ?? '', action, arg, { canvas, canvasUrl, limit, before, revision, selectionIds: args }),
-    };
+    if (action === 'report-history') {
+      const space = resolveSpace(store, targetSpace ?? '');
+      return { data: store.reportHistory(space.id, arg) };
+    }
+    const run = () => workspace(store, targetSpace ?? '', action, arg, {
+      canvas, canvasUrl, limit, before, revision, selectionIds: args,
+    });
+    return { data: dryRun ? store.preview(run) : run() };
   } finally {
     store.close();
   }

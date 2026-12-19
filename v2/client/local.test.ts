@@ -375,6 +375,18 @@ test('bundled plan.mjs stays compatible with existing plan wrapper across arbitr
   assert.equal(defaultShow.space.id, 'ledger-v2');
   assert.equal(defaultShow.link.fragment, '#ledger-v2?task=llp11-E3');
 
+  const beforePreview = await runWrapper(['activity']);
+  for (const [verb, body] of [
+    ['apply', { action: 'rename', id: 'llp11-E3', title: 'Preview', revision: 1 }],
+    ['create-tree', { root: { title: 'Preview' } }],
+    ['update-tree', { operations: [{ action: 'create-row', parentId: 'llp11-E3', title: 'Preview' }] }],
+  ] as const) {
+    const input = JSON.stringify({ operation: 'preview', ...body });
+    assert.equal((await runWrapper([verb, '--dry-run', input])).dryRun, true);
+    assert.deepEqual(await runWrapper(['activity']), beforePreview);
+    assert.deepEqual(await runWrapper(['show', 'llp11-E3']), defaultShow);
+  }
+
   // Existing coordinator report command still works and updates show().updates[0].revision.
   const reportRev = await runWrapper([
     'report',
@@ -383,6 +395,18 @@ test('bundled plan.mjs stays compatible with existing plan wrapper across arbitr
   assert.equal(reportRev, 1);
   const afterReport = await runWrapper(['show', 'llp11-E3']);
   assert.equal(afterReport.updates?.[0]?.revision, 1);
+
+  const history = () => runWrapper(['report-history', 'llp11-E3']);
+  assert.match((await runWrapper(['schema', 'report'])).rules, /Waiting/);
+  const correction = JSON.stringify({ itemId: 'llp11-E3', revision: 1, agent: 'Test',
+    stage: 'Waiting', note: 'Awaiting maintainer', hideRevisions: [1] });
+  assert.deepEqual(await runWrapper(['report', '--dry-run', '-'], { input: correction }), { dryRun: true, result: 2 });
+  assert.deepEqual(await history(), afterReport.updates);
+  assert.equal(await runWrapper(['report', correction]), 2);
+  const corrected = await runWrapper(['show', 'llp11-E3']);
+  assert.equal(corrected.updates.length, 1);
+  assert.deepEqual(await history(), [{ ...corrected.updates[0], hideRevisions: [1] }, afterReport.updates[0]]);
+  await assert.rejects(runWrapper(['--space', 'alpha-space', 'report-history', 'llp11-E3']), /placed task/);
 
   // List all spaces via existing wrapper.
   const allSpaces = await runWrapper(['spaces']);

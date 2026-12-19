@@ -1,4 +1,4 @@
-# Ledger Everywhere 0.9.0
+# Ledger Everywhere 0.10.0
 
 All-spaces planners can run `reviews [PARENT_ID]` for pending requests, including folded tasks. New Review reports require a reviewer, check and evidence as shown in the skill.
 
@@ -6,14 +6,19 @@ The pilot gives agents an on-demand canvas reader and a short skill.
 M5 Pro 1 keeps the database. No checkout, secret, background service,
 startup hook or harness-specific SDK is required on the client.
 
+Every profile includes an offline JSON reference. Run `ledger-v2 schema`
+to list actions or `ledger-v2 schema update-tree edit-row` for a single
+operation. See `schema report` for the Waiting stage and corrections,
+and `schema apply set-description` for task repository, branch and PR fields.
+
 ## Prepare and install
 
 Use Node 22+ on a trusted operator account with Tailscale access to the
 canvas. From this directory, package the release with
 
 ```sh
-COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.9.0.tgz install.mjs client.mjs spaces.mjs skill/SKILL.md README.md PILOT.md
-shasum -a 256 ledger-everywhere-0.9.0.tgz
+COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.10.0.tgz install.mjs client.mjs spaces.mjs skill/SKILL.md README.md PILOT.md
+shasum -a 256 ledger-everywhere-0.10.0.tgz
 ```
 
 Transfer the archive privately. Compare its SHA-256 with the approved
@@ -94,6 +99,14 @@ and `update-tree` in any existing or future space. Direct requests use a
 `plan-tree` for full planning inspection. Follow the [skill](skill/SKILL.md)
 for explicit targets. Selection-based requests still use the numbered tab
 and draft checks. Neither route permits execution or merging.
+
+With a compatible host, preview any of the four direct writes using
+`--dry-run`. For example, pipe the proposed report JSON to
+`ledger-v2 --space ID report --dry-run -`. The host checks the same
+permissions and revisions, then rolls back and returns
+`{"dryRun":true,"result":...}`. The preview does not guarantee a later
+write will succeed. HTTP validation failures display known fields and
+safe diagnostics. Unrecognised response text stays private.
 
 ## Selected planning pilot
 

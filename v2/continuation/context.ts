@@ -47,9 +47,12 @@ export function readContext(db: DatabaseSync, task: string, allowed: (id: string
     digest.update(JSON.stringify([info, details, labels]))
     add('task', `Task ${id}`, String(info.title))
     if (details != null) {
-      const { context, goal, acceptanceCriteria, links } = description(JSON.parse(String(details)))
+      const { context, goal, acceptanceCriteria, links, repository, branch, pullRequest } = description(JSON.parse(String(details)))
       add('description', 'Description', [
         `Context: ${context}`, `Goal: ${goal}`, `Acceptance criteria: ${acceptanceCriteria}`,
+        ...(repository ? ['Repository: ' + repository] : []),
+        ...(branch ? ['Branch: ' + branch] : []),
+        ...(pullRequest ? ['Pull request: ' + pullRequest] : []),
         ...links.map(link => `Link: ${link}`),
       ].join('\n'))
     }
