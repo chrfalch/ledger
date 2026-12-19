@@ -1,0 +1,1143 @@
+import { guardReport, reportRoot } from './report-owner.js';
+import { CanvasRegistry } from './canvas-registry.js';
+import { validateProposal, validateScope, type TreeProposal, type Proposal } from './proposal.js';
+import { description, validateLink, type Description } from './description.js';
+import { parentProgress } from './parent-progress.js';
+import { report, recent, type Update } from './progress.js';
+import { requirements } from './requirements.js';
+import { createHash } from 'node:crypto';
+import { closeSync, openSync } from 'node:fs';
+import { DatabaseSync, type SQLOutputValue } from 'node:sqlite';
+import { visibleTaskIds } from './visibility.js';
+import { validateGraph, type DependencyEdge } from '../graph/index.js';
+
+export class PlanningGraphError extends Error {}
+
+export type Item = {
+  description?: Description;
+  requirements?: string[];
+  id: string; kind: 'idea' | 'task'; title: string; revision: number;
+  parentId?: string; sourceRowId?: string; link?: string | null; completed?: boolean;
+};
+export type InlineRow = {
+  rowId: string; parentId: string; position: number; revision: number;
+  title: string; link: string | null; completed: boolean; promoted: boolean; childId?: string;
+};
+export type RowPromotion = { row: InlineRow; child: Item };
+export type Space = { repositories?: string[]; id: string; title: string; revision: number };
+export type Position = { x: number; y: number };
+export type Layout = { position: Position | null; folded: boolean; bookmarked: boolean };
+type PlacementKey = { spaceId: string; itemId: string };
+export type Placement = PlacementKey & Layout & { revision: number };
+export type RemovedPlacement = PlacementKey & { revision: number; removed: true };
+export type Dependency = DependencyEdge & { revision: number; removed?: never };
+export type RemovedDependency = DependencyEdge & { revision: number; removed: true };
+type SpaceEntry = {
+  updates?: Update[];
+  childrenProgress?: { verified: number; total: number; inherited?: Update['stage'] };
+  item: Item;
+  placement: Placement;
+  rows?: InlineRow[];
+  dependencyIds?: string[];
+  dependencyRevisions?: Record<string, number>;
+};
+export type AgentSelections = { revision: number; itemIds: string[] };
+export type AgentSelection = { revision: number; itemId: string | null };
+export type SpaceView = { space: Space; entries: SpaceEntry[] };
+
+export type ActivityEntry = { sequence: number; itemId: string; revision: number } & (
+  | { action: 'set-description' }
+  | { action: 'set-requirements' }
+  | { action: 'create' | 'rename' | 'promote'; kind: Item['kind']; title: string }
+  | { action: 'reparent'; parentId: string; rowId: string }
+  | { action: 'create-row' | 'edit-row'; rowId: string; title: string; completed: boolean }
+  | { action: 'promote-row'; rowId: string; childId: string }
+  | { action: 'add-dependency' | 'remove-dependency'; dependsOn: string }
+);
+export type ActivityQuery = { before?: number; limit?: number };
+export type ActivityPage = { entries: ActivityEntry[]; nextBefore?: number };
+
+export type ItemCommand = { operation: string; id: string } & (
+  | { action: 'create'; kind: Item['kind']; title: string; description?: Description }
+  | { action: 'set-description'; revision: number; description: Description }
+  | { action: 'set-requirements'; revision: number; requirements: string[] }
+  | { action: 'rename'; revision: number; title: string }
+  | { action: 'promote'; revision: number }
+  | { action: 'reparent'; revision: number; parentId: string; rowId: string; parentRevision?: number }
+);
+export type SpaceCommand = { repositories?: string[]; operation: string; spaceId: string; title: string } & (
+  | { action: 'create-space' }
+  | { action: 'rename-space'; revision: number }
+);
+type PlacementEdit = { operation: string; revision: number } & PlacementKey;
+export type PlacementCommand = PlacementEdit & (
+  // Use revision 0 for a new pair, or the removal revision to re-add it.
+  | { action: 'add-placement' }
+  // Supply the full layout. A null position leaves placement to the canvas.
+  | ({ action: 'update-placement' } & Layout)
+  | { action: 'remove-placement' }
+);
+type RowEdit = { operation: string; parentId: string; rowId: string; revision: number };
+type RowFields = { title: string; link: string | null; completed: boolean };
+export type RowCommand = RowEdit & (
+  | ({ action: 'create-row'; title: string } & Partial<Omit<RowFields, 'title'>>)
+  | ({ action: 'edit-row' } & Partial<RowFields>)
+  | { action: 'promote-row'; childId: string }
+);
+export type DependencyCommand = DependencyEdge & { operation: string; revision: number } & (
+  | { action: 'add-dependency' }
+  | { action: 'remove-dependency' }
+);
+export type Command = ItemCommand | SpaceCommand | PlacementCommand | RowCommand | DependencyCommand;
+type Result = Item | Space | Placement | RemovedPlacement | InlineRow | RowPromotion | Dependency | RemovedDependency;
+
+function canonical(input: Command): Command {
+  const { operation, action } = input;
+  let command: Command;
+  switch (action) {
+    case 'create': command = { operation, id: input.id, action, kind: input.kind, title: input.title,
+      ...(input.description === undefined ? {} : { description: description(input.description) }) }; break;
+    case 'set-description':
+      command = { operation, id: input.id, action, revision: input.revision, description: description(input.description) };
+      break;
+    case 'set-requirements':
+      command = { operation, id: input.id, action, revision: input.revision, requirements: requirements(input.requirements) };
+      break;
+    case 'rename': command = { operation, id: input.id, action, revision: input.revision, title: input.title }; break;
+    case 'promote': command = { operation, id: input.id, action, revision: input.revision }; break;
+    case 'reparent':
+      command = {
+        operation, id: input.id, action, revision: input.revision, parentId: input.parentId, rowId: input.rowId,
+        ...(input.parentRevision === undefined ? {} : { parentRevision: input.parentRevision }),
+      };
+      break;
+    case 'create-space': command = { operation, spaceId: input.spaceId, action, title: input.title }; break;
+    case 'rename-space':
+      command = { operation, spaceId: input.spaceId, action, revision: input.revision, title: input.title };
+      break;
+    case 'add-placement':
+    case 'remove-placement':
+      command = { operation, spaceId: input.spaceId, itemId: input.itemId, action, revision: input.revision };
+      break;
+    case 'update-placement':
+      command = {
+        operation, spaceId: input.spaceId, itemId: input.itemId, action, revision: input.revision,
+        position: canonicalPosition(input.position), folded: input.folded, bookmarked: input.bookmarked,
+      };
+      if (typeof command.folded !== 'boolean' || typeof command.bookmarked !== 'boolean') {
+        throw Error('Invalid layout flags');
+      }
+      break;
+    case 'create-row':
+      command = {
+        operation, action, parentId: input.parentId, rowId: input.rowId, revision: input.revision,
+        title: input.title, link: input.link === undefined ? null : input.link,
+        completed: input.completed === undefined ? false : input.completed,
+      };
+      break;
+    case 'edit-row':
+      command = {
+        operation, action, parentId: input.parentId, rowId: input.rowId, revision: input.revision,
+        title: input.title, link: input.link, completed: input.completed,
+      };
+      break;
+    case 'promote-row':
+      command = { operation, action, parentId: input.parentId, rowId: input.rowId, revision: input.revision, childId: input.childId };
+      break;
+    case 'add-dependency':
+    case 'remove-dependency':
+      command = { operation, action, taskId: input.taskId, dependsOn: input.dependsOn, revision: input.revision };
+      break;
+    default: throw Error('Invalid action');
+  }
+  if ((input.action === 'create-space' || input.action === 'rename-space') && input.repositories !== undefined) {
+    const repos = input.repositories;
+    if (!Array.isArray(repos) || repos.length > 64 || repos.some(r => typeof r !== 'string' ||
+        !/^[a-zA-Z0-9][a-zA-Z0-9._-]*\/[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(r))) throw Error('Invalid repository');
+    (command as SpaceCommand).repositories = [...new Set(repos)];
+  }
+  if (Object.keys(input).some(key => !Object.hasOwn(command, key))) throw Error('Unexpected field');
+  const ids = [operation];
+  if ('id' in command) ids.push(command.id);
+  if ('spaceId' in command) ids.push(command.spaceId);
+  if ('itemId' in command) ids.push(command.itemId);
+  if ('rowId' in command) ids.push(command.parentId, command.rowId);
+  if ('childId' in command) ids.push(command.childId);
+  if ('taskId' in command) ids.push(command.taskId, command.dependsOn);
+  for (const value of ids) {
+    if (typeof value !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(value)) throw Error('Invalid ID');
+  }
+  if ('title' in command && !(action === 'edit-row' && command.title === undefined) && (typeof command.title !== 'string' ||
+      !command.title.trim() || /[\uD800-\uDFFF]/u.test(command.title) || command.title.includes('\0'))) throw Error('Invalid title');
+  if ('link' in command && command.link !== undefined && command.link !== null) {
+    validateLink(command.link);
+  }
+  if ('completed' in command && command.completed !== undefined && typeof command.completed !== 'boolean') {
+    throw Error('Invalid completion');
+  }
+  if (command.action === 'create' && command.kind !== 'idea' && command.kind !== 'task') throw Error('Invalid kind');
+  const firstRevision = action === 'add-placement' || action === 'create-row' || action === 'add-dependency' ? 0 : 1;
+  if ('revision' in command && (!Number.isSafeInteger(command.revision) || command.revision < firstRevision)) {
+    throw Error('Invalid revision');
+  }
+  if ('parentRevision' in command && command.parentRevision !== undefined &&
+      (!Number.isSafeInteger(command.parentRevision) || command.parentRevision < 1)) {
+    throw Error('Invalid revision');
+  }
+  return command;
+}
+
+function canonicalPosition(position: Position | null): Position | null {
+  if (position === null) return null;
+  if (typeof position !== 'object' || !position) throw Error('Invalid position');
+  const { x, y } = position;
+  if (!Number.isFinite(x) || !Number.isFinite(y) || Object.keys(position).some(key => key !== 'x' && key !== 'y')) {
+    throw Error('Invalid position');
+  }
+  return { x: x === 0 ? 0 : x, y: y === 0 ? 0 : y };
+}
+
+function activityFromRow(row: Record<string, SQLOutputValue>): ActivityEntry {
+  const event = {
+    sequence: row.sequence as number,
+    itemId: row.itemId as string,
+    revision: row.revision as number,
+  };
+  const { action } = row;
+  switch (action) {
+    case 'set-description':
+    case 'set-requirements': return { ...event, action };
+    case 'create':
+    case 'rename':
+    case 'promote':
+      return { ...event, action, kind: row.kind as Item['kind'], title: row.title as string };
+    case 'reparent':
+      return { ...event, action, parentId: row.parentId as string, rowId: row.targetRowId as string };
+    case 'create-row':
+    case 'edit-row':
+      return { ...event, action, rowId: row.rowId as string, title: row.title as string, completed: row.completed === 1 };
+    case 'promote-row':
+      return { ...event, action, rowId: row.rowId as string, childId: row.childId as string };
+    case 'add-dependency':
+    case 'remove-dependency':
+      return { ...event, action, dependsOn: row.dependsOn as string };
+    default: throw Error('Unexpected activity action');
+  }
+}
+
+function placementFromRow(row: Record<string, SQLOutputValue>): Placement {
+  return {
+    spaceId: row.spaceId as string,
+    itemId: row.itemId as string,
+    revision: row.revision as number,
+    position: row.x === null ? null : { x: row.x as number, y: row.y as number },
+    folded: row.folded === 1,
+    bookmarked: row.bookmarked === 1,
+  };
+}
+
+function inlineRowFromRow(row: Record<string, SQLOutputValue>): InlineRow {
+  return {
+    rowId: row.rowId as string,
+    parentId: row.parentId as string,
+    position: row.position as number,
+    revision: row.rowRevision as number,
+    title: row.rowTitle as string,
+    link: row.link as string | null,
+    completed: row.completed === 1,
+    promoted: row.promoted === 1,
+    ...(row.childId === null ? {} : { childId: row.childId as string }),
+  };
+}
+
+function itemFromRow(row: Record<string, SQLOutputValue>): Item {
+  return {
+    id: row.itemId as string,
+    kind: row.kind as Item['kind'],
+    title: row.title as string,
+    revision: row.itemRevision as number,
+    ...(row.description == null ? {} : { description: JSON.parse(String(row.description)) as Description }),
+    ...(row.requirements == null ? {} : { requirements: requirements(JSON.parse(String(row.requirements))) }),
+    ...(row.originId === null ? {} : { link: row.originLink as string | null, completed: row.originCompleted === 1 }),
+    ...(row.originParentId === null ? {} : { parentId: row.originParentId as string, sourceRowId: row.originId as string }),
+  };
+}
+
+// Like requirements, descriptions live in the existing SQLite item event stream.
+// Older fixtures have no matching event and retain their original item shape.
+const descriptionColumn = `(SELECT json_extract(e.result, '$.description') FROM events e
+  WHERE e.item=i.id AND e.space IS NULL AND e.rowId IS NULL AND e.dependsOn IS NULL
+    AND json_extract(e.request, '$.action') IN ('create','set-description')
+  ORDER BY e.revision DESC LIMIT 1) AS description`;
+
+const fixtureVersion = 4;
+const busyTimeout = 'PRAGMA busy_timeout = 500';
+
+// Synthetic planning fixtures only. No binding to the installed Ledger home.
+export class PlanningStore {
+  readonly #db: DatabaseSync;
+
+  static create(file: string) {
+    closeSync(openSync(file, 'wx', 0o600));
+    return new PlanningStore(file, true);
+  }
+
+  static openReadOnly(file: string) { return new PlanningStore(file, false, true); }
+
+  static open(file: string) {
+    const probe = new DatabaseSync(file, { readOnly: true });
+    try {
+      probe.exec(busyTimeout);
+      PlanningStore.#verify(probe);
+    } finally {
+      probe.close();
+    }
+    return new PlanningStore(file, false);
+  }
+
+  // Internal trusted fixture access. Read commands use a read-only connection
+  // so a continuation lookup cannot provision a database or change its mode.
+  static withSnapshot<T>(file: string, write: boolean, run: (db: DatabaseSync) => T): T {
+    const store = write ? PlanningStore.open(file) : PlanningStore.openReadOnly(file);
+    try {
+      return store.#transaction(() => run(store.#db), write ? 'write' : 'read');
+    } finally {
+      store.close();
+    }
+  }
+
+  static memory() { return new PlanningStore(':memory:', true); }
+
+  static #verify(db: DatabaseSync) {
+    if (db.prepare('PRAGMA application_id').get()?.application_id !== 0x4c563250 ||
+        db.prepare('PRAGMA user_version').get()?.user_version !== fixtureVersion)
+      throw Error('Expected a v2 planning fixture');
+  }
+
+  private constructor(file: string, create: boolean, readOnly = false) {
+    this.#db = new DatabaseSync(file, { readOnly, enableForeignKeyConstraints: true });
+    try {
+      this.#db.exec(busyTimeout);
+      if (!create) PlanningStore.#verify(this.#db);
+      if (readOnly) return;
+      if (file !== ':memory:' &&
+          this.#db.prepare('PRAGMA journal_mode=WAL').get()?.journal_mode !== 'wal')
+        throw Error('Planning fixtures require SQLite WAL on local disk');
+      this.#db.exec('PRAGMA synchronous=FULL');
+      if (!create) return;
+      this.#transaction(() => {
+        this.#db.exec(`
+          PRAGMA application_id = 0x4c563250;
+          PRAGMA user_version = ${fixtureVersion};
+          CREATE TABLE items (
+            id TEXT PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL, revision INTEGER NOT NULL
+          ) STRICT;
+          CREATE TABLE spaces (
+            id TEXT PRIMARY KEY, title TEXT NOT NULL, revision INTEGER NOT NULL
+          ) STRICT;
+          CREATE TABLE placements (
+            spaceId TEXT NOT NULL REFERENCES spaces(id),
+            itemId TEXT NOT NULL REFERENCES items(id),
+            revision INTEGER NOT NULL, x REAL, y REAL,
+            folded INTEGER NOT NULL CHECK (folded IN (0, 1)),
+            bookmarked INTEGER NOT NULL CHECK (bookmarked IN (0, 1)),
+            removed INTEGER NOT NULL CHECK (removed IN (0, 1)),
+            PRIMARY KEY (spaceId, itemId),
+            CHECK ((x IS NULL) = (y IS NULL)),
+            CHECK (removed = 0 OR (x IS NULL AND folded = 0 AND bookmarked = 0))
+          ) STRICT;
+          CREATE TABLE inline_rows (
+            id TEXT PRIMARY KEY, parentId TEXT NOT NULL REFERENCES items(id),
+            position INTEGER NOT NULL, revision INTEGER NOT NULL,
+            title TEXT NOT NULL, link TEXT, completed INTEGER NOT NULL CHECK (completed IN (0, 1)),
+            childId TEXT UNIQUE REFERENCES items(id),
+            UNIQUE (parentId, position), UNIQUE (parentId, id),
+            CHECK (parentId != childId)
+          ) STRICT;
+          CREATE TABLE dependencies (
+            taskId TEXT NOT NULL REFERENCES items(id),
+            dependsOn TEXT NOT NULL REFERENCES items(id),
+            revision INTEGER NOT NULL, removed INTEGER NOT NULL CHECK (removed IN (0, 1)),
+            PRIMARY KEY (taskId, dependsOn)
+          ) STRICT;
+          CREATE TABLE events (
+            sequence INTEGER PRIMARY KEY, operation TEXT UNIQUE NOT NULL,
+            item TEXT REFERENCES items(id), space TEXT REFERENCES spaces(id),
+            rowId TEXT, dependsOn TEXT, revision INTEGER NOT NULL,
+            request TEXT NOT NULL, result TEXT NOT NULL,
+            CHECK (item IS NOT NULL OR space IS NOT NULL),
+            CHECK (rowId IS NULL OR (space IS NULL AND item IS NOT NULL)),
+            CHECK (dependsOn IS NULL OR (space IS NULL AND rowId IS NULL AND item IS NOT NULL)),
+            FOREIGN KEY (space, item) REFERENCES placements(spaceId, itemId),
+            FOREIGN KEY (item, rowId) REFERENCES inline_rows(parentId, id),
+            FOREIGN KEY (item, dependsOn) REFERENCES dependencies(taskId, dependsOn)
+          ) STRICT;
+          CREATE UNIQUE INDEX item_event_revision ON events(item, revision)
+            WHERE space IS NULL AND rowId IS NULL AND dependsOn IS NULL;
+          CREATE UNIQUE INDEX row_event_revision ON events(rowId, revision) WHERE rowId IS NOT NULL;
+          CREATE UNIQUE INDEX dependency_event_revision ON events(item, dependsOn, revision) WHERE dependsOn IS NOT NULL;
+          CREATE UNIQUE INDEX space_event_revision ON events(space, revision) WHERE item IS NULL;
+          CREATE UNIQUE INDEX placement_event_revision ON events(space, item, revision)
+            WHERE space IS NOT NULL AND item IS NOT NULL;
+        `);
+      });
+    } catch (error) {
+      this.close();
+      throw error;
+    }
+  }
+
+  #inTransaction = false;
+  readonly #reportLocks = new Map<string, DatabaseSync>();
+
+  // Reserve the writer before checking guards. Keep the original command
+  // receipts so retries (including previously committed prefixes) still replay.
+  writeBatch<T>(execute: () => T extends PromiseLike<unknown> ? never : T): T {
+    return this.#transaction(() => {
+      const result = execute();
+      if (typeof (result as PromiseLike<unknown> | null)?.then === 'function') {
+        throw Error('Expected a synchronous batch');
+      }
+      return result;
+    });
+  }
+
+  #transaction<T>(execute: () => T, mode: 'read' | 'write' = 'write'): T {
+    const nested = this.#inTransaction;
+    if (nested && mode === 'read') return execute();
+    // A nested command can write multiple rows before failing. Preserve its
+    // atomicity even if the batch callback catches the error.
+    this.#db.exec(nested ? 'SAVEPOINT command' : mode === 'read' ? 'BEGIN' : 'BEGIN IMMEDIATE');
+    this.#inTransaction = true;
+    try {
+      const result = execute();
+      this.#db.exec(nested ? 'RELEASE command' : 'COMMIT');
+      return result;
+    } catch (error) {
+      try {
+        this.#db.exec(nested ? 'ROLLBACK TO command; RELEASE command' : 'ROLLBACK');
+      } catch { // SQLite may already have rolled back.
+      }
+      throw error;
+    } finally {
+      this.#inTransaction = nested;
+      if (!nested) {
+        for (const lock of this.#reportLocks.values()) lock.close();
+        this.#reportLocks.clear();
+      }
+    }
+  }
+
+  apply(input: ItemCommand): Item;
+  apply(input: SpaceCommand): Space;
+  apply(input: Exclude<PlacementCommand, { action: 'remove-placement' }>): Placement;
+  apply(input: Extract<PlacementCommand, { action: 'remove-placement' }>): RemovedPlacement;
+  apply(input: PlacementCommand): Placement | RemovedPlacement;
+  apply(input: Extract<RowCommand, { action: 'promote-row' }>): RowPromotion;
+  apply(input: Exclude<RowCommand, { action: 'promote-row' }>): InlineRow;
+  apply(input: RowCommand): InlineRow | RowPromotion;
+  apply(input: Extract<DependencyCommand, { action: 'add-dependency' }>): Dependency;
+  apply(input: Extract<DependencyCommand, { action: 'remove-dependency' }>): RemovedDependency;
+  apply(input: DependencyCommand): Dependency | RemovedDependency;
+  apply(input: Command): Result;
+  apply(input: Command): Result {
+    const command = canonical(input);
+    return this.#transaction(() => this.#record(command));
+  }
+
+  get canvases() { return new CanvasRegistry(this.#db); }
+
+  #checkProposal(p: Proposal | TreeProposal, replay: boolean) {
+    let selection;
+    try { selection = this.canvases.read(p.canvasNumber); }
+    catch { throw Error('Stale revision for proposal'); }
+    const placement = this.getPlacement(p.spaceId, p.taskId);
+    const task = this.get(p.taskId);
+    if (selection.identity !== p.canvasIdentity || selection.spaceId !== p.spaceId ||
+        selection.revision !== p.selectionRevision || !selection.itemIds.includes(p.taskId) ||
+        this.listSpaces().find(space => space.id === p.spaceId)?.revision !== p.spaceRevision ||
+        !placement || 'removed' in placement || placement.revision !== p.placementRevision ||
+        task?.kind !== 'task' || (!replay && task.revision !== p.itemRevision)) {
+      throw Error('Stale revision for proposal');
+    }
+  }
+
+  #treeGuard?: (command: Command) => void;
+
+  // A receipt covers the whole tree, including its guards. Never reuse an
+  // individual command receipt as evidence for a new signed batch.
+  applyTreeProposal(p: TreeProposal, execute: () => void) {
+    return this.writeBatch(() => {
+      validateScope(p);
+      const digest = createHash('sha256').update(JSON.stringify(p)).digest('hex');
+      this.#db.exec('CREATE TABLE IF NOT EXISTS tree_receipts (operation TEXT PRIMARY KEY, digest TEXT NOT NULL, created TEXT NOT NULL) STRICT');
+      const prior = this.#db.prepare('SELECT digest,created FROM tree_receipts WHERE operation=?').get(p.operation);
+      this.#checkProposal(p, !!prior);
+      if (prior) {
+        if (prior.digest !== digest) throw Error('Operation reused with different inputs');
+        return { operation: p.operation, created: JSON.parse(String(prior.created)) as string[] };
+      }
+      if (this.#db.prepare('SELECT 1 FROM events WHERE operation=?').get('proposal-' + p.operation))
+        throw Error('Operation reused with different inputs');
+      const created = new Set<string>();
+      const check = (id: string) => {
+        const seen = new Set<string>();
+        while (id !== p.taskId) {
+          if (seen.has(id)) throw Error('Outside selected subtree');
+          seen.add(id);
+          const placement = this.getPlacement(p.spaceId, id);
+          const parent = this.get(id)?.parentId;
+          if (!placement || 'removed' in placement || !parent) throw Error('Outside selected subtree');
+          id = parent;
+        }
+      };
+      // Guard resolved IDs after compilation, including nested refs and
+      // dependency aliases. Check both sides of each edge.
+      this.#treeGuard = command => {
+        switch (command.action) {
+          case 'rename': case 'set-description': case 'set-requirements': return check(command.id);
+          case 'create-row': case 'edit-row': return check(command.parentId);
+          case 'reparent':
+            if (command.id === p.taskId) break;
+            check(command.id);
+            return check(command.parentId);
+          case 'promote-row':
+            check(command.parentId);
+            created.add(command.childId);
+            return;
+          case 'add-dependency': case 'remove-dependency':
+            check(command.taskId);
+            return check(command.dependsOn);
+          case 'add-placement':
+            if (command.spaceId === p.spaceId && created.has(command.itemId) && command.revision === 0) return;
+            break;
+          case 'update-placement':
+            if (command.spaceId === p.spaceId && command.itemId !== p.taskId) return check(command.itemId);
+        }
+        throw Error('Outside selected subtree');
+      };
+      try { execute(); } finally { this.#treeGuard = undefined; }
+      this.#db.prepare('INSERT INTO tree_receipts VALUES (?,?,?)').run(p.operation, digest, JSON.stringify([...created]));
+      return { operation: p.operation, created: [...created] };
+    });
+  }
+
+  applyProposal(input: Proposal) {
+    return this.writeBatch(() => {
+      const p = validateProposal(input);
+      const operation = 'proposal-' + p.operation;
+      if (this.#db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='tree_receipts'").get() &&
+          this.#db.prepare('SELECT 1 FROM tree_receipts WHERE operation=?').get(p.operation))
+        throw Error('Operation reused with different inputs');
+      this.#checkProposal(p, !!this.#db.prepare('SELECT 1 FROM events WHERE operation=?').get(operation));
+      const digest = createHash('sha256').update(JSON.stringify(p)).digest('hex');
+      const rowId = 'row-' + p.operation;
+      this.#record(canonical(p.kind === 'rename'
+        ? { action: 'rename', operation, id: p.taskId, revision: p.itemRevision, title: p.title }
+        : { action: 'create-row', operation, parentId: p.taskId, rowId, revision: 0, title: p.title }), digest);
+      if (p.kind === 'child') {
+        this.promoteAndPlace({ action: 'promote-row', operation: operation + '-promote',
+          parentId: p.taskId, rowId, revision: 1, childId: 'child-' + p.operation },
+        p.spaceId, operation + '-place');
+      }
+      return { operation: p.operation };
+    });
+  }
+
+  arrange(operation: string, spaceId: string, moves: Omit<Placement, 'spaceId'>[]) {
+    if (!Array.isArray(moves) || !moves.length) throw Error('Expected placements');
+    const seen = new Set<string>();
+    const commands = moves.map((move, index) => {
+      if (seen.has(move.itemId)) throw Error('Duplicate placement');
+      seen.add(move.itemId);
+      return canonical({ ...move, action: 'update-placement', spaceId,
+        operation: index ? createHash('sha256').update(operation + ':' + index).digest('hex') : operation });
+    });
+    // Bind every receipt to the full drawing without storing N copies of it.
+    const batch = createHash('sha256').update(JSON.stringify(commands)).digest('hex');
+    return this.#transaction(() => commands.map(command => this.#record(command, batch)));
+  }
+
+  createAndPlace(input: Extract<ItemCommand, { action: 'create' }>, spaceId: string, placementOperation: string): Item {
+    const creation = canonical(input);
+    if (creation.action !== 'create') throw Error('Expected creation');
+    return this.#applyAndPlace(creation, creation.id, spaceId, placementOperation) as Item;
+  }
+
+  promoteAndPlace(input: Extract<RowCommand, { action: 'promote-row' }>, spaceId: string, placementOperation: string): RowPromotion {
+    const promotion = canonical(input);
+    if (promotion.action !== 'promote-row') throw Error('Expected promotion');
+    return this.#applyAndPlace(promotion, promotion.childId, spaceId, placementOperation) as RowPromotion;
+  }
+
+  #applyAndPlace(
+    command: Extract<ItemCommand, { action: 'create' }> | Extract<RowCommand, { action: 'promote-row' }>,
+    itemId: string,
+    spaceId: string,
+    placementOperation: string,
+  ): Result {
+    const placement = canonical({
+      action: 'add-placement', operation: placementOperation, itemId, spaceId, revision: 0,
+    });
+    return this.#transaction(() => {
+      const result = this.#record(command, placement);
+      this.#record(placement, command);
+      return result;
+    });
+  }
+
+  #record(command: Command, paired?: Command | string): Result {
+    // Both receipts bind the complete pair so a retry cannot change the destination
+    // or reuse a standalone create or promotion to place an existing item.
+    const request = JSON.stringify(paired ? { ...command, paired } : command);
+    const { operation } = command;
+    const prior = this.#db.prepare('SELECT request, result FROM events WHERE operation=?').get(operation);
+    this.#treeGuard?.(command);
+    if (prior) {
+      if (this.#treeGuard || prior.request !== request) throw Error('Operation reused with different inputs');
+      return JSON.parse(String(prior.result)) as Result;
+    }
+    let item: string | null = null;
+    let space: string | null = null;
+    let rowId: string | null = null;
+    let dependsOn: string | null = null;
+    let result: Result;
+    if ('id' in command) {
+      item = command.id;
+      result = this.#applyItem(command);
+    } else if ('itemId' in command) {
+      item = command.itemId;
+      space = command.spaceId;
+      result = this.#applyPlacement(command);
+    } else if ('rowId' in command) {
+      item = command.parentId;
+      rowId = command.rowId;
+      result = this.#applyRow(command);
+    } else if ('taskId' in command) {
+      item = command.taskId;
+      dependsOn = command.dependsOn;
+      result = this.#applyDependency(command);
+    } else {
+      space = command.spaceId;
+      result = this.#applySpace(command);
+    }
+    this.#db.prepare('INSERT INTO events(operation,item,space,rowId,dependsOn,revision,request,result) VALUES (?,?,?,?,?,?,?,?)')
+      .run(operation, item, space, rowId, dependsOn, 'row' in result ? result.row.revision : result.revision,
+        request, JSON.stringify(result));
+    return result;
+  }
+
+  #applyItem(command: ItemCommand): Item {
+    const { id } = command;
+    const before = this.get(id);
+    if (command.action === 'create') {
+      if (before) throw Error('Item already exists');
+      const item = { id, kind: command.kind, title: command.title, revision: 1,
+        ...(command.description ? { description: command.description } : {}) };
+      this.#db.prepare('INSERT INTO items VALUES (?,?,?,?)').run(id, item.kind, item.title, item.revision);
+      return item;
+    }
+    if (!before) throw Error('Unknown item');
+    if (before.revision !== command.revision) throw Error('Stale revision');
+    if (command.action === 'promote' && before.kind !== 'idea') throw Error('Expected an idea');
+    if (command.action === 'reparent') return this.#reparentItem(before, command);
+    const item = { ...before, revision: before.revision + 1 };
+    if (command.action === 'rename') item.title = command.title;
+    else if (command.action === 'set-description') item.description = command.description;
+    else if (command.action === 'set-requirements') {
+      if (before.kind !== 'task') throw Error('Expected a task');
+      item.requirements = command.requirements;
+    } else item.kind = 'task';
+    this.#db.prepare('UPDATE items SET kind=?, title=?, revision=? WHERE id=?')
+      .run(item.kind, item.title, item.revision, id);
+    return item;
+  }
+
+  #hasDetachedRows(): boolean {
+    return Boolean(this.#db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='detached_rows'").get());
+  }
+
+  #isDetachedRow(rowId: string): boolean {
+    return this.#hasDetachedRows() &&
+      Boolean(this.#db.prepare('SELECT 1 FROM detached_rows WHERE rowId=?').get(rowId));
+  }
+
+  #reparentItem(before: Item, command: Extract<ItemCommand, { action: 'reparent' }>): Item {
+    const { id, parentId, rowId, parentRevision } = command;
+    if (before.kind !== 'task') throw Error('Expected a task');
+    const parent = this.get(parentId);
+    if (parent?.kind !== 'task') throw Error('Expected a parent task');
+    if (parentRevision !== undefined && parent.revision !== parentRevision) throw Error('Stale revision');
+    if (parentId === id) {
+      throw new PlanningGraphError(`Invalid planning graph. Parent cycle: ${id}:parent -> ${id}:parent [parent]`);
+    }
+    if (reportRoot(this.#db, id) !== reportRoot(this.#db, parentId))
+      throw Error('Cannot move tasks across report ownership boundaries');
+    if (before.parentId === parentId) throw Error('Task already has this parent');
+    if (this.#db.prepare('SELECT 1 FROM inline_rows WHERE id=?').get(rowId)) throw Error('Row already exists');
+
+    let link: string | null = null;
+    let completed = 0;
+    const oldRow = this.#db.prepare('SELECT id, link, completed FROM inline_rows WHERE childId=?').get(id);
+    if (oldRow) {
+      link = oldRow.link as string | null;
+      completed = oldRow.completed as number;
+      this.#db.prepare('UPDATE inline_rows SET childId=NULL WHERE id=?').run(oldRow.id as string);
+      this.#db.exec('CREATE TABLE IF NOT EXISTS detached_rows (rowId TEXT PRIMARY KEY REFERENCES inline_rows(id)) STRICT');
+      this.#db.prepare('INSERT INTO detached_rows (rowId) VALUES (?)').run(oldRow.id as string);
+    }
+
+    this.#db.prepare(`
+      INSERT INTO inline_rows (id, parentId, position, revision, title, link, completed, childId)
+      SELECT ?, ?, COALESCE(MAX(position), 0) + 1, 1, ?, ?, ?, ?
+      FROM inline_rows WHERE parentId=?
+    `).run(rowId, parentId, before.title, link, completed, id, parentId);
+
+    const revision = before.revision + 1;
+    this.#db.prepare('UPDATE items SET revision=? WHERE id=?').run(revision, id);
+    this.#validateGraph();
+    return { ...before, revision, parentId, sourceRowId: rowId, link, completed: completed === 1 };
+  }
+
+  #repositories(id: string, supplied?: string[]) {
+    const raw = supplied === undefined && this.#db.prepare(
+      "SELECT json_extract(result, '$.repositories') AS repos FROM events WHERE space=? AND item IS NULL ORDER BY revision DESC LIMIT 1"
+    ).get(id)?.repos;
+    const repositories = supplied ?? (typeof raw === 'string' ? JSON.parse(raw) as string[] : []);
+    return repositories.length ? { repositories } : {};
+  }
+
+  #applySpace(command: SpaceCommand): Space {
+    const { spaceId: id, title } = command;
+    const before = this.#db.prepare('SELECT revision FROM spaces WHERE id=?').get(id);
+    if (command.action === 'create-space') {
+      if (before) throw Error('Space already exists');
+      this.#db.prepare('INSERT INTO spaces VALUES (?,?,1)').run(id, title);
+      return { id, title, revision: 1, ...this.#repositories(id, command.repositories) };
+    }
+    if (!before) throw Error('Unknown space');
+    if (before.revision !== command.revision) throw Error('Stale revision');
+    const revision = command.revision + 1;
+    this.#db.prepare('UPDATE spaces SET title=?, revision=? WHERE id=?').run(title, revision, id);
+    return { id, title, revision, ...this.#repositories(id, command.repositories) };
+  }
+
+  #applyPlacement(command: PlacementCommand): Placement | RemovedPlacement {
+    const { spaceId, itemId } = command;
+    const before = this.getPlacement(spaceId, itemId);
+    if ((before?.revision ?? 0) !== command.revision) throw Error('Stale revision');
+    const revision = command.revision + 1;
+    if (command.action === 'add-placement') {
+      if (before && !('removed' in before)) throw Error('Placement already exists');
+      if (!this.#db.prepare('SELECT 1 FROM spaces WHERE id=?').get(spaceId)) throw Error('Unknown space');
+      if (!this.get(itemId)) throw Error('Unknown item');
+      this.#db.prepare(`
+        INSERT INTO placements VALUES (?,?,?,NULL,NULL,0,0,0)
+        ON CONFLICT (spaceId, itemId) DO UPDATE SET revision=excluded.revision, removed=0
+      `).run(spaceId, itemId, revision);
+      return { spaceId, itemId, revision, position: null, folded: false, bookmarked: false };
+    }
+    if (!before || 'removed' in before) throw Error('Unknown placement');
+    if (command.action === 'remove-placement') {
+      this.#db.prepare(`
+        UPDATE placements SET revision=?, x=NULL, y=NULL, folded=0, bookmarked=0, removed=1
+        WHERE spaceId=? AND itemId=?
+      `).run(revision, spaceId, itemId);
+      return { spaceId, itemId, revision, removed: true };
+    }
+    const { position, folded, bookmarked } = command;
+    this.#db.prepare(`
+      UPDATE placements SET revision=?, x=?, y=?, folded=?, bookmarked=? WHERE spaceId=? AND itemId=?
+    `).run(revision, position?.x ?? null, position?.y ?? null, Number(folded), Number(bookmarked), spaceId, itemId);
+    return { spaceId, itemId, revision, position, folded, bookmarked };
+  }
+
+  #applyRow(command: RowCommand): InlineRow | RowPromotion {
+    const { parentId, rowId } = command;
+    if (this.get(parentId)?.kind !== 'task') throw Error('Expected a parent task');
+    const stored = this.#db.prepare(`
+      SELECT id AS rowId, parentId, position, revision AS rowRevision, title AS rowTitle,
+             link, completed, childId, childId IS NOT NULL AS promoted
+      FROM inline_rows WHERE id=?
+    `).get(rowId);
+    if (command.action === 'create-row') {
+      if ((stored?.rowRevision ?? 0) !== command.revision) throw Error('Stale revision');
+      if (stored) throw Error('Row already exists');
+      const { title, link = null, completed = false } = command;
+      const inserted = this.#db.prepare(`
+        INSERT INTO inline_rows (id, parentId, position, revision, title, link, completed)
+        SELECT ?, ?, COALESCE(MAX(position), 0) + 1, 1, ?, ?, ?
+        FROM inline_rows WHERE parentId=?
+        RETURNING position
+      `).get(rowId, parentId, title, link, Number(completed), parentId);
+      return { rowId, parentId, position: inserted!.position as number, revision: 1, title, link, completed, promoted: false };
+    }
+    if (!stored || stored.parentId !== parentId || this.#isDetachedRow(rowId)) throw Error('Unknown row');
+    const before = inlineRowFromRow(stored);
+    if (before.revision !== command.revision) throw Error('Stale revision');
+    if (before.promoted) throw Error('Row already promoted');
+    const revision = before.revision + 1;
+    if (command.action === 'promote-row') {
+      const { childId } = command;
+      const { title, link, completed } = before;
+      const item = this.#applyItem({ action: 'create', operation: command.operation, id: childId, kind: 'task', title });
+      this.#db.prepare('UPDATE inline_rows SET childId=?, revision=? WHERE id=?').run(childId, revision, rowId);
+      this.#validateGraph();
+      return {
+        row: { ...before, revision, promoted: true, childId },
+        child: { ...item, parentId, sourceRowId: rowId, link, completed },
+      };
+    }
+    const { title = before.title, link = before.link, completed = before.completed } = command;
+    this.#db.prepare('UPDATE inline_rows SET title=?, link=?, completed=?, revision=? WHERE id=?')
+      .run(title, link, Number(completed), revision, rowId);
+    return { ...before, title, link, completed, revision };
+  }
+
+  #applyDependency(command: DependencyCommand): Dependency | RemovedDependency {
+    const { taskId, dependsOn } = command;
+    const before = this.getDependency(taskId, dependsOn);
+    if ((before?.revision ?? 0) !== command.revision) throw Error('Stale revision');
+    const revision = command.revision + 1;
+    const removed = command.action === 'remove-dependency';
+    const active = before && !before.removed;
+    if (removed && !active) throw Error('Unknown dependency');
+    if (!removed && active) throw Error('Dependency already exists');
+    if (!before) {
+      if (this.get(taskId)?.kind !== 'task') throw Error(`Expected dependency consumer task "${taskId}"`);
+      if (this.get(dependsOn)?.kind !== 'task') throw Error(`Expected dependency target task "${dependsOn}"`);
+    }
+    this.#db.prepare(`
+      INSERT INTO dependencies (taskId, dependsOn, revision, removed) VALUES (?,?,?,?)
+      ON CONFLICT (taskId, dependsOn) DO UPDATE SET revision=excluded.revision, removed=excluded.removed
+    `).run(taskId, dependsOn, revision, Number(removed));
+    this.#validateGraph();
+    const dependency = { taskId, dependsOn, revision };
+    return removed ? { ...dependency, removed: true } : dependency;
+  }
+
+  #validateGraph() {
+    // Row completion records planning progress. Graph satisfaction needs verified completion.
+    const tasks = this.#db.prepare(`
+      SELECT i.id, r.parentId FROM items i
+      LEFT JOIN inline_rows r ON r.childId=i.id WHERE i.kind='task'
+    `).all().map(row => ({ id: row.id as string, parentId: row.parentId as string | null }));
+    const dependencies = this.#db.prepare('SELECT taskId, dependsOn FROM dependencies WHERE removed=0')
+      .all().map(row => ({ taskId: row.taskId as string, dependsOn: row.dependsOn as string }));
+    const result = validateGraph({ tasks, dependencies });
+    if (!result.ok) {
+      const issues = [...result.errors.map(error => error.message), ...result.cycles.map(cycle => cycle.summary)];
+      throw new PlanningGraphError(`Invalid planning graph. ${issues.join(' ')}`);
+    }
+  }
+
+  get(id: string): Item | undefined {
+    const row = this.#db.prepare(`
+      SELECT i.id AS itemId, i.kind, i.title, i.revision AS itemRevision,
+             ${descriptionColumn},
+             (SELECT json_extract(e.result, '$.requirements') FROM events e
+               WHERE e.item=i.id AND e.space IS NULL AND e.rowId IS NULL AND e.dependsOn IS NULL
+                 AND json_extract(e.request, '$.action')='set-requirements'
+               ORDER BY e.revision DESC LIMIT 1) AS requirements,
+             origin.id AS originId, origin.parentId AS originParentId,
+             origin.link AS originLink, origin.completed AS originCompleted
+      FROM items i LEFT JOIN inline_rows origin ON origin.childId=i.id WHERE i.id=?
+    `).get(id);
+    return row && itemFromRow(row);
+  }
+
+  history(id: string): Item[] {
+    // The final event for a promoted row is also the child's creation event,
+    // even if the task was later moved under another parent.
+    return this.#db.prepare(`
+      SELECT result, sequence FROM events WHERE item=? AND space IS NULL AND rowId IS NULL AND dependsOn IS NULL
+      UNION ALL
+      SELECT result, sequence FROM events WHERE rowId IS NOT NULL
+        AND json_extract(request, '$.action')='promote-row'
+        AND json_extract(request, '$.childId')=?
+      ORDER BY sequence
+    `).all(id, id).map(row => {
+      const result = JSON.parse(String(row.result)) as Item | RowPromotion;
+      return 'child' in result ? result.child : result;
+    });
+  }
+
+  activitySnapshot(spaceId: string) {
+    return this.#transaction(() => {
+      const view = this.view(spaceId);
+      if (!view) return;
+      const visible = visibleTaskIds(view.entries);
+      const cards = view.entries.filter(e => e.item.kind === 'idea' || visible.has(e.item.id));
+      const spaceEvents = this.#db.prepare(`
+        SELECT sequence, item, revision, json_extract(request, '$.action') AS action FROM events
+        WHERE space=? AND (item IS NULL OR item IN (SELECT value FROM json_each(?))
+          OR json_extract(request, '$.action')='remove-placement')
+        ORDER BY sequence DESC LIMIT 60
+      `).all(spaceId, JSON.stringify(cards.map(e => e.item.id)));
+      return { cards, spaceEvents, edits: this.activity(spaceId, { limit: 100 })!.entries };
+    }, 'read');
+  }
+
+  activity(spaceId: string, { before, limit = 50 }: ActivityQuery = {}, root?: string): ActivityPage | undefined {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw Error('Invalid activity limit');
+    if (before !== undefined && (!Number.isSafeInteger(before) || before < 1)) throw Error('Invalid activity cursor');
+
+    // Read placements, folds and events from the same SQLite snapshot.
+    return this.#transaction(() => {
+      const view = this.view(spaceId);
+      if (!view) return undefined;
+      const visible = visibleTaskIds(view.entries);
+      for (const { item } of view.entries) if (item.kind === 'idea') visible.add(item.id);
+      if (!visible.size) return { entries: [] };
+
+      // Scope event subjects to the current subtree. Related endpoints can
+      // still be elsewhere in this space, subject to the same visibility rules.
+      let subjects = visible;
+      if (root !== undefined) {
+        if (!visible.has(root)) return undefined;
+        const nodes = new Map(view.entries.map(e => [e.item.id, e]));
+        subjects = new Set([root]);
+        for (const id of subjects) {
+          for (const row of nodes.get(id)?.rows ?? []) {
+            if (row.childId && visible.has(row.childId)) subjects.add(row.childId);
+          }
+        }
+      }
+
+      // Filter both ends before taking the extra event that proves another page exists.
+      const rows = this.#db.prepare(`
+        WITH visible(id) AS (SELECT value FROM json_each(?))
+        SELECT sequence, item AS itemId, revision, rowId, dependsOn,
+               json_extract(request, '$.action') AS action, json_extract(request, '$.childId') AS childId,
+               json_extract(request, '$.parentId') AS parentId, json_extract(request, '$.rowId') AS targetRowId,
+               json_extract(result, '$.kind') AS kind, json_extract(result, '$.title') AS title,
+               json_extract(result, '$.completed') AS completed
+        FROM events
+        WHERE sequence <= ? AND space IS NULL AND item IN (SELECT value FROM json_each(?))
+          AND (dependsOn IS NULL OR dependsOn IN visible)
+          AND (childId IS NULL OR childId IN visible)
+          AND (action != 'reparent' OR parentId IN visible)
+        ORDER BY sequence DESC LIMIT ?
+      `).all(JSON.stringify([...visible]), before === undefined ? Number.MAX_SAFE_INTEGER : before - 1, JSON.stringify([...subjects]), limit + 1);
+      const entries = rows.slice(0, limit).map(activityFromRow);
+      return rows.length > limit ? { entries, nextBefore: entries.at(-1)!.sequence } : { entries };
+    }, 'read');
+  }
+
+  // Provision lazily on write so opening an older fixture remains read-only.
+  preferences(space: string, viewer: string, update?: import('./preferences.js').Preferences) {
+    return this.#transaction(() => {
+      if (!this.#db.prepare('SELECT 1 FROM spaces WHERE id=?').get(space)) return undefined;
+      if (update) {
+        this.#db.exec(`CREATE TABLE IF NOT EXISTS view_preferences (
+          space TEXT NOT NULL REFERENCES spaces(id), viewer TEXT NOT NULL,
+          value TEXT NOT NULL, PRIMARY KEY(space, viewer)
+        ) STRICT`);
+        this.#db.prepare(`INSERT INTO view_preferences VALUES (?, ?, ?)
+          ON CONFLICT(space, viewer) DO UPDATE SET value=excluded.value`).run(space, viewer, JSON.stringify(update));
+        return update;
+      }
+      if (!this.#db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='view_preferences'").get()) return null;
+      const row = this.#db.prepare('SELECT value FROM view_preferences WHERE space=? AND viewer=?').get(space, viewer);
+      return row ? JSON.parse(String(row.value)) : null;
+    }, update ? 'write' : 'read');
+  }
+
+  listSpaces(): Space[] {
+    return this.#transaction(() => this.#db.prepare('SELECT id, title, revision FROM spaces ORDER BY id').all()
+      .map(row => ({ ...row, ...this.#repositories(row.id as string) }) as Space), 'read');
+  }
+
+  report(input: Parameters<typeof guardReport>[2]) {
+    return this.#transaction(() => {
+      guardReport(this.#db, this.#reportLocks, input);
+      return report(this.#db, input);
+    });
+  }
+
+  view(spaceId: string): SpaceView | undefined {
+    return this.#transaction(() => this.#view(spaceId), 'read');
+  }
+
+  // Trusted planners must see outstanding requests even under a folded parent.
+  // Keep ordinary canvas projections and historical reports scoped as before.
+  reviewSnapshot(spaceId: string) {
+    return this.#transaction(() => this.#view(spaceId, true), 'read');
+  }
+
+  #view(spaceId: string, pending = false): SpaceView | undefined {
+    const activeRowFilter = this.#hasDetachedRows() ? ' AND r.id NOT IN (SELECT rowId FROM detached_rows)' : '';
+    const rows = this.#db.prepare(`
+      SELECT s.id AS spaceId, s.title AS spaceTitle, s.revision AS spaceRevision,
+             i.id AS itemId, i.kind, i.title, i.revision AS itemRevision,
+             ${descriptionColumn},
+             (SELECT json_extract(e.result, '$.requirements') FROM events e
+               WHERE e.item=i.id AND e.space IS NULL AND e.rowId IS NULL AND e.dependsOn IS NULL
+                 AND json_extract(e.request, '$.action')='set-requirements'
+               ORDER BY e.revision DESC LIMIT 1) AS requirements,
+             p.revision, p.x, p.y, p.folded, p.bookmarked,
+             r.id AS rowId, r.parentId, r.position, r.revision AS rowRevision,
+             r.title AS rowTitle, r.link, r.completed, r.childId IS NOT NULL AS promoted,
+             child.itemId AS childId, parent.itemId AS originParentId,
+             origin.id AS originId, origin.link AS originLink, origin.completed AS originCompleted,
+             (SELECT json_group_array(json_array(d.dependsOn, d.revision, d.removed) ORDER BY d.dependsOn)
+              FROM dependencies d JOIN placements target
+                ON target.spaceId=s.id AND target.itemId=d.dependsOn AND target.removed=0
+              WHERE d.taskId=i.id) AS dependencies
+      FROM spaces s
+      LEFT JOIN placements p ON p.spaceId=s.id AND p.removed=0
+      LEFT JOIN items i ON i.id=p.itemId
+      LEFT JOIN inline_rows r ON r.parentId=i.id${activeRowFilter}
+      LEFT JOIN inline_rows origin ON origin.childId=i.id
+      LEFT JOIN placements child ON child.spaceId=s.id AND child.itemId=r.childId AND child.removed=0
+      LEFT JOIN placements parent ON parent.spaceId=s.id AND parent.itemId=origin.parentId AND parent.removed=0
+      WHERE s.id=? ORDER BY i.id, r.position
+    `).all(spaceId);
+    const first = rows[0];
+    if (!first) return undefined;
+    const space: Space = { ...this.#repositories(spaceId), id: spaceId, title: first.spaceTitle as string, revision: first.spaceRevision as number };
+    const entries = new Map<string, SpaceEntry>();
+    const dependencies = new Map<string, string>();
+    for (const row of rows) {
+      if (row.itemId === null) continue;
+      const id = row.itemId as string;
+      let entry = entries.get(id);
+      if (!entry) {
+        entry = { item: itemFromRow(row), placement: placementFromRow(row) };
+        if (row.dependencies !== '[]') dependencies.set(id, row.dependencies as string);
+        entries.set(id, entry);
+      }
+      if (row.rowId !== null) (entry.rows ??= []).push(inlineRowFromRow(row));
+    }
+    const view = { space, entries: [...entries.values()] };
+    const visible = visibleTaskIds(view.entries);
+    for (const { item } of view.entries) {
+      if (item.kind === 'task' && !visible.has(item.id)) delete item.description;
+    }
+    const reports = recent(this.#db, spaceId, new Set(entries.keys()));
+    parentProgress(view.entries, reports, visible);
+    for (const [id, updates] of reports) {
+      if (visible.has(id)) entries.get(id)!.updates = updates;
+      else if (pending && updates[0]?.stage === 'Review') entries.get(id)!.updates = [updates[0]];
+    }
+    for (const [id, json] of dependencies) {
+      if (!visible.has(id)) continue;
+      const entry = entries.get(id)!;
+      const pairs = JSON.parse(json) as [string, number, number][];
+      const scoped = pairs.filter(([target]) => visible.has(target));
+      if (!scoped.length) continue;
+      // Removed pairs still need their last revision for a subsequent add.
+      entry.dependencyRevisions = Object.fromEntries(scoped.map(([target, revision]) => [target, revision]));
+      const active = scoped.filter(([, , removed]) => !removed).map(([target]) => target);
+      if (active.length) entry.dependencyIds = active;
+    }
+    return view;
+  }
+
+  agentSelection(spaceId: string, update?: AgentSelection): AgentSelection | undefined {
+    const result = this.#selection(spaceId, update && {
+      revision: update.revision, itemIds: update.itemId === null ? [] : [update.itemId],
+    }, true);
+    return result && { revision: result.revision, itemId: result.itemIds.length === 1 ? result.itemIds[0] : null };
+  }
+
+  agentSelections(spaceId: string, update?: AgentSelections): AgentSelections | undefined {
+    return this.#selection(spaceId, update, false);
+  }
+
+  #selection(spaceId: string, update: AgentSelections | undefined, legacy: boolean): AgentSelections | undefined {
+    return this.#transaction(() => {
+      if (!this.#db.prepare('SELECT 1 FROM spaces WHERE id=?').get(spaceId)) return undefined;
+      const exists = this.#db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='agentSelections'").get();
+      const row = exists && this.#db.prepare('SELECT revision, itemId FROM agentSelections WHERE spaceId=?').get(spaceId);
+      const revision = (row?.revision as number | undefined) ?? 0;
+      const multi = this.#db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='agentSelectionMembers'").get();
+      const current = row?.itemId ? [row.itemId as string] : multi ? this.#db.prepare(
+        'SELECT itemId FROM agentSelectionMembers WHERE spaceId=? ORDER BY position'
+      ).all(spaceId).map(r => r.itemId as string) : [];
+      if (update === undefined) return { revision, itemIds: current };
+      if (update.revision !== revision) throw Error('Stale revision for agent selection');
+      if (legacy && current.length > 1) throw Error('Stale revision for agent selection: use multi-selection');
+      if (!Array.isArray(update.itemIds) || update.itemIds.length > 50) throw Error('Expected at most 50 tasks');
+      const itemIds = [...update.itemIds];
+      if (new Set(itemIds).size !== itemIds.length) throw Error('Expected distinct tasks');
+      const placed = this.#db.prepare(`
+        SELECT 1 FROM placements p JOIN items i ON i.id=p.itemId
+        WHERE p.spaceId=? AND p.itemId=? AND p.removed=0 AND i.kind='task'
+      `);
+      if (itemIds.some(id => typeof id !== 'string' || !placed.get(spaceId, id)))
+        throw Error('Expected a task placed in this space');
+
+      // Install on first write. The trigger also handles removals from older clients.
+      if (!exists) this.#db.exec(`
+        CREATE TABLE agentSelections (
+          spaceId TEXT PRIMARY KEY REFERENCES spaces(id),
+          revision INTEGER NOT NULL,
+          itemId TEXT,
+          FOREIGN KEY (spaceId, itemId) REFERENCES placements(spaceId, itemId)
+        ) STRICT;
+        CREATE TRIGGER clearAgentSelection AFTER UPDATE OF removed ON placements
+        WHEN NEW.removed=1 BEGIN
+          UPDATE agentSelections SET revision=revision+1, itemId=NULL
+          WHERE spaceId=NEW.spaceId AND itemId=NEW.itemId;
+        END;
+      `);
+      // Keep zero/one selections in the original column. Only a multi-selection
+      // needs member rows. Legacy upserts cannot replace an invisible group.
+      if (!multi && itemIds.length > 1) this.#db.exec(`
+        CREATE TABLE agentSelectionMembers (
+          spaceId TEXT NOT NULL REFERENCES agentSelections(spaceId),
+          itemId TEXT NOT NULL,
+          position INTEGER NOT NULL,
+          PRIMARY KEY(spaceId, itemId),
+          FOREIGN KEY (spaceId, itemId) REFERENCES placements(spaceId, itemId)
+        ) STRICT;
+        CREATE TRIGGER guardAgentGroup BEFORE INSERT ON agentSelections
+        WHEN EXISTS (SELECT 1 FROM agentSelectionMembers WHERE spaceId=NEW.spaceId)
+        BEGIN SELECT RAISE(ABORT, 'Use multi-selection'); END;
+        CREATE TRIGGER removeAgentMember AFTER UPDATE OF removed ON placements
+        WHEN NEW.removed=1 AND EXISTS (
+          SELECT 1 FROM agentSelectionMembers WHERE spaceId=NEW.spaceId AND itemId=NEW.itemId
+        ) BEGIN
+          DELETE FROM agentSelectionMembers WHERE spaceId=NEW.spaceId AND itemId=NEW.itemId;
+          UPDATE agentSelections SET revision=revision+1, itemId=(
+            SELECT min(itemId) FROM agentSelectionMembers WHERE spaceId=NEW.spaceId HAVING count(*)=1
+          ) WHERE spaceId=NEW.spaceId;
+          DELETE FROM agentSelectionMembers WHERE spaceId=NEW.spaceId
+            AND itemId=(SELECT itemId FROM agentSelections WHERE spaceId=NEW.spaceId);
+        END;
+      `);
+      if (multi) this.#db.prepare('DELETE FROM agentSelectionMembers WHERE spaceId=?').run(spaceId);
+      this.#db.prepare(`
+        INSERT INTO agentSelections (spaceId, revision, itemId) VALUES (?,?,?)
+        ON CONFLICT(spaceId) DO UPDATE SET revision=excluded.revision, itemId=excluded.itemId
+      `).run(spaceId, revision + 1, itemIds.length === 1 ? itemIds[0] : null);
+      if (itemIds.length > 1) {
+        const insert = this.#db.prepare('INSERT INTO agentSelectionMembers(spaceId,itemId,position) VALUES (?,?,?)');
+        itemIds.forEach((id, position) => insert.run(spaceId, id, position));
+      }
+      return { revision: revision + 1, itemIds };
+    }, update === undefined ? 'read' : 'write');
+  }
+
+  // Removed placements retain their last revision so re-adds can reject stale writes.
+  getPlacement(spaceId: string, itemId: string): Placement | RemovedPlacement | undefined {
+    const row = this.#db.prepare(`
+      SELECT spaceId, itemId, revision, x, y, folded, bookmarked, removed
+      FROM placements WHERE spaceId=? AND itemId=?
+    `).get(spaceId, itemId);
+    if (!row) return undefined;
+    if (row.removed === 1) return { spaceId, itemId, revision: row.revision as number, removed: true };
+    return placementFromRow(row);
+  }
+
+  getDependency(taskId: string, dependsOn: string): Dependency | RemovedDependency | undefined {
+    const row = this.#db.prepare('SELECT revision, removed FROM dependencies WHERE taskId=? AND dependsOn=?')
+      .get(taskId, dependsOn);
+    if (!row) return undefined;
+    const dependency = { taskId, dependsOn, revision: row.revision as number };
+    return row.removed === 1 ? { ...dependency, removed: true } : dependency;
+  }
+
+  close() { this.#db.close(); }
+}

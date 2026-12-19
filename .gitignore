@@ -5,3 +5,5 @@ mods/*/.claude-plugin/types/
 mods/*/tsconfig.json
 dist/
 evals/rules/results/
+
+/.ledger-worktrees/

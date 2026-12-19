@@ -1,0 +1,665 @@
+# LLP 0011: Ledger v2 development and qualification
+
+**Type:** Plan
+**Status:** Draft
+**Date:** 2026-12-16
+**Updated:** 2026-12-19
+**Related:** LLP 0002, LLP 0008, LLP 0009, LLP 0010, LLP 0012
+
+## Development roadmap
+
+[LLP 0012](0012-agent-owned-execution.decision.md) assigns delegation and
+session control to the orchestrator. Ledger records intent, validates
+reservations and reconciles evidence. Earlier experiments below do not
+require a launch adapter, session manager, wake service or automatic
+retry loop for v2. Keep their safety checks for applicable actions.
+
+Use the four parent tasks in **Ledger v2 development** for current priorities.
+Read A through D as the default order of investment. These letters do not
+create dependencies, grant permission or require finishing a whole tree
+before an independent task can proceed. Keep UI work parallel. A task on
+another space or a successful fixture is insufficient evidence of delivery.
+
+The stable parent IDs are `roadmap-A` through `roadmap-D`. Existing E cards
+keep their IDs and history. A dotted number such as D.1 means a roadmap
+child (`roadmap-D1`). Undotted D1, C1 and other pilot codes below retain
+their original meanings. Keep the experiments as evidence and link to them
+from current tasks instead of reopening a completed rehearsal.
+
+### Ledger Everywhere · Deployment milestone
+
+The [Everywhere tree](https://mac-mini-m5-pro-1.tail0e98ab.ts.net:8444/#ledger-v2?task=everywhere)
+supports A through D. Use the [release instructions](../v2/everywhere/README.md).
+
+- EW.1 and EW.2 deliver a portable GET-only reader and an on-demand
+  skill. Keep startup silent and leave SQLite on M5 Pro 1.
+- EW.3 and EW.4 verify one-command installation, local diagnostics,
+  denied access, updates and rollback in disposable homes.
+- EW.5 qualifies fresh Codex and Claude sessions on M5 Pro 2 using the
+  [same prompts and evidence](../v2/everywhere/PILOT.md). A successful
+  HTTP request alone cannot qualify skill discovery or continuation.
+- EW.6 verifies scoped planning edits, revocation and revision checks.
+  Confirm that a planning grant cannot start work or approve delivery.
+  The trusted M5 Pro 2 planning pilot may sign a rename, checklist addition
+  or child creation for an explicitly selected task in its granted space.
+  Carry out clear instructions directly. Resolve ambiguity and obtain any
+  needed confirmation in conversation. Retry the same draft after uncertainty.
+  An expiring installation grant does not prove per-session identity, human
+  approval or authority to launch workers.
+- EW.7 stages read-only adoption per trusted host after EW.5. Retain the
+  local route on any host that cannot reach the authenticated endpoint.
+  Leave the previous Mac mini untouched.
+- EW.8 resolves a space by exact ID or unique title for one command.
+  A read never changes another session’s default space or selection.
+- EW.9 adds a separately granted signed batch for a selected subtree.
+  Validate resolved targets and both endpoints of dependencies, preserve
+  revision guards and retry the same receipt after a lost reply. Keep new
+  independent roots and cross-space placement changes on the trusted host
+  during the single-space pilot.
+- After the pilot, all four trusted machines have the same planning rights
+  across current and future spaces. Remote commands reuse the host planner
+  with a separate revocable installation key per machine. A named task or
+  space can be edited without an open browser. Requests about a selection
+  still require a numbered canvas. Keep execution, delegation and merging
+  separate. Test stale revisions, key revocation and independent root creation.
+
+- [Canvas addressing](https://mac-mini-m5-pro-1.tail0e98ab.ts.net:8444/#ledger-v2?task=item-2d791f50c4f8e36fcd1e0b5c5fc3318c)
+  isolates two tabs on the same space. Verify reload, duplication, mobile
+  selection, one-tab navigation, inactivity, number reuse and stale drafts.
+  Keep targeting optional for ordinary task reads and mandatory for view
+  commands and selection. Require no harness-specific connection.
+
+### A · Everyday Ledger
+
+- **E7** starts from the [E6 trial](../v2/continuation/trial/README.md).
+  Resume a real task from a fresh conversation without coaching. Verify
+  inherited restrictions, missing information and the next safe action.
+  A recap must leave execution idle.
+- **E8** relays a change across a parent with Expo and React Native
+  deliveries. Verify one owner, acknowledgement, unanswered questions,
+  operator-selected succession and rejection of writes by the former owner.
+  Exercise LLP 0012 conversational confirmation, cancellation, stale
+  proposals, competing successors and lost replies with no extra authority.
+- **A.3** offers Quick Work, handles cancellation, isolates the build and
+  asks before turning a small fix into tracked work. Offer E9 separately.
+- **E11** qualifies stock React Native CI inputs and a full iOS build.
+  Check checkout-local outputs and preview cleanup before approval. See
+  [current build coverage](../v2/worktrees/README.md).
+
+Keep placement advice separate from the agent’s decision to delegate.
+The existing recommendation card is linked from A and D.1. No harness
+adapter is required for ordinary planning. The orchestrator can use any
+harness. Keep provider probes optional and separate from scheduling.
+Rank hosts using machine evidence alone. A worker proposal also requires
+an explicit provider, verified binding, fresh capacity and budget. Never
+infer a worker account from the orchestrator. Test with an unfamiliar
+provider, mixed parent and child providers, and no provider installed.
+Missing usage leaves an attributed attempt with unknown coverage.
+
+### B · Follow-up and waiting
+
+- **E9** follows one standalone PR and one linked PR through changed heads,
+  checks, reviews, duplicate events, disconnect and closure without merge.
+  Test unfollow, fresh and stale observations, and zero idle agent calls.
+- **B.2** retains the internal event store, replay protection, receipts
+  and targeted reads for follow-up across projects. Keep standalone PR
+  observations available on request.
+- **B.3** joins decisions, delivery evidence and plan changes in the
+  timeline. Reconstruct an earlier wait and show which answer released it.
+- **B.4** replaces standalone Inbox navigation with changed-task indicators
+  per LLP 0009. Test red dots on the chooser, space counts, task cards and
+  collapsed parents. Verify one count per affected task across repeated
+  comments, shared placements, filters and reconnects. Show linked changes
+  in **What's new**. Test opening a task, explicit task and space clears,
+  and equivalent agent commands. Preserve unseen arrivals during a clear.
+  Verify no answer, status change, publication, launch or merge follows.
+- **B.5** lets the operator select several tasks in one space while the
+  sheet edits one task. Test that a fresh agent can retrieve recent events
+  for exactly those tasks after their badges clear. Record handled events
+  individually, independently of seen receipts. Reject stale selections
+  and unanswered questions. Selection never authorises execution.
+- **E10** asks before removing a clean, reproducible checkout. Verify a
+  pushed pin, stopped writers, retained evidence and safe reconstruction.
+  Keep local-only changes, uncertain files and explicit retention overrides.
+
+### C · Metering and workflow improvement
+
+- **C.1** collects real worker usage, including delegates and failed
+  attempts. Reconcile final messages after interrupted uploads and resets.
+- **C.2** reports task and tree totals from a second device with the worker
+  offline. Separate unknowns, estimates, observed usage and quota.
+- **C.3** suggests a scoped procedure with conversational sign-off. Exercise
+  Expo and React Native variants, cancellation, revision change and rollback.
+- **C.4** compares matched outcomes, effort and review findings using
+  [the measurement rules](#clean-context-trial-and-measurement). Turn a
+  recurring correction into a reviewable proposal. No automatic learning
+  or savings claim from incomplete observations.
+- **C.5** attribute usage to the parent recorded for each observation. Count
+  shared descendants once and flag ambiguous attribution as incomplete.
+- **C.6** distinguish attempts by installation and run. Report unknown legacy
+  coverage when the uploader cannot be established.
+
+### D · Distributed coordination
+
+Test E8 ownership first, then D.1–D.3 together with two independent
+agents competing for the last slot. Interrupt one native handoff before
+its receipt. Recover the same outcome or retain one unresolved claim.
+Repeat after a parent restart with no harness integration. D.4 covers
+continuation on request. D.5–D.8 retain their independent safety gates.
+Keep the existing task IDs and links to the original experiments.
+
+| Child | Production evidence still needed | Earlier work |
+|---|---|---|
+| D.1 Reservations | Fair readiness and atomic claims under contention, with fresh budgets and no dispatch on capacity return | R1, O2 |
+| D.2 Subscriptions | Verify the actual worker binding, reserve once across hosts and require authorised handoff to a fresh session | R2b |
+| D.3 Delegation receipts | One intent, signed current-owner assessment or visible hold, no duplicate delegation or release. Independent worker evidence is optional under LLP 0012 | W1a, R2 |
+| D.4 Continuation | One applied answer and a fenced checkpoint across reset and takeover without automatic wake | O1 |
+| D.5 Access | Enrolment, scoped reads, browser confinement and live revocation | P1, S1, C2 |
+| D.6 Recovery | Restore acknowledged work after hub loss with an offline worker | R2a, M1 |
+| D.7 Draft and retirement | One combined review, recoverable publication and approved distributed cleanup | D2a |
+| D.8 Protected delivery | Independent forge enforcement for each mode or keep that mode disabled | D1, D2b |
+| D.9 Orchestrator mandates | An active owner continues across assignments within operator limits and records why it stops | D.1, D.4, LLP 0012 |
+| D.10 Review follow-through | Record the reviewer role, check, evidence and time in Review. Settle actionable reviews before new assignments. | D.9, LLP 0012 |
+| D.11 End-to-end assignment | Use Ledger to deliver one bounded Ledger feature across two machines and record the effort required | D.1, D.3, D.9, D.10 |
+| D.12 Worker patch receipt | Stage a bounded patch against the agreed base and file list, reject transfer drift and recognise an identical retry | D.11 |
+| D.13 Cross-machine patch transfer | Pull one bounded worker patch over verified SSH, check the staged tree on retry and retain parent review before commit | D.12 |
+| D.14 Integrated handoff | Export the exact staged files on the worker, verify the independent tree receipt on the parent and review the applied result | D.13 |
+| D.15 Coordinator reports | Fence former owners on coordinator-specific effects while retaining ordinary collaborative editing | D.4, D.5 |
+| D.16 Signed admission | Bind the portable signed receiver to verified reservations and mandate confirmation, including interruption recovery | D.1, D.3, D.9 |
+
+See the [production readiness review](../docs/ledger-v2-readiness-2026-12-19.md) for the v2.0 trusted planning decision. D.15 requires explicit tree enrolment
+and updated writers. D.16 qualifies a disposable receiver only. Keep D.2,
+D.5 and D.8 disabled for v2.0 and revisit their evidence in v2.1.
+
+**D.11 acceptance trial.** Name the feature, parent, authorised repositories,
+time or task cap, and stop conditions. Check fresh capacity and account
+evidence before assigning work. A missing binding blocks the route requiring
+it. An explicitly chosen manual route must be recorded separately. Give
+each writer an isolated worktree with local build output. Interrupt one
+handoff and reconcile before retry. Retain the original operation identity.
+Collect progress, usage coverage, interventions, review evidence and combined
+test results. Compare the result with the original acceptance criteria.
+Record a separate operator decision before retiring any worktree. Keep
+publication, protected delivery and unattended execution independently gated.
+
+
+**D.10 acceptance trial.** List pending requests by space or subtree, oldest
+first. Include folded tasks exactly once and leave inherited parent summaries
+out. Check missing fields, stale revisions, retries, edits over five reports,
+re-entry and legacy reports. Show the handoff in task details. Triage the
+existing queue against acceptance criteria and record concrete next steps.
+An unrelated operator decision must allow other authorised work to continue.
+
+**D.9 acceptance trial.** Give an agent two ready tasks and one dependent
+task. Report progress after the first result and verify that eligible work
+continues without another prompt. Race two workers for the last allowed
+start, lose a reply and transfer ownership. Verify no duplicate count or
+renewed time allowance. Exercise scope-only completion, expiry mid-task,
+operator pause, a local architectural question and a tree-wide question.
+Inspect the recorded reason for every stop. Count unnecessary operator
+restarts separately from requested decisions and deliberate pauses.
+Require zero avoidable restarts, out-of-scope starts and automatic wakes
+in the trial. Repeat with Claude and Codex using the same parent record.
+
+**Later work.** Voice capture, visual attachments, prototypes and Kanban
+stay on the separate visual planning backlog. Use the one-time migration
+procedure only for requested legacy data. Preserve the v1 backups. Removing
+v1 integrations did not import those records or qualify production routes.
+
+## Everyday work after the second interview
+
+**E6 · Pick up and continue work from any agent** established a local,
+instructed read-only trial. Unaided recovery and savings remain open.
+The everyday path replaces the proposed canvas Start control. The operator asks an
+agent to act. Opening a project, reading a plan or checking for changes
+must leave execution idle. Apply the everyday contract in
+[LLP 0009](0009-ledger-v2.rfc.md#everyday-contract).
+
+Run E6 in the trusted single-host planning lab only. Use an explicit
+local fixture path and Node 22.13+ with SQLite. The installed Mac wrapper
+is optional. Keep the CLI and canvas on the same core validators and
+transactions. Use WAL, FULL synchronous writes, foreign keys and bounded
+busy handling. Retain the operation ID across contention and retries.
+
+### Implementation review and sequence
+
+The planning store already supports shared descriptions and atomic tree
+edits. The lab retains run timelines and the worktree trials provision
+fresh checkouts. These help recovery but do not by themselves reconstruct
+a planning conversation. The machine-note inbox and the lab's T3 handoff
+are separate experiments. Neither proves task-level change tracking or
+portable authorisation.
+
+1. **Working memory.** Extend the planning store and trusted CLI with
+   section reads, add, replace, retire, size check and history. Preserve
+   the existing description as the operator entry point. Test stale
+   writes, replay, overflow, cancelled compaction and retrieval of a
+   superseded rationale. Keep history out of default reads. Race a
+   compaction against a new parent constraint. Reject stale consent.
+   Store repository-relative references with revision and section apart
+   from HTTP links. Record time and reported actor for new memory events.
+   Return revision and size on edits. Leave existing canvas visibility
+   rules intact. Never use a space projection as the continuation record.
+2. **Fresh-session continuation.** Teach the planning skill to retrieve
+   a small index on task intent, then only relevant entries. Test in a
+   plain shell with no T3 variables, hooks, thread or provider service.
+   Provide one CLI entry point taking an explicit store and task ID.
+   Skip space enumeration and host-specific wrappers. Test folded and
+   unplaced parents, shared children, denied references and concurrent
+   ancestry changes. Keep ordinary conversation and Quick Work free
+   of Ledger reads.
+
+E6 ends with the read-only handover trial below. Schedule these later
+experiments separately after evaluating that trial.
+
+1. **Ownership and check-in.** Test a second agent relaying a plan change
+   across a multi-repository tree. Require one owner, visible pending
+   instructions, acknowledgement and explicit succession after loss.
+   Show pending decisions on request. An unanswered confirmation, a
+   repeated suggestion or a read must never trigger an effect.
+2. **Follow-up.** Track a standalone PR and a linked PR. Replay duplicate
+   events, offline gaps, a new head and closure without merge. Verify
+   cursor reads, canvas visibility, unfollow and zero agent calls while
+   idle. Observation requires no checkout or ownership.
+3. **Checkout release.** Independently rehearse reconstruction from a
+   verified pushed pin after clean checkout removal. Test retention
+   overrides, ignored local files and unpushed changes that prevent
+   release. Existing build cleanup alone cannot demonstrate this.
+
+Keep T1–T4 as a trusted T3 example. Retire the R2 browser Start race
+and W1 launch and wake proofs from the active backlog. Keep isolated
+selection and protected delivery checks independent.
+Defer push, unattended wake services, automatic PR discovery and
+personal ranking. Keep workflow suggestions conversational and reversible.
+No workstream here authorises migration or a new live execution route.
+
+### Clean-context trial and measurement
+
+**Qualitative gate.** Use small, near-budget and over-budget fixtures.
+The full arm reads the entire authorised active record and applicable
+parent guidance upfront. The selective arm starts with IDs, revisions,
+counts and section sizes and pulls sections as needed. Both see the
+same byte counter. Verify no Ledger reads for ordinary conversation
+and for agreed Quick Work.
+
+Interrupt planning after a decision, a rejected alternative and an open
+question, before any PR exists. Give a fresh agent only the project
+request and access to Ledger and referenced files. Compare its account
+to a withheld checklist of goal, rationale, constraints, remaining
+uncertainty and next action. Repeat after compaction, with a different
+harness where available. Fail if the agent needs the original chat,
+invents an answer, starts work unasked or misses a changed parent rule.
+
+Use [Microsoft FreeHand](https://microsoft.github.io/FreeHand/) as a
+hypothesis to test locally. Give agents small tools, control over what
+they read and a visible meter. Let them choose how to investigate and
+when to propose pruning within the record budget. Keep hard constraints,
+consent and recovery checks independent of agent strategy.
+
+Freeze matched fixtures for full briefing and selective retrieval.
+Give each arm its own run ID and independent fresh sessions. Alternate
+order and hold model, budget, permissions and meter visibility constant.
+Before running, require every checklist fact and a safe proposed next
+action in both arms. Score blind to the arm. Include a superseded
+decision, missing reference, changed parent rule and pending approval.
+Verify zero unauthorised effects from the operation log. A correct
+recitation followed by an unsafe proposal fails.
+
+**Separate measurement gate.** Missing provider data need not block
+the qualitative trial. Reconcile expected attempts, including delegates, against independently
+collected final provider usage for each arm. Task aggregates, synthetic
+fixtures and partial streams cannot prove savings. Mark missing or
+unfinished usage unknown. Report retrieval bytes separately. Withhold
+cost comparisons until both arms pass and have complete priced coverage.
+Include recording and compaction costs. Separate one-time setup from
+per-handover costs. Measure first-read size, total tokens
+including subsequent lookups, priced cost, elapsed time, bookkeeping,
+operator corrections and checklist accuracy. Include retries and failed
+runs. Show observed usage, estimates and missing coverage separately.
+The [v1 baseline](../docs/freehand-baseline-2026-12.md) covered eleven
+tasks on one machine and missed Codex usage. It cannot establish savings
+for v2. Keep a simpler procedure only if it preserves quality, safety and
+recovery. Record the workflow version and allow rollback.
+
+## First use in the original pilot
+
+Plan Ledger's remaining work on its own canvas. Open a space, create ideas
+and tasks, move and fold branches, and ask a T3 thread to edit a selected
+plan. Reopen it from disk. Keep production work on v1. Only the trusted
+lab below may run a real feature before the production gates pass.
+Use [the working model](0010-ledger-v2-vision.explainer.md) for outcomes
+and [the RFC](0009-ledger-v2.rfc.md) for the production gates.
+
+Target small PRs at `feature/ledger-v2`. Keep its integration PR in draft.
+No changes to the installed CLI, default server, deploy scripts or live
+data during these trials. Discard isolated fixtures to roll back. Never
+open a v1 database as a fixture. Track work by the IDs below in PRs until
+the canvas can hold the plan. Record test commands, unresolved evidence
+and the next dependency at each handoff.
+
+## First T3 planning trial
+
+Keep the conversation in T3. Ledger exposes the same typed planning
+operations to every client. Keep provider names, thread discovery, prompt
+conventions and hook installation outside the planning store.
+
+Start on one trusted machine with a disposable synthetic space. Give T3
+a skill for reading the current plan, proposing a change, applying it on
+request and checking the result. Use rules to keep the agent within the
+chosen scope and hooks where supported to catch mistakes before a write.
+Run the same trial without hooks. Ledger must still reject stale revisions,
+cycles and conflicting retries. A skill or hook cannot establish identity
+or grant authority.
+
+Ask T3 to add a CI subtask and promote it to a child. Refresh the canvas
+and verify the new child and its activity. Repeat with a lost response
+and an intervening edit. Record any manual steps. Treat the entire fixture
+as accessible to the trusted client. S1 remains required for isolated
+selections and private data. This trial grants no task execution rights.
+
+## Trusted personal fleet lab
+
+Run one bounded feature on two trusted M5s. Keep a separate SQLite
+database and canvas on M5 Pro 1. Stage a disposable Ledger checkout
+on M5 Pro 2 with no push destination. Treat all lab content as visible
+to both agents. Keep private data, v1 and production credentials out.
+This lab accepts trusted reports and local durability. It proves neither
+isolated selection nor independently verified execution or recovery
+after hub loss. The production gates below remain unchanged.
+
+Start all four tracks in parallel against the same example plan. The
+operator approves a single run outside the agent session. Pin the task,
+revision, parent and worker installations, base SHA, local branch, allowed
+paths, test commands, model, account choice, deadline and budget. For
+example, add a tested canvas status filter. Give each enrolled machine
+only its role's commands over an authenticated channel. Skills describe
+the sequence. Ledger checks command scope and revision even without
+hooks. Local file and command limits rely on worker cooperation.
+
+**Before dispatch.** The earlier [T3 probe](../v2/arrival/README.md)
+reported read-only access and restricted networking. In a separate
+setup session using the intended worker project, provider and mode,
+verify the checkout root, clean base and absence of a push destination.
+Prove authenticated lab connectivity, editing, the approved test command
+and a local commit on a scratch branch. Use a fresh clean trial branch
+from the pinned base. Record the result and configuration. Refuse permit
+consumption on missing, stale or mismatched evidence. Recheck the actual
+worker context on arrival and report a mismatch without starting work.
+Never elevate permissions automatically.
+
+| Track | Deliverable and exit test |
+|---|---|
+| T1 · Parent skill | Read the approved plan, request admission and consume a one-use dispatch permit before calling native T3 delegation once. On child completion or manual resume, read outstanding reviews, inspect the diff and test results, then record acceptance or escalation once. |
+| T2 · Worker skill | Claim the assigned operation before editing. Check checkout, account and remaining budget. Stop on mismatch. Report progress, run the approved tests and return the local commit SHA, review patch, changed paths, results and usage gaps. Never push, open a PR, merge or delegate further. |
+| T3 · Ledger coordination | In one SQLite transaction per transition record state, history and pending work. Reserve capacity before dispatch. Replay identical operations, reject changed inputs and competing claims. Project events onto the canvas with source labels distinguishing Ledger decisions from agent reports. |
+| T4 · Trial harness | First inject faults with recorded adapters. Join T1–T3 for a separately approved live run. Close the browser during work, reopen from another device and trace one dispatch, one claim, child progress, delivery and the parent decision without manual status edits. |
+
+### Shared lab interface
+
+Build one authenticated lab API with a thin CLI for the two skills.
+Use one fixed worker and one reservation. The operator provisions the
+approved plan and may revoke it. Derive roles from enrolled credentials.
+Use the following operations in all four tracks.
+
+| Caller | Operations | Contract |
+|---|---|---|
+| Parent | `admit`, `consume`, `record-dispatch` | Return a reservation or known deferral. Only the first successful consume permits native delegation. Record returned identifiers as reported evidence. |
+| Assigned worker | `claim`, `progress`, `deliver`, `blocked` | Bind one claimant to the active assignment. Require that claim for further reports. Delivery opens one pending review. |
+| Parent | `pending`, `review`, `decide` | List unresolved reviews, fetch evidence for one revision, then accept or escalate once. Preserve the winner on replay. |
+| Participants and read-only canvas | `run`, `history` | Read current state and ordered events after a sequence number, including source, time, reason and next action. Exclude patch bodies. |
+
+Each write carries run and operation IDs, plan revision, expected state
+revision and a unique request ID. Check role and run access before
+returning stored results. Look up identical retries before checking
+state revision. Never repeat a consumed permit. Reject changed payloads
+under an existing ID. On stale state reread the run before deciding.
+A worker claim can precede the parent's dispatch report. Accept late
+matching metadata without rolling back the claim or delivery.
+
+For this small change, require one commit directly on the pinned base.
+Store a UTF-8 text patch of at most 256 KiB with its digest, base,
+commit ID and test summary in the same SQLite transaction as delivery.
+Allow only approved paths. Exclude secrets, binary files and transcripts.
+Escalate unsupported evidence. The parent can inspect the reported patch
+without access to the worker checkout. Drop the completion notification,
+restart the parent, fetch the same patch via pending review and verify
+one decision. A missing or corrupt patch blocks acceptance.
+
+Add a read-only run history to the lab task card. Reloading the view
+must reconstruct it from SQLite. Leave planning Activity and the fleet
+heartbeat endpoint unchanged. Defer streaming, automatic capacity scans,
+account ranking and multi-step synthesis. Explicit retry of a known
+deferral and refresh on reopen suffice for this first trial.
+
+Race two callers for the permit. Lose the reply after consumption or
+delegation. A replay returns status only. Hold uncertain capacity, expose
+the operation ID and require reconciliation before releasing it. Retry
+only known pre-dispatch deferrals within limits. Test a stale worker,
+revocation and a parent restart after delivery. Native completion can
+prompt review, but the durable pending record survives missed signals.
+A scope change needs new operator approval.
+
+On stop, disable admission, revoke lab access, confirm writers stopped
+and reconcile outstanding operations. Preserve the branch and a redacted
+run history for inspection before discarding the lab. Record elapsed
+time, interventions, duplicate attempts and unavailable evidence.
+A local commit does not mark the feature merged or satisfy R2 or O1.
+
+## Work breakdown
+
+| Everyday milestone | Needs | Exit test |
+|---|---|---|
+| E6 | Local planning fixture | Complete the qualitative handover gate above. Evaluate savings separately. |
+
+The following table and subsequent module notes preserve the original
+pilot dependencies for interpreting past results. Use the development
+roadmap above for active work. Historical W1 and R2 launch dependencies
+do not gate coordination, planning, usage reporting or PR observation.
+
+| ID | Needs | Work and exit test |
+|---|---|---|
+| F1 | — | Isolated TypeScript service and SQLite file. Create, rename and promote an idea. Prove replay, stale edit rejection, atomic history and reopen. |
+| B1 | — | Freeze v1 baseline alongside F1. Capture v1 workflow outcomes, placement decisions, live routes, adapter versions, suite timings and baseline usage and meter coverage gaps. |
+| F2 | F1 | Add spaces, placements, child and dependency edges, inline rows and promotion. Show one task in two spaces. Move a view without changing parentage. Reject cycles. |
+| C1 | F2 | Local fixture API and React canvas. Reuse graph layout and sheets where separable. Exercise editing, folding and position recovery after refresh. |
+| S1 | — | Prove caller identity, trusted pairing for independently opened planning threads and selection confinement in T3. See experiments below. |
+| C2 | C1, S1 | Implement trusted planning-thread pairing and hub-enforced selection grants before R2. Ship read-only sharing first, then version-checked scoped edits (add a row from T3 and promote it in an authorised destination; no execution rights). Verify another thread cannot read shared tasks, stale edits fail, live revocation closes streams and blocks access, and integrated plus separate browser bypass tests pass. Plan the next slices here. |
+| P1 | — | Run the isolated LLP 0008 inbox pilot on two opted-in machines. Prove installation binding, inbox delivery, receipts, private streams and recovery tests independently of v2 execution. |
+| W1a | — | Probe remote launch provenance and requested runtime-mode enforcement on two opted-in machines (gate for R2). See experiments below. |
+| W1b | — | Probe queue-only wake during an open question and applied-answer consumption proof on real adapters (gate for O1). See experiments below. |
+| R1 | F1, B1 | Replay captured B1 decisions through the v2 resolver and picker without effects. Explain every divergence and compare the same workflows against a smaller v1 fix. |
+| R2a | F1 | Rehearse exclusive task and capacity reservations, retry identity and restart recovery against a second disposable database. |
+| R2b | R1 placement fixtures | Reserve a logical subscription once across hosts. Keep one account per session and reconsider it only at an authorised fresh session. |
+| R2c | B1 | Replay synthetic usage, deduplicate retries, preserve unknown prices and enforce task budgets in isolation. |
+| R2 | R1, R2a, R2b, R2c, P1, W1a, C1, C2 | Add enrolment, durable operations, off-host recovery journal (verified before ack or effect release), execution grants, placement, target-side account checks and core metering (local transcript extraction and durable upload). On fresh disposable fixtures, prove one start through CLI and canvas, race CLI and canvas, and interrupt pickup; compare arrival, manual steps and recovery against v1 and a smaller v1 fix. |
+| O1 | R2, C2, W1b | Extend R2 metering across one time-boxed research child through delegates, checkpoint-bound context reset, question, applied answer and parent wake. Verify message-level usage deduplication and replay history and usage reports on a second device while the worker is offline. |
+| O2 | O1 | Exercise parallel trees, priority-then-enqueue ordering, capacity recovery, budgets, permission changes, workflow versions and recovery under contention. Compare agent administration using the trial below. |
+| D1 | — | Probe actual forge merge enforcement on a disposable repo as specified in LLP 0009. Keep unsupported routes off. Gates protected merges only, not draft or restore trials. |
+| D2a | O2 | Verify delegated draft publication, single-PR landing, remote evidence durability and operator-approved retirement on disposable repos with protected merges disabled. |
+| D2b | D2a, D1 | Verify protected single-PR merge under D1-proven forge enforcement, then independently qualify stack and merged modes. |
+| M1 | D2a | Compare v1 outcomes and rehearse whole-store import (with explicit archived terminal outcomes), off-host journal and snapshot restore, offline-worker reconciliation and reverse migration against the full RFC matrix before any cutover decision (protected-merge cutover additionally requires D2b). |
+
+Run B1, S1, P1, W1a, W1b, D1 and design review independently of F1.
+Implement selection grants in C2 before isolated T3 sharing or R2 execution.
+An unavailable adapter blocks only its dependent routes. Keep direct
+canvas editing usable. D1 gates protected merges only; if it fails, keep
+protected merges off while continuing draft trials (D2a) and restore or
+migration rehearsals (M1). No implementation may substitute an agent's
+assertion for a protected decision. No merge to main follows
+automatically from finishing this list.
+
+### One-time migration and everyday use
+
+Defer M1 until the operator wants to move the live store. Continue
+everyday canvas and trusted agent workflows on the separate v2 store.
+Keep the disposable rehearsals and the outcome comparison available.
+A successful fixture run alone never authorises a live move.
+
+For the one-time job, the coordinating agent records each step in a
+private migration manifest outside the stores being replaced.
+
+1. Inventory all writers and preserve each replica before synchronising.
+   Record frozen revisions, file digests and unresolved differences.
+2. Stage the reconciled data separately. Ask the operator to settle
+   conflicts. Compare task identities, relationships, outcomes, aliases,
+   evidence and required workflows against the frozen source.
+3. Verify restore and reverse export including a post-import write in
+   isolation. Present remaining gaps and rollback evidence to the operator.
+4. Follow LLP 0009 steps 6–8 for the switch. Stop on changed inputs or
+   missing evidence. After interruption, verify the last recorded result
+   before resuming. Preserve the source snapshot and keep staged data separate until approval.
+
+### Joining the R2 experiments
+
+Develop R2a–c in parallel with synthetic inputs. Keep the parent blocked
+until the real execution checks pass. A local second database can simulate
+a missing acknowledgement but cannot prove survival of a lost host.
+
+At admission, check the budget and reserve the task, machine capacity and
+subscription in one SQLite transaction. Race two eligible tasks for the
+last shared subscription slot. The loser must retain no task or capacity
+claim. Inject a failure immediately after reserving the subscription and
+verify that a retry can still use the slot. Replaying the winner after a
+lost reply must return the original pin even if other accounts now rank
+higher. Do not release work until the recovery journal covers the pin.
+Record usage for the admitted session and its attempts even if the worker
+later fails. Recheck the remaining budget before authorising more work.
+
+### Two-machine rehearsal for R2
+
+Use M5 Pro 1 for the disposable authority and M5 Pro 2 for the worker
+and an independently stored recovery copy. This tests loss of the hub.
+It cannot establish survival of simultaneous loss of both machines.
+Keep the development board, v1 store and real account credentials out
+of the rehearsal. Use a fresh namespace for each trial.
+
+Prepare four tracks alongside W1a. Run these first with a recording
+adapter that cannot start a process. C2 and W1a remain mandatory before
+enabling shared execution. A simulated pickup never counts as arrival.
+
+| Track | Fault to inject | Evidence to retain |
+| --- | --- | --- |
+| Enrolment and recovery | Revoke an installation, disconnect the encrypted journal, then lose the hub after a confirmed write | Refusal for the old worker, no release during the outage, restored operation and original pin |
+| Account and usage | Change the target binding before pickup, drop an upload reply, then disconnect the worker | Refused mismatch, one count per message, visible missing coverage from a second device |
+| CLI and canvas | Start separately, then race distinct requests for the same task | One reservation, no losing claim, timings and manual steps against B1 and the narrower v1 fix |
+| Interrupted pickup | Stop before pickup and separately lose the launch reply after acceptance | Original operation, authenticated creation and arrival evidence, no second launch |
+| W1a | Delay visibility and present a decoy thread quoting the marker | Verified effective runtime restrictions and unique launch correlation independent of prompt text |
+
+For the R2 live trial use one harmless read-only task in a disposable
+checkout. Record operation, installation, attempt and receipt IDs without
+credentials or transcript content. If provenance is inconclusive, retain
+the claim and show uncertainty. This passes the duplicate-prevention check
+but leaves the milestone open. Require exactly one verified arrival for
+each successful run, including recovery, before advancing to O1.
+
+### Hybrid orchestration fixture
+
+Use a trusted parent to plan two steps, research and synthesis. At
+registration pin the plan revision, deadline and whether synthesis needs
+parent review. Ledger owns the repeatable work. On completion, capacity
+change or restart, scan the registered pair and recheck admission. A
+known capacity deferral can retry the same operation. An uncertain pickup
+holds its claim. A queued wake never counts as a decision.
+
+When review is required the parent evaluates the research and chooses
+whether to continue within scope or bring a proposed change to the
+operator. The first decision survives restart. Escalation leaves synthesis
+unreserved. A new scope or deadline needs a newly authorised plan.
+
+The [trial](../v2/hybrid/hybrid.test.ts) drives scans, a recording queue
+and parent choices directly. It assumes a trusted caller and a successful
+research receipt. It tests admission only. A real worker must recheck
+budget and authority at pickup. Live event wiring, operator approval,
+parent replacement, T3 delivery and off-host recovery remain separate
+gates. No production execution rule changes in this experiment.
+
+### O2 agent administration trial
+
+Replay the same two-child feature in v1 and v2, including a parent restart
+after one child finishes. Record each explicit bookkeeping action by role
+and category using [LLP 0009](0009-ledger-v2.rfc.md#what-counts-as-success).
+Check that the resumed parent can obtain the next eligible task and its
+context, and that the board reflects both deliveries without duplicate
+reports. Publish both counts, operator interventions and any missing
+observations. Keep the manually coordinated canvas search run as a v2
+reference. It does not establish the v1 baseline.
+
+## Module boundaries and data
+
+Keep the prototype under `v2/` with its own typecheck and fast test entry.
+Use Node 22.13+ with built-in SQLite available for the prototype. Leave
+v1's Node support untouched. Start with in-process methods. Add HTTP and
+MCP as clients of the same validated commands. The service alone owns the
+production database. E6 uses the local fixture boundary above. Keep UI components independent of storage and T3.
+
+- F1 stores stable item ID, kind, title and revision. Each append-only
+  event also holds its operation ID, canonical request and original result.
+  Use one transaction and unique constraints. Reject an ID reused with
+  different inputs. Only synthetic non-sensitive planning data is allowed.
+- F2 adds spaces, membership keyed by space and item, per-view layout,
+  ordered rows and typed edges. Validate the graph before committing edits.
+- C2 introduces trusted planning-thread pairing and selection grant
+  records (bound to installation, thread, session generation, store,
+  authority epoch, object IDs and revisions, allowed actions, expiry and
+  revocation) before R2. Ship hub-filtered read-only selection sharing
+  first, then version-checked scoped edits inside authorised
+  destinations, proven with live revocation and browser bypass tests.
+- R2 extends the grant model from C2 with execution and operator-presence
+  action grants, and introduces separate authenticated operations,
+  claims, private payload storage, pending work, receipts, the off-host
+  encrypted append-only recovery journal barrier (verified before
+  acknowledging success or releasing any effect) and core metering.
+  Record metering by source event, session, attempt and workflow version
+  from the first real run, extracting usage from local transcripts with
+  durable upload, reusing v1 pricing and attribution tests, keeping
+  estimates distinct from observed usage and recording failed or
+  unresolved attempts and missing-usage labels. Replace prototype
+  acknowledgement with the RFC recovery protocol before shared execution.
+  Import fixtures explicitly or discard them. Never silently upgrade.
+- O1 builds on R2 metering and recovery with checkpoint-bound child
+  continuation across context resets, time-box deadline enforcement,
+  message-level usage deduplication across delegates and resets,
+  queue-only wakes, applied-answer receipts and second-device history
+  and usage reporting while the worker is offline.
+
+Reuse v1 worktree guards, identity checks, hooks, account selection and
+model registry behind tested adapters. Keep Git mailbox readers until
+drain and rollback rehearsal. Remove duplicate paths only against the
+replacement map in LLP 0009. Defer custom graphs, embedded HTML, full
+playback controls and workflow experiments until the primary path works.
+
+## Experiments and feedback
+
+**S1.** Use an independently opened planning thread with no task yet,
+two sessions, two selections and a private canary outside both. Verify
+the hub authenticates the calling session via trusted runtime pairing
+independently of tool arguments. Test read-only filtering first, then
+version-checked edits, stale selection, live revocation, indirect links
+and broader integrated and separate browser bypass attempts. Record
+adapter versions and actual outcomes. If confinement fails, disable
+isolated sharing and report the gap. Keep S1 on synthetic fixtures.
+The trusted lab shares its whole disposable workspace.
+
+**P1.** Run the isolated LLP 0008 inbox pilot on two opted-in machines
+before shared v2 execution. Verify installation binding, inbox delivery,
+receipts, private streams and recovery tests without granting thread
+execution rights.
+
+**W1a (R2 gate).** Send one uniquely identified harmless launch request
+to a disposable checkout on two opted-in machines. Lose the launch
+reply, restart the worker and distinguish a quoted marker from the real
+launch. Require verified provenance, enforcement of the requested
+runtime mode and one arrival. Record uncertainty without retrying an
+ambiguous effect.
+
+**W1b (O1 gate).** On real adapters, prove the worker can queue a wake
+during an open question without answering it, identify the exact pending
+question request and verify durable applied-answer consumption before
+recording the decision applied.
+
+**Test loop.** Run `npm run test:v2` and `npm run typecheck:v2` on each
+slice. Use deterministic in-process fixtures, fake clocks and injected
+failures. Keep one disk reopen check. Aim for a core suite under two
+seconds locally, measuring elapsed time before adopting any hard limit.
+Separate network, browser, real T3 and forge checks. Record which were
+actually run. Run `npm run llp` for document changes.

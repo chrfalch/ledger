@@ -1,0 +1,127 @@
+// Run against the built canvas and isolated SQLite stores.
+import { DatabaseSync } from 'node:sqlite';
+import { FollowStore } from '../follow/store.js';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { chromium } from 'playwright';
+import { openFixture } from '../server/fixture.js';
+import { startFixtureServer } from '../server/server.js';
+import { postNotice, pending } from '../follow/work.js';
+
+const dir = mkdtempSync(join(tmpdir(), 'changed-tasks-'));
+const store = openFixture(dir);
+const file = join(dir, 'work-inbox.sqlite');
+const inbox = join(dir, 'pr-inbox.sqlite');
+const db = new DatabaseSync(inbox);
+const pulls = new FollowStore(db);
+const ref = { repoId: 'R_1', repo: 'demo/release', number: 42 };
+pulls.follow(ref, 'keyboard');
+pulls.observe(ref, { at: 1, head: 'abc12345', state: 'open', draft: true, checks: 'FAILURE',
+  reviews: 'digest', reviewStates: ['CHANGES_REQUESTED'], comments: 'none' });
+const { server, url } = await startFixtureServer(store, resolve('v2/canvas/dist'), 0,
+  undefined, undefined, undefined, undefined, undefined, undefined, inbox, file);
+const browser = await chromium.launch();
+try {
+  const page = await browser.newPage({ hasTouch: true });
+  page.setDefaultTimeout(6000);
+  const errors: string[] = [];
+  page.on('pageerror', e => errors.push(e.message));
+  postNotice(file, { id: 'other', space: 'release', task: 'baseline', kind: 'ready', message: 'Private release' });
+  postNotice(file, { id: 'here', space: 'canvas', task: 'keyboard', kind: 'ready', message: 'Build ready' });
+  let requests = 0;
+  page.on('request', r => { if (r.url().endsWith('/diagnostics')) requests++; });
+  await page.goto(url + '/#canvas');
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const panel = page.locator('.diagnostics');
+  await button('Activity').waitFor();
+  assert.equal(requests, 0);
+  await button('Activity').click();
+  await panel.getByText(/Build ready/).waitFor();
+  const line = panel.locator('.log-line').filter({ hasText: 'Build ready' }).first();
+  await line.hover();
+  assert.equal(await line.getAttribute('title'), null);
+  assert.doesNotMatch(await panel.innerText(), /Private release|Compare placement/);
+  assert.equal(await panel.locator('.pr-reference a').getAttribute('href'), 'https://github.com/demo/release/pull/42');
+  pulls.observe(ref, { ...pulls.get(ref)!.observation!, at: 2 });
+  store.report({ itemId: 'keyboard', spaceId: 'canvas', revision: 0, stage: 'Working', agent: 'Tester', note: 'Live update' });
+  await panel.getByText(/Live update/).waitFor();
+  await panel.getByText(/Last checked/).waitFor();
+  assert.ok(await panel.locator('.log-agent svg').count() > 0);
+  for (const source of ['Plan', 'Space']) {
+    const entry = panel.locator('.log-line[data-source=' + source + '] .log-message').first();
+    assert.match(await entry.innerText(), new RegExp('^.+ · ' + source + ' r[0-9]+'));
+  }
+  assert.equal(await panel.locator('[data-source=PR] b, [data-source=Agent] b').count(), 0);
+  await panel.getByRole('searchbox').fill('Live update');
+  assert.equal(await panel.locator('.log-line').count(), 1);
+  await panel.getByRole('link').click();
+  await page.locator('.sheet').waitFor();
+  assert.equal(new URL(page.url()).hash, '#canvas?task=keyboard');
+  assert.equal(pending(file).unread, 2);
+  await page.keyboard.press('Escape');
+  await button('Close activity').click();
+  const count = requests;
+  await page.waitForTimeout(2200);
+  assert.equal(requests, count);
+  await button('Activity').click();
+  await panel.waitFor();
+  await page.reload();
+  await button('Activity').waitFor();
+  assert.equal(await panel.count(), 0);
+  await button('Mark all as seen in Canvas workshop').click();
+  await button('Mark all as seen in Canvas workshop').waitFor({ state: 'detached' });
+  assert.equal(pending(file).unread, 1);
+  await page.setViewportSize({ width: 360, height: 690 });
+  await button('More options').click();
+  await button('Activity').click();
+  await panel.getByText(/Build ready/).waitFor();
+  await line.hover();
+  const message = line.locator('.log-message');
+  assert.ok(await message.evaluate(el => el.scrollWidth > el.clientWidth && el.clientHeight < 26));
+  assert.match(await line.getAttribute('title') ?? '', /Build ready/);
+  assert.ok((await line.getAttribute('title'))?.includes(await message.locator('a').innerText()));
+  assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().bottom <= innerHeight));
+  const checkEdges = async () => assert.ok(await panel.evaluate(el => {
+    const box = el.getBoundingClientRect();
+    const bar = el.querySelector('.log-tools')!.getBoundingClientRect();
+    return bar.left === box.left && bar.right === box.right && bar.top === box.top + el.clientTop;
+  }));
+  await checkEdges();
+  await button('Close activity').click();
+  await page.setViewportSize({ width: 1280, height: 900 });
+  let offset = 0;
+  await page.route('**/api/spaces/canvas/diagnostics', route => route.fulfill({
+    json: { unavailable: [], lines: Array.from({ length: 5000 }, (_, i) => ({
+      key: String(i + offset), source: 'Agent', text: 'Event ' + (i + offset), tasks: [],
+    })) },
+  }));
+  await button('Activity').click();
+  await panel.getByText('Event 4999', { exact: true }).waitFor();
+  await checkEdges();
+  assert.ok(await panel.locator('.log-line').count() < 35);
+  const log = panel.locator('.log-lines');
+  await log.evaluate(el => { el.scrollTop = 26 * 2500; });
+  const middle = panel.getByText('Event 2500', { exact: true });
+  await middle.waitFor();
+  await button('Latest').waitFor();
+  const y = (await middle.boundingBox())!.y;
+  offset = 20;
+  await page.waitForFunction(() => document.querySelector('.log-lines')?.scrollTop === 26 * 2480);
+  assert.equal((await middle.boundingBox())!.y, y);
+  await log.evaluate(el => { el.scrollTop = 0; });
+  await panel.getByText('Event 20', { exact: true }).waitFor();
+  await button('Latest').click();
+  await panel.getByText('Event 5019', { exact: true }).waitFor();
+  await panel.getByRole('searchbox').fill('Event 1234');
+  await panel.getByText('Event 1234', { exact: true }).waitFor();
+  assert.equal(await panel.locator('.log-line').count(), 1);
+  assert.deepEqual(errors, []);
+} finally {
+  await browser.close();
+  server.close();
+  db.close();
+  store.close();
+  rmSync(dir, { recursive: true, force: true });
+}
