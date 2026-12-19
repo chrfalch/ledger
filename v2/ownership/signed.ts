@@ -145,7 +145,8 @@ export function apply(file: string, hub: KeyObject, packet: Envelope, policy: Po
         if (action === 'transfer') {
           check(policy.conversationalSuccessor?.(address, input.actor, actorKey) === true, 'Untrusted successor');
         }
-        if (action === 'intent') {
+        if (action === 'intent' || action === 'self') {
+          if (view.deadline) requireTime(view.deadline, now);
           keyOf(args[2]);
           check(!view.transfers.some(e => (e.action === 'lost' || e.action === 'transfer') && e.args[0] === args[2]), 'Fenced worker');
           check(policy.reserved?.(address, structuredClone(event)) === true, 'Missing verified reservation');
@@ -153,12 +154,12 @@ export function apply(file: string, hub: KeyObject, packet: Envelope, policy: Po
         if (action === 'reconcile') {
           check(held && policy.stopped?.(address, held, args[1]) === true, 'Independent stop evidence required');
         }
-        if (['lost', 'succeed', 'decision', 'budget', 'extend'].includes(action)) {
+        if (['mandate', 'pause', 'unpause', 'revoke', 'lost', 'succeed', 'decision', 'budget', 'extend'].includes(action)) {
           check(policy.confirm?.(hash, JSON.parse(packet.body)[1]) === true && input.expires > clock(), 'Operator confirmation required');
         }
         const commitTime = clock();
         check(input.expires > commitTime, 'Expired request');
-        if (view.deadline && ['resume', 'consume', 'intent', 'outcome'].includes(action))
+        if (view.deadline && ['resume', 'consume', 'self', 'intent', 'outcome'].includes(action))
           requireTime(view.deadline, commitTime);
         db.prepare('INSERT INTO ledger_events VALUES(?,?,?,?)').run(event.revision, input.operation, hash, JSON.stringify(event));
       }

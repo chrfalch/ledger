@@ -7,7 +7,12 @@ export type Event = { operation?: string; incarnation?: string; revision: number
 type Instruction = { relay: Event; acknowledgements: Event[]; outcome?: Event };
 type Question = { asked: Event; decision?: Event; consumed?: Event };
 export type Handoff = { intent: Event; report?: Event; supervision?: Event[]; resolution?: Event };
+export type Mandate = {
+  granted: number; revision: number; suspended: boolean; limit: number | null; scope: { task: string; repo: string }[];
+  used: string[]; revoked: boolean;
+};
 type Tree = {
+  mandate?: Mandate;
   handoffs: Handoff[];
   deadline?: Deadline;
   checkpoint?: Event;
@@ -46,7 +51,28 @@ function transition(tree: Tree, e: Event) {
   const { actor, action, args, generation } = e;
   const [target] = args;
   check(e.revision === tree.revision + 1 && generation === tree.generation, 'Stale tree or generation');
-  if (action === 'budget' || action === 'extend') {
+  if (action === 'mandate') {
+    check(actor === operator && !tree.mandate && tree.handoffs.every(h => h.resolution) &&
+      args.length >= 3 && args.length % 2 === 1, 'Expected initial mandate and settled handoffs');
+    const limit = target === '*' ? null : Number(target);
+    check(limit === null || (Number.isSafeInteger(limit) && limit > 0 && String(limit) === target), 'Invalid task limit');
+    const scope: Mandate['scope'] = [];
+    for (let n = 1; n < args.length; n += 2) {
+      const task = args[n], repo = args[n + 1];
+      check(id(task) && tree.repositories.includes(repo) && !scope.some(s => s.task === task), 'Invalid mandate scope');
+      scope.push({ task, repo });
+    }
+    tree.mandate = { granted: e.revision, revision: e.revision, suspended: false, scope, limit, used: [], revoked: false };
+  } else if (action === 'pause' || action === 'unpause') {
+    check(actor === operator && tree.mandate && !tree.mandate.revoked && !args.length &&
+      tree.mandate.suspended === (action === 'unpause'), 'Expected operator pause or release');
+    tree.mandate.suspended = action === 'pause';
+    tree.mandate.revision = e.revision;
+  } else if (action === 'revoke') {
+    check(actor === operator && tree.mandate && !tree.mandate.revoked && !args.length, 'Expected active mandate');
+    tree.mandate.revoked = true;
+    tree.mandate.revision = e.revision;
+  } else if (action === 'budget' || action === 'extend') {
     check(actor === operator && args.length === 2, 'Operator choice required');
     if (action === 'budget') {
       check(!tree.deadline && !tree.questions.some(q => q.decision), 'Budget must precede decisions');
@@ -57,7 +83,8 @@ function transition(tree: Tree, e: Event) {
     }
   } else if (action === 'checkpoint' || action === 'consume' || action === 'resume') {
     check(!tree.lost && actor === tree.owner, 'Owner unavailable or fenced');
-    check(tree.deadline, 'Missing budget');
+    check(tree.deadline || tree.mandate, 'Missing budget or mandate');
+    if (action !== 'checkpoint') check(!tree.mandate?.revoked && !tree.mandate?.suspended, 'Inactive mandate');
     if (action === 'checkpoint') {
       check(!tree.paused && id(target) && (args.length === 1 || args.length === 4), 'Invalid checkpoint');
       tree.checkpoint = e;
@@ -103,16 +130,24 @@ function transition(tree: Tree, e: Event) {
       check(q && !q.decision && args.length === 2 && id(args[1]), 'Expected pending question and decision reference');
       q.decision = e;
     }
-  } else if (action === 'intent') {
+  } else if (action === 'intent' || action === 'self') {
     const [task, repo, worker, digest] = args;
     check(!tree.lost && actor === tree.owner, 'Owner unavailable or fenced');
     check(!tree.paused, 'Checkpoint paused');
     check(args.length === 4 && id(task) && tree.repositories.includes(repo) && id(worker) &&
-      worker !== operator && worker !== actor && /^[0-9a-f]{64}$/.test(digest), 'Invalid handoff scope');
+      worker !== operator && (action === 'self' ? !!tree.mandate && worker === actor : worker !== actor) && /^[0-9a-f]{64}$/.test(digest), 'Invalid handoff scope');
     check(!tree.handoffs.some(h => h.intent.args[3] === digest), 'Reservation already recorded');
     check(!tree.handoffs.some(h => h.intent.args[0] === task && !h.resolution), 'Task held for reconciliation');
     check(tree.instructions.every(i => i.outcome || i.acknowledgements.some(a => a.generation === generation)) &&
       tree.questions.every(q => tree.deadline ? q.consumed : q.decision), 'Pending guidance');
+    const mandate = tree.mandate;
+    if (mandate) {
+      check(!mandate.revoked && !mandate.suspended && mandate.scope.some(s => s.task === task && s.repo === repo), 'Outside active mandate');
+      if (!mandate.used.includes(task)) {
+        check(mandate.limit === null || mandate.used.length < mandate.limit, 'Task limit reached');
+        mandate.used.push(task);
+      }
+    }
     tree.handoffs.push({ intent: e });
   } else if (action === 'supervise') {
     check(!tree.lost && actor === tree.owner, 'Owner unavailable or fenced');
@@ -160,6 +195,14 @@ function transition(tree: Tree, e: Event) {
       i.outcome = e;
     }
   }
+  // Only an explicitly established non-start gives back a place. Earlier
+  // attempts at the same task may already have consumed it permanently.
+  if (tree.mandate && action === 'supervise' && args[4] === 'never-started') {
+    const since = tree.mandate.granted;
+    tree.mandate.used = tree.mandate.used.filter(task =>
+      tree.handoffs.some(h => h.intent.revision > since && h.intent.args[0] === task &&
+        !(h.resolution?.action === 'supervise' && h.resolution.args[4] === 'never-started')));
+  }
   tree.revision = e.revision;
 }
 
@@ -196,7 +239,7 @@ export function ownership(file: string, root: string, ...command: string[]) {
     if (read) check(!rest.length, 'Unexpected arguments');
     else if (verb !== 'init') {
       const [revision, generation, action, ...args] = rest;
-      check(!['intent', 'report', 'reconcile', 'transfer', 'supervise', 'checkpoint', 'consume', 'resume', 'budget', 'extend'].includes(action), 'Signed handoff required');
+      check(!['mandate', 'pause', 'unpause', 'revoke', 'self', 'intent', 'report', 'reconcile', 'transfer', 'supervise', 'checkpoint', 'consume', 'resume', 'budget', 'extend'].includes(action), 'Signed handoff required');
       check(id(verb) && args.every(a => a.trim() && a.length <= 2000), 'Expected actor and nonempty fields');
       check(String(view.generation) === generation, 'Stale generation');
       check(!view.transfers.some(e => e.action === 'lost' && e.args[0] === verb) || (verb === view.owner && !view.lost),

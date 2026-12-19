@@ -350,9 +350,10 @@ test('paused or expired trees cannot bypass resume with an intent or outcome', t
   assert.throws(() => submit(intent()), /paused/);
   assert.throws(() => submit(edit('parent', 'outcome', '3', 'done')), /paused/);
   submit(edit('parent', 'resume', 'first'));
+  const crossing = intent();
   let at = Date.now();
   policy.reserved = () => { at = now + 60000; return true; };
-  assert.throws(() => apply(file, keys.hub, intent(), policy, () => at), /Deadline/);
+  assert.throws(() => apply(file, keys.hub, crossing, policy, () => at), /Deadline/);
   assert.equal(show().handoffs.length, 0);
   policy.reserved = () => true;
   const recorded = submit(intent()).view.revision;
