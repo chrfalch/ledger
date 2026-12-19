@@ -42,7 +42,9 @@ export class DraftTrial {
     if (hub === forge) throw Error('Separate fixture databases required');
     hub.exec(`CREATE TABLE IF NOT EXISTS draft_grants(
       operation TEXT PRIMARY KEY, digest TEXT NOT NULL, consumed INTEGER NOT NULL DEFAULT 0,
-      number INTEGER, UNIQUE(digest)) STRICT`);
+      number INTEGER, UNIQUE(digest)) STRICT;
+      CREATE TABLE IF NOT EXISTS draft_targets(
+      repo TEXT, branch TEXT, operation TEXT NOT NULL, PRIMARY KEY(repo,branch)) STRICT`);
     forge.exec(`CREATE TABLE IF NOT EXISTS drafts(
       number INTEGER PRIMARY KEY, operation TEXT UNIQUE, digest TEXT NOT NULL,
       repo TEXT, run TEXT, branch TEXT, destination TEXT, head TEXT,
@@ -59,11 +61,18 @@ export class DraftTrial {
   publish(input: DraftRequest, fault?: 'before-create' | 'after-create') {
     const r = structuredClone(input);
     const hash = digest(r);
+    // A rollback after dispatch would erase the record that stops a second create.
     if (this.reviewed(structuredClone(r)) !== true) throw Error('Stale or missing review evidence');
     authorize(r, this.authority());
+    if (this.hub.isTransaction !== false || this.forge.isTransaction !== false)
+      throw Error('Draft attempt must commit before dispatch');
     const consumed = this.hub.prepare(`UPDATE draft_grants SET consumed=1
       WHERE operation=? AND digest=? AND consumed=0`).run(r.operation, hash);
     if (!consumed.changes) throw Error('Missing, changed or consumed grant');
+    // Held from before dispatch and never released, so an unanswered attempt
+    // keeps its branch across restarts, even under a new operation or run.
+    this.hub.prepare('INSERT INTO draft_targets(repo,branch,operation) VALUES (?,?,?)')
+      .run(r.repo, r.branch, r.operation);
     if (fault === 'before-create') throw Error('Interrupted before create');
     this.forge.prepare(`INSERT INTO drafts(operation,digest,repo,run,branch,destination,head)
       VALUES (?,?,?,?,?,?,?)`).run(r.operation, hash, r.repo, r.run, r.branch, r.destination, r.head);
