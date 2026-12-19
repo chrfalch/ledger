@@ -8,6 +8,12 @@ type Row = Notice & { cursor: number; seen: number; answer: string | null };
 const valid = (v: unknown) => typeof v === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(v);
 const content = (v: unknown) => typeof v === 'string' && v.length <= 1000 && !!v.trim();
 
+export const noticeTimes = ['sentAt', 'receivedAt', 'answeredAt', 'appliedAt'] as const;
+
+export function noticeColumns(db: DatabaseSync) {
+  return new Set(db.prepare('PRAGMA table_info(notices)').all().map(row => row.name));
+}
+
 export function access<T>(path: string, mode: 'post' | 'write' | 'read', fn: (db: DatabaseSync) => T) {
   const file = lstatSync(path, { throwIfNoEntry: false });
   if (file && !file.isFile()) throw Error('Invalid inbox');
@@ -22,6 +28,12 @@ export function access<T>(path: string, mode: 'post' | 'write' | 'read', fn: (db
       cursor INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, space TEXT NOT NULL,
       task TEXT NOT NULL, kind TEXT NOT NULL, message TEXT NOT NULL, seen INTEGER NOT NULL DEFAULT 0,
       answer TEXT) STRICT`);
+    if (mode !== 'read') {
+      const columns = noticeColumns(db);
+      for (const name of noticeTimes) {
+        if (!columns.has(name)) db.exec(`ALTER TABLE notices ADD COLUMN ${name} INTEGER`);
+      }
+    }
     const value = fn(db);
     db.exec('COMMIT');
     return value;
@@ -32,8 +44,8 @@ export function postNotice(path: string, n: Notice) {
   if (!n || Object.keys(n).length !== 5 || !valid(n.id) || !valid(n.space) || !valid(n.task)
     || !['question','instruction','ready'].includes(n.kind) || !content(n.message)) throw Error('Invalid notice');
   return access(path, 'post', db => {
-    db.prepare('INSERT INTO notices(id,space,task,kind,message) VALUES(?,?,?,?,?) ON CONFLICT(id) DO NOTHING')
-      .run(n.id,n.space,n.task,n.kind,n.message);
+    db.prepare('INSERT INTO notices(id,space,task,kind,message,sentAt) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING')
+      .run(n.id,n.space,n.task,n.kind,n.message,Date.now());
     const row = db.prepare('SELECT * FROM notices WHERE id=?').get(n.id)!;
     if (Object.entries(n).some(([k,v]) => row[k] !== v)) throw Error('Conflicting notice');
     return { cursor: row.cursor };
@@ -44,7 +56,7 @@ export function pending(path: string | undefined, after = 0, visible: (n: Notice
   const items: Array<Omit<Row,'answer'>> = [];
   let unread = 0, questions = 0, total = 0;
   if (path) access(path, 'read', db => {
-    for (const data of db.prepare(`SELECT * FROM notices WHERE seen=0 OR (kind='question' AND answer IS NULL)
+    for (const data of db.prepare(`SELECT cursor,id,space,task,kind,message,seen,answer FROM notices WHERE seen=0 OR (kind='question' AND answer IS NULL)
       ORDER BY cursor`).iterate()) {
       const { answer, ...row } = data as Row;
       if (!visible(row)) continue;
@@ -70,13 +82,36 @@ export function see(path: string | undefined, cursor: number, visible: (n: Notic
 export function answerNotice(path: string, id: string, answer: string) {
   if (!valid(id) || !content(answer)) throw Error('Invalid answer');
   return access(path, 'write', db => {
-    if (!db.prepare("UPDATE notices SET answer=? WHERE id=? AND kind='question' AND (answer IS NULL OR answer=?)")
-      .run(answer,id,answer).changes) throw Error('Unknown question or conflicting answer');
+    if (!db.prepare(`UPDATE notices SET answeredAt=CASE WHEN answer IS NULL THEN ? ELSE answeredAt END,
+      answer=? WHERE id=? AND kind='question' AND (answer IS NULL OR answer=?)`)
+      .run(Date.now(),answer,id,answer).changes) throw Error('Unknown question or conflicting answer');
     return { id, answered: true };
   });
 }
 
 export function showNotice(path: string, key: string) {
   if (!valid(key)) throw Error('Invalid notice ID');
-  return access(path, 'read', db => db.prepare('SELECT * FROM notices WHERE id=?').get(key));
+  return access(path, 'read', db => db.prepare('SELECT cursor,id,space,task,kind,message,seen,answer FROM notices WHERE id=?').get(key));
+}
+
+// Trusted local worker reports only. Reading or handling a notice is independent.
+export function recordReceipt(path: string, space: string, task: string, cursor: number, phase: 'received' | 'applied') {
+  if (!valid(space) || !valid(task) || !Number.isSafeInteger(cursor) || cursor < 1 ||
+      (phase !== 'received' && phase !== 'applied')) throw Error('Invalid receipt');
+  const unknown = 'Unknown question or instruction in this space and task';
+  const result = access(path, 'write', db => {
+    const row = db.prepare(`SELECT kind, answer IS NULL AS unanswered, receivedAt, appliedAt FROM notices
+      WHERE space=? AND task=? AND cursor=? AND kind IN ('question','instruction')`).get(space,task,cursor);
+    if (!row) throw Error(unknown);
+    if (phase === 'applied') {
+      if (row.receivedAt === null) throw Error('Notice must be received before applying');
+      if (row.kind === 'question' && row.unanswered) throw Error('Question still unanswered');
+    }
+    const column = phase === 'received' ? 'receivedAt' : 'appliedAt';
+    const at = row[column] === null ? Date.now() : Number(row[column]);
+    if (row[column] === null) db.prepare(`UPDATE notices SET ${column}=? WHERE cursor=?`).run(at,cursor);
+    return { cursor, phase, at };
+  });
+  if (!result) throw Error(unknown);
+  return result;
 }

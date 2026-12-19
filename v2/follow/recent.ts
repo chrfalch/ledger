@@ -2,14 +2,15 @@ import { closeSync, lstatSync, openSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import type { PlanningStore } from '../core/planning.js';
 import { pullDetail, workDetail, type Detail, type EventRef, type Projected } from './detail.js';
-import { access } from './work.js';
+import { access, noticeColumns, noticeTimes } from './work.js';
 
 export type Sources = { store: PlanningStore; inboxFile: string; workFile: string; handledFile: string };
 export type { EventRef } from './detail.js';
 export type RecentEvent = EventRef & Detail & {
   seen: boolean; handled: boolean; noticeId?: string;
 };
-type Candidate = Projected & { seen: boolean; noticeId?: string };
+type Times = Partial<Record<typeof noticeTimes[number], number>>;
+type Candidate = Projected & { times?: Times; seen: boolean; noticeId?: string };
 
 function placed(store: PlanningStore, space: string, task: string) {
   const p = store.getPlacement(space, task);
@@ -41,7 +42,7 @@ export function applyHandled(path: string, task: string, rows: Projected[]) {
   });
 }
 
-// Cursors belong to independent journals. Work notices have no timestamps,
+// Cursors belong to independent journals. Legacy notices may lack timestamps,
 // so report newest first within each source without inferring a global order.
 type HistorySources = Pick<Sources, 'store'> & Partial<Omit<Sources, 'store'>>;
 export type Journal = 'work' | 'pr' | 'questions' | 'conversations';
@@ -54,12 +55,19 @@ function candidates(s: HistorySources, space: string, task: string, limit: numbe
   if (s.workFile && journal !== 'pr' && (!work || work.length)) access(s.workFile, 'read', db => {
     const filter = journal === 'questions' ? " AND kind='question' AND answer IS NULL" :
       journal === 'conversations' ? " AND kind IN ('question','instruction')" : '';
-    const sql = `SELECT cursor,id,space,kind,message,seen,answer IS NULL AS unanswered
+    const columns = journal && noticeColumns(db);
+    const fields = columns ? noticeTimes.filter(name => columns.has(name)) : [];
+    const sql = `SELECT cursor,id,space,kind,message,seen,answer IS NULL AS unanswered${fields.length ? ',' + fields.join(',') : ''}
       FROM notices WHERE task=?${filter} ${before ? 'AND cursor < ?' : ''} ${work ? 'AND cursor IN (SELECT value FROM json_each(?))' : ''}
       ORDER BY cursor DESC`;
     for (const n of db.prepare(sql).iterate(task, ...(before ? [before] : []), ...(work ? [JSON.stringify(work)] : []))) {
       if (!placed(s.store, String(n.space), task)) continue;
-      rows.push({ ...workDetail(n), seen: !!n.seen, ...(n.kind === 'question' && { noticeId: String(n.id) }) });
+      const times: Times = {};
+      for (const name of fields) {
+        const value = n[name];
+        if (typeof value === 'number') times[name] = value;
+      }
+      rows.push({ ...workDetail(n), ...(journal && { times }), seen: !!n.seen, ...(n.kind === 'question' && { noticeId: String(n.id) }) });
       if (rows.length >= limit) break;
     }
   });
@@ -110,7 +118,7 @@ export function historyPage(s: HistorySources, space: string, task: string, jour
   if (more) rows.pop();
   if (s.handledFile) applyHandled(s.handledFile, task, rows);
   return {
-    items: rows.map(({ cursor, detail, seen }) => ({ cursor, seen, ...detail,
+    items: rows.map(({ cursor, detail, seen, times }) => ({ cursor, seen, ...detail, ...times,
       ...(detail.kind === 'question' && { wait: waitState(detail) }) })),
     before: more ? rows.at(-1)!.cursor : null,
   };
