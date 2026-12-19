@@ -14,7 +14,7 @@ import { loadHistory, newItem, prerequisite, uuid, type ItemHistoryEntry } from 
 import { PlacementPreview } from './PlacementPreview';
 import { Icon } from './icons';
 import { cardState } from './Canvas';
-import { displayStage } from '../core/parent-progress.js';
+import { displayStage, usesChildProgress } from '../core/parent-progress.js';
 
 export type Panel = { type: 'add'; kind?: Item['kind'] }
   | { type: 'create-space' | 'rename-space' }
@@ -369,6 +369,8 @@ export function Sheet({ panel, view, entry, close, disabled, save, notice, share
             <DescriptionEditor key={item.id} item={item} repositories={space.repositories} disabled={disabled} save={save} />}
           {(item.kind === 'task' || !!entry?.updates?.length) && <section className="task-section" aria-label="Status">
             <h3>Status</h3>
+            {entry && usesChildProgress(entry) && <p>From children · {stage ?? 'Planned'}
+              {entry.childrenProgress?.incomplete && ' · Some paths are unavailable in this space'}</p>}
         {entry?.updates?.length ? <section className="reports" aria-label="Progress reports">
           <h4>Progress reports</h4>
           {entry.updates.map(update => <div key={update.revision}>

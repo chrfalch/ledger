@@ -2,6 +2,7 @@ import { guardReport, reportRoot } from './report-owner.js';
 import { CanvasRegistry } from './canvas-registry.js';
 import { validateProposal, validateScope, type TreeProposal, type Proposal } from './proposal.js';
 import { description, validateLink, type Description } from './description.js';
+import { applyPrRequirement, readPrRequirements, type PrCommand } from './pr-requirements.js';
 import { parentProgress } from './parent-progress.js';
 import { audit, report, recent, type Update } from './progress.js';
 import { requirements } from './requirements.js';
@@ -16,6 +17,7 @@ export class PlanningGraphError extends Error {}
 export type Item = {
   description?: Description;
   requirements?: string[];
+  containerOnly?: boolean;
   id: string; kind: 'idea' | 'task'; title: string; revision: number;
   parentId?: string; sourceRowId?: string; link?: string | null; completed?: boolean;
 };
@@ -34,7 +36,7 @@ export type Dependency = DependencyEdge & { revision: number; removed?: never };
 export type RemovedDependency = DependencyEdge & { revision: number; removed: true };
 type SpaceEntry = {
   updates?: Update[];
-  childrenProgress?: { verified: number; total: number; inherited?: Update['stage'] };
+  childrenProgress?: { verified: number; total: number; incomplete?: boolean; inherited?: Update['stage'] };
   item: Item;
   placement: Placement;
   rows?: InlineRow[];
@@ -47,6 +49,7 @@ export type SpaceView = { space: Space; entries: SpaceEntry[] };
 
 export type ActivityEntry = { sequence: number; itemId: string; revision: number } & (
   | { action: 'set-description' }
+  | { action: 'set-container' }
   | { action: 'set-requirements' }
   | { action: 'create' | 'rename' | 'promote'; kind: Item['kind']; title: string }
   | { action: 'reparent'; parentId: string; rowId: string }
@@ -60,6 +63,7 @@ export type ActivityPage = { entries: ActivityEntry[]; nextBefore?: number };
 export type ItemCommand = { operation: string; id: string } & (
   | { action: 'create'; kind: Item['kind']; title: string; description?: Description }
   | { action: 'set-description'; revision: number; description: Description }
+  | { action: 'set-container'; revision: number; containerOnly: boolean }
   | { action: 'set-requirements'; revision: number; requirements: string[] }
   | { action: 'rename'; revision: number; title: string }
   | { action: 'promote'; revision: number }
@@ -100,6 +104,10 @@ function canonical(input: Command): Command {
       ...(input.description === undefined ? {} : { description: description(input.description) }) }; break;
     case 'set-description':
       command = { operation, id: input.id, action, revision: input.revision, description: description(input.description) };
+      break;
+    case 'set-container':
+      if (typeof input.containerOnly !== 'boolean') throw Error('set-container: containerOnly must be a boolean');
+      command = { operation, id: input.id, action, revision: input.revision, containerOnly: input.containerOnly };
       break;
     case 'set-requirements':
       command = { operation, id: input.id, action, revision: input.revision, requirements: requirements(input.requirements) };
@@ -205,7 +213,7 @@ function activityFromRow(row: Record<string, SQLOutputValue>): ActivityEntry {
   const { action } = row;
   switch (action) {
     case 'set-description':
-    case 'set-requirements': return { ...event, action };
+    case 'set-container': case 'set-requirements': return { ...event, action };
     case 'create':
     case 'rename':
     case 'promote':
@@ -257,6 +265,7 @@ function itemFromRow(row: Record<string, SQLOutputValue>): Item {
     title: row.title as string,
     revision: row.itemRevision as number,
     ...(row.description == null ? {} : { description: JSON.parse(String(row.description)) as Description }),
+    ...(row.containerOnly == null ? {} : { containerOnly: row.containerOnly === 1 }),
     ...(row.requirements == null ? {} : { requirements: requirements(JSON.parse(String(row.requirements))) }),
     ...(row.originId === null ? {} : { link: row.originLink as string | null, completed: row.originCompleted === 1 }),
     ...(row.originParentId === null ? {} : { parentId: row.originParentId as string, sourceRowId: row.originId as string }),
@@ -269,6 +278,11 @@ const descriptionColumn = `(SELECT json_extract(e.result, '$.description') FROM 
   WHERE e.item=i.id AND e.space IS NULL AND e.rowId IS NULL AND e.dependsOn IS NULL
     AND json_extract(e.request, '$.action') IN ('create','set-description')
   ORDER BY e.revision DESC LIMIT 1) AS description`;
+
+const containerColumn = `(SELECT json_extract(e.result, '$.containerOnly') FROM events e
+  WHERE e.item=i.id AND e.space IS NULL AND e.rowId IS NULL AND e.dependsOn IS NULL
+    AND json_extract(e.request, '$.action')='set-container'
+  ORDER BY e.revision DESC LIMIT 1) AS containerOnly`;
 
 const fixtureVersion = 4;
 const busyTimeout = 'PRAGMA busy_timeout = 500';
@@ -438,6 +452,14 @@ export class PlanningStore {
     }
   }
 
+  applyPrRequirement(command: PrCommand) {
+    return this.#transaction(() => applyPrRequirement(this.#db, command));
+  }
+
+  readPrRequirements(spaceId: string, taskId?: string) {
+    return this.#transaction(() => readPrRequirements(this.#db, spaceId, taskId), 'read');
+  }
+
   apply(input: ItemCommand): Item;
   apply(input: SpaceCommand): Space;
   apply(input: Exclude<PlacementCommand, { action: 'remove-placement' }>): Placement;
@@ -506,7 +528,7 @@ export class PlanningStore {
       // dependency aliases. Check both sides of each edge.
       this.#treeGuard = command => {
         switch (command.action) {
-          case 'rename': case 'set-description': case 'set-requirements': return check(command.id);
+          case 'rename': case 'set-description': case 'set-container': case 'set-requirements': return check(command.id);
           case 'create-row': case 'edit-row': case 'delete-row': return check(command.parentId);
           case 'reparent':
             if (command.id === p.taskId) break;
@@ -656,7 +678,10 @@ export class PlanningStore {
     const item = { ...before, revision: before.revision + 1 };
     if (command.action === 'rename') item.title = command.title;
     else if (command.action === 'set-description') item.description = command.description;
-    else if (command.action === 'set-requirements') {
+    else if (command.action === 'set-container') {
+      if (before.kind !== 'task') throw Error('Expected a task');
+      item.containerOnly = command.containerOnly;
+    } else if (command.action === 'set-requirements') {
       if (before.kind !== 'task') throw Error('Expected a task');
       item.requirements = command.requirements;
     } else item.kind = 'task';
@@ -857,7 +882,7 @@ export class PlanningStore {
   get(id: string): Item | undefined {
     const row = this.#db.prepare(`
       SELECT i.id AS itemId, i.kind, i.title, i.revision AS itemRevision,
-             ${descriptionColumn},
+             ${descriptionColumn}, ${containerColumn},
              (SELECT json_extract(e.result, '$.requirements') FROM events e
                WHERE e.item=i.id AND e.space IS NULL AND e.rowId IS NULL AND e.dependsOn IS NULL
                  AND json_extract(e.request, '$.action')='set-requirements'
@@ -1033,7 +1058,7 @@ export class PlanningStore {
     const rows = this.#db.prepare(`
       SELECT s.id AS spaceId, s.title AS spaceTitle, s.revision AS spaceRevision,
              i.id AS itemId, i.kind, i.title, i.revision AS itemRevision,
-             ${descriptionColumn},
+             ${descriptionColumn}, ${containerColumn},
              (SELECT json_extract(e.result, '$.requirements') FROM events e
                WHERE e.item=i.id AND e.space IS NULL AND e.rowId IS NULL AND e.dependsOn IS NULL
                  AND json_extract(e.request, '$.action')='set-requirements'
@@ -1043,10 +1068,10 @@ export class PlanningStore {
              r.title AS rowTitle, r.link, r.completed, r.childId IS NOT NULL AS promoted,
              child.itemId AS childId, parent.itemId AS originParentId,
              origin.id AS originId, origin.link AS originLink, origin.completed AS originCompleted,
-             (SELECT json_group_array(json_array(d.dependsOn, d.revision, d.removed) ORDER BY d.dependsOn)
-              FROM dependencies d JOIN placements target
+             (SELECT json_group_array(json_array(target.itemId, d.revision, d.removed) ORDER BY d.dependsOn)
+              FROM dependencies d LEFT JOIN placements target
                 ON target.spaceId=s.id AND target.itemId=d.dependsOn AND target.removed=0
-              WHERE d.taskId=i.id) AS dependencies
+              WHERE d.taskId=i.id AND (target.itemId IS NOT NULL OR d.removed=0)) AS dependencies
       FROM spaces s
       LEFT JOIN placements p ON p.spaceId=s.id AND p.removed=0
       LEFT JOIN items i ON i.id=p.itemId
@@ -1078,7 +1103,7 @@ export class PlanningStore {
       if (item.kind === 'task' && !visible.has(item.id)) delete item.description;
     }
     const reports = recent(this.#db, spaceId, new Set(entries.keys()));
-    parentProgress(view.entries, reports, visible);
+    parentProgress(view.entries, reports, visible, dependencies);
     for (const [id, updates] of reports) {
       if (visible.has(id)) entries.get(id)!.updates = updates;
       else if (pending && updates[0]?.stage === 'Review') entries.get(id)!.updates = [updates[0]];
@@ -1086,8 +1111,8 @@ export class PlanningStore {
     for (const [id, json] of dependencies) {
       if (!visible.has(id)) continue;
       const entry = entries.get(id)!;
-      const pairs = JSON.parse(json) as [string, number, number][];
-      const scoped = pairs.filter(([target]) => visible.has(target));
+      const pairs = JSON.parse(json) as [string | null, number, number][];
+      const scoped = pairs.filter((pair): pair is [string, number, number] => pair[0] !== null && visible.has(pair[0]));
       if (!scoped.length) continue;
       // Removed pairs still need their last revision for a subsequent add.
       entry.dependencyRevisions = Object.fromEntries(scoped.map(([target, revision]) => [target, revision]));

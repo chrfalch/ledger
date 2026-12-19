@@ -495,6 +495,7 @@ const shared = {
   rename: { ...item, title: 'string' },
   promote: item,
   'set-description': { ...item, description },
+  'set-container': { ...item, containerOnly: 'boolean (true for coordination only, false for independent work)' },
   'set-requirements': { ...item, requirements: 'requirement[]' },
   'delete-row': promotion,
   'edit-row': { ...promotion, 'title?': 'string', 'link?': 'URL | null', 'completed?': 'boolean' },

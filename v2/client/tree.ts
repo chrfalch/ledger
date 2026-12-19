@@ -235,6 +235,7 @@ export type TreeNode = {
   dependencyIds?: string[];
   dependencyRevisions?: Record<string, number>;
   updates?: SpaceEntry['updates'];
+  containerOnly?: boolean;
   childrenProgress?: SpaceEntry['childrenProgress'];
   rows: InlineRow[];
   children: TreeNode[];
@@ -303,6 +304,7 @@ export function inspectTree(store: PlanningStore, spaceRef: string, rootRef?: st
       ...(entry.item.sourceRowId ? { sourceRowId: entry.item.sourceRowId } : {}),
       ...(entry.item.link !== undefined ? { itemLink: entry.item.link } : {}),
       ...(entry.item.completed !== undefined ? { completed: entry.item.completed } : {}),
+      ...(entry.item.containerOnly === undefined ? {} : { containerOnly: entry.item.containerOnly }),
       ...(entry.item.requirements ? { requirements: entry.item.requirements } : {}),
       ...(entry.item.description ? { description: entry.item.description } : {}),
       link,
@@ -480,7 +482,7 @@ function executeGuardedPlan(store: PlanningStore, space: Space, plan: CompiledPl
   // Track which items are mutated by this batch so guards on untouched items remain strict even on replay.
   const mutatedItemFirstRev = new Map<string, number>();
   for (const cmd of plan.commands) {
-    if (cmd.action === 'rename' || cmd.action === 'promote' || cmd.action === 'set-requirements' ||
+    if (cmd.action === 'rename' || cmd.action === 'promote' || cmd.action === 'set-container' || cmd.action === 'set-requirements' ||
         cmd.action === 'set-description' || cmd.action === 'reparent') {
       if (!mutatedItemFirstRev.has(cmd.id)) mutatedItemFirstRev.set(cmd.id, cmd.revision);
     }
@@ -606,11 +608,12 @@ function executeGuardedPlan(store: PlanningStore, space: Space, plan: CompiledPl
       }
       case 'rename':
       case 'promote':
+      case 'set-container':
       case 'set-requirements':
       case 'set-description': {
         if (!placed.has(cmd.id)) throw Error(`Select an item placed in this workspace: ${cmd.id}`);
         const cur = getItem(cmd.id)!;
-        if (cmd.action === 'set-requirements' && cur.kind !== 'task') {
+        if ((cmd.action === 'set-container' || cmd.action === 'set-requirements') && cur.kind !== 'task') {
           throw Error(`Expected a task: ${cmd.id}`);
         }
         if (cur.revision === cmd.revision) {
@@ -1232,6 +1235,15 @@ function updateTreeInTransaction(store: PlanningStore, spaceRef: string, rawInpu
         const id = validId(step.id, `${label}.id`);
         const revision = assertNonNegativeRevision(step.revision, `${label}.revision`, 1);
         commands.push({ action: 'promote', operation: stepOp, id, revision });
+        affectedItemIds.add(id);
+        break;
+      }
+      case 'set-container': {
+        assertNoExtraKeys(step, ['action', 'operation', 'id', 'revision', 'containerOnly'], label);
+        const id = validId(step.id, `${label}.id`);
+        const revision = assertNonNegativeRevision(step.revision, `${label}.revision`, 1);
+        if (typeof step.containerOnly !== 'boolean') throw Error('set-container: containerOnly must be a boolean');
+        commands.push({ action: 'set-container', operation: stepOp, id, revision, containerOnly: step.containerOnly });
         affectedItemIds.add(id);
         break;
       }

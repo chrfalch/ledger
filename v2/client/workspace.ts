@@ -142,6 +142,7 @@ export function workspace(
         if (!command.parentId) throw Error('Invalid ID: parentId');
         entry(command.parentId);
         break;
+      case 'set-container':
       case 'set-requirements':
       case 'set-description':
       case 'rename':

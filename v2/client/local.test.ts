@@ -725,3 +725,23 @@ test('legacy reviews remain readable until assigned with the original start time
   assert.equal(updates[0]?.review?.since, 42);
   assert.equal(updates[1]?.review, undefined);
 });
+
+test('parent role is explicit, guarded, shared by planning reads and reversible', t => {
+  const store = PlanningStore.memory();
+  t.after(() => store.close());
+  seedMultiSpace(store);
+  const id = 'A9EF613B-176E-43BD-85C2-1F4AE61091E4';
+  const spec = { operation: 'role', operations: [{ action: 'set-container', id, revision: 1, containerOnly: true }] };
+  const read = () => inspectTree(store, 'alpha-space').roots!.find(item => item.id === id)!;
+  assert.equal(read().containerOnly, undefined);
+  const result = updateTree(store, 'alpha-space', spec);
+  assert.deepEqual(updateTree(store, 'alpha-space', spec), result);
+  assert.equal(read().containerOnly, true);
+  assert.throws(() => updateTree(store, 'alpha-space', { ...spec, operation: 'stale-role' }), /Stale/);
+  const apply = (containerOnly: unknown) => workspace(store, 'alpha-space', 'apply',
+    JSON.stringify({ action: 'set-container', id, revision: 2, operation: 'independent', containerOnly }));
+  assert.throws(() => apply('false'), /boolean/);
+  apply(false);
+  assert.equal(read().containerOnly, false);
+  assert.equal(store.get(id)?.revision, 3);
+});

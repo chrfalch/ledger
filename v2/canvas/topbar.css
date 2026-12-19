@@ -390,6 +390,9 @@ button.primary.topbar-add {
   flex: none;
 }
 
+.state-option input[value="waiting"] { accent-color: var(--waiting); }
+.state-option input[value="working"] { accent-color: var(--working); }
+
 /* Fixture notice inside overflow */
 .fixture-notice {
   display: flex;

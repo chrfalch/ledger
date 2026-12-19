@@ -1,4 +1,4 @@
-# Ledger Everywhere 0.11.0
+# Ledger Everywhere 0.12.0
 
 All-spaces planners can run `reviews [PARENT_ID]` for pending requests, including folded tasks. New Review reports require a reviewer, check and evidence as shown in the skill.
 
@@ -20,8 +20,8 @@ Use Node 22+ on a trusted operator account with Tailscale access to the
 canvas. From this directory, package the release with
 
 ```sh
-COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.11.0.tgz install.mjs client.mjs spaces.mjs skill/SKILL.md README.md PILOT.md
-shasum -a 256 ledger-everywhere-0.11.0.tgz
+COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.12.0.tgz install.mjs client.mjs spaces.mjs skill/SKILL.md README.md PILOT.md
+shasum -a 256 ledger-everywhere-0.12.0.tgz
 ```
 
 Transfer the archive privately. Compare its SHA-256 with the approved

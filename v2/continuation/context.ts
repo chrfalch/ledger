@@ -44,6 +44,8 @@ export function readContext(db: DatabaseSync, task: string, allowed: (id: string
 
     const details = field.get('$.description', id, 'set-description', 'create')?.value
     const labels = field.get('$.requirements', id, 'set-requirements', null)?.value
+    const role = field.get('$.containerOnly', id, 'set-container', null)?.value
+    if (role != null) add('role', 'Parent role', role ? 'Container only' : 'Independent work')
     digest.update(JSON.stringify([info, details, labels]))
     add('task', `Task ${id}`, String(info.title))
     if (details != null) {

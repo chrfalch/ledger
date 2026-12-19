@@ -672,6 +672,10 @@ try {
     assert.equal(v.working.borderStyle, 'solid', `${theme}: working border must be solid`);
     assert.ok(v.working.border[1] > v.working.border[0] + 30 && v.working.border[1] > v.working.border[2] + 30,
       `${theme}: working border must be green, got ${v.working.border}`);
+    assert.ok(v.waiting.border[2] > v.waiting.border[1] + 25, `${theme}: waiting border must be blue, got ${v.waiting.border}`);
+    assert.notDeepEqual(v.waiting.bg, v.working.bg, `${theme}: waiting and working washes must differ`);
+    const waitingChip = v.waiting.chips.find(c => c.cls.includes('Waiting'))!;
+    assert.ok(waitingChip.fg[2] > waitingChip.fg[1] + 40, `${theme}: waiting chip must be blue, got ${waitingChip.fg}`);
     assert.ok(v.review.border[0] > v.review.border[2] + 40 && v.review.border[1] > v.review.border[2] + 20 && v.review.border[0] > v.review.border[1],
       `${theme}: review border must be amber, got ${v.review.border}`);
     // Planned and Verified are neutral grey, so neither reads as go; Deferred is dotted.
@@ -699,7 +703,9 @@ try {
     }
   }
 
-  // Fold blocked & working cards: preserve live badge, red/green state, 52px geometry, no overlap.
+  // Folded status cards keep their badge, state colour and 52px geometry.
+  await node('st-waiting').getByRole('button', { name: 'Fold', exact: true }).click();
+  await ready();
   await node('st-blocked').getByRole('button', { name: 'Fold', exact: true }).click();
   await ready();
   await node('st-working').getByRole('button', { name: 'Fold', exact: true }).click();
@@ -711,6 +717,8 @@ try {
     assert.equal(v.blocked.borderStyle, 'dashed', `${theme}: folded blocked stays dashed`);
     assert.ok(v.blocked.chips.some(c => c.cls.includes('Blocked')), `${theme}: folded blocked keeps live badge`);
     assert.ok(v.working.chips.some(c => c.cls.includes('Working')), `${theme}: folded working keeps live badge`);
+    assert.ok(v.waiting.chips.some(c => c.cls.includes('Waiting') && c.fg[2] > c.fg[1] + 40), `${theme}: folded waiting keeps blue badge`);
+    assert.ok(v.waiting.chipsClearActions, `${theme}: folded waiting chip must not overlap actions`);
     assert.ok(v.blocked.chipsClearActions, `${theme}: folded blocked chip must not overlap actions`);
     assert.ok(v.working.chipsClearActions, `${theme}: folded working chip must not overlap actions`);
   }
@@ -785,6 +793,36 @@ try {
       return zoom.left >= 0 && zoom.right <= innerWidth && document.documentElement.scrollWidth <= innerWidth;
     });
     assert.ok(phoneOk, `${theme}: phone layout should fit viewport without horizontal overflow`);
+  }
+  // Turn a waiting leaf into a group and check the whole section uses the same blue.
+  await page.setViewportSize({ width: 1280, height: 780 });
+  await node('st-waiting').getByRole('button', { name: 'Unfold', exact: true }).click();
+  await ready();
+  for (const id of ['review', 'checks']) {
+    const rowId = 'waiting-' + id;
+    store.apply({ action: 'create-row', operation: 'row-' + id, parentId: 'st-waiting', rowId, revision: 0, title: 'Check ' + id });
+    store.promoteAndPlace({ action: 'promote-row', operation: 'promote-' + id, parentId: 'st-waiting',
+      rowId, revision: 1, childId: 'wait-' + id }, 'states', 'place-' + id);
+    store.report({ itemId: 'wait-' + id, spaceId: 'states', revision: 0, agent: 'Neon', stage: 'Waiting', note: id });
+  }
+  // Filtering and drawing must use child progress even with an older coordination report.
+  store.report({ itemId: 'st-waiting', spaceId: 'states', revision: 1, agent: 'Coordinator',
+    stage: 'Working', note: 'Coordinating reviews' });
+  store.apply({ action: 'set-container', operation: 'wait-container', id: 'st-waiting',
+    revision: store.get('st-waiting')!.revision, containerOnly: true });
+  await button('Refresh').click();
+  await node('wait-checks').waitFor();
+  await selectOnly('waiting');
+  const frame = node('st-waiting').locator('.card.nest.state-waiting');
+  await frame.locator('.stage-heading').waitFor();
+  for (const theme of ['light', 'dark'] as const) {
+    await page.evaluate(t => { document.documentElement.dataset.theme = t; }, theme);
+    const color = await frame.locator('.chip.report.Waiting').evaluate(el => getComputedStyle(el).color);
+    assert.equal(await frame.locator('.stage-heading').evaluate(el => getComputedStyle(el).color), color);
+    assert.equal(await stateToggle('Waiting').evaluate(el => getComputedStyle(el).accentColor), color);
+    assert.notEqual(await stateToggle('Working').evaluate(el => getComputedStyle(el).accentColor), color);
+    assert.equal(await frame.evaluate(el => getComputedStyle(el).borderTopColor),
+      await frame.locator('.stage-heading').evaluate(el => getComputedStyle(el, '::after').borderTopColor));
   }
   await page.evaluate(() => { delete document.documentElement.dataset.theme; });
 

@@ -166,6 +166,11 @@ Use `tree ID` before editing. The full profile or a separately enabled tree gran
 `{"children":[{"title":"Implement","ref":"code"},{"title":"Test","dependsOn":["code"]}]}`.
 For existing descendants use `prepare update-tree SELECTED_ID -` with
 `{"operations":[{"action":"rename","id":"child-id","revision":1,"title":"New name"}]}`.
+Use `set-container` with the task ID, item revision and `containerOnly: true`
+only when the parent coordinates its children. Child progress can then supersede
+a prior Working report on the canvas. Use false for independent work. Both
+preserve report history. Never infer this choice from a PR URL.
+
 Use exact observed revisions. Operations include set-description, set-requirements,
 create-row, edit-row, add-child, promote-and-place, reparent, add-dependency,
 remove-dependency and descendant update-placement. Omit operation IDs.

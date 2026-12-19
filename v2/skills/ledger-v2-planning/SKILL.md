@@ -290,6 +290,7 @@ Supported `update-tree` step actions:
 - `reparent`: `id`, `revision`, `parentId` (existing placed task ID or earlier step `ref`; optional `parentRevision`, `rowId`). Moves an existing task under a new parent while preserving its ID, metadata, dependencies, progress updates, child subtree and placements across other spaces.
 - `rename`: `id`, `revision`, `title`
 - `promote`: `id`, `revision` (idea to task)
+- `set-container` takes `id`, item `revision` and boolean `containerOnly`. Set true only for a coordinating parent. False keeps independent work separate from child progress. Reports remain intact.
 - `set-requirements`: `id`, `revision`, `requirements`
 - `set-description`: `id`, `revision`, `description`
 - `create-row`: `parentId`, `title` (optional `parentRevision`, `rowId`, `link`, `completed`)
@@ -317,7 +318,7 @@ Example — atomically create a new parent and move existing placed task cards u
 ### Single low-level commands (`apply`)
 
 For one raw command (including `create-space`, `rename-space`, `arrange`, or
-individual `create-and-place`, `reparent`, `rename`, `promote`, `set-requirements`,
+individual `create-and-place`, `reparent`, `rename`, `promote`, `set-container`, `set-requirements`,
 `set-description`, `create-row`, `edit-row`, `promote-and-place`,
 `add-dependency`, `remove-dependency`, `add-placement`, `update-placement`,
 `remove-placement`), pass one JSON object to `"$plan" [--space SPACE] apply`.

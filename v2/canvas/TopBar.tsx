@@ -701,6 +701,7 @@ export function TopBar({
                 <label key={state} className="state-option">
                   <input
                     type="checkbox"
+                    value={state}
                     checked={filter.includes(state)}
                     onChange={event =>
                       onFilterChange(cardStates.filter(s => (s === state ? event.target.checked : filter.includes(s))))

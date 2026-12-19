@@ -1,6 +1,6 @@
 import { ChangeBadge, PullLink, useChanges } from './Changes';
 import { useAgentSelection } from './AgentSelection';
-import { displayStage } from '../core/parent-progress';
+import { displayStage, usesChildProgress } from '../core/parent-progress';
 import {
   Background, BaseEdge, getBezierPath, Handle, MarkerType, Position as Side, ReactFlow,
   useReactFlow, useUpdateNodeInternals, useViewport, type Viewport, type Edge, type EdgeProps, type Node, type NodeProps,
@@ -85,9 +85,9 @@ function Card({ positionAbsoluteX, data, id, height, width: cardWidth }: NodePro
   const folded = !data.focused && (placement.folded || !!data.autoFolded);
   const progress = data.childrenProgress;
   const count = progress && `${progress.verified}/${progress.total} verified`;
-  const latest = data.updates?.[0] ?? (progress?.inherited && {
+  const latest = usesChildProgress(data) ? (progress?.inherited && {
     stage: progress.inherited, agent: 'Children', note: count,
-  });
+  }) : data.updates?.[0];
   const checklist = rows.filter(row => !row.promoted);
   const done = checklist.filter(row => row.completed).length;
   const allChecked = checklist.length > 0 && done === checklist.length;
