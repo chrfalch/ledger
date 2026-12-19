@@ -510,7 +510,7 @@ test('update-tree atomically creates release planning parent for shared-layout a
   const desc = { context: 'Shared', goal: 'Keep layout', acceptanceCriteria: 'Verified', links: [] };
   store.apply({ action: 'set-description', operation: 'desc-sl', id: 'shared-layout', revision: 1, description: desc });
   store.apply({ action: 'set-requirements', operation: 'req-bl', id: 'baseline', revision: 1, requirements: ['runtime.node22'] });
-  store.report({ spaceId: 'release', itemId: 'baseline', revision: 0, agent: 'Agent', stage: 'Review', note: 'Ready' });
+  store.report({ spaceId: 'release', itemId: 'baseline', revision: 0, agent: 'Agent', stage: 'Review', review: { reviewer: 'orchestrator', check: 'Compare layout with the fixture', evidence: 'Layout smoke results' }, note: 'Ready' });
 
   // Stale revision on the second reparent rolls back create-and-place and the first reparent.
   assert.throws(() => updateTree(store, 'release', {
@@ -645,4 +645,59 @@ test('selected-changes survives seeing, scopes tasks and guards exact follow-up 
   run('select', 'keyboard', '--revision', '1');
   assert.equal(run('selected-changes').tasks.length, 1);
   assert.throws(() => run('handled', JSON.stringify(receipt)), /current selection/);
+});
+
+test('review queue includes folded requests once, guards replay and tracks continuous time in review', t => {
+  const store = PlanningStore.memory();
+  t.after(() => store.close());
+  seedMultiSpace(store);
+  const root = 'A9EF613B-176E-43BD-85C2-1F4AE61091E4';
+  const spaceId = 'alpha-space';
+  const review = { reviewer: 'orchestrator' as const, check: 'Check help text', evidence: 'CLI smoke #3' };
+  const input = { spaceId, itemId: 'task-cli', agent: 'Test', revision: 0, note: 'Ready', stage: 'Review' as const, review };
+  const queue = (id?: string) => workspace(store, spaceId, 'reviews', id) as
+    { itemId: string; review: { since: number }; revision: number; legacy: boolean }[];
+  for (const bad of [undefined, { ...review, since: 4 }, { ...review, check: ' ' },
+    { ...review, reviewer: 'self' }, { ...review, evidence: 'one\ntwo' }, { ...review, check: 'x'.repeat(241) }])
+    assert.throws(() => store.report({ ...input, review: bad as typeof review }), /requires reviewer/);
+  assert.throws(() => store.report({ ...input, stage: 'Verified' }), /requires reviewer/);
+  t.mock.method(Date, 'now', () => 100);
+  assert.equal(store.report(input), 1);
+  assert.equal(store.report(input), 1);
+  assert.throws(() => store.report({ ...input, review: { ...review, reviewer: 'operator' } }), /Stale/);
+  store.apply({ action: 'update-placement', itemId: root, spaceId, revision: 1, operation: 'fold',
+    folded: true, position: null, bookmarked: false });
+  assert.equal(store.view(spaceId)!.entries.find(e => e.item.id === input.itemId)?.updates, undefined);
+  assert.deepEqual(queue('E3').map(row => row.itemId), [input.itemId]);
+  assert.deepEqual(queue('idea-notes'), []);
+  assert.deepEqual(workspace(store, 'beta-space', 'reviews'), []);
+  t.mock.method(Date, 'now', () => 200);
+  store.report({ ...input, itemId: root });
+  for (let revision = 1; revision <= 6; revision++) store.report({ ...input, revision });
+  assert.deepEqual(queue().map(r => [r.itemId, r.review.since, r.revision, r.legacy]),
+    [[input.itemId, 100, 7, false], [root, 200, 1, false]]);
+  store.report({ ...input, revision: 7, stage: 'Working', review: undefined });
+  assert.deepEqual(queue(input.itemId), []);
+  store.report({ ...input, revision: 8 });
+  assert.equal(queue(input.itemId)[0]!.review.since, 200);
+});
+
+test('legacy reviews remain readable until assigned with the original start time', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'ledger-review-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, 'store.sqlite');
+  const store = PlanningStore.create(file);
+  t.after(() => store.close());
+  seedMultiSpace(store);
+  const base = { spaceId: 'alpha-space', itemId: 'task-cli', agent: 'Test', note: 'Ready' };
+  store.report({ ...base, revision: 0, stage: 'Working' });
+  const db = new DatabaseSync(file);
+  db.exec("UPDATE progress SET stage='Review', at=42");
+  db.close();
+  assert.equal((workspace(store, base.spaceId, 'reviews') as { legacy: boolean }[])[0]!.legacy, true);
+  store.report({ ...base, revision: 1, stage: 'Review', review: {
+    reviewer: 'independent', check: 'Read the diff', evidence: 'Revision 2' } });
+  const updates = store.view(base.spaceId)!.entries.find(e => e.item.id === base.itemId)!.updates!;
+  assert.equal(updates[0]?.review?.since, 42);
+  assert.equal(updates[1]?.review, undefined);
 });

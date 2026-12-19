@@ -83,7 +83,14 @@ export function handoff(dir: string, board: Board, action: Action, worker = '', 
       for (let i = record.sent; i < steps.length; i++) {
         const [stage, note] = steps[i]!;
         try {
-          board.report({ itemId: record.card, agent: record.worker, stage, note, revision: record.revision + i });
+          const update = { itemId: record.card, agent: record.worker, note, revision: record.revision + i };
+          if (stage === 'Review') {
+            board.report({ ...update, stage, review: {
+              reviewer: 'orchestrator',
+              check: 'Inspect the worker result against the task acceptance criteria before releasing dependents.',
+              evidence: `Local handoff for ${record.worker} recorded a review request. Retrieve the result from the worker separately.`,
+            } });
+          } else board.report({ ...update, stage });
         } catch (error) {
           failures.push(error);
           break; // A conflict on one card must not suppress other workers.

@@ -105,7 +105,7 @@ exec "/path/to/node" "$HOME/Library/Application Support/Ledger-v2-canvas/plan.mj
   "$HOME/Library/Application Support/Ledger-v2-canvas/data/planning.sqlite" ledger-v2 "$@"
 ```
 
-Existing commands (`list`, `show ID`, `activity`, `apply JSON`, `report JSON`) continue to work unchanged. To work across
+Existing commands (`list`, `show ID`, `activity`, `apply JSON`, `report JSON`) use the same wrapper. New Review reports require the handoff below. To work across
 arbitrary spaces without changing the wrapper:
 
 - `"$plan" spaces` lists all spaces with IDs, titles, revisions, item counts
@@ -215,3 +215,24 @@ for task keyboard in revision 7, the command would be
 This records a separate receipt in `handled.sqlite`. It never marks seen,
 answers a question, changes task status or takes a PR action. An unanswered
 question, stale selection or unrelated event blocks the request.
+
+## Review requests
+
+During an authorised work loop, check `reviews PARENT_ID` before new
+assignments. Use `reviews` for the whole space only when requested. Results
+include folded tasks. Check current scope and guards before acting.
+Triage legacy entries from their last report. The orchestrator handles
+routine checks. Use `independent` for a second agent or `operator` for
+a decision only the operator can make. A request grants no permissions.
+
+Submit a ready result using `report -` with the latest progress revision.
+
+```json
+{"itemId":"task","revision":2,"agent":"Worker","stage":"Review","note":"Ready for verification","review":{"reviewer":"orchestrator","check":"Confirm a stale edit leaves the title unchanged","evidence":"Edit conflict test, revision 74f912a"}}
+```
+
+Only Review takes this object. Keep check and evidence to one line each
+(up to 240 UTF-16 code units). Never supply the timestamp. Record Verified
+with evidence after checking, Working for active fixes, Deferred for queued
+follow-up or Blocked with the missing prerequisite. Omit `review` on those
+reports. Neither a report nor a passing test approves a protected action.

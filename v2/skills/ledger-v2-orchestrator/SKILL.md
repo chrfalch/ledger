@@ -29,7 +29,12 @@ deadline. New cards never expand scope automatically.
    unanswered questions, approvals, outstanding workers and reservations.
    Inspect the original operation before retrying a lost reply. Hold uncertain
    work until reconciled. A worker report alone cannot release its claim.
-2. **Review and settle.** Verify results against acceptance criteria. Record
+2. **Review and settle.** Before taking more work, run `reviews PARENT_ID`
+   with the trusted planner in the authorised space. Check scope again for
+   each request. Resolve actionable reviews oldest first. Triage legacy
+   requests yourself. Arrange an independent check within the mandate when
+   requested. Surface operator decisions once and continue unrelated work.
+   Verify results against acceptance criteria. Record
    evidence, reconcile stopped workers and release idle resources safely.
    Preserve local changes. Honour separate approval gates for protected
    actions including cleanup, publishing and merging.

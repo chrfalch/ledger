@@ -158,7 +158,9 @@ test('trusted planning installation prepares locally, signs one selected change 
   await otherSpace('update-tree', JSON.stringify({ operation: 'edit-op', operations }));
   assert.equal(store.get(itemId)?.title, 'Renamed');
   await assert.rejects(otherSpace('update-tree', JSON.stringify({ operation: 'stale-op', operations })), /409/);
-  assert.equal(await otherSpace('report', JSON.stringify({ itemId, revision: 0, stage: 'Review', agent: 'Test', note: 'Ready' })), 1);
+  assert.equal(await otherSpace('report', JSON.stringify({ itemId, revision: 0, stage: 'Review', review: { reviewer: 'orchestrator', check: 'Compare layout with the fixture', evidence: 'Layout smoke results' }, agent: 'Test', note: 'Ready' })), 1);
+  assert.equal((await otherSpace('reviews', itemId))[0].review.reviewer, 'orchestrator');
+  assert.deepEqual(await direct('reviews'), []);
   assert.equal((await otherSpace('plan-tree', itemId)).root.title, 'Renamed');
   assert.equal(store.get('t')?.title, 'Task');
   writeFileSync(grantFile, '{}');

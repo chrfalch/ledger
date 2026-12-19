@@ -85,6 +85,28 @@ This exception covers only the choice of orchestrator. It grants no new
 execution, worktree, answer, cleanup, publication or merge authority.
 Separate evidence and approval requirements for protected actions still apply.
 
+## Review is a request for a decision
+
+Use Review when a result can be checked now. Name the reviewer role, the
+specific check and the evidence or its location. The orchestrator owns routine
+verification. Request an independent agent for a second opinion, or the
+operator for a judgement or approval only they can give. A review record
+grants no authority. Keep protected actions and their approvals separate.
+
+Ledger records when the task entered Review. Amending a request preserves
+that time. Reopening after another stage starts a new interval. Older records
+without an assignment need triage. A parent colour inherited from children
+does not create another request.
+
+Within an active mandate, reconcile workers and handle actionable reviews in
+scope before taking new assignments. Check the result against current criteria
+and record the outcome with supporting evidence. Use Verified for a pass,
+Working for active rework, Deferred for unscheduled follow-up and Blocked
+for an unmet prerequisite with a named way to unblock it. A pending human
+decision can coexist with independent work. Time alone never verifies work.
+This is an agent instruction at a decision point, with no startup read,
+automatic wake or new scheduling authority.
+
 ## Continue within an explicit mandate
 
 A mandate is the operator's direction to keep working across assignments.

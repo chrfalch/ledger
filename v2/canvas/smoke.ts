@@ -417,7 +417,7 @@ try {
     await stateToggle(state[0].toUpperCase() + state.slice(1)).check();
   }
   const clearFilter = button('Clear task state filter');
-  store.report({ itemId: parentId, spaceId: 'research', revision: 0, agent: 'Neon', stage: 'Review', note: 'Ready' });
+  store.report({ itemId: parentId, spaceId: 'research', revision: 0, agent: 'Neon', stage: 'Review', review: { reviewer: 'orchestrator', check: 'Compare layout with the fixture', evidence: 'Layout smoke results' }, note: 'Ready' });
   await button('Refresh').click();
   await parent.locator('[data-state="review"]').waitFor();
   const beforeFilter = commands.length;
@@ -495,7 +495,7 @@ try {
   store.apply({ action: 'add-dependency', operation: 'dep-open', taskId: 'st-open', dependsOn: 'st-checked', revision: 0 });
   store.apply({ action: 'add-dependency', operation: 'dep-wrk', taskId: 'st-working', dependsOn: 'st-open', revision: 0 });
   store.report({ itemId: 'st-working', spaceId: 'states', revision: 0, agent: 'CoordinatorLongAgentName', stage: 'Working', note: 'Active implementation' });
-  store.report({ itemId: 'st-review', spaceId: 'states', revision: 0, agent: 'Neon', stage: 'Review', note: 'Ready for operator review' });
+  store.report({ itemId: 'st-review', spaceId: 'states', revision: 0, agent: 'Neon', stage: 'Review', review: { reviewer: 'orchestrator', check: 'Compare layout with the fixture', evidence: 'Layout smoke results' }, note: 'Ready for operator review' });
   store.report({ itemId: 'st-deferred', spaceId: 'states', revision: 0, agent: 'Codex', stage: 'Deferred', note: 'Later experiment' });
   store.report({ itemId: 'st-blocked', spaceId: 'states', revision: 0, agent: 'Codex', stage: 'Blocked', note: 'Waiting on upstream fix' });
   store.report({ itemId: 'st-verified', spaceId: 'states', revision: 0, agent: 'Neon', stage: 'Verified', note: 'Checks passed' });

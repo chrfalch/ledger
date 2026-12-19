@@ -110,11 +110,11 @@ export async function dispatch(origin, defaultSpace, args, root, profile, env = 
     return { ...canvas, reference: pin(canvas) };
   }
   const full = profile === 'all-spaces-planning';
-  if (['apply', 'create-tree', 'update-tree', 'report', 'planning-check', 'list', 'link', 'plan-tree'].includes(action)) {
+  if (['apply', 'create-tree', 'update-tree', 'report', 'planning-check', 'list', 'link', 'reviews', 'plan-tree'].includes(action)) {
     if (!full) throw Error('Requires all-spaces planning');
     if (explicit) throw Error('Use --space SPACE for direct planning, or prepare and submit for a selected task');
     const json = ['apply', 'create-tree', 'update-tree', 'report'].includes(action);
-    if (args.length !== ((json || action === 'link') ? 2 : action === 'plan-tree' && target ? 2 : 1))
+    if (args.length !== ((json || action === 'link') ? 2 : ['plan-tree', 'reviews'].includes(action) && target ? 2 : 1))
       throw Error('Expected a planning command and its exact arguments');
     const verb = action === 'planning-check' ? 'check' : action === 'plan-tree' ? 'tree' : action;
     const argument = json && target === '-' ? readFileSync(0, 'utf8') : target;

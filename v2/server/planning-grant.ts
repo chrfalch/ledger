@@ -6,7 +6,7 @@ import type { Proposal, TreeProposal } from '../core/proposal.js';
 type WorkspaceRequest = {
   action: 'workspace';
   spaceId: string;
-  verb: 'apply' | 'create-tree' | 'update-tree' | 'report' | 'list' | 'tree' | 'link' | 'check';
+  verb: 'apply' | 'create-tree' | 'update-tree' | 'report' | 'list' | 'tree' | 'reviews' | 'link' | 'check';
   argument?: string;
   expiresAt: number;
 };
@@ -39,7 +39,7 @@ export function signedProposal(file: string | undefined, request: IncomingMessag
     if (!full && (command.action === 'workspace' || grant?.spaceId !== spaceId || (tree && grant.tree !== true))) return;
     if (command.action === 'workspace') {
       const now = Date.now();
-      if (!['apply', 'create-tree', 'update-tree', 'report', 'list', 'tree', 'link', 'check'].includes(command.verb) ||
+      if (!['apply', 'create-tree', 'update-tree', 'report', 'list', 'tree', 'reviews', 'link', 'check'].includes(command.verb) ||
           (command.argument !== undefined && typeof command.argument !== 'string') ||
           Object.keys(command).length !== (command.argument === undefined ? 4 : 5) ||
           !Number.isSafeInteger(command.expiresAt) || command.expiresAt <= now || command.expiresAt > now + 120_000) return;

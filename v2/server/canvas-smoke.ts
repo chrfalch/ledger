@@ -620,8 +620,19 @@ try {
       const draft = page.getByLabel('Title', { exact: true });
       await draft.fill('Draft in progress');
       store.report({ itemId: 'shared-layout', spaceId: 'canvas', revision: 1,
-        agent: 'Neon', stage: 'Review', note: 'Ready for review' });
+        agent: 'Neon', stage: 'Review', note: 'Ready for review',
+        review: { reviewer: 'independent', check: 'Verify card spacing', evidence: 'layout.test.ts · 4 passed' } });
       await page.getByText('Ready for review', { exact: true }).waitFor();
+      const handoff = page.getByRole('region', { name: 'Review details' });
+      await handoff.getByText('Independent agent').waitFor();
+      await handoff.getByText('Verify card spacing').waitFor();
+      await handoff.getByText('layout.test.ts · 4 passed').waitFor();
+      await handoff.getByText('In review since').waitFor();
+      const started = await handoff.locator('time').getAttribute('datetime');
+      assert.equal(started, await page.locator('.reports time').first().getAttribute('datetime'));
+      store.report({ itemId: 'shared-layout', spaceId: 'canvas', revision: 2,
+        agent: 'Codex', stage: 'Verified', note: 'Spacing verified' });
+      await handoff.waitFor({ state: 'detached' });
       assert.equal(await draft.inputValue(), 'Draft in progress');
       page.once('dialog', dialog => dialog.accept());
       await button('Close').click();
@@ -868,7 +879,8 @@ try {
       await parent.getByText('1/2 verified').waitFor();
       assert.equal(await parent.getAttribute('data-state'), 'blocked');
       store.report({ itemId: 'left', spaceId, revision: 2, agent: 'Test', stage: 'Verified', note: 'Fixed' });
-      store.report({ itemId: 'container', spaceId, revision: 0, agent: 'Test', stage: 'Review', note: 'Parent approval pending' });
+      store.report({ itemId: 'container', spaceId, revision: 0, agent: 'Test', stage: 'Review', note: 'Parent approval pending',
+        review: { reviewer: 'operator', check: 'Confirm release scope', evidence: 'Both children verified' } });
       await page.locator('[data-id="container"] .state-review').getByText('2/2 verified').waitFor();
       await parent.getByTitle('Unfold', { exact: true }).click();
       await page.locator('#card-left').waitFor();

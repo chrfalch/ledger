@@ -155,6 +155,14 @@ Keep the existing task IDs and links to the original experiments.
 | D.7 Draft and retirement | One combined review, recoverable publication and approved distributed cleanup | D2a |
 | D.8 Protected delivery | Independent forge enforcement for each mode or keep that mode disabled | D1, D2b |
 | D.9 Orchestrator mandates | An active owner continues across assignments within operator limits and records why it stops | D.1, D.4, LLP 0012 |
+| D.10 Review follow-through | Record the reviewer role, check, evidence and time in Review. Settle actionable reviews before new assignments. | D.9, LLP 0012 |
+
+**D.10 acceptance trial.** List pending requests by space or subtree, oldest
+first. Include folded tasks exactly once and leave inherited parent summaries
+out. Check missing fields, stale revisions, retries, edits over five reports,
+re-entry and legacy reports. Show the handoff in task details. Triage the
+existing queue against acceptance criteria and record concrete next steps.
+An unrelated operator decision must allow other authorised work to continue.
 
 **D.9 acceptance trial.** Give an agent two ready tasks and one dependent
 task. Report progress after the first result and verify that eligible work

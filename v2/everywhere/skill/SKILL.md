@@ -128,3 +128,24 @@ Check the full draft against the instruction before submitting. Link created
 tasks from the receipt. Do not move the selected root, alter another tree,
 change space membership or start execution. Shared task content affects all
 spaces. If a needed field is hidden, request clarification before replacing it.
+
+## Review requests
+
+With all-spaces planning access on version 0.9.0 or later, during an authorised work loop, check `reviews PARENT_ID` before new
+assignments. Use `reviews` for the whole space only when requested. Results
+include folded tasks. Check current scope and guards before acting.
+Triage legacy entries from their last report. The orchestrator handles
+routine checks. Use `independent` for a second agent or `operator` for
+a decision only the operator can make. A request grants no permissions.
+
+Submit a ready result using `report -` with the latest progress revision.
+
+```json
+{"itemId":"task","revision":2,"agent":"Worker","stage":"Review","note":"Ready for verification","review":{"reviewer":"orchestrator","check":"Confirm a stale edit leaves the title unchanged","evidence":"Edit conflict test, revision 74f912a"}}
+```
+
+Only Review takes this object. Keep check and evidence to one line each
+(up to 240 UTF-16 code units). Never supply the timestamp. Record Verified
+with evidence after checking, Working for active fixes, Deferred for queued
+follow-up or Blocked with the missing prerequisite. Omit `review` on those
+reports. Neither a report nor a passing test approves a protected action.

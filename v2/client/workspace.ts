@@ -60,6 +60,7 @@ Commands (planning only — no task launches or execution):
   list                  List placed items in the target space
   find QUERY            Search items and inline rows in the target space
   show ID_OR_NAME       Inspect one item by ID or unambiguous title
+  reviews [ID_OR_NAME]  Pending review requests, oldest first, including folded tasks
   tree [ID_OR_NAME]     Inspect the space forest or a task subtree with revisions and links
   link ID_OR_NAME       Print copyable task links for an item (and direct children)
   use-canvas NUMBER     Remember this tab for this conversation
@@ -194,6 +195,25 @@ export function workspace(
     const itemIds = arg ? options.selectionIds ?? [arg] : [];
     return store.writeBatch(() => inspect(store.canvases.send(canvas.number, { identity: canvas.identity, spaceId: space.id, revision, itemIds })));
   }
+  if (action === 'reviews') {
+    const snapshot = store.reviewSnapshot(space.id)!;
+    const root = arg === undefined ? undefined : resolveItem(snapshot, arg).item.id;
+    const parents = new Map(snapshot.entries.map(({ item }) => [item.id, item.parentId]));
+    function included(id: string) {
+      const seen = new Set<string>();
+      for (let key: string | undefined = id; key && !seen.has(key); key = parents.get(key)) {
+        if (!root || key === root) return true;
+        seen.add(key);
+      }
+      return false;
+    }
+    return snapshot.entries.flatMap(({ item, updates }) => {
+      const update = updates?.[0];
+      if (update?.stage !== 'Review' || !included(item.id)) return [];
+      return [{ spaceId: space.id, itemId: item.id, title: item.title, ...update,
+        legacy: !update.review, link: formatTaskLink(space.id, item.id, item.title, canvasUrl) }];
+    }).sort((a, b) => (a.review?.since ?? a.at) - (b.review?.since ?? b.at) || a.itemId.localeCompare(b.itemId));
+  }
   const view = store.view(space.id)!;
   const exactEntry = (id: string) => {
     const match = view.entries.find(e => e.item.id === id);
@@ -254,7 +274,7 @@ export function workspace(
     return updateTree(store, space.id, parseJsonObject(arg, 'update-tree'), canvasUrl);
   }
   throw Error(
-    'Expected spaces, list, find, show, tree, link, selected, select, deselect, activity, create-tree, update-tree, apply or report',
+    'Expected spaces, list, find, show, tree, reviews, link, selected, select, deselect, activity, create-tree, update-tree, apply or report',
   );
 }
 
@@ -379,8 +399,8 @@ export function runLocal(
   if (noArgActions.has(action) && args.length > 0) {
     throw Error(`Unexpected argument for ${action}`);
   }
-  if (action === 'tree' && args.length > 1) {
-    throw Error('Expected at most one item ID or name for tree');
+  if ((action === 'tree' || action === 'reviews') && args.length > 1) {
+    throw Error('Expected at most one item ID or name for tree or reviews');
   }
   if (action === 'open' && args.length > 1) {
     throw Error('Expected at most one space ID or name for open');
@@ -388,9 +408,9 @@ export function runLocal(
   if (oneArgActions.has(action) && args.length !== 1) {
     throw Error(`Expected one argument for ${action}`);
   }
-  if (!noArgActions.has(action) && !oneArgActions.has(action) && action !== 'tree' && action !== 'open' && action !== 'select') {
+  if (!noArgActions.has(action) && !oneArgActions.has(action) && action !== 'tree' && action !== 'reviews' && action !== 'open' && action !== 'select') {
     throw Error(
-      `Unknown action "${action}". Expected spaces, list, find, show, tree, link, selected, select, deselect, activity, create-tree, update-tree, apply, report, open, highlight or focus`,
+      `Unknown action "${action}". Expected spaces, list, find, show, tree, reviews, link, selected, select, deselect, activity, create-tree, update-tree, apply, report, open, highlight or focus`,
     );
   }
 

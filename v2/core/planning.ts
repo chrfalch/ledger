@@ -932,7 +932,13 @@ export class PlanningStore {
     return this.#transaction(() => this.#view(spaceId), 'read');
   }
 
-  #view(spaceId: string): SpaceView | undefined {
+  // Trusted planners must see outstanding requests even under a folded parent.
+  // Keep ordinary canvas projections and historical reports scoped as before.
+  reviewSnapshot(spaceId: string) {
+    return this.#transaction(() => this.#view(spaceId, true), 'read');
+  }
+
+  #view(spaceId: string, pending = false): SpaceView | undefined {
     const activeRowFilter = this.#hasDetachedRows() ? ' AND r.id NOT IN (SELECT rowId FROM detached_rows)' : '';
     const rows = this.#db.prepare(`
       SELECT s.id AS spaceId, s.title AS spaceTitle, s.revision AS spaceRevision,
@@ -983,7 +989,10 @@ export class PlanningStore {
     }
     const reports = recent(this.#db, spaceId, new Set(entries.keys()));
     parentProgress(view.entries, reports, visible);
-    for (const [id, updates] of reports) if (visible.has(id)) entries.get(id)!.updates = updates;
+    for (const [id, updates] of reports) {
+      if (visible.has(id)) entries.get(id)!.updates = updates;
+      else if (pending && updates[0]?.stage === 'Review') entries.get(id)!.updates = [updates[0]];
+    }
     for (const [id, json] of dependencies) {
       if (!visible.has(id)) continue;
       const entry = entries.get(id)!;

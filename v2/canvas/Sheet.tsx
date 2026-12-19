@@ -22,6 +22,25 @@ export type Panel = { type: 'add'; kind?: Item['kind'] }
   | { type: 'row'; id: string; rowId?: string };
 type Entry = SpaceView['entries'][number];
 
+function ReviewHandoff({ entry }: { entry: Entry }) {
+  const latest = entry.updates?.[0];
+  if (latest?.stage !== 'Review') return null;
+  const { review } = latest;
+  const date = new Date(review?.since ?? latest.at);
+  const roles = { orchestrator: 'Orchestrator', independent: 'Independent agent', operator: 'Operator' };
+  return <section className="review-handoff" aria-label="Review details">
+    <dl>
+      <dt>Reviewer</dt><dd>{review ? roles[review.reviewer] : 'Not recorded'}</dd>
+      <dt>{review ? 'In review since' : 'Last report'}</dt>
+      <dd><time dateTime={date.toISOString()}>{date.toLocaleString()}</time></dd>
+      {review ? <>
+        <dt>Check</dt><dd>{review.check}</dd>
+        <dt>Evidence</dt><dd>{review.evidence}</dd>
+      </> : <><dt>Note</dt><dd>{latest.note}</dd></>}
+    </dl>
+  </section>;
+}
+
 // The reference grants nothing by itself. A status is only shown for the revision it was copied from.
 function useCopyForT3(spaceId: string | undefined, item: Item | undefined) {
   const [result, setResult] = useState<{ reference: string; status: 'copied' | 'manual' }>();
@@ -306,6 +325,7 @@ export function Sheet({ panel, view, entry, close, disabled, save, notice, share
         {details && item?.kind === 'task' && space && <WhatsNew key={space.id + ':' + item.id}
           space={space.id} task={item.id} automatic={explicit} entries={view!.entries}
           visit={id => { if (canLeaveTask()) visit(id); }} />}
+        {details && entry && <ReviewHandoff entry={entry} />}
         {details && item?.kind === 'task' && space && entry && <ProposalReview key={space.id + item.id} entry={entry} space={space} disabled={disabled} save={save} />}
         {details && item?.kind === 'task' && space && <UpdateHistory space={space.id} task={item.id} />}
         {item && !details && <div className={item.kind}>

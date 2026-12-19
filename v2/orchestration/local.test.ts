@@ -59,8 +59,16 @@ test('lost canvas reply replays the same revision without another pickup', t => 
   board.report = send;
   assert.equal(run('sync')[0].state, 'uncertain');
   assert.throws(() => run('claim', 'A'), /No available assignment/);
-  run('review', 'A');
+  const requests: Parameters<typeof send>[0][] = [];
+  board.report = update => { requests.push(update); send(update); throw Error('Lost review reply'); };
+  assert.throws(() => run('review', 'A'), /Lost review reply/);
+  board.report = update => { requests.push(update); send(update); };
   run('sync');
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[0], requests[1]);
+  assert.equal(requests[0].review?.reviewer, 'orchestrator');
+  assert.match(requests[0].review!.check, /acceptance criteria/);
+  assert.match(requests[0].review!.evidence, /handoff for A/);
   assert.deepEqual(history('first').map(u => [u.agent, u.revision]), [['A', 3], ['A', 2], ['Parent', 1]]);
 });
 
