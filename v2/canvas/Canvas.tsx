@@ -137,11 +137,6 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
         aria-description={item.kind === 'task' ? 'Shift-click to toggle agent selection' : undefined}
         onClick={event => (multiple || event.shiftKey) && item.kind === 'task' ? toggle() : open(item.id)}
         title={latest ? `${item.title}\n${label} · ${latest.agent}: ${latest.note}` : item.title}>
-        {state === 'verified' && <svg className="flow-done" aria-hidden="true" viewBox="0 0 40 40">
-          <circle cx="20" cy="20" r="20" fill="var(--green)" />
-          <path d="M10 20l7 7 13-15" fill="none" stroke="var(--on-area)" strokeWidth="5"
-            strokeLinecap="round" strokeLinejoin="round" />
-        </svg>}
         <strong>{item.title}</strong>
         {summary && <span className="flow-summary" title={summary}>{summary}</span>}
         {!folded && item.kind === 'idea' && item.description?.context &&
@@ -216,10 +211,6 @@ function Camera({ recordCamera, restored, readFromTop, related, clearRelated, hi
   }, [x, y, zoom, related]);
   const { fitView, getViewport, setViewport, getNodes, getNodesBounds } = useReactFlow();
   const controls = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const flow = controls.current?.closest<HTMLElement>('.react-flow');
-    flow?.toggleAttribute('data-overview', zoom <= 0.45);
-  }, [zoom]);
   useEffect(() => {
     const surface = controls.current?.closest<HTMLElement>('.react-flow');
     if (surface) return installTouchNavigation(surface, getViewport, setViewport, setGesturing);

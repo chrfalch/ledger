@@ -160,7 +160,7 @@ vertically to zoom at the pointer.
 
 Flow places tasks automatically. Zooming and panning leave the layout
 unchanged. Filters change which tasks participate in the layout.
-Verified cards are green and show a large checkmark at overview zoom.
+Verified cards stay green and retain their status chip at every zoom level.
 Working is violet, Waiting blue, Review yellow and Blocked red.
 The verification count covers direct children even when folded or filtered.
 A parent with only promoted rows, no requirements and no report of its own

@@ -772,21 +772,6 @@ main { --flow-line: light-dark(#46749d, #85b8e5); }
   --pill-fg: var(--on-area);
   box-shadow: none;
 }
-.flow-done { display: none; }
-/* Scale the completion mark at overview zoom without resizing the node. */
-[data-overview] .card[data-flow].task.state-verified .content:is(button, :hover:enabled) {
-  position: relative;
-  padding-left: 60px;
-}
-[data-overview] .card[data-flow].state-verified .flow-done {
-  display: block;
-  position: absolute;
-  width: 40px;
-  height: 40px;
-  left: 10px;
-  top: calc(50% - 20px);
-}
-[data-overview] .card[data-flow].state-verified:not(.nest) .chip.report.Verified { visibility: hidden; }
 .card[data-flow].state-verified strong { color: var(--text); }
 .card[data-flow].task:not(.nest):not(.folded) .chip.report { padding-inline: 5px; gap: 3px; }
 .card[data-flow].task:not(.nest):not(.folded) .chip.needs { padding-inline: 4px; }
