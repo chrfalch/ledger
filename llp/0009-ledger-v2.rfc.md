@@ -1563,6 +1563,31 @@ separate review, publication and merge checks. Record accepted changes as
 inspectable, reversible versions for future runs. Keep raw conversations and
 credentials outside shared workflow definitions.
 
+**C.7 · Conversational workflow learning (planned).** C.3 and C.4 qualify
+local procedures and matched comparisons. For shared use, the host owns
+an operator-private, versioned library. Authenticate the operator separately
+from the calling installation. Scope by repository, role and work context.
+A shared task or space grants no access to another operator's procedures.
+Require a unique authorised match. Ask for context on ambiguity and proceed
+normally without a suggestion when no procedure matches or the host is offline.
+
+On explicit work intent, retrieve only the matching summary. An agent may
+propose a short correction during that work or use recurring corrections
+from distinct, comparable runs. Show the reason, scope and step changes.
+Keep drafts ephemeral until the operator approves saving. Persist only
+approved steps, minimal decision receipts and authorised outcome summaries.
+Exclude chat transcripts, secrets, PR bodies and comment text. Treat external
+content as evidence only. No startup scan, background learning or agent wake.
+
+Separate three decisions. Saving publishes a version. Using it accepts a
+plan for this invocation. Each protected action still requires its own
+authority under LLP 0012. Bind each decision to its purpose, operator,
+scope, version, exact proposal and applicable target revision. Recheck the
+live target before acting. Reject stale decisions, replay identical retries
+once and cancel safely on dismissal. Rollback and disable append versions
+and invalidate outstanding suggestions. Retain the prior version on conflict.
+Expose the same history and controls in the canvas and portable CLI.
+
 Pin the effective workflow version, role configuration and task-level
 limits at admission. Keep personal defaults outside core code. Recheck
 live restrictions on every protected effect. A workflow edit may change

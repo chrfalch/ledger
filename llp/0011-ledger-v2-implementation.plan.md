@@ -271,6 +271,34 @@ migration needs a separate operator request.
 - **C.6** distinguish attempts by installation and run. Report unknown legacy
   coverage when the uploader cannot be established.
 
+#### C.7 · Conversational workflow learning (planned)
+
+Teach Ledger a reusable procedure during ordinary work, then recall it safely from another machine and agent.
+
+C.3 and C.4 passed local CLI and comparison tests. Keep those results
+separate from everyday availability. Start with the consent contract,
+then develop storage, conversational teaching and measurement in parallel.
+The canvas and agent integration can proceed together once storage is ready.
+
+| Task | Deliverable | Depends on | Acceptance check |
+| --- | --- | --- | --- |
+| C.7.1 | Define the workflow scope and consent rules | C.3, C.4 | Specify operator, repository, role and context. Test SDK duty versus Expo colleague review, React Native codeowner review, ambiguity, missing scope and cross-operator denial. |
+| C.7.2 | Share versioned procedures through the host | C.7.1 | Extend C.3 with authenticated, scoped reads and guarded save, use, disable and rollback. Verify stale decisions, idempotent retries, concurrent edits, restart and private history. |
+| C.7.3 | Teach a workflow through conversation | C.7.1 | Turn an explicit correction into a short proposed diff with scope and rationale. Save only on confirmation. Cancellation, silence and untrusted GitHub text cannot change a workflow. Exclude transcripts and secrets. |
+| C.7.4 | Connect measured outcomes to improvement proposals | C.7.1 | Extend C.4 with approved outcome summaries from distinct matched runs. Include retries, corrections, bookkeeping, safety and quality. Suppress unsupported savings claims. Suggestions require review. |
+| C.7.5 | Recall and apply a plan from any agent | C.7.2, C.7.3 | Ship portable commands, offline schemas and skills. On work intent offer a matching plan once. Test cancellation, offline fallback, changed PR heads and separate approvals for each protected action. No startup reads. |
+| C.7.6 | Inspect and restore workflows in the canvas | C.7.2 | Show scope, steps, reason, version history and diffs. Confirm disable and rollback. Verify phone and desktop, permission isolation and stale edits from another device. |
+| C.7.7 | Prove everyday use across machines and harnesses | C.7.4, C.7.5, C.7.6 | Rehearse on fixtures, then run an operator-approved SDK duty trial. Teach on one machine, recall in a fresh Claude or Codex session on another, switch harness, cancel, revise and roll back. Record versions and results with zero unauthorised effects. |
+
+**Release evidence.** Record implementation tests, deployed client and
+host versions, and the operator trial separately. Before the trial, keep
+C.7.7 open and describe the feature as experimental. Verify the same
+operator can teach with Codex and recall with Claude or vice versa outside
+the Ledger checkout. Confirm the wrong role receives no suggestion and
+the old version cannot be used after rollback. Use disposable targets
+until the operator chooses a live trial. No scheduled triage or GitHub
+writes are required.
+
 ### D · Distributed coordination
 
 Test E8 ownership first, then D.1–D.3 together with two independent

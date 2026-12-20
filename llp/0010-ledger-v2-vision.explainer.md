@@ -314,6 +314,16 @@ gate. Cancellation leaves the proposed action unexecuted. Any broader
 authority must be explicit. Defer personal triage, prioritisation and
 reminders until experience shows which procedures are worth keeping.
 
+**How I want to teach Ledger (C.7, planned).** During SDK duty I say,
+“Check whether the backport landed before suggesting we close the PR.”
+The agent shows the one change to my Expo SDK duty procedure and asks
+**Save workflow** or **Cancel**. Next week I start a fresh conversation on
+another machine and ask for on-call triage. The agent offers the saved
+steps with **Use this time** or **Cancel**. Accepting gives me a plan.
+I still approve any comment or closure separately. A colleague review
+in the same repository gets its own procedure. I can inspect the change,
+disable it or restore a previous version from the canvas.
+
 Make measurement part of the core from the first run. Preserve existing
 meter events and distinguish observed tokens, estimated cost, elapsed
 time and unavailable data. Include delegates once. Relate consumption to
