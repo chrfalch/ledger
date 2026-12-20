@@ -206,7 +206,7 @@ const roundSchema = {
   coverage: 'If complete is false, report gaps. An empty partial queue cannot establish that nothing changed.',
 };
 
-function roundArgs(args) {
+export function roundArgs(args) {
   const [, repo, flag, stamp] = args;
   const since = Date.parse(stamp);
   if (args.length !== 4 || flag !== '--since' || repo.length > 256 ||

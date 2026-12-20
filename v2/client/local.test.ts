@@ -368,6 +368,12 @@ test('bundled plan.mjs stays compatible with existing plan wrapper across arbitr
     return JSON.parse(stdout);
   };
 
+  assert.match((await runWrapper(['schema', 'on-call-round'])).usage, /--since/);
+  await assert.rejects(runWrapper(['--space', 'ledger-v2', 'on-call-round', 'other/project',
+    '--since', '2026-01-01T00:00:00Z']), /not registered/);
+  await assert.rejects(runWrapper(['--space', 'ledger-v2', 'on-call-round', 'other/project',
+    '--since', 'yesterday']), /ISO_UTC/);
+
   // Existing wrapper default space (ledger-v2) works unchanged.
   const defaultShow = await runWrapper(['show', 'llp11-E3']);
   assert.equal(defaultShow.item.id, 'llp11-E3');
