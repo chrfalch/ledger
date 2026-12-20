@@ -506,3 +506,35 @@ test('reconcile reads the placed report and parent, checks delivery and never re
   assert.equal(next.handoffRevision, 1);
   assert.doesNotMatch(next.advisories.join(' '), /set-pr-handoff/);
 });
+
+test('signed tree, reconciliation and canvas agree on inherited LLP sections and missing citations', async t => {
+  const { allow, signature, responseFor, url, database, store } = await fixture(t);
+  allow({ access: 'all-spaces', spaceId: undefined });
+  const call = async (verb: string, argument: string) => {
+    const command = { action: 'workspace', spaceId: 's', verb, argument, expiresAt: Date.now() + 60_000 };
+    const result = await responseFor({ command }, { 'x-ledger-signature': signature(command) });
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+    return result.body;
+  };
+  const link = 'https://github.com/chrfalch/ledger/blob/main/llp/0012-agent-owned-execution.decision.md#one-handoff';
+  const description = { context: '', goal: '', acceptanceCriteria: '', links: [] };
+  await call('update-tree', JSON.stringify({ operation: 'llp-plan', spaceRevision: 1, operations: [
+    { action: 'set-description', id: 't', revision: 1, description: { ...description, links: [link] } },
+    { action: 'add-child', id: 'sub', parentId: 't', title: 'Deliver',
+      description: { ...description, context: 'LLP 0011 and 0012' } },
+  ] }));
+  const snapshot = await call('reconcile', 'sub') as ReturnType<typeof import('../client/pr-links.js').reconcile>;
+  assert.deepEqual(snapshot.llps?.map(r => [r.number, r.sourceId, r.section, r.url]), [['0012', 't', 'one-handoff', link]]);
+  assert.deepEqual(snapshot.missingLlps, ['0011']);
+  assert.match(snapshot.advisories.join(' '), /0011/);
+  store.apply({ action: 'update-placement', itemId: 't', spaceId: 's', revision: 1, operation: 'fold',
+    folded: true, bookmarked: false, position: null });
+  const tree = await call('tree', 'sub') as { root: { llps: unknown; description: unknown } };
+  assert.deepEqual(tree.root.description, { ...description, context: 'LLP 0011 and 0012' });
+  assert.deepEqual(tree.root.llps, snapshot.llps);
+  const response = await fetch(url + '/api/spaces/s', { headers: { 'x-ledger-fixture': '1' } });
+  const view = await response.json() as import('../core/planning.js').SpaceView;
+  assert.deepEqual(view.entries.find(e => e.item.id === 'sub')?.llps, snapshot.llps);
+  const local = runLocal([database, 's', 'reconcile', 'sub']);
+  assert.deepEqual('data' in local && JSON.parse(JSON.stringify(local.data)), snapshot);
+});

@@ -196,6 +196,11 @@ Protected actions still require their own approvals.
 
 ## Reconcile the shared plan before returning
 
+For work governed by an LLP, link the relevant plan and decision sections
+on the nearest shared task when planning. Check effective references at
+handoff, including after reparenting. Correct missing citations within scope
+or report the gap. See [LLP 0016](0016-task-llp-references.decision.md).
+
 For authorised task edits, including work recorded after the fact, check the
 actual shared task and parent before claiming success. Report the evidenced
 stage. A new record alone leaves work Planned. Treat a PR delivering the task

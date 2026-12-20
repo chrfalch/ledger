@@ -1,3 +1,4 @@
+import { llpResolver, type LlpReference } from './llp.js';
 import { applyNpmRequirement, readNpmRequirements, hasNpmLinks, type NpmCommand, type NpmEvidence } from './npm-requirements.js';
 import { coordinatorSnapshot, guardReport, reportRoot } from './report-owner.js';
 import { CanvasRegistry } from './canvas-registry.js';
@@ -41,6 +42,8 @@ export type RemovedPlacement = PlacementKey & { revision: number; removed: true 
 export type Dependency = DependencyEdge & { revision: number; removed?: never };
 export type RemovedDependency = DependencyEdge & { revision: number; removed: true };
 type SpaceEntry = {
+  llps?: LlpReference[];
+  missingLlps?: string[];
   updates?: Update[];
   delivery?: Delivery;
   npmLinks?: NpmEvidence[];
@@ -513,14 +516,18 @@ export class PlanningStore {
       const pr = readPrRequirements(this.#db, spaceId, taskId);
       const npmLinks = readNpmRequirements(this.#db, spaceId, taskId);
       const task = this.get(taskId)!;
-      const placement = task.parentId && this.getPlacement(spaceId, task.parentId);
-      const parent = placement && !('removed' in placement) ? this.get(placement.itemId) : undefined;
+      const placed = (id: string) => {
+        const placement = this.getPlacement(spaceId, id);
+        return placement && !('removed' in placement) ? this.get(id) : undefined;
+      };
+      const parent = task.parentId ? placed(task.parentId) : undefined;
+      const references = llpResolver(id => id === task.parentId ? parent : placed(id));
       const reports = recent(this.#db, spaceId, new Set(parent ? [taskId, parent.id] : [taskId]));
       function summary(item: Item) {
         const report = reports.get(item.id)?.[0];
         return { taskId: item.id, title: item.title, stage: report?.stage ?? 'Planned', reportRevision: report?.revision ?? 0 };
       }
-      return { spaceId, ...summary(task), report: reports.get(taskId)?.[0] ?? null,
+      return { spaceId, ...summary(task), ...references(task), report: reports.get(taskId)?.[0] ?? null,
         parent: parent ? summary(parent) : null,
         acceptanceCriteria: task.description?.acceptanceCriteria, pr, npmLinks };
     }, 'read');
@@ -1146,7 +1153,7 @@ export class PlanningStore {
     if (this.#archived(space)) return new Map<string, never>();
     // A completed handoff still requires independent verification. Use
     // registered gates only, without consulting the forge or its cache.
-    return graph.gates(this.#db, space, () => this.#view(space, false, () => [], true)!);
+    return graph.gates(this.#db, space, () => this.#view(space, false, () => [], 'all')!);
   }
 
   attention(space?: string) {
@@ -1161,7 +1168,7 @@ export class PlanningStore {
   // journal entry. A stale fetch, replay or a concurrent edit cannot release work.
   settleNpm(spaceId: string, observe: (links: PrLink[]) => Followed[]) {
     return this.#transaction(() => {
-      const view = this.#view(spaceId, false, observe, true);
+      const view = this.#view(spaceId, false, observe, 'all');
       if (!view) return 0;
       const stages = new Map(view.entries.map(e => [e.item.id, displayStage(e)]));
       const prerequisites = this.#db.prepare('SELECT dependsOn FROM dependencies WHERE taskId=? AND removed=0');
@@ -1237,13 +1244,19 @@ export class PlanningStore {
     return this.#transaction(() => this.#view(spaceId, false, observe), 'read');
   }
 
+  // A planning edit replaces the whole description. Never let a folded canvas
+  // hide fields that the planner needs to preserve at the observed revision.
+  planningSnapshot(spaceId: string, observe?: (links: PrLink[]) => Followed[]) {
+    return this.#transaction(() => this.#view(spaceId, false, observe, 'planning'), 'read');
+  }
+
   // Trusted planners must see outstanding requests even under a folded parent.
   // Keep ordinary canvas projections and historical reports scoped as before.
   reviewSnapshot(spaceId: string) {
     return this.#transaction(() => this.#view(spaceId, true), 'read');
   }
 
-  #view(spaceId: string, pending = false, observe?: (links: PrLink[]) => Followed[], allTasks = false): SpaceView | undefined {
+  #view(spaceId: string, pending = false, observe?: (links: PrLink[]) => Followed[], projection: 'canvas' | 'planning' | 'all' = 'canvas'): SpaceView | undefined {
     if (this.#archived(spaceId)) return undefined;
     const activeRowFilter = this.#hasDetachedRows() ? ' AND r.id NOT IN (SELECT rowId FROM detached_rows)' : '';
     const rows = this.#db.prepare(`
@@ -1289,9 +1302,11 @@ export class PlanningStore {
       if (row.rowId !== null) (entry.rows ??= []).push(inlineRowFromRow(row));
     }
     const view: SpaceView = { space, entries: [...entries.values()] };
-    const visible = allTasks ? new Set(entries.keys()) : visibleTaskIds(view.entries);
+    const references = llpResolver(id => entries.get(id)?.item);
+    for (const entry of view.entries) Object.assign(entry, references(entry.item));
+    const visible = projection === 'all' ? new Set(entries.keys()) : visibleTaskIds(view.entries);
     for (const { item } of view.entries) {
-      if (item.kind === 'task' && !visible.has(item.id)) delete item.description;
+      if (projection !== 'planning' && item.kind === 'task' && !visible.has(item.id)) delete item.description;
     }
     const reports = recent(this.#db, spaceId, new Set(entries.keys()));
     const npm = hasNpmLinks(this.#db) ? readNpmRequirements(this.#db, spaceId).filter(link => !link.removed) : [];

@@ -465,7 +465,8 @@ export function Sheet({ docked, leaveGuard, refresh, spaces, panel, view, entry,
           </fieldset>
         </form>}
         {details && entry && view && item && space && <>
-          {visible && <DescriptionEditor item={item} repositories={space.repositories} disabled={disabled} save={save} />}
+          {visible && <DescriptionEditor item={item} llps={entry.llps} entries={view.entries} visit={navigate}
+            repositories={space.repositories} disabled={disabled} save={save} />}
           {item.link && !/^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+$/.test(item.link) &&
             <a className="task-link" href={item.link} rel="noreferrer" target="_blank">{item.link}</a>}
           {visible && <section className="task-section task-links" aria-label="Relationships">

@@ -1,6 +1,13 @@
-# Ledger Everywhere 0.24.0
+# Ledger Everywhere 0.25.0
 
 All-spaces planners can run `reviews [PARENT_ID]` for pending requests, including folded tasks. New Review reports require a reviewer, check and evidence as shown in the skill.
+
+When planning Ledger work, cite the relevant sections in `description.links`.
+See `schema apply set-description` for a canonical GitHub URL example.
+Task reads return `llps` with each document's number, title, URL and source
+task ID. Children inherit the nearest placed ancestor's references per
+document. Review `missingLlps` for named documents without links. Links
+never change delivery conditions.
 
 The pilot gives agents an on-demand canvas reader and a short skill.
 M5 Pro 1 keeps the database. No checkout, secret, background service,
@@ -151,8 +158,8 @@ Use Node 22+ on a trusted operator account with Tailscale access to the
 canvas. From this directory, package the release with
 
 ```sh
-COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.24.0.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs skill/SKILL.md README.md PILOT.md
-shasum -a 256 ledger-everywhere-0.24.0.tgz
+COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.25.0.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs skill/SKILL.md README.md PILOT.md
+shasum -a 256 ledger-everywhere-0.25.0.tgz
 ```
 
 Transfer the archive privately. Compare its SHA-256 with the approved

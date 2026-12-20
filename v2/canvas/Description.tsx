@@ -1,7 +1,9 @@
 import { PullLink } from './Changes';
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { description } from '../core/description.js';
-import type { Item } from '../core/planning.js';
+import { LlpLink, documentLabel } from './Llp';
+import { parseLlp, type LlpReference } from '../core/llp.js';
+import type { Item, SpaceView } from '../core/planning.js';
 import type { FixtureCommand } from '../server/commands.js';
 import { uuid } from './api';
 import { Icon } from './icons';
@@ -35,8 +37,11 @@ function prUrl(value: string) {
 }
 const identity = (url: string) => prUrl(url) ?? url;
 
-export function DescriptionEditor({ item, repositories, disabled, save, mode = 'definition', excludePulls = [] }: {
+export function DescriptionEditor({ item, llps, entries, visit, repositories, disabled, save, mode = 'definition', excludePulls = [] }: {
   item: Item;
+  llps?: LlpReference[];
+  entries?: SpaceView['entries'];
+  visit?: (id: string) => void;
   repositories?: string[];
   disabled: boolean;
   save: (commands: FixtureCommand[]) => Promise<boolean>;
@@ -52,6 +57,8 @@ export function DescriptionEditor({ item, repositories, disabled, save, mode = '
   const mentions = [...new Set([pullRequest, ...links].map(link => link && prUrl(link)).filter((url): url is string => !!url))];
   const visible = mentions.filter(url => !excludePulls.some(other => identity(other) === url));
   const ordinary = [...new Set(links.filter(link => !prUrl(link)))];
+  const direct = mode === 'definition' ? ordinary.flatMap(url => parseLlp(url, item.id) ?? []) : [];
+  const inherited = llps?.filter(ref => ref.sourceId !== item.id) ?? [];
   const dirty = !!draft && draft.original !== draft.text;
   const hasOriginal = draft && (!draft.original || [...ordinary, ...visible].includes(draft.original));
   const stale = !!draft && (draft.field === 'links' || draft.field === 'pullRequest'
@@ -146,7 +153,7 @@ export function DescriptionEditor({ item, repositories, disabled, save, mode = '
       </div>
     </div>;
   }
-  function row(field: Field, value = single(field)) {
+  function row(field: Field, value = single(field), ref?: LlpReference) {
     const label = fields[field][0];
     const link = field === 'links' || field === 'pullRequest';
     const editing = draft?.field === field && (!link || draft.original === value);
@@ -171,9 +178,10 @@ export function DescriptionEditor({ item, repositories, disabled, save, mode = '
         {!link && <span className="description-label">{label}</span>}
         {field === 'repository' ? <a href={'https://github.com/' + value} target="_blank" rel="noreferrer">{value}</a> :
           field === 'pullRequest' ? <><PullLink url={value}/><small>Reference only</small></> :
+          ref ? <LlpLink reference={ref} /> :
           field === 'links' ? <a href={value} target="_blank" rel="noreferrer">{value}</a> : <p>{value}</p>}
       </div>
-      <button type="button" data-field={field} data-url={link ? value : undefined} aria-label={'Edit ' + label.toLowerCase() + (link ? ' ' + value : '')}
+      <button type="button" data-field={field} data-url={link ? value : undefined} aria-label={ref ? 'Edit ' + documentLabel(ref) : 'Edit ' + label.toLowerCase() + (link ? ' ' + value : '')}
         onClick={event => start(event.currentTarget,field,value)}><Icon name="edit"/></button>
     </div>;
   }
@@ -182,7 +190,18 @@ export function DescriptionEditor({ item, repositories, disabled, save, mode = '
     aria-label={mode === 'definition' ? 'Description' : mode === 'technical' ? 'Repository details' : 'PR references'} disabled={disabled}>
     {mode === 'definition' && <>
       {definitionFields.map(field => (single(field) || draft?.field === field) && row(field))}
-      {ordinary.map(link => row('links',link))}
+      {ordinary.filter(url => !direct.some(ref => ref.url === url)).map(link => row('links',link))}
+      {(direct.length > 0 || inherited.length > 0) && <div className="llp-references">
+        <span className="description-label">Plans and decisions</span>
+        {direct.map(ref => row('links', ref.url, ref))}
+        {inherited.map(ref => <div className="description-line" key={ref.url}>
+          <div><LlpLink reference={ref} />
+            <button type="button" className="llp-source" onClick={() => visit?.(ref.sourceId)}>
+              Inherited from {entries?.find(e => e.item.id === ref.sourceId)?.item.title ?? ref.sourceId}
+            </button>
+          </div>
+        </div>)}
+      </div>}
       {draft?.field === 'links' && !draft.original && row('links')}
       {!draft && (definitionFields.every(field => single(field)) ? row('links') :
         <select className="description-add-field" aria-label="Add field" value=""

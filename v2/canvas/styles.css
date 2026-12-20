@@ -841,3 +841,21 @@ main { --flow-line: light-dark(#46749d, #85b8e5); }
 .card[data-running].task:not(.nest) .flow-summary { -webkit-line-clamp: 2; }
 .card[data-flow][data-running].task:not(.nest) .content { gap: 3px; }
 .card[data-flow][data-running].task.folded:not(.nest) strong { -webkit-line-clamp: 1; }
+
+.card-llps {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  height: 32px;
+  padding: 0 10px;
+}
+.card-llps :is(a, button) {
+  padding: 0 7px;
+  min-height: 24px;
+  font: 600 12px/24px system-ui;
+  border-radius: 6px;
+  color: var(--text);
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+  text-decoration: none;
+}
+.card-llps :is(a, button):hover { text-decoration: underline; }

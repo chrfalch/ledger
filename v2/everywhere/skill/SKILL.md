@@ -120,6 +120,17 @@ Keep unread changes intact. Ask separately for each mark-seen, expo-bot
 request, CI start or approval, and outward GitHub action. No workflow or
 preference changes are implied.
 
+## Task plans and decisions
+
+For LLP-governed work, put the canonical GitHub links to relevant plan and
+decision sections in `description.links` on the nearest shared task. See
+`schema apply set-description` for an example. Preserve other links and fields.
+Check effective `llps` on task reads. Each `sourceId` identifies the task that
+supplied the link. A closer task replaces inherited sections of that document.
+At handoff or after reparenting, check `missingLlps` and verify actual coverage
+even if no numbers were mentioned. Fix omissions within scope or report them.
+References grant no authority and never gate delivery.
+
 ## Requested planning changes
 
 Check `doctor` for the installed profile on request. A question or a

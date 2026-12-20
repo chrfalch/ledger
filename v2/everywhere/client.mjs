@@ -541,7 +541,8 @@ export async function run(origin, space, args, canvas) {
     return { ...header, revision: selection.revision, selected: ids.map(id => {
       const entry = entries.get(id);
       if (!entry) throw Error('Selection changed during read. Retry selected.');
-      return summary(entry);
+      return { ...summary(entry), ...(entry.llps && { llps: entry.llps }),
+        ...(entry.missingLlps && { missingLlps: entry.missingLlps }) };
     }) };
   }
   const entry = entries.get(arg);
@@ -880,6 +881,11 @@ export function githubArgs(args) {
   return {action,taskId,ref,operation:operation??randomUUID(),revision:revision??0,kind,condition,base};
 }
 
+const llpGuidance = {
+  example: { links: ['https://github.com/chrfalch/ledger/blob/main/llp/0012-agent-owned-execution.decision.md#reconcile-the-shared-plan-before-returning'] },
+  rules: 'Preserve other description fields and links. Use canonical Ledger document URLs in description.links, optionally with a section. Read llps for effective references and sourceId. The nearest placed task wins per document. Check missingLlps for uncited numbers. References grant no authority.',
+};
+
 export function schema(args = []) {
   args = args.flatMap(arg => arg.trim().split(/\s+/));
   const [command, name] = args;
@@ -916,13 +922,14 @@ export function schema(args = []) {
   if (!commands.includes(command) || args.length > 2 || (args.length === 2 && (!shapes || !Object.hasOwn(shapes, name))))
     throw Error('Expected ' + usage + (shapes ? '. Valid actions: ' + Object.keys(shapes).join(', ') : ''));
   if (command === 'reconcile') return {
-    command, usage: 'reconcile TASK_ID',
+    command, usage: 'reconcile TASK_ID', llp: llpGuidance,
     rules: 'Read-only handoff check for a placed task. Compare the latest report, parent, local completion and active PR/npm conditions against the intended work. Ignore removed links. A pending registration is unfinished. Check acceptance before reporting or setting local completion. Read back after corrections.',
   };
   if (command === 'npm-links') return { command, usage: 'npm-links TASK_ID', rules: npmRules };
   if (command === 'pr-links') return { command, usage: 'pr-links TASK_ID',
     rules: 'Read links, removed links and local handoff revisions for one placed task. Use apply for edits.' };
-  const info = { command, usage: command + ' [--dry-run] JSON|-', optional: 'Keys ending in ? are optional. Omit the ? in JSON.',
+  const showLlp = command === 'create-tree' || (shapes && (!name || ['set-description', 'create-and-place', 'add-child'].includes(name)));
+  const info = { command, ...(showLlp && { llp: llpGuidance }), usage: command + ' [--dry-run] JSON|-', optional: 'Keys ending in ? are optional. Omit the ? in JSON.',
     ID: '1-128 ASCII letters, digits, underscores or hyphens' };
   if (command === 'report') return { ...info, input: reportShape,
     rules: 'Include review exactly for Review. Use Waiting for external PRs. Use hideRevisions only to correct earlier reports.' };

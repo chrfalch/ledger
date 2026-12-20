@@ -146,6 +146,16 @@ Follow [LLP 0013](0013-space-hierarchy.decision.md). Start with the storage cont
 - **A.9.4 · Expose hierarchy to local and signed agents.** Include parent IDs in directory and space views. Document mutation and lookup with dry-run coverage.
 - **A.9.5 · Qualify the tree and open a PR.** Run core and canvas checks on disposable data, preserve existing boards and submit a pull request against main. Track its merge on A.9.5 under LLP 0012. Keep delivery Waiting until the merge is confirmed and checked. Merge and deployment require separate approval.
 
+#### A.10 · Trace tasks to LLP documents
+
+Follow [LLP 0016](0016-task-llp-references.decision.md). Agree on the
+reference format first. Build the following in parallel, then qualify together.
+
+- **A.10.1** Resolve direct and inherited documents within the current space.
+- **A.10.2** Show compact links on cards and editable, attributed references in details.
+- **A.10.3** Return references to agents and flag missing links at handoff.
+- **A.10.4** Backfill documented branches and verify local, signed and canvas reads.
+
 ### B · Follow-up and waiting
 
 - **E9** follows one standalone PR and one linked PR through changed heads,

@@ -230,6 +230,8 @@ export type TreeNode = {
   completed?: boolean;
   requirements?: string[];
   description?: Item['description'];
+  llps?: SpaceEntry['llps'];
+  missingLlps?: SpaceEntry['missingLlps'];
   link: TaskLink;
   placement: Placement;
   dependencyIds?: string[];
@@ -256,7 +258,7 @@ export function inspectTree(store: PlanningStore, spaceRef: string, rootRef?: st
   observe?: Parameters<PlanningStore['canvasSnapshot']>[1]): TreeInspection {
   const base = normalizeCanvasUrl(canvasUrl);
   const space = resolveSpace(store, spaceRef);
-  const view = observe ? store.canvasSnapshot(space.id, observe)! : store.view(space.id)!;
+  const view = store.planningSnapshot(space.id, observe)!;
   const byId = new Map(view.entries.map(entry => [entry.item.id, entry]));
   const childMap = new Map<string, SpaceEntry[]>();
 
@@ -308,6 +310,8 @@ export function inspectTree(store: PlanningStore, spaceRef: string, rootRef?: st
       ...(entry.item.completed !== undefined ? { completed: entry.item.completed } : {}),
       ...(entry.item.containerOnly === undefined ? {} : { containerOnly: entry.item.containerOnly }),
       ...(entry.item.requirements ? { requirements: entry.item.requirements } : {}),
+      ...(entry.llps && { llps: entry.llps }),
+      ...(entry.missingLlps && { missingLlps: entry.missingLlps }),
       ...(entry.item.description ? { description: entry.item.description } : {}),
       link,
       placement: entry.placement,

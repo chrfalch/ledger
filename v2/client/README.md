@@ -105,6 +105,13 @@ exec "/path/to/node" "$HOME/Library/Application Support/Ledger-v2-canvas/plan.mj
   "$HOME/Library/Application Support/Ledger-v2-canvas/data/planning.sqlite" ledger-v2 "$@"
 ```
 
+When planning Ledger work, cite the relevant sections in `description.links`.
+See `schema apply set-description` for a canonical GitHub URL example.
+Task reads return `llps` with each document's number, title, URL and source
+task ID. Children inherit the nearest placed ancestor's references per
+document. Review `missingLlps` for named documents without links. Links
+never change delivery conditions.
+
 Existing commands (`list`, `show ID`, `activity`, `apply JSON`, `report JSON`) use the same wrapper. New Review reports require the handoff below. To work across
 arbitrary spaces without changing the wrapper:
 

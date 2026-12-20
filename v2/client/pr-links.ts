@@ -71,6 +71,10 @@ export function reconcile(store: PlanningStore, spaceId: string, taskId: string,
       : link.status === 'changed' || link.status === 'withdrawn' ? 'blocked' : 'unknown');
   }
   const advisories: string[] = [];
+  if (task.missingLlps?.length) {
+    const references = task.missingLlps.map(id => 'LLP ' + id).join(', ');
+    advisories.push('Missing document links for ' + references + '. Confirm the relevant sections and add them to description.links on the governing task.');
+  }
   if (!task.reportRevision) advisories.push('No progress report. Record the evidenced stage for work already underway.');
   if (!outcomes.length) {
     if (prLinks.length || task.npmLinks.length) advisories.push('No active delivery requirement. If delivery is intended, confirm registration and read back the condition. Tracking never gates delivery.');

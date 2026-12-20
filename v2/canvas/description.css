@@ -43,3 +43,9 @@
   visibility: hidden;
 }
 .field-help:hover [role=tooltip], .field-help:focus-within [role=tooltip] { visibility: visible; }
+
+.llp-references .llp-link { display: block; font-size: 14px; }
+.llp-references .llp-link span { display: block; font-size: 13px; }
+.llp-references button.llp-source {
+  width: auto; height: auto; white-space: normal; text-align: left; font-size: 12px;
+}

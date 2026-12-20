@@ -70,6 +70,9 @@ Include this test plan in worker briefs and use it for your own changes.
 
 ## Reconcile the board before handoff or stopping
 
+- For LLP-governed work link relevant document sections in `description.links`
+  at planning time. Check effective `llps` and `missingLlps` at handoff, also
+  after moving tasks. Repair confirmed omissions within scope or flag them.
 - Run read-only `--space SPACE reconcile TASK_ID` for each affected task,
   including retrospective entries. Compare the report, parent, PR and npm
   requirements and local completion with the evidence. A new record alone

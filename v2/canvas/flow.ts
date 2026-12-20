@@ -30,6 +30,10 @@ export const externalId = (node: ExternalNode) => 'npm' in node
   : (node.issue ? 'issue:' : 'pr:') + node.repoId + ':' + node.number;
 
 export const pullSize = { width: 188, height: 130 };
+export function cardLlps(entry: CardBox['entry']) {
+  return entry.item.kind === 'task' ? entry.llps : undefined;
+}
+
 export function cardRepository({ item }: CardBox['entry']) {
   return item.kind === 'task' ? item.description?.repository : undefined;
 }
@@ -106,11 +110,12 @@ export function flowLayout(cards: CardBox[], prs: ExternalNode[], available: num
     const card = byId.get(id)!;
     const group = children.get(id);
     const { rows, height } = header(id);
-    const top = height + 40;
+    const references = cardLlps(card.entry)?.length ? 32 : 0;
+    const top = height + 40 + references;
     const inside = group && pack(group, room - inset * 2);
     const w = inside ? Math.max(360, inside.width + inset * 2) : width;
     const h = inside ? top + inside.height + inset : card.height === 52 ? 76 :
-      card.entry.item.kind === 'idea' ? card.height : 94 + (cardRepository(card.entry) ? 22 : 0) + (flowSummary(card.entry) ? 54 : 0) +
+      card.entry.item.kind === 'idea' ? card.height : 94 + references + (cardRepository(card.entry) ? 22 : 0) + (flowSummary(card.entry) ? 54 : 0) +
         checklistHeight(rows);
     if (inside) boxes.set(id, { width: w, height: h, rows, count: group!.length });
     const side = attached.get(id) ?? [];

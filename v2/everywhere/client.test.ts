@@ -406,3 +406,39 @@ test('dry-run signs the preview flag for each write and rejects invalid flags be
   await assert.rejects(call('apply', '{"action":"refresh-npm"}'), /409.*refresh-npm.*Read npm-links TASK_ID again/);
   assert.deepEqual(posted, [...verbs, 'apply', 'pr-links', 'npm-links', 'reconcile']);
 });
+
+test('local and portable task reads agree on inherited LLP sections and missing links', async t => {
+  const { workspace, updateTree } = await import('../client/workspace.js');
+  const store = PlanningStore.memory();
+  const spaceId = 'plans';
+  store.apply({ action: 'create-space', operation: 'space', spaceId, title: 'Plans' });
+  const section = 'https://github.com/chrfalch/ledger/blob/main/llp/0012-agent-owned-execution.decision.md#one-handoff';
+  updateTree(store, spaceId, { operation: 'tree', operations: [
+    { action: 'create-and-place', id: 'parent', title: 'Plan',
+      description: { context: '', goal: '', acceptanceCriteria: '', links: [section] } },
+    { action: 'add-child', parentId: 'parent', id: 'child', title: 'Apply LLP 0012 and 0015' },
+  ] });
+  const { server, url } = await startFixtureServer(store, '.');
+  t.after(() => { server.close(); store.close(); });
+  store.canvases.sync('b'.repeat(32), spaceId);
+  const canvas = store.canvases.sync('b'.repeat(32), spaceId, { revision: 0, itemIds: ['child'] });
+  const local = (action: string, id?: string) => {
+    const result = workspace(store, spaceId, action, id, { canvas });
+    assert.ok(result && typeof result === 'object');
+    return result;
+  };
+  const remote = (...args: string[]) => run(url, spaceId, ['--canvas', String(canvas.number), ...args]);
+  const check = local('reconcile', 'child');
+  assert.ok('advisories' in check && Array.isArray(check.advisories));
+  assert.match(check.advisories.join(' '), /Missing document links for LLP 0015/);
+  const selected = local('selected');
+  assert.ok('task' in selected);
+  const tree = local('tree', 'child');
+  assert.ok('root' in tree);
+  for (const entry of [check, selected.task, tree.root, local('show', 'child'),
+    await remote('show', 'child'), (await remote('selected')).selected[0], (await remote('tree', 'child')).tasks[0]]) {
+    assert.equal(entry.llps[0].sourceId, 'parent');
+    assert.equal(entry.llps[0].url, section);
+    assert.deepEqual(entry.missingLlps, ['0015']);
+  }
+});

@@ -94,9 +94,9 @@ test('all-space planning is explicit and rollback restores the prior profile', t
   assert.equal(run(cli, 'doctor').profile, 'selected-planning');
 });
 
-test('0.24.0 ships the complete planning reference offline on read-only installations', t => {
+test('0.25.0 ships the complete planning reference offline on read-only installations', t => {
   const { cli, run, install } = fixture(t);
-  assert.equal(install().version, '0.24.0');
+  assert.equal(install().version, '0.25.0');
   assert.equal(run(cli, 'schema', 'stage-v1').example.roots[0].slug, 'root-task');
   assert.match(run(cli, 'schema', 'import-v1').usage, /--dry-run/);
   assert.match(run(cli, 'schema', 'v1-history').usage, /TASK_ID/);
@@ -130,6 +130,11 @@ test('0.24.0 ships the complete planning reference offline on read-only installa
   assert.equal(apply.actions['set-pr-handoff'].localWorkComplete, 'boolean');
   assert.throws(() => run(cli, 'schema', 'update-tree', 'link-pr'), /Valid actions/);
   assert.throws(() => run(cli, 'pr-links', 'task'), /Requires all-spaces/);
+  const llp = run(cli, 'schema', 'update-tree', 'set-description').llp;
+  assert.match(llp.example.links[0], /ledger\/blob\/main\/llp\/0012-.*#/);
+  assert.deepEqual(run(cli, 'schema', 'create-tree').llp, llp);
+  assert.deepEqual(run(cli, 'schema', 'reconcile').llp, llp);
+  assert.deepEqual(apply.llp, llp);
   assert.equal(apply.actions['set-description'].description.goal, 'string');
   assert.match(apply.actions['set-description'].description['repository?'], /owner/);
   const update = run(cli, 'schema', 'update-tree', 'create-row');

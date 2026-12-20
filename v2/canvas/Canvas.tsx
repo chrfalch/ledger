@@ -16,7 +16,8 @@ import type { SpaceView, WorkerActivity } from '../core/planning.js';
 import type { FixtureCommand } from '../server/commands.js';
 import { update, uuid } from './api';
 import { expandedHeight, layout, width } from './layout';
-import { cardRepository, externalNodes, flowLayout, flowSummary, pullSize } from './flow';
+import { LlpLink } from './Llp';
+import { cardLlps, cardRepository, externalNodes, flowLayout, flowSummary, pullSize } from './flow';
 import { installTouchNavigation } from './touch-navigation';
 import { boundary } from './groups';
 import { useAttention } from './attention';
@@ -86,6 +87,7 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
   const { item, placement, open, save, busy, rows = [] } = data;
   const { bookmarked } = placement;
   const folded = !data.focused && (placement.folded || !!data.autoFolded);
+  const references = folded ? undefined : cardLlps(data);
   const repository = !folded && !data.group && cardRepository(data);
   const summary = !folded && !data.group && flowSummary(data);
   const reason = data.reason;
@@ -186,6 +188,11 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
         {data.group && data.parallel && <span className="parallel-summary"
           title="Direct children · Active runs have reported within two minutes. Working is a task status.">{data.parallel}</span>}
       </button>
+      {!!references?.length && <div className="card-llps nodrag">
+        {references.slice(0, 2).map(ref => <LlpLink key={ref.url} reference={ref} compact />)}
+        {references.length > 2 && <button type="button" disabled={busy} onClick={() => open(item.id)}
+          aria-label="Show all LLP references in task details">+{references.length - 2}</button>}
+      </div>}
       {!folded && item.kind === 'task' && rows.length > 0 && <Subtasks {...data} />}
       <div className="card-actions nodrag">
         <button disabled={busy} aria-label={bookmark} title={bookmark} aria-pressed={bookmarked}
