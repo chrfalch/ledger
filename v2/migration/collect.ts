@@ -49,33 +49,53 @@ export function stageHistory(input: Selection): History {
       }
     }
   }
-  // Some v1 children only record the relationship on their own side.
-  const reverse = new Map<string, Set<string>>();
-  for (const [child, candidates] of index) for (const {repo, record, name, place} of candidates) {
-    const parent = record.parent;
-    if (!parent) continue;
-    const mapped = parent.main && Object.hasOwn(input.checkouts ?? {},parent.main) ? input.checkouts![parent.main] : undefined;
-    const target = mapped ?? (parent.main && [...repos].find(r => parent.main!.endsWith('/' + r)));
-    if (parent.main && !target) continue;
-    const key = (target ? canonical(target) : repo) + ':' + parent.slug;
-    const list = reverse.get(key) ?? new Set<string>();
-    const alias = place === 'archive' && Object.entries(input.archives ?? {}).find(([key, file]) =>
-      file === name && key === repo + ':' + record.slug);
-    list.add(alias ? alias[0] : child);
-    reverse.set(key,list);
-  }
   const tasks: HistoricalTask[] = [];
   const seen = new Map<string,{ parent?:string; retired?:string }>();
   const used = new Set<Candidate>();
-  const refFor = (repo: string, ref: { slug:string; main?:string }) => {
+  const resolveRef = (repo: string, ref: { slug:string; main?:string }) => {
     const mapped = ref.main && Object.hasOwn(input.checkouts ?? {},ref.main) ? input.checkouts![ref.main] : undefined;
     if (ref.main && !mapped && !ref.main.endsWith('/' + repo)) {
       const matches = [...repos].filter(r => ref.main!.endsWith('/' + r));
       if (matches.length === 1) return canonical(matches[0]) + ':' + ref.slug;
-      gaps.add('Unmapped checkout for ' + repo + ':' + ref.slug);
+      return undefined;
     }
     return (mapped ? canonical(mapped) : repo) + ':' + ref.slug;
   };
+  const refFor = (repo: string, ref: { slug:string; main?:string }) => {
+    const resolved = resolveRef(repo,ref);
+    if (resolved) return resolved;
+    gaps.add('Unmapped checkout for ' + repo + ':' + ref.slug);
+    return repo + ':' + ref.slug;
+  };
+  // A v1 archive filename can describe the checkout branch instead of the
+  // task. Use the same identity for forward lookup and reverse discovery.
+  const reverse = new Map<string, Set<string>>();
+  const byTask = new Map<string,Candidate[]>();
+  for (const [fileRef, candidates] of index) for (const candidate of candidates) {
+    const {repo, record, name, place, slug} = candidate;
+    const parentRef = record.parent && resolveRef(repo,record.parent);
+    let child = fileRef;
+    if (place === 'archive' && record.slug && record.slug !== slug) {
+      const stored = repo + ':' + record.slug;
+      // A numbered copy alongside the exact same-day archive is a separate
+      // v1 record. Keep its filename identity unless explicitly selected.
+      const suffix = slug.slice(record.slug.length);
+      const numbered = slug.startsWith(record.slug) && /^-\d+$/.test(suffix) &&
+        index.get(stored)?.some(o => o.place === 'archive' && o.name === name.replace(/-\d+\.json$/, '.json'));
+      const linked = parentRef && index.get(parentRef)?.some(p => p.record.children.some(c =>
+        c.slug === record.slug && resolveRef(p.repo,c) === stored));
+      if (input.archives?.[stored] === name ||
+          (input.archives?.[fileRef] !== name && linked && !numbered)) child = stored;
+    }
+    const options = byTask.get(child) ?? [];
+    options.push(candidate);
+    byTask.set(child,options);
+    if (parentRef) {
+      const list = reverse.get(parentRef) ?? new Set<string>();
+      list.add(child);
+      reverse.set(parentRef,list);
+    }
+  }
   function visit(ref: string, parent?: string, retired?: string) {
     if (seen.has(ref)) {
       const previous = seen.get(ref)!;
@@ -85,9 +105,9 @@ export function stageHistory(input: Selection): History {
     seen.set(ref,{parent,retired});
     const archive = input.archives?.[ref];
     const options = archive ? [...index.values()].flat().filter(o => o.place === 'archive' && o.name === archive &&
-      (o.repo + ':' + o.slug === ref || o.repo + ':' + o.record.slug === ref)) : index.get(ref);
+      (o.repo + ':' + o.slug === ref || o.repo + ':' + o.record.slug === ref)) : byTask.get(ref);
     if (!options) { gaps.add('Missing record: ' + ref); return; }
-    const candidates = retired && !archive ? options.filter(o => o.place === 'archive' && o.name === retired + '-' + o.slug + '.json') : options;
+    const candidates = retired && !archive ? options.filter(o => o.place === 'archive' && o.name.startsWith(retired + '-')) : options;
     if (candidates.length !== 1) {
       const names = options.filter(o => o.place === 'archive').map(o => o.name);
       gaps.add('Ambiguous or missing incarnation: ' + ref + (names.length ? ' (archives: ' + names.join(', ') + ')' : ''));
@@ -131,7 +151,7 @@ export function stageHistory(input: Selection): History {
         constraints:r.constraints, questions:r.questions, stepReports:r.stepReports, report:r.report,
         next:r.next, order:r.order, originalBranch:r.branch, originalPR:r.pr, designRefs:r.designRefs } });
 
-    const order = (k:string) => index.get(k)?.[0]?.record.order ?? Infinity;
+    const order = (k:string) => byTask.get(k)?.[0]?.record.order ?? Infinity;
     for (const c of children.sort((a,b) => order(a.child)-order(b.child))) visit(c.child,ref,c.retired);
   }
   for (const root of input.roots) visit(canonical(root.repo) + ':' + root.slug);

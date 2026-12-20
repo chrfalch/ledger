@@ -99,7 +99,11 @@ node --import tsx v2/migration/stage-history.ts --selection selection.json \
 Each output must be new. Review both private files. Source records come
 from active, backlog and archive. Exactly matching replicas collapse.
 Parent child lists and child parent references both contribute. The
-retirement date selects a dated archive when slugs were reused. For an
+retirement date selects a dated archive when slugs were reused. If the
+filename differs from the stored slug, a matching parent and child reference
+identifies the task by its stored slug. The original filename remains in the
+evidence. A numbered sibling of an exact same-day archive keeps its distinct
+filename identity. Multiple candidates for one identity still require review. For an
 exception verified against the source, use an `archives` object mapping
 `owner/repo:slug` to a dated JSON basename. The file or internal slug
 must match. Use `checkouts` to map historical absolute checkout paths to

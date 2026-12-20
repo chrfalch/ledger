@@ -197,3 +197,49 @@ test('trusted host CLI uses the same staged selection and evidence with an expli
   assert.deepEqual(call('import-v1','--dry-run').result.changes,[]);
   assert.equal(call('v1-history',preview.tasks[0].id).record.key,'a/app:root');
 });
+
+test('renamed archives follow the stored child ID in both directions and keep their original filename', t => {
+  const {store,selection,put}=setup(t);
+  const retired=(slug:string,date:string)=>({slug,suffix:'(retired '+date+')',mark:{kind:'retired',date}});
+  put('a/app','backlog','root',{children:[
+    retired('manifest','2026-10-11'),retired('package','2026-10-12'),{slug:'work',suffix:''},
+  ]});
+  const parent={slug:'root'};
+  put('a/app','archive','2026-10-11-manifest',{slug:'manifest',parent});
+  put('a/app','archive','2026-10-12-manifest',{slug:'package',parent});
+  put('a/app','archive','2026-10-13-headers',{slug:'work',parent,dependencies:[{slug:'package'}]});
+  const source=stageHistory({...selection,roots:selection.roots.slice(0,1)});
+  assert.deepEqual(source.gaps,[]);
+  assert.deepEqual(source.tasks.map(t=>t.key),['a/app:root','a/app:manifest','a/app:package','a/app:work']);
+  assert.equal(source.tasks[2].history.name,'2026-10-12-manifest.json');
+  assert.equal(source.tasks[3].history.originalSlug,'work');
+  assert.deepEqual(importHistory(store,'s',source).result.gaps,[]);
+});
+
+test('same-day competing aliases need an explicit choice and unrelated parents cannot supply a child', t => {
+  const {selection,put}=setup(t);
+  put('a/app','backlog','root',{children:[{slug:'target',suffix:'(retired 2026-10-10)',mark:{kind:'retired',date:'2026-10-10'}}]});
+  const input={...selection,roots:selection.roots.slice(0,1)};
+  const record={slug:'target',parent:{slug:'root'}};
+  put('a/app','archive','2026-10-10-a',{...record,parent:{slug:'other'}});
+  assert.match(stageHistory(input).gaps.join(' '),/Missing record/);
+  put('a/app','archive','2026-10-10-a',record);
+  put('a/app','archive','2026-10-10-b',record);
+  assert.match(stageHistory(input).gaps.join(' '),/Ambiguous.*10-a.json.*10-b.json/);
+  const source=stageHistory({...input,archives:{'a/app:target':'2026-10-10-b.json'}});
+  assert.deepEqual(source.gaps,[]);
+  assert.equal(source.tasks.length,2);
+  assert.equal(source.tasks[1].history.name,'2026-10-10-b.json');
+});
+
+test('numbered same-day archives retain distinct evidence when the original still exists', t => {
+  const {selection,put}=setup(t);
+  const parent={slug:'root'};
+  put('a/app','archive','2026-10-10-child',{slug:'child',parent,goal:'First'});
+  put('a/app','archive','2026-10-10-child-2',{slug:'child',parent,goal:'Second'});
+  const source=stageHistory({...selection,roots:selection.roots.slice(0,1)});
+  assert.deepEqual(source.gaps,[]);
+  assert.deepEqual(source.tasks.slice(1).map(t=>[t.key,t.description.goal]),[
+    ['a/app:child','First'],['a/app:child-2','Second'],
+  ]);
+});
