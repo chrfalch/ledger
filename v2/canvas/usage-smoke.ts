@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
 import { PlanningStore } from '../core/planning.js';
+import { applyFixtureCommand } from '../server/commands.js';
 
 const store = PlanningStore.memory();
 store.apply({ action: 'create-space', operation: 'space', spaceId: 's', title: 'Space' });
@@ -19,6 +20,7 @@ const task = {
 const tree = { ...task, includedTaskCount: 2, observed: { ...task.observed, usage: { ...task.observed.usage, input: 160 }, totalTokens: 600 } };
 let usage: unknown = null;
 const requests: string[] = [];
+let fleetRequests = 0;
 const errors: string[] = [];
 const browser = await chromium.launch();
 try {
@@ -28,6 +30,18 @@ try {
   page.on('pageerror', error => errors.push(error.message));
   await page.route('**/*', route => {
     const path = new URL(route.request().url()).pathname;
+    if (path === '/api/commands') {
+      try {
+        return route.fulfill({ json: applyFixtureCommand(store, route.request().postDataJSON()) });
+      } catch (error) {
+        return route.fulfill({ status: 409, json: { error: (error as Error).message } });
+      }
+    }
+    if (path === '/api/fleet') {
+      fleetRequests++;
+      return route.fulfill({ json: { machines: [{ id: 'desk', lastSeen: Date.now(), runningTasks: 0,
+        subscriptionRemaining: 60, capabilities: ['codex.quota', 'runtime.node26', 'repo.org.app'] }], events: [] } });
+    }
     if (path === '/api/spaces') return route.fulfill({ json: store.listSpaces() });
     if (path === '/api/spaces/s') return route.fulfill({ json: store.view('s') });
     if (path.endsWith('/execution') || path.endsWith('/worktree')) return route.fulfill({ json: null });
@@ -42,10 +56,14 @@ try {
     return route.abort();
   });
 
-  const details = page.locator('dialog details.usage');
-  const toggle = details.locator('summary');
+  // Usage sits in Run & details. It loads once each time that disclosure opens and never polls.
+  const run = page.locator('dialog [data-details="run"]');
+  const details = run.locator('section.usage');
+  const toggle = run.locator('> summary');
   await page.goto('https://fixture.invalid/?idea#s?task=idea');
   await page.getByRole('dialog').waitFor();
+  await toggle.click();
+  await run.getByText('Item ID').waitFor();
   assert.equal(await details.count(), 0);
   await page.goto('https://fixture.invalid/?task#s?task=task');
   await toggle.waitFor();
@@ -54,12 +72,12 @@ try {
   await toggle.click();
   await details.getByText('No usage received.').waitFor();
   await toggle.click();
-  await details.locator('p').waitFor({ state: 'detached' });
+  await details.waitFor({ state: 'detached' });
   usage = { taskId: 'other', task, tree };
   await toggle.click();
   await details.getByText(/Usage unavailable/).waitFor();
   await toggle.click();
-  await details.locator('p').waitFor({ state: 'detached' });
+  await details.waitFor({ state: 'detached' });
   usage = { taskId: 'task', task, tree };
   await toggle.click();
   await details.getByText('This task', { exact: true }).waitFor();
@@ -74,6 +92,63 @@ try {
   assert.equal(await details.locator('button, input, select, textarea').count(), 0);
   assert.ok(await details.evaluate(el => el.scrollWidth <= el.clientWidth));
   assert.deepEqual(requests, Array(3).fill('GET /api/spaces/s/items/task/usage'));
+
+  // The record lists the item ID with a copy button, the revision and the space, without a position.
+  const record = run.locator('dl.task-record');
+  assert.equal((await record.innerText()).replace(/\s+/g, ' ').trim(), 'Item ID task Revision 1 Space Space');
+  await page.evaluate(`Object.defineProperty(navigator, 'clipboard', {
+    configurable: true, value: { writeText(text) { window.copied = text; return Promise.resolve(); } },
+  })`);
+  await record.getByRole('button', { name: 'Copy item ID' }).click();
+  await record.getByText('Copied', { exact: true }).waitFor();
+  assert.equal(await page.evaluate('window.copied'), 'task');
+
+  // Requirements open from an inline pencil. The fleet is read only while the editor or preview shows.
+  const root = page.locator('dialog .task-details');
+  const placement = run.locator('.task-placement');
+  const pencil = placement.getByRole('button', { name: 'Edit requirements' });
+  assert.equal(fleetRequests, 0);
+  assert.equal(await root.getAttribute('data-unsaved-requirements'), 'false');
+  await placement.getByText('None selected').waitFor();
+  await pencil.click();
+  await placement.getByRole('region', { name: 'Start preview' }).locator('strong', { hasText: 'desk' }).waitFor();
+  assert.ok(fleetRequests > 0);
+  assert.equal(await root.getAttribute('data-unsaved-requirements'), 'false');
+  await placement.getByLabel('Node runtime').selectOption('runtime.node26');
+  await placement.getByLabel('Require Xcode').check();
+  await placement.getByLabel('Xcode version').fill('27.3');
+  assert.equal(await root.getAttribute('data-unsaved-requirements'), 'true');
+
+  // A dirty draft survives a collapse and a new item revision.
+  await toggle.click();
+  await placement.waitFor({ state: 'detached' });
+  await run.locator('> summary').getByText('Unsaved requirements').waitFor();
+  assert.equal(await root.getAttribute('data-unsaved-requirements'), 'true');
+  const idle = fleetRequests;
+  await page.clock.fastForward(6000);
+  assert.equal(fleetRequests, idle);
+  await page.getByRole('button', { name: 'Edit title' }).click();
+  await page.getByRole('textbox', { name: 'Title', exact: true }).fill('task renamed');
+  await page.keyboard.press('Enter');
+  await page.getByRole('button', { name: 'Edit title' }).waitFor();
+  await toggle.click();
+  await record.getByText('2', { exact: true }).waitFor();
+  assert.equal(await placement.getByLabel('Node runtime').inputValue(), 'runtime.node26');
+  assert.equal(await placement.getByLabel('Xcode version').inputValue(), '27.3');
+  assert.equal(await root.getAttribute('data-unsaved-requirements'), 'true');
+  await placement.getByRole('button', { name: 'Save requirements' }).click();
+  await page.locator('dialog .task-details[data-unsaved-requirements="false"]').waitFor();
+  assert.deepEqual(store.view('s')!.entries.find(e => e.item.id === 'task')!.item.requirements, ['runtime.node26', 'tool.xcode>=27.3']);
+  assert.equal(await placement.getByLabel('Node runtime').count(), 0);
+  await placement.getByText('Node 26', { exact: false }).first().waitFor();
+
+  // Discarding an edit returns to the shared value.
+  await pencil.click();
+  await placement.getByLabel('Require Xcode').uncheck();
+  assert.equal(await root.getAttribute('data-unsaved-requirements'), 'true');
+  await placement.getByRole('button', { name: 'Discard draft' }).click();
+  assert.equal(await root.getAttribute('data-unsaved-requirements'), 'false');
+  assert.ok(await run.evaluate(el => el.scrollWidth <= el.clientWidth));
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

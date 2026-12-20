@@ -60,6 +60,11 @@ try {
   const edge = page.locator('.react-flow__edge-path');
   const spaces = page.getByRole('button', { name: /^Space(?:s|:|$)/ });
   const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const activityToggle = page.locator('[data-details=activity] > summary');
+  const activityView = async (name: string) => {
+    if (!await activityToggle.evaluate(el => el.parentElement!.hasAttribute('open'))) await activityToggle.click();
+    await page.locator('.detail-switch').getByRole('button', { name, exact: true }).click();
+  };
   const ready = () => page.locator('.app[aria-busy=false]').waitFor();
 
   async function run(check: (store: ReturnType<typeof openFixture>) => Promise<void>) {
@@ -86,14 +91,20 @@ try {
       await page.getByRole('dialog').getByRole('heading', { name: title, exact: true }).waitFor();
       await button('Close').click();
       await card.getByText(title).waitFor();
-      await card.getByRole('button', { name: 'Add subtask' }).click();
+      await card.locator('.content').click();
+      await button('Add subtask').click();
       const dialog = page.getByRole('dialog');
-      await dialog.getByLabel('Title', { exact: true }).fill(rowTitle);
-      await dialog.getByRole('button', { name: 'Add subtask' }).click();
+      await dialog.getByLabel('Subtask title').fill(rowTitle);
+      await dialog.locator('.relation-editor').getByRole('button', { name: 'Save' }).click();
+      await ready();
+      await button('Close').click();
       await card.getByRole('checkbox', { name: rowTitle }).click();
       await card.getByText('1/1').waitFor();
       const start = actions.length;
-      await card.getByTitle('Promote to child task').click();
+      await card.locator('.content').click();
+      await dialog.getByTitle('Promote to child task').click();
+      await ready();
+      await button('Close').click();
       await child.waitFor();
       assert.equal(await edge.count(), 0);
       assert.deepEqual(actions.slice(start), ['promote-and-place']);
@@ -135,6 +146,7 @@ try {
       await child.click();
       await page.getByRole('dialog').getByText('Completed', { exact: true }).waitFor();
       const historyRegion = page.getByRole('region', { name: 'History' });
+      await activityView('History');
       await historyRegion.getByText('Created as task').waitFor();
       assert.deepEqual(await historyRegion.locator('li .rev').allTextContents(), ['r1']);
       assert.doesNotMatch(await historyRegion.innerText(), /shared-layout|Completed/);
@@ -150,7 +162,8 @@ try {
       await card.locator('.content').click();
       await page.getByRole('dialog').waitFor();
       assert.ok(await button('Edit title').evaluate(el => el === document.activeElement));
-      await page.getByText('Execution · Approved · 0 events').click();
+      await activityView('Execution');
+      await page.getByText('Execution · Approved · 0 events').waitFor();
       const sourceFilter = page.getByRole('combobox', { name: 'Execution source' });
       await sourceFilter.selectOption('worker');
       await writeFile(timeline, JSON.stringify({ run: '12121212-1234-5678-9012-121212121212',
@@ -194,6 +207,7 @@ try {
       await review.getByText('Diff · 2 files · 1024 bytes').waitFor();
       assert.doesNotMatch(await review.innerText(), /private text/);
       assert.equal(await page.locator('.execution li').count(), 2);
+      await activityView('History');
       await historyRegion.getByText('r2').waitFor();
       await historyRegion.getByText('Verify independent layouts for shared items').waitFor();
       assert.deepEqual(await historyRegion.locator('li .rev').allTextContents(), ['r2', 'r1']);
@@ -202,10 +216,12 @@ try {
       await draft.fill('Unsubmitted draft');
       const reference = `Space ID: release\nItem ID: shared-layout\nTitle: "${title}"\nItem revision: 2`;
       await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new URL(page.url()).origin });
+      await button('More task actions').click();
       await button('Copy for T3').click();
       await page.getByText('Reference copied.').waitFor();
       assert.equal(await page.evaluate(() => navigator.clipboard.readText()), reference);
       await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { value: undefined }));
+      await button('More task actions').click();
       await button('Copy for T3').click();
       assert.equal(await page.getByLabel('T3 reference').inputValue(), reference);
       assert.equal(await draft.inputValue(), 'Unsubmitted draft');
@@ -216,6 +232,7 @@ try {
       await button('Promote to task').click();
       await ready();
       await handoff.locator('.content').click();
+      await activityView('History');
       await historyRegion.getByText('Promoted from idea to task').waitFor();
       assert.deepEqual(await historyRegion.locator('li .rev').allTextContents(), ['r2', 'r1']);
       await button('Close').click();
@@ -235,8 +252,9 @@ try {
     const remove = button(`Remove prerequisite ${title} (shared-layout)`);
     const pair = { taskId: 'keyboard', dependsOn: 'shared-layout' };
     async function add(id: string) {
-      await choose.selectOption(id);
       await button('Add prerequisite').press('Enter');
+      await choose.fill(id);
+      await choose.press('Enter');
       await ready();
     }
 
@@ -360,7 +378,8 @@ try {
       assert.equal(folded.dependencyIds, undefined);
       assert.deepEqual(folded.dependencyRevisions, { 'shared-layout': 4 });
       await keyboard.locator('.content').click();
-      assert.doesNotMatch(await choose.innerText(), /Test on a smaller screen|Preview captured inbox|Add keyboard navigation/);
+      await button('Add prerequisite').click();
+      assert.doesNotMatch(await page.getByRole('listbox').innerText(), /Test on a smaller screen|Preview captured inbox|Add keyboard navigation/);
       await button('Close').click();
       await card.getByTitle('Unfold').click();
       await dependency.waitFor({ state: 'attached' });
@@ -526,6 +545,7 @@ try {
         agent: 'Neon', stage: 'Working', note: 'Testing overlap' });
       await card.locator('.report').filter({ hasText: 'Working' }).waitFor();
       await card.locator('.content').press('Enter');
+      await activityView('Reports');
       await page.getByRole('region', { name: 'Progress reports' }).getByText('Testing overlap').waitFor();
       await button('Edit title').click();
       const draft = page.getByLabel('Title', { exact: true });
@@ -625,11 +645,12 @@ try {
       const preview = page.locator('.task-placement');
       const openPreview = async () => {
         await card.locator('.content').click();
-        await preview.locator('summary').click();
+        await page.locator('[data-details=run] > summary').click();
+        await button('Edit requirements').click();
         await preview.getByLabel('Local checkout').waitFor();
       };
       await openPreview();
-      assert.equal(await preview.locator('strong').innerText(), 'desk');
+      await preview.locator('strong').filter({ hasText: /^desk$/ }).waitFor();
       await preview.getByLabel('Local checkout').selectOption('repo.org.app');
       await preview.getByLabel('Require Xcode').check();
       assert.equal(await preview.locator('strong').innerText(), 'lab');
@@ -649,7 +670,8 @@ try {
       assert.ok((await start.locator('pre').innerText()).startsWith(title));
       await start.getByText(/Launch disabled/).waitFor();
       await preview.getByRole('button', { name: 'Save requirements' }).click();
-      await preview.getByText(/Shared across spaces/).waitFor();
+      await ready();
+      await preview.locator('.requirements-value').filter({ hasText: /Xcode/ }).waitFor();
       await page.evaluate(() => localStorage.removeItem('ledger.placement.shared-layout'));
       await button('Close').click();
       await openPreview();

@@ -38,7 +38,10 @@ try {
     return route.abort();
   });
   await page.goto('https://fixture.invalid/#source?task=example');
+  const more = page.getByRole('button', { name: 'More task actions' });
+  await more.click();
   await page.getByRole('button', { name: 'Share across spaces' }).click();
+  assert.equal(await more.getAttribute('aria-expanded'), 'false');
   const share = page.getByRole('button', { name: 'Share with target' });
   await share.waitFor();
   // Another user adds and removes the item while the original dialog stays open.

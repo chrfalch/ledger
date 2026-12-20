@@ -1,6 +1,6 @@
 import type { Position } from '../core/planning.js';
 import type { PrNode } from '../core/pr-graph.js';
-import { width } from './layout.js';
+import { checklistHeight, width } from './layout.js';
 import { boundary, structure, type CardBox, type Frame } from './groups.js';
 
 export const pullSize = { width: 188, height: 130 };
@@ -81,7 +81,7 @@ export function flowLayout(cards: CardBox[], prs: PrNode[], available: number) {
     const w = inside ? Math.max(360, inside.width + inset * 2) : width;
     const h = inside ? top + inside.height + inset : card.height === 52 ? 76 :
       card.entry.item.kind === 'idea' ? card.height : 94 + (flowSummary(card.entry) ? 54 : 0) +
-        (rows.length ? Math.min(4, rows.length) * 32 + 36 : 0);
+        checklistHeight(rows);
     if (inside) boxes.set(id, { width: w, height: h, rows, count: group!.length });
     const side = attached.get(id) ?? [];
     const branch = branches.get(id);

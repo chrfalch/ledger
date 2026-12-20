@@ -1,0 +1,28 @@
+.task-relations { gap: 8px; max-width: 560px; font-size: 13px; }
+.task-relations h4 { margin: 0; font-size: inherit; font-weight: 650; }
+.task-relations .relation-line, .task-relations .relation-check, .task-relations .relation-buttons {
+  display: flex; align-items: center; gap: 4px; min-width: 0; min-height: 34px;
+}
+.task-relations .relation-line { justify-content: space-between; }
+.task-relations :is(.relation-check, .relation-target, .relation-picker input) { flex: 1; min-width: 0; }
+.task-relations .relation-check { gap: 8px; font-weight: 450; cursor: pointer; }
+.task-relations .relation-check input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+.task-relations .relation-check input:checked + span { text-decoration: line-through; color: var(--muted); }
+.task-relations .relation-line > a { display: grid; place-items: center; min-width: 32px; }
+.task-relations span { overflow-wrap: anywhere; min-width: 0; }
+.task-relations small { color: var(--muted); font-size: 12px; }
+.task-relations .relation-add { color: var(--accent); }
+.task-relations :is(.relation-target,[role=option]) {
+  width: 100%; text-align: left; white-space: normal; color: var(--text); padding: 6px 4px; justify-content: flex-start;
+}
+.task-relations :is(.relation-target,[role=option]) > span { flex: 1; }
+.task-relations :is(.relation-target,[role=option]) > small { max-width: 42%; }
+.task-relations .relation-picker [role=listbox] { max-height: 220px; overflow-y: auto; overscroll-behavior: contain; }
+.task-relations [role=option][aria-selected=true] { background: var(--muted-bg); color: var(--accent); }
+.task-relations .relation-editor { display: grid; gap: 7px; padding: 6px 0; }
+.task-relations .relation-buttons { justify-content: end; flex-wrap: wrap; }
+.task-relations .relation-buttons .danger { margin-right: auto; }
+@media (max-width: 680px), (pointer: coarse) {
+  .task-relations button, .task-relations .relation-line > a, .task-relations .relation-check { min-width: 44px; min-height: 44px; }
+  .task-relations input { font-size: 16px; }
+}

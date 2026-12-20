@@ -90,7 +90,8 @@ try {
   await page.locator('#card-keyboard').waitFor({ state: 'detached' });
   assert.equal(await page.locator('.card').count(), 1);
   await page.locator('#card-shared-layout').waitFor({ state: 'attached' });
-  await page.locator('.update-history summary').click();
+  await page.locator('[data-details=activity] > summary').click();
+  await page.getByRole('button',{name:'Past updates'}).click();
   await page.getByLabel('Update history filter').selectOption('questions');
   await page.locator('.update-history').getByText('Which branch?').waitFor();
   const history = page.locator('.update-history');

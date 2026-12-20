@@ -1,6 +1,8 @@
 import type { ActivityPage, Command, InlineRow, Item, Layout, Placement, Space, SpaceView } from '../core/planning.js';
 import type { Fleet } from '../server/fleet.js';
 import type { FixtureCommand } from '../server/commands.js';
+import type { PrCondition, PrHandoff, PrLink } from '../core/pr-requirements.js';
+import type { MergeEvaluation, PrSnapshot } from '../follow/merge.js';
 
 export class Rejected extends Error {}
 export type ItemHistoryEntry = Pick<Item, 'revision' | 'kind' | 'title'>;
@@ -11,7 +13,7 @@ export const removedSpaces = async (signal: AbortSignal) =>
   (await request<Space[]>('/api/removed-spaces', { signal })).data;
 
 async function request<T>(path: string, options: {
-  command?: FixtureCommand | SpaceChange; signal?: AbortSignal; viewTag?: string;
+  command?: FixtureCommand | SpaceChange | PrEdit; signal?: AbortSignal; viewTag?: string;
 } = {}) {
   const { command, signal, viewTag } = options;
   const timeout = AbortSignal.timeout(15000);
@@ -109,3 +111,27 @@ export function shareItem(itemId: string, target: SpacePlacement): FixtureComman
   // A removed placement retains its revision, even though it is absent from the canvas.
   return { action: 'add-placement', operation: uuid(), itemId, spaceId: target.spaceId, revision: target.revision };
 }
+
+// The forge is implied by the route. A requirement is global to the task.
+type PrIdentity = { repo: string; repoId: string; number: number };
+export type ResolvedPr = PrIdentity & { base: string };
+export type PrEdit = { operation: string; taskId: string; revision: number } & (
+  | { action: 'link-pr'; pr: PrIdentity; kind: 'tracking' }
+  | { action: 'link-pr'; pr: PrIdentity; kind: 'delivery'; condition: PrCondition; base: string }
+  | { action: 'unlink-pr'; pr: Omit<PrIdentity, 'repo'> }
+  | { action: 'set-pr-handoff'; localWorkComplete: boolean });
+export type TaskPrLink = PrLink & { evidence?: PrSnapshot & Partial<Pick<MergeEvaluation, 'outcome' | 'reason'>> };
+export type TaskPrLinks = { taskId: string; handoffs: PrHandoff[]; links: TaskPrLink[] };
+
+const prPath = (space: string, task: string, rest: string) =>
+  `/api/spaces/${encodeURIComponent(space)}/items/${encodeURIComponent(task)}/${rest}`;
+
+export async function loadPrLinks(space: string, task: string, signal?: AbortSignal) {
+  return (await request<TaskPrLinks>(prPath(space, task, 'pr-links'), { signal })).data;
+}
+
+export async function resolvePr(space: string, task: string, reference: string) {
+  return (await request<ResolvedPr>(prPath(space, task, 'pr-resolve?ref=' + encodeURIComponent(reference)))).data;
+}
+
+export const sendPr = (space: string, command: PrEdit) => request<unknown>(prPath(space, command.taskId, 'pr-links'), { command });

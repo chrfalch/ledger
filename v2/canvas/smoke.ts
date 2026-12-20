@@ -155,6 +155,11 @@ try {
   assert.deepEqual(historyRequests, []);
   await card.locator('.content').click();
   const historyRegion = page.getByRole('region', { name: 'History' });
+  async function openRevisions() {
+    await page.locator('.sheet summary').filter({ hasText: 'Activity' }).click();
+    await page.locator('.detail-switch button[data-view=history]').click();
+  }
+  await openRevisions();
   await historyRegion.getByText('Canvas service unavailable (HTTP 502)', { exact: false }).waitFor();
   await historyRegion.getByRole('button', { name: 'Retry' }).click();
   await historyRegion.getByText(/History unavailable/).waitFor();
@@ -181,10 +186,12 @@ try {
   await ready();
   assert.equal(store.get('navigation')?.kind, 'task');
   await card.locator('.content').click();
+  await openRevisions();
   await historyRegion.getByText('r4').waitFor();
   await historyRegion.getByText('Promoted from idea to task').waitFor();
   assert.deepEqual(await historyRegion.locator('li .rev').allTextContents(), ['r4', 'r3', 'r2', 'r1']);
   assert.ok(historyRequests.every(entry => entry === 'research/navigation'));
+  await button('More task actions').click();
   await button('Remove from space').click();
   await button('Confirm removal').click();
   await button('Add an idea or task').waitFor();
@@ -246,24 +253,35 @@ try {
   const node = (id: string) => page.locator(`.react-flow__node[data-id="${id}"]`);
   const parent = node(parentId);
   const dialog = page.getByRole('dialog');
-  const title = dialog.getByLabel('Title', { exact: true });
+  const relations = dialog.locator('.task-relations');
+  const title = relations.getByLabel('Subtask title', { exact: true });
+  const rowLink = relations.getByLabel('Subtask link');
+  const saveRow = relations.getByRole('button', { name: 'Save', exact: true });
   const link = 'https://example.invalid/plan';
   await spaces.click();
   await button('Research').click();
-  await parent.getByRole('button', { name: 'Add subtask' }).click();
+  await parent.locator('.content').click();
+  await button('Add subtask').click();
   await title.fill('Check spacing');
-  await dialog.getByLabel('Link (optional)').fill('https://example.invalid/draft');
-  await dialog.getByRole('button', { name: 'Add subtask' }).click();
-  await parent.getByText('Check spacing').click();
+  await rowLink.fill('https://example.invalid/draft');
+  await saveRow.click();
+  await button('Edit subtask Check spacing').click();
   await title.fill('Check spacing on phones');
   const row = store.view('research')!.entries[0].rows![0];
   store.apply({ action: 'edit-row', operation: 'remote-row', parentId, rowId: row.rowId, revision: 1, title: 'New scope', link });
-  await button('Save subtask').click();
+  await saveRow.click();
   await dialog.getByText(/Stale revision/).waitFor();
-  assert.equal(await dialog.locator('h3').textContent(), 'New scope');
+  await relations.getByText(/This subtask changed/).waitFor();
   assert.equal(await title.inputValue(), 'Check spacing on phones');
-  assert.equal(await dialog.getByLabel('Link (optional)').inputValue(), link);
-  await button('Save subtask').click();
+  assert.equal(await rowLink.inputValue(), 'https://example.invalid/draft');
+  assert.ok(await saveRow.isDisabled());
+  await relations.getByRole('button', { name: 'Cancel' }).click();
+  await button('Edit subtask New scope').click();
+  assert.equal(await rowLink.inputValue(), link);
+  await title.fill('Check spacing on phones');
+  await saveRow.click();
+  await button('Edit subtask Check spacing on phones').waitFor();
+  await button('Close').click();
   await parent.getByRole('checkbox', { name: 'Check spacing on phones' }).click();
   await parent.getByText('1/1').waitFor();
   assert.ok(await parent.getByRole('checkbox').isChecked());
@@ -272,15 +290,17 @@ try {
   const original = store.getPlacement('research', parentId);
   dropPromotion = true;
   const startIndex = commands.length;
-  await parent.getByTitle('Promote to child task').click();
+  await parent.locator('.content').click();
+  await button('Promote Check spacing on phones to child task').click();
   await page.getByText(/Lost promotion response/).waitFor();
   const promotion = commands[startIndex];
   assert.ok(promotion.action === 'promote-and-place');
   assert.equal(promotion.spaceId, 'research');
   assert.ok(store.getPlacement('research', promotion.childId));
-  await button('Retry').click();
+  await dialog.getByRole('alert').filter({ hasText: 'Lost promotion response' }).getByRole('button', { name: 'Retry' }).click();
   await ready();
   assert.deepEqual(commands.slice(startIndex), [promotion, promotion]);
+  await button('Close').click();
   assert.equal(store.view('research')!.entries.length, 2);
   assert.deepEqual(store.getPlacement('research', parentId), original);
   const child = node(promotion.childId);
@@ -315,12 +335,13 @@ try {
   assert.equal(await parent.getByRole('checkbox').count(), 0);
   assert.equal(await parent.getByTitle('Promote to child task').count(), 0);
   await child.locator('.content').click();
-  await dialog.getByText('Completed', { exact: true }).waitFor();
+  await dialog.locator('.task-now').getByText('Completed', { exact: true }).waitFor();
   assert.equal(await dialog.getByRole('link').getAttribute('href'), link);
+  await openRevisions();
   await historyRegion.getByText('Created as task').waitFor();
   assert.deepEqual(await historyRegion.locator('li .rev').allTextContents(), ['r1']);
   assert.doesNotMatch(await historyRegion.innerText(), /example\.invalid|Retry safely|Completed/);
-  await dialog.getByText('Parent · Retry safely').click();
+  await button('Parent · Retry safely').click();
   await dialog.getByRole('heading', { name: 'Retry safely' }).waitFor();
   await button('Close').click();
 
@@ -376,10 +397,12 @@ try {
   assert.deepEqual(store.getPlacement('research', promotion.childId), pinned);
   // Multiple branches stay distinct and a folded ancestor hides all levels.
   for (const [owner, name] of [[parent, 'Check tablet'], [child, 'Check landscape']] as const) {
-    await owner.getByRole('button', { name: 'Add subtask' }).click();
+    await owner.locator('.content').click();
+    await button('Add subtask').click();
     await title.fill(name);
-    await dialog.getByRole('button', { name: 'Add subtask' }).click();
-    await owner.getByTitle('Promote to child task').click();
+    await saveRow.click();
+    await button('Promote ' + name + ' to child task').click();
+    await button('Close').click();
     await ready();
   }
   await page.getByText('Check landscape', {exact:true}).first().waitFor();
@@ -538,7 +561,7 @@ try {
   await node('st-checked').getByRole('checkbox', { name: 'Step two' }).click();
   await node('st-checked').getByText('2/2 checked').waitFor();
   assert.equal(await node('st-checked').locator('.card').getAttribute('data-state'), 'planned');
-  assert.equal(await node('st-checked').locator('.chip.progress.all-checked').count(), 1);
+  assert.equal(await node('st-checked').locator('.progress.all-checked').count(), 1);
 
   // Accessible labels on cards, compact chips, and icon-only buttons.
   const workingLabel = await node('st-working').locator('.card').getAttribute('aria-label');
@@ -546,7 +569,7 @@ try {
   assert.match(workingLabel!, /2 of 2 subtasks checked/);
   assert.match(workingLabel!, /1 prerequisite/);
   assert.equal(await node('st-blocked').getByRole('button', { name: 'Fold', exact: true }).count(), 1);
-  assert.equal(await node('st-working').locator('.chip.needs').textContent(), '↳1 prerequisite');
+  assert.equal(await node('st-working').locator('.needs').textContent(), '↳1 prerequisite');
 
   function luminance([r, g, b]: [number, number, number]) {
     const ch = (v: number) => {
@@ -705,6 +728,7 @@ try {
 
   // Details sheet progress report chips keep v1 state contrast & colors.
   await node('st-blocked').locator('.content').click();
+  await page.locator('.sheet summary').filter({ hasText: 'Activity' }).click();
   const sheetBlocked = await page.locator('.sheet .reports .chip.report.Blocked').evaluate(el => {
     const ctx = document.createElement('canvas').getContext('2d')!;
     const cs = getComputedStyle(el);

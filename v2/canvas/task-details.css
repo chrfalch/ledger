@@ -1,0 +1,46 @@
+/* Two compact disclosures under the task body. */
+.task-details { display: grid; grid-template-columns: minmax(0, 1fr); border-top: 1px solid var(--border); }
+.task-disclosure { border-bottom: 1px solid var(--border); min-width: 0; }
+.task-disclosure > summary { padding: 10px 0; cursor: pointer; font-size: 14px; font-weight: 650; }
+.task-disclosure > summary small { margin-left: 10px; font-size: 12px; font-weight: 500; color: var(--muted); }
+.task-disclosure > summary small.unsaved, .requirements-draft { color: var(--amber); }
+.task-disclosure[open] { padding-bottom: 14px; }
+
+.detail-switch { display: flex; flex-wrap: wrap; gap: 3px; width: fit-content; max-width: 100%; padding: 3px; border-radius: 9px; background: var(--muted-bg); }
+.detail-switch button { min-height: 28px; padding: 0 10px; font-size: 12.5px; }
+.detail-switch button[aria-pressed=true] { background: var(--surface); box-shadow: var(--shadow); color: var(--text); }
+.activity-view { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; max-width: 720px; margin-top: 10px; font-size: 13px; }
+.activity-view > p, .activity-view .execution > p { color: var(--muted); }
+.activity-view .execution, .activity-view .history { border-top: 0; padding-top: 0; }
+.activity-view .execution-summary { display: block; }
+.activity-view .update-history select { margin-top: 0; }
+
+.run-details { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; max-width: 720px; }
+.sheet .run-details > .worktree:first-child, .sheet .run-details > .task-placement:first-child { border-top: 0; padding-top: 0; }
+/* Sections inside the disclosure drop the page-level section padding. */
+.task-placement, .sheet .run-details > .usage { padding: 12px 0 0; }
+.task-placement { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; border-top: 1px solid var(--border); font-size: 13px; }
+.requirements-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.requirements-line h4, .sheet .usage > h4:first-child { margin: 0; font-size: 13px; font-weight: 650; }
+.requirements-value { color: var(--muted); overflow-wrap: anywhere; min-width: 0; }
+.requirements-draft { font-size: 12px; }
+button.inline-edit { min-width: 28px; min-height: 28px; padding: 0 6px; }
+.task-placement .placement-options { margin-top: 4px; }
+.task-placement .placement-actions button { margin-left: 0; }
+.task-placement .placement-actions p { flex-basis: 100%; }
+.start-preview-toggle > summary { cursor: pointer; padding: 2px 0; font-size: 12.5px; color: var(--muted); }
+.start-preview-toggle .start-preview { border-top: 0; padding-top: 8px; }
+
+.sheet dl.task-record { grid-template-columns: 9ch minmax(0, 1fr); gap: 6px 12px; padding-top: 12px; font-size: 12.5px; }
+.task-record dt { color: var(--muted); }
+.task-record dd { text-align: left; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; min-width: 0; }
+.task-record code { overflow-wrap: anywhere; min-width: 0; }
+.copy-status { font-size: 12px; color: var(--muted); }
+.copy-status:empty { display: none; }
+
+@media (pointer: coarse) {
+  .task-disclosure > summary { padding: 13px 0; }
+  .detail-switch button { min-height: 36px; }
+  button.inline-edit { min-width: 40px; min-height: 40px; }
+  .start-preview-toggle > summary { padding: 10px 0; }
+}

@@ -6,7 +6,10 @@ import { signedProposal } from './planning-grant.js';
 import { historyPage, type Journal } from '../follow/recent.js';
 import { changes, clearChanges, diagnostics } from './changes.js';
 import { pending, see, type Notice } from '../follow/work.js';
-import { observedPrs, readInbox, markRead } from './pr-inbox.js';
+import { access, observedPrs, readInbox, markRead } from './pr-inbox.js';
+import { applyPrEdit, inspectPrLinks } from '../client/pr-links.js';
+import { resolvePr } from '../follow/merge.js';
+import { parseReference } from '../follow/reference.js';
 import { validPreferences } from '../core/preferences.js';
 import { readWorktree } from '../worktrees/report.js';
 import { CanvasError } from '../core/canvas-registry.js';
@@ -171,6 +174,10 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       const placement = store.getPlacement(space, task);
       return !!placement && !('removed' in placement) && store.get(task)?.kind === 'task';
     }
+    const prLinks = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/items\/([a-zA-Z0-9_-]{1,128})\/pr-links$/.exec(path);
+    // PR routes read and write requirements only. Evidence comes from the
+    // followed PR database; nothing here contacts GitHub.
+    if (prLinks && !visible({ space: prLinks[1], task: prLinks[2] })) throw new RequestError(404, 'Unknown task');
     const viewer = request.headers['x-ledger-viewer'];
     if (preferences && (typeof viewer !== 'string' || !/^[a-f0-9]{32}$/.test(viewer))) {
       throw new RequestError(400, 'Invalid viewer');
@@ -249,6 +256,35 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
         }
         return json(response, 200, page);
       }
+      if (prLinks) {
+        try { return json(response, 200, inspectPrLinks(store, prLinks[1], prLinks[2], inboxFile)); }
+        catch (error) {
+          if (error instanceof Error && /^(Unknown or removed space|Expected a placed task)$/.test(error.message))
+            throw new RequestError(404, 'Unknown task');
+          throw error;
+        }
+      }
+      const resolving = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/items\/([a-zA-Z0-9_-]{1,128})\/pr-resolve\?ref=([^&#]{1,512})$/.exec(path);
+      if (resolving) {
+        const [, space, task, encoded] = resolving;
+        if (!visible({ space, task })) throw new RequestError(404, 'Unknown task');
+        let reference: string;
+        try {
+          reference = decodeURIComponent(encoded);
+          parseReference(reference);
+        } catch { throw new RequestError(400, 'Invalid pull request reference'); }
+        let resolved;
+        try { resolved = access(inboxFile, false, inbox => resolvePr(inbox, reference)); }
+        catch (error) {
+          const message = error instanceof Error && !('code' in error) ? error.message : '';
+          if (message === 'Ambiguous PR identity') throw new RequestError(409, message);
+          if (message.startsWith('Follow or refresh')) throw new RequestError(404, message);
+          throw new RequestError(503, 'PR evidence unavailable');
+        }
+        if (!resolved) throw new RequestError(404, 'Follow or refresh this PR before linking it');
+        const { repo, repoId, number, base } = resolved;
+        return json(response, 200, { repo, repoId, number, base });
+      }
       const usage = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/items\/([a-zA-Z0-9_-]{1,128})\/usage$/.exec(path);
       if (usage) {
         const [, spaceId, itemId] = usage;
@@ -305,7 +341,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       }
       return serveStatic(path, staticRoot, response);
     }
-    if (request.method !== 'POST' || (path !== '/api/removed-spaces' && path !== '/api/changes/seen' && path !== '/api/commands' && path !== '/api/arrange' && path !== '/api/work-inbox/read' && path !== '/api/pr-inbox/read' && !canvas && !preferences && !proposals)) throw new RequestError(404, 'Not found');
+    if (request.method !== 'POST' || (path !== '/api/removed-spaces' && path !== '/api/changes/seen' && path !== '/api/commands' && path !== '/api/arrange' && path !== '/api/work-inbox/read' && path !== '/api/pr-inbox/read' && !canvas && !preferences && !proposals && !prLinks)) throw new RequestError(404, 'Not found');
     if (!proposals && (request.headersDistinct['x-ledger-key'] || request.headersDistinct['x-ledger-signature'])) {
       throw new RequestError(403, 'Expected signed proposal route');
     }
@@ -370,10 +406,17 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       if (!result) throw new RequestError(404, 'Unknown space');
       return json(response, 200, result);
     }
-    if (arrangement !== (command.action === 'arrange')) throw new RequestError(400, 'Wrong command route');
+    if (prLinks) {
+      const { action, taskId } = command as unknown as Record<string, unknown>;
+      if (action !== 'link-pr' && action !== 'unlink-pr' && action !== 'set-pr-handoff')
+        throw new RequestError(400, 'Invalid PR action');
+      if (taskId !== prLinks[2]) throw new RequestError(400, 'Command task differs from the route');
+    }
+    if (!prLinks && arrangement !== (command.action === 'arrange')) throw new RequestError(400, 'Wrong command route');
     let result;
     try {
-      result = proposals ? store.writeBatch(() => {
+      result = prLinks ? applyPrEdit(store, prLinks[1], command as unknown as Record<string, unknown>, inboxFile)
+      : proposals ? store.writeBatch(() => {
         const proposal = signedProposal(grantFile, request, origin, proposals[1], command);
         if (!proposal) throw new RequestError(403, 'Invalid planning grant or signature');
         if (proposal.action === 'workspace') {

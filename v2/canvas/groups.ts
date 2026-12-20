@@ -1,5 +1,5 @@
 import type { SpaceView, Position } from '../core/planning.js';
-
+import { checklistHeight } from './layout.js';
 
 type Entry = SpaceView['entries'][number];
 export type CardBox = { entry: Entry; position: Position; height: number };
@@ -9,7 +9,7 @@ export function structure(cards: CardBox[]) {
   const byId = new Map(cards.map(c => [c.entry.item.id, c]));
   const header = (id: string) => {
     const rows = byId.get(id)!.entry.rows?.filter(r => !r.childId || !byId.has(r.childId)) ?? [];
-    return { rows, height: 60 + Math.min(rows.length, 4) * 32 + (rows.length ? 36 : 0) };
+    return { rows, height: 60 + checklistHeight(rows) };
   };
   return { byId, header };
 }

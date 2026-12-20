@@ -139,10 +139,10 @@ function UsageReport({ spaceId, itemId }: Props) {
   </>;
 }
 
+// One request each time the Run disclosure opens. Usage is never polled.
 export function Usage(props: Props) {
-  const [open, setOpen] = useState(false);
-  return <details className="usage" onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary>Usage</summary>
-    {open && <UsageReport {...props} />}
-  </details>;
+  return <section className="usage" aria-label="Usage">
+    <h4>Usage</h4>
+    <UsageReport {...props} />
+  </section>;
 }

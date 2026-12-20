@@ -12,7 +12,7 @@ import { cardStates } from '../core/preferences.js';
 import { parallelActivity } from './parallel';
 import type { SpaceView, WorkerActivity } from '../core/planning.js';
 import type { FixtureCommand } from '../server/commands.js';
-import { promoteRow, update, uuid } from './api';
+import { update, uuid } from './api';
 import { expandedHeight, layout, width } from './layout';
 import { flowLayout, flowSummary, pullSize } from './flow';
 import { installTouchNavigation } from './touch-navigation';
@@ -25,7 +25,6 @@ type Actions = {
   busy: boolean;
   open: (id: string) => void;
   visit: (id: string) => void;
-  editRow: (id: string, rowId?: string) => void;
   save: (commands: FixtureCommand[]) => Promise<boolean>;
 };
 type CardNode = Node<Entry & Actions & { worker?: WorkerActivity; parallel?: string; titles: Map<string, string>; group?: number; hiddenChildren?: { count: number; tooltip: string }; autoFolded?: boolean; expand?: () => void; focused?: boolean }, 'card'>;
@@ -53,7 +52,7 @@ const stageState: Record<NonNullable<Entry['updates']>[number]['stage'], CardSta
 
 const autoFit = { padding: { x: 16, top: 38, bottom: 24 }, maxZoom: 1 };
 
-function Subtasks({ rows = [], placement, item, busy, editRow, visit, save, titles }: CardNode['data']) {
+function Subtasks({ rows = [], item, busy, open, visit, save, titles }: CardNode['data']) {
   return (
     <div className="subtasks">
       <div className="rows nowheel">
@@ -68,16 +67,13 @@ function Subtasks({ rows = [], placement, item, busy, editRow, visit, save, titl
               </button> : <>
                 <input type="checkbox" checked={completed} disabled={busy} aria-label={title}
                   onChange={() => save([{ action: 'edit-row', operation: uuid(), parentId, rowId, revision, completed: !completed }])} />
-                <button className="row-title" disabled={busy} onClick={() => editRow(item.id, rowId)}
-                  title={`Edit subtask · ${title}`}><span>{title}</span></button>
+                <button className="row-title" disabled={busy} onClick={() => open(item.id)}
+                  title={`Open task · ${title}`}><span>{title}</span></button>
               </>}
             {link && <a href={link} target="_blank" rel="noreferrer" title={link} aria-label={`Link for ${title}`}><PullLink url={link} icon fallback={<Icon name="link" />} /></a>}
-            {!row.promoted && <button aria-label="Promote to child task" title="Promote to child task" disabled={busy}
-              onClick={() => save([promoteRow(placement.spaceId, row)])}><Icon name="promote" /></button>}
           </div>;
         })}
       </div>
-      <button disabled={busy} onClick={() => editRow(item.id)}><Icon name="add" />Add subtask</button>
     </div>
   );
 }
@@ -150,32 +146,31 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
         {!folded && item.kind === 'idea' && item.description?.context &&
           <span className="idea-note">{item.description.context}</span>}
         <span className="chips">
-          {progress && <span className="chip progress child-progress" title={count}>
-            {count}
-          </span>}
-          {!!data.hiddenChildren && <span className="chip hidden-count" title={data.hiddenChildren.tooltip}>
-            {data.hiddenChildren.count} hidden
-          </span>}
-          {showProgress && <span className={`chip progress${allChecked ? ' all-checked' : ''}`}
-            title={`${done} of ${checklist.length} subtasks checked (checklist)`}>
-            {done}/{checklist.length}{!folded && !latest ? ' checked' : <span className="sr-only"> subtasks checked</span>}
-          </span>}
-          {showNeeds && <span className="chip needs"
-            title={prereqNames ? `Waits for: ${prereqNames}` : `${needs} ${needs === 1 ? 'prerequisite' : 'prerequisites'}`}>
-            {!folded && !latest ? `${needs} ${needs === 1 ? 'prereq' : 'prereqs'}` :
-              <><span aria-hidden="true">↳</span>{needs}<span className="sr-only"> {needs === 1 ? 'prerequisite' : 'prerequisites'}</span></>}
-          </span>}
           {latest && <span className={'chip report ' + latest.stage} title={`${label} · ${latest.agent}: ${latest.note}`}>
             <span className="chip-text">{label}{!folded && !derived && !actor && ' · ' + latest.agent}</span>
           </span>}
           {!latest && !folded && <span className="chip kind"><Icon name={item.kind} />{item.kind}</span>}
+          {progress && <span className="progress child-progress" title={count}>
+            {count}
+          </span>}
+          {!!data.hiddenChildren && <span className="hidden-count" title={data.hiddenChildren.tooltip}>
+            {data.hiddenChildren.count} hidden
+          </span>}
+          {showProgress && <span className={`progress${allChecked ? ' all-checked' : ''}`}
+            title={`${done} of ${checklist.length} subtasks checked (checklist)`}>
+            {done}/{checklist.length}{!folded && !latest ? ' checked' : <span className="sr-only"> subtasks checked</span>}
+          </span>}
+          {showNeeds && <span className="needs"
+            title={prereqNames ? `Waits for: ${prereqNames}` : `${needs} ${needs === 1 ? 'prerequisite' : 'prerequisites'}`}>
+            {!folded && !latest ? `${needs} ${needs === 1 ? 'prereq' : 'prereqs'}` :
+              <><span aria-hidden="true">↳</span>{needs}<span className="sr-only"> {needs === 1 ? 'prerequisite' : 'prerequisites'}</span></>}
+          </span>}
         </span>
         {data.group && data.parallel && <span className="parallel-summary"
           title="Direct children · Active runs have reported within two minutes. Working is a task status.">{data.parallel}</span>}
       </button>
       {!folded && item.kind === 'task' && rows.length > 0 && <Subtasks {...data} />}
       <div className="card-actions nodrag">
-        {(!folded && item.kind === 'task') && !rows.length && <button title="Add subtask" aria-label="Add subtask" disabled={busy} onClick={() => data.editRow(id)}><Icon name="add" /></button>}
         <button disabled={busy} aria-label={bookmark} title={bookmark} aria-pressed={bookmarked}
           onClick={() => save([update(placement, { bookmarked: !bookmarked })])}><Icon name="bookmark" /></button>
         {!data.focused && <button disabled={busy} aria-label={foldLabel} title={foldLabel} aria-expanded={!folded}

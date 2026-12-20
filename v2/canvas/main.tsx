@@ -263,9 +263,10 @@ function App() {
       }
       const keepDetails = panel?.type === 'details' && ('taskId' in first ||
         first.action === 'set-requirements' || first.action === 'set-description' ||
-        first.action === 'add-placement' || first.action === 'rename') ? panel.id : undefined;
+        first.action === 'add-placement' || first.action === 'rename' || first.action === 'create-row' ||
+        first.action === 'edit-row' || first.action === 'delete-row' || first.action === 'promote-and-place') ? panel.id : undefined;
       if (!keepDetails) setPanel(undefined);
-      await refresh(id, first.action === 'create-and-place' ? first.id : 'childId' in first ? first.childId : undefined, keepDetails);
+      await refresh(id, first.action === 'create-and-place' ? first.id : !keepDetails && 'childId' in first ? first.childId : undefined, keepDetails);
       return true;
     } catch (error) {
       if (error instanceof Rejected && !completed) {
@@ -351,8 +352,7 @@ function App() {
             {space && <RemovalFade key={space.id} entries={entries} />}
             {entries.length ? <Canvas workers={view?.workers} prNodes={view?.prNodes} camera={restored.camera} recordCamera={recordCamera} cue={cue} related={related} clearRelated={() => setRelated(undefined)} filter={filter} board={board} key={space!.id + ':' + focusId + ':' + restored.epoch} entries={entries} jump={jump}
               setGesturing={setGesturing}
-              busy={disabled} open={openTask} save={save} visit={visit}
-              editRow={(id, rowId) => setPanel({ type: 'row', id, rowId })} /> :
+              busy={disabled} open={openTask} save={save} visit={visit} /> :
               <div className="empty">
                 <Icon name="space" />
                 <h2>{busy ? 'Loading canvas…' : space ? 'This space is empty' : 'No space open'}</h2>
@@ -381,7 +381,7 @@ function App() {
           covered={!!panel} />}
       </main>
       {panel && !drawerOpen && <Sheet key={selected?.item.id} panel={panel} view={view} entry={selected} disabled={disabled}
-        notice={notice} explicit={explicit}
+        notice={notice} explicit={explicit} refresh={() => refresh(space?.id, undefined, selected?.item.id)}
         share={panel.type === 'details' && space ? <ShareItem spaces={spaces} source={space.id}
           itemId={panel.id} disabled={disabled} save={save} /> : undefined} visit={visit} showRelated={id => {
           setPanel(undefined);

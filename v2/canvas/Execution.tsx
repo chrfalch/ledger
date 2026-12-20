@@ -21,7 +21,7 @@ export function Execution({ spaceId, itemId, parent }: {
 }) {
   const [source, setSource] = useState<SourceFilter>('all');
   const [machine, setMachine] = useState<{ sequence: number; role: 'parent' | 'worker' }>();
-  const [timeline, setTimeline] = useState<Timeline | null>(null);
+  const [timeline, setTimeline] = useState<Timeline | null>();
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
@@ -43,8 +43,10 @@ export function Execution({ spaceId, itemId, parent }: {
     return () => { controller.abort(); window.clearTimeout(timer); };
   }, [spaceId, itemId]);
 
-  if (failed) return <small>Execution history unavailable. Retrying…</small>;
-  if (!timeline) return null;
+  // Mounted only while its activity view is showing, so the poll stops when the view is hidden.
+  if (failed) return <small role="status">Execution history unavailable. Retrying…</small>;
+  if (timeline === undefined) return <p role="status">Loading…</p>;
+  if (!timeline) return <p role="status">No run recorded yet.</p>;
   const { events, context } = timeline;
   const visible = source === 'handoffs'
     ? events.filter(event => ['record-dispatch', 'deliver', 'blocked', 'decide', 'revoke'].includes(event.action))
@@ -57,8 +59,8 @@ export function Execution({ spaceId, itemId, parent }: {
       {role === 'parent' ? context.parentName : context.workerName} · {role === 'parent' ? 'Parent' : context.model}
     </button> : role === 'parent' ? 'Parent' : 'Worker';
   const state = events.at(-1)?.state ?? 'approved';
-  return <details className="execution">
-    <summary>Execution · {state[0].toUpperCase() + state.slice(1)} · {events.length} {events.length === 1 ? 'event' : 'events'}</summary>
+  return <div className="execution">
+    <strong className="execution-summary">Execution · {state[0].toUpperCase() + state.slice(1)} · {events.length} {events.length === 1 ? 'event' : 'events'}</strong>
     <small>Run {timeline.run.slice(0, 8)} · Local time</small>
     <div className="execution-links">
       {link && <a href={link}>Open worker in T3 ↗</a>}
@@ -124,5 +126,5 @@ export function Execution({ spaceId, itemId, parent }: {
       </p>
       {source !== 'all' && <button type="button" onClick={() => { setSource('all'); setMachine(undefined); }}>Show all</button>}
     </div>}
-  </details>;
+  </div>;
 }

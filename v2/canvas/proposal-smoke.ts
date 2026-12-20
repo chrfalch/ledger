@@ -9,7 +9,7 @@ import { startFixtureServer } from '../server/server.js';
 const { run } = await import(new URL('../everywhere/client.mjs', import.meta.url).href);
 const dir = mkdtempSync(join(tmpdir(), 'proposal-'));
 const store = openFixture(dir);
-const { server, url } = await startFixtureServer(store, 'v2/canvas/dist');
+const { server, url } = await startFixtureServer(store, process.env.CANVAS_DIST ?? 'v2/canvas/dist');
 const browser = await chromium.launch();
 try {
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
@@ -26,6 +26,7 @@ try {
   }
   const propose = () => command('propose', 'child', 'keyboard', 'Test navigation');
   await assert.rejects(propose, /selected task/);
+  await page.getByRole('button', { name: 'More task actions' }).click();
   await page.getByText('Select for agent', { exact: true }).click();
   await page.getByText('Clear agent selection', { exact: true }).waitFor();
   const before = store.view('canvas');
@@ -38,7 +39,9 @@ try {
   duplicate.setDefaultTimeout(5000);
   const other = await duplicate.locator('.canvas-number[data-number]').innerText();
   assert.notEqual(other, address);
+  await duplicate.getByRole('button', { name: 'More task actions' }).click();
   await duplicate.getByText('Select for agent', { exact: true }).waitFor();
+  await duplicate.keyboard.press('Escape');
   openRelease(other);
   await duplicate.waitForURL(url + '/#release');
   assert.equal(page.url(), url + '/#canvas?task=keyboard');
@@ -46,6 +49,7 @@ try {
   await duplicate.close();
   await page.reload();
   assert.equal(await number.innerText(), address);
+  await page.locator('[data-details=run] > summary').click();
   await page.getByText('Review agent proposal').click();
   const input = page.getByLabel('Paste proposal JSON');
   await input.fill(JSON.stringify({ ...proposal, canvasNumber: Number(other) }));

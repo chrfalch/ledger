@@ -16,6 +16,7 @@ type WorktreeResponse =
 
 let worktreeResponse: WorktreeResponse = { type: 'json', value: null };
 const worktreeRequests: string[] = [];
+const executionRequests: string[] = [];
 
 const browser = await chromium.launch();
 try {
@@ -29,7 +30,8 @@ try {
     const path = new URL(route.request().url()).pathname;
     if (path === '/api/spaces') return route.fulfill({ json: store.listSpaces() });
     if (path === '/api/spaces/s') return route.fulfill({ json: store.view('s') });
-    if (path.endsWith('/execution')) return route.fulfill({ json: null });
+    if (path.endsWith('/execution')) { executionRequests.push(path); return route.fulfill({ json: null }); }
+    if (path.endsWith('/usage')) return route.fulfill({ json: null });
     if (path.endsWith('/history')) return route.fulfill({ json: [] });
     if (path.endsWith('/worktree')) {
       worktreeRequests.push(path);
@@ -48,8 +50,18 @@ try {
   // Ideas never request or display worktree status.
   await page.goto('https://fixture.invalid/?idea#s?task=idea');
   await page.getByRole('dialog').waitFor();
+  const run = page.locator('[data-details="run"]');
+  const activity = page.locator('[data-details="activity"]');
+  assert.equal(await run.evaluate(el => (el as HTMLDetailsElement).open), false);
+  assert.equal(await activity.evaluate(el => (el as HTMLDetailsElement).open), false);
+  await run.locator('> summary').click();
+  await run.getByText('Item ID').waitFor();
+  assert.equal(await run.locator('.task-placement, .usage').count(), 0);
+  await activity.locator('> summary').click();
+  assert.equal(await activity.locator('[data-view="execution"], [data-view="updates"]').count(), 0);
   await page.clock.fastForward(3000);
   assert.deepEqual(worktreeRequests, []);
+  assert.deepEqual(executionRequests, []);
   assert.equal(await page.getByRole('region', { name: 'Worktree' }).count(), 0);
   assert.equal(await page.locator('.worktree-unavailable').count(), 0);
 
@@ -57,6 +69,11 @@ try {
   await page.goto('https://fixture.invalid/?task#s?task=task');
   await page.getByRole('dialog').waitFor();
   await page.waitForFunction(() => document.querySelector('dialog') !== null);
+  // Nothing polls while both disclosures are closed.
+  await page.clock.fastForward(3000);
+  assert.deepEqual(worktreeRequests, []);
+  assert.deepEqual(executionRequests, []);
+  await run.locator('> summary').click();
   await page.clock.fastForward(2500);
   assert.ok(worktreeRequests.some(req => req === '/api/spaces/s/items/task/worktree'));
   const region = page.getByRole('region', { name: 'Worktree' });
@@ -133,6 +150,37 @@ try {
   await page.clock.fastForward(2500);
   await region.getByText(/retrying/i).waitFor();
 
+  // Collapsing Run & details stops the poll. Reopening resumes it.
+  await run.locator('> summary').click();
+  await region.waitFor({ state: 'detached' });
+  const countCollapsed = worktreeRequests.length;
+  await page.clock.fastForward(6000);
+  assert.equal(worktreeRequests.length, countCollapsed);
+  worktreeResponse = { type: 'json', value: { machine: 'mini-1', owner: 'worker-a', path: worktreePath,
+    branch: 'ledger/task', sha: fullSha, dirty: false, bytes: 1, observedAt } };
+  await run.locator('> summary').click();
+  await region.getByText('Clean', { exact: true }).waitFor();
+
+  // Execution polls only while its activity view is showing.
+  await activity.locator('> summary').click();
+  await activity.locator('button[data-view="execution"]').click();
+  await activity.getByText('No run recorded yet.').waitFor();
+  const first = executionRequests.length;
+  await page.clock.fastForward(2500);
+  for (let i = 0; i < 50 && executionRequests.length === first; i++) await new Promise(resolve => setTimeout(resolve, 20));
+  const polled = executionRequests.length;
+  assert.ok(polled > first, String(polled));
+  await activity.locator('button[data-view="reports"]').click();
+  await activity.getByText('No progress reports yet.').waitFor();
+  await page.clock.fastForward(6000);
+  assert.equal(executionRequests.length, polled);
+  await activity.locator('button[data-view="execution"]').click();
+  await activity.getByText('No run recorded yet.').waitFor();
+  await activity.locator('> summary').click();
+  const collapsed = executionRequests.length;
+  await page.clock.fastForward(6000);
+  assert.equal(executionRequests.length, collapsed);
+
   // Returning null hides the section again.
   worktreeResponse = { type: 'json', value: null };
   await page.clock.fastForward(2500);
@@ -150,6 +198,7 @@ try {
   worktreeResponse = { type: 'status', status: 503 };
   await page.goto('https://fixture.invalid/?other#s?task=other');
   await page.getByRole('dialog').waitFor();
+  await run.locator('> summary').click();
   await page.locator('.worktree-unavailable').waitFor();
   worktreeResponse = {
     type: 'json',

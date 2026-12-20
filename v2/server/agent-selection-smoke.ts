@@ -12,7 +12,7 @@ import { startFixtureServer } from './server.js';
 const dir = mkdtempSync(join(tmpdir(), 'selection-roundtrip-'));
 const store = openFixture(dir);
 const work = join(dir, 'work-inbox.sqlite');
-const { server, url } = await startFixtureServer(store, 'v2/canvas/dist', 0, undefined, undefined,
+const { server, url } = await startFixtureServer(store, process.env.CANVAS_DIST ?? 'v2/canvas/dist', 0, undefined, undefined,
   undefined, undefined, undefined, undefined, undefined, work);
 for (const task of ['shared-layout', 'keyboard']) {
   postNotice(work, { id: task, space: 'canvas', task, kind: 'ready', message: 'Review ' + task });
@@ -28,6 +28,8 @@ try {
     '--import', 'tsx', 'v2/client/local.ts', join(dir, 'planning.sqlite'), 'canvas', '--canvas', address, ...args,
   ], { encoding: 'utf8' }));
   const cli = (...args: string[]) => target(desktop, ...args);
+  const more = page.getByRole('button', { name: 'More task actions' });
+  await more.click();
   const select = page.getByRole('button', { name: 'Select for agent' });
   await select.waitFor();
   assert.equal(cli('selected').itemId, null);
@@ -36,6 +38,9 @@ try {
   await marker.locator('#card-shared-layout').waitFor();
   const selected = cli('selected');
   assert.equal(selected.task.item.id, 'shared-layout');
+  await page.keyboard.press('Escape');
+  await more.waitFor();
+  assert.equal(await more.getAttribute('aria-expanded'), 'false');
   await page.keyboard.press('Escape');
   await page.locator('#card-keyboard').click();
   await page.getByText(/Review keyboard/).waitFor();
@@ -49,6 +54,7 @@ try {
   await page.goto(url + '/#canvas?task=keyboard');
   await page.reload();
   assert.equal(await number(page), desktop);
+  await more.click();
   await page.getByRole('button', { name: 'Remove from agent selection' }).waitFor();
   assert.equal(await marker.count(), 2);
   assert.equal(await page.locator('.sheet #heading').first().innerText(), 'Add keyboard navigation between canvas cards');
@@ -60,13 +66,16 @@ try {
   await page.getByRole('button', { name: 'Select for agent' }).waitFor();
   assert.equal(cli('selected').task.item.id, 'shared-layout');
   await page.keyboard.press('Escape');
+  await more.waitFor();
+  assert.equal(await more.getAttribute('aria-expanded'), 'false');
+  await page.keyboard.press('Escape');
   await page.locator('#card-shared-layout').click();
   const changed = cli('select', 'keyboard', '--revision', String(cli('selected').revision));
   await marker.locator('#card-keyboard').waitFor();
   assert.equal(new URL(page.url()).hash, '#canvas?task=shared-layout');
   cli('deselect', '--revision', String(changed.revision));
   await marker.waitFor({ state: 'detached' });
-  await page.locator('.usage summary').click();
+  await page.locator('[data-details=run] > summary').click();
   await page.getByText('No usage received.').waitFor();
   await page.keyboard.press('Escape');
   const shift = { modifiers: ['Shift'] as ['Shift'] };
@@ -85,7 +94,9 @@ try {
   assert.notEqual(desktop, mobile);
   assert.equal(target(mobile, 'selected').itemId, null);
   await phone.locator('#card-keyboard').tap();
+  await phone.getByRole('button', { name: 'More task actions' }).tap();
   await phone.getByRole('dialog').getByRole('button', { name: 'Clear agent selection' }).waitFor();
+  await phone.keyboard.press('Escape');
   assert.equal(target(mobile, 'selected').itemId, 'keyboard');
   assert.equal(cli('selected').itemId, 'shared-layout');
   await phone.keyboard.press('Escape');

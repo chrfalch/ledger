@@ -5,9 +5,13 @@ export const width = 264;
 const rowHeight = 32;
 const visibleRows = 4;
 
+export function checklistHeight(rows: Entry['rows']) {
+  return rowHeight * Math.min(rows?.length ?? 0, visibleRows);
+}
+
 export function expandedHeight({ item, rows }: Entry) {
   if (item.kind === 'idea' && item.description?.context) return 188;
-  return 132 + (item.kind === 'task' ? rowHeight * (1 + Math.min(rows?.length ?? 0, visibleRows)) : 0);
+  return 132 + (item.kind === 'task' ? checklistHeight(rows) : 0);
 }
 
 // Preserve task order and respect folded ancestors independently of legacy positions.

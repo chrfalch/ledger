@@ -49,23 +49,20 @@ function Updates({ space, task, journal }: { space: string; task: string; journa
   </>;
 }
 
+// Rendered inside the Activity disclosure, which mounts it only while the view is showing.
 export function UpdateHistory(target: HistoryTarget) {
   const { space, task } = target;
-  const [open, setOpen] = useState(false);
   const [journal, setJournal] = useState<Filter>('work');
-  return <details className="update-history" onToggle={e => setOpen(e.currentTarget.open)}>
-    <summary>Past updates</summary>
-    {open && <>
-      <select aria-label="Update history filter" value={journal} onChange={e => setJournal(e.target.value as Filter)}>
-        <option value="work">All work notices</option>
-        <option value="since">Since last visit · plan changes</option>
-        <option value="tree">Task tree history</option>
-        <option value="questions">Needs me · unanswered questions</option>
-        <option value="conversations">Conversations</option>
-        <option value="pr">Pull requests</option>
-      </select>
-      {journal === 'tree' || journal === 'since' ? <TreeHistory key={journal} {...target} since={journal === 'since'} /> :
-        <Updates key={journal} space={space} task={task} journal={journal} />}
-    </>}
-  </details>;
+  return <div className="update-history">
+    <select aria-label="Update history filter" value={journal} onChange={e => setJournal(e.target.value as Filter)}>
+      <option value="work">All work notices</option>
+      <option value="since">Since last visit · plan changes</option>
+      <option value="tree">Task tree history</option>
+      <option value="questions">Needs me · unanswered questions</option>
+      <option value="conversations">Conversations</option>
+      <option value="pr">Pull requests</option>
+    </select>
+    {journal === 'tree' || journal === 'since' ? <TreeHistory key={journal} {...target} since={journal === 'since'} /> :
+      <Updates key={journal} space={space} task={task} journal={journal} />}
+  </div>;
 }

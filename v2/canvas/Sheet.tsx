@@ -1,19 +1,17 @@
-import { PrReference } from './ChangeVisual';
+import { Relations } from './Relations';
+import { TaskDetails } from './TaskDetails';
+import { TaskPulls } from './TaskPulls';
+import './task-sheet.css';
 import { stateLabel } from './delivery';
 import { ProposalReview } from './ProposalReview';
-import { UpdateHistory } from './UpdateHistory';
 import { PullLink, WhatsNew } from './Changes';
 import { SelectForAgent } from './AgentSelection';
-import { Usage } from './Usage';
-import { DescriptionEditor, FieldHelp } from './Description';
-import { Execution } from './Execution';
-import { Worktree } from './Worktree';
+import { DescriptionEditor } from './Description';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { FixtureCommand } from '../server/commands.js';
 import type { Item, SpaceView } from '../core/planning.js';
 import { visibleTaskIds } from '../core/visibility.js';
-import { loadHistory, newItem, prerequisite, uuid, type ItemHistoryEntry } from './api';
-import { PlacementPreview } from './PlacementPreview';
+import { loadHistory, newItem, uuid, type ItemHistoryEntry } from './api';
 import { Icon } from './icons';
 import { cardState } from './Canvas';
 import { displayStage, usesChildProgress } from '../core/parent-progress.js';
@@ -61,50 +59,6 @@ function useCopyForT3(spaceId: string | undefined, item: Item | undefined) {
   }
 
   return { reference, copy, status: result?.reference === reference ? result.status : undefined };
-}
-
-function Prerequisites({ entry, entries, disabled, save }: {
-  entry: Entry;
-  entries: Entry[];
-  disabled: boolean;
-  save: (commands: FixtureCommand[]) => void;
-}) {
-  const [choice, setChoice] = useState('');
-  const visible = visibleTaskIds(entries);
-  if (!visible.has(entry.item.id)) return null;
-  const others = entries.filter(e => e.item.id !== entry.item.id && visible.has(e.item.id));
-  const active = (e: Entry) => entry.dependencyIds?.includes(e.item.id);
-  const waitingFor = others.filter(active);
-  const choices = others.filter(e => !active(e));
-  const selected = choices.find(e => e.item.id === choice);
-  return (
-    <fieldset className="prerequisites" disabled={disabled}>
-      <legend className="prerequisites-caption"><span className="field-caption">
-        Prerequisites
-        <FieldHelp label="Prerequisites" text="This task waits for the tasks listed here. Add a visible task from this space. Edits apply across spaces and keep parent links intact." />
-      </span></legend>
-      <div role="status">
-        {waitingFor.length ? <ul className="prerequisite-list">
-          {waitingFor.map(({ item }) => <li className="prerequisite" key={item.id}>
-            <span>{item.title} <code>{item.id}</code></span>
-            <button aria-label={`Remove prerequisite ${item.title} (${item.id})`} title="Remove prerequisite"
-              onClick={() => save([prerequisite('remove-dependency', entry, item.id)])}><Icon name="close" /></button>
-          </li>)}
-        </ul> : <p>No visible prerequisites.</p>}
-      </div>
-      {choices.length > 0 && <div className="prerequisite-add">
-        <select aria-label="Choose a prerequisite" value={selected ? choice : ''}
-          onChange={event => setChoice(event.target.value)}>
-          <option value="" disabled>Select a visible task</option>
-          {choices.map(({ item }) => <option key={item.id} value={item.id}>{item.title} · {item.id}</option>)}
-        </select>
-        <button className="secondary" aria-label="Add prerequisite" disabled={!selected} onClick={() => {
-          if (selected) save([prerequisite('add-dependency', entry, selected.item.id)]);
-          setChoice('');
-        }}>Add</button>
-      </div>}
-    </fieldset>
-  );
 }
 
 function formatHistory(entries: ItemHistoryEntry[]) {
@@ -173,7 +127,8 @@ function History({ spaceId, itemId, revision }: { spaceId: string; itemId: strin
   );
 }
 
-export function Sheet({ panel, view, entry, close, disabled, save, notice, share, visit, showRelated, explicit }: {
+export function Sheet({ refresh, panel, view, entry, close, disabled, save, notice, share, visit, showRelated, explicit }: {
+  refresh: () => Promise<void>;
   explicit: boolean;
   share?: ReactNode;
   showRelated: (id: string) => void;
@@ -206,6 +161,8 @@ export function Sheet({ panel, view, entry, close, disabled, save, notice, share
   const [confirm, setConfirm] = useState(false);
   // The details sheet names itself after its item; the smaller form panels keep a generic heading.
   const details = panel.type === 'details' && !!item;
+  const visible = details && view && (item.kind === 'idea' || visibleTaskIds(view.entries).has(item.id));
+  const navigate = (id: string) => { if (canLeaveTask()) visit(id); };
   const editTitleButton = useRef<HTMLButtonElement>(null);
   function endTitleEdit() {
     setTitle(undefined);
@@ -218,12 +175,29 @@ export function Sheet({ panel, view, entry, close, disabled, save, notice, share
     if (saved) endTitleEdit();
   }
   function canLeaveTask() {
-    const unsaved = details && (title.trim() !== initialTitle || dialog.current?.querySelector('[data-unsaved-description="true"]'));
+    const unsaved = details && ((draftTitle !== undefined && title.trim() !== initialTitle) ||
+      dialog.current?.querySelector('[data-unsaved-description="true"], [data-unsaved-relation="true"], [data-unsaved-pr="true"], [data-unsaved-requirements="true"], [data-unsaved-proposal="true"]'));
     return !unsaved || window.confirm('Discard unsaved changes and leave this task? Cancel to keep editing or save.');
   }
   function requestClose() {
     if (canLeaveTask()) close();
   }
+  const menu = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [more, setMore] = useState(false);
+  useEffect(() => {
+    if (!more) return;
+    function dismiss(event: Event) {
+      if (!menu.current?.contains(event.target as Node) && !trigger.current?.contains(event.target as Node)) setMore(false);
+    }
+    document.addEventListener('pointerdown', dismiss);
+    document.addEventListener('focusin', dismiss);
+    menu.current?.querySelector('button')?.focus();
+    return () => {
+      document.removeEventListener('pointerdown', dismiss);
+      document.removeEventListener('focusin', dismiss);
+    };
+  }, [more]);
   const [sharing, setSharing] = useState(false);
   const copyForT3 = useCopyForT3(space?.id, item);
   const stage = details ? displayStage(entry!) : undefined;
@@ -267,17 +241,31 @@ export function Sheet({ panel, view, entry, close, disabled, save, notice, share
 
   return (
     <dialog ref={dialog} aria-labelledby="heading" className={details ? 'item-sheet details-sheet' : 'item-sheet'}
-      onCancel={event => { event.preventDefault(); requestClose(); }}
+      onCancel={event => {
+        event.preventDefault();
+        if (more) { setMore(false); trigger.current?.focus(); }
+        else if (confirm) setConfirm(false);
+        else if (details && draftTitle !== undefined) endTitleEdit();
+        else requestClose();
+      }}
       onClick={event => { if (event.target === dialog.current) requestClose(); }}>
       <div className="sheet">
         <header>
           {details ? <div className={'sheet-heading ' + item!.kind}>
-            <span className="kind"><Icon name={item!.kind} />{item!.kind}</span>
+            {parentEntry ? <button type="button" className="parent-crumb" disabled={disabled}
+              aria-label={'Parent · ' + parentEntry.item.title}
+              onClick={() => { if (canLeaveTask()) visit(parentEntry.item.id); }}>
+              <Icon name="branch" /><span>{parentEntry.item.title}</span>
+            </button> : <span className="kind"><Icon name={item!.kind} />{item!.kind}</span>}
             <div className="task-title-row">
               <h2 id="heading" className={draftTitle !== undefined ? 'sr-only' : undefined}>{item!.title}</h2>
               {draftTitle === undefined ? <button type="button" ref={editTitleButton} aria-label="Edit title"
-                title="Edit title" disabled={disabled} onClick={() => setTitle(item!.title)}><Icon name="edit" /></button> :
-                <form className="inline-title-form" onSubmit={event => { event.preventDefault(); void saveTitle(); }}>
+                title="Edit title" disabled={disabled} onClick={() => {
+                  const pending = dialog.current?.querySelector<HTMLElement>('[data-description-editing] input, [data-description-editing] textarea');
+                  if (pending) pending.focus();
+                  else setTitle(item!.title);
+                }}><Icon name="edit" /></button> :
+                <form className="inline-title-form" data-description-editing="" onKeyDown={e => { if (e.key === 'Escape') { e.preventDefault(); endTitleEdit(); } }} onSubmit={event => { event.preventDefault(); void saveTitle(); }}>
                   <input aria-label="Title" required autoFocus onFocus={event => event.target.select()}
                     value={title} disabled={disabled} onChange={event => setTitle(event.target.value)} />
                   <button type="button" disabled={disabled} onClick={endTitleEdit}>Cancel</button>
@@ -293,27 +281,27 @@ export function Sheet({ panel, view, entry, close, disabled, save, notice, share
             aria-label={item!.kind === 'task' ? 'Task actions' : 'Idea actions'}>
             {stage ? <span className={'chip report ' + stage} title={'State · ' + label}>
               <span className="chip-text">{label}</span>
-            </span> : item!.kind === 'task' && <span className="chip kind" title="State · Planned">Planned</span>}
-            {item!.kind === 'task' && <SelectForAgent id={item!.id} />}
-            {share && <button type="button" aria-label="Share across spaces" title="Share across spaces"
-              aria-expanded={sharing} aria-controls="share-panel" onClick={() => setSharing(open => !open)}>
-              <Icon name="share" />Share
-            </button>}
-            {item!.kind === 'task' && <button type="button" aria-label="Focus on related tasks"
+            </span> : item!.kind === 'task' && <span className="chip" title="State · Planned">Planned</span>}
+            {item!.kind === 'task' ? <button type="button" aria-label="Focus on related tasks"
               title="Focus on related tasks" disabled={disabled} onClick={() => { if (canLeaveTask()) showRelated(item!.id); }}>
               <Icon name="branch" />Focus
-            </button>}
-            <button type="button" title="Copies a reference only. Grants no permission to edit."
-              onClick={copyForT3.copy}><Icon name="copy" />Copy for T3</button>
-            {parentEntry && <button type="button" className={'parent-action state-' + cardState(parentEntry)} disabled={disabled}
-              title={'Parent · ' + parentEntry.item.title + ' · ' + (displayStage(parentEntry) ?? 'Planned')}
-              onClick={() => { if (canLeaveTask()) visit(parentEntry.item.id); }}>
-              <Icon name="branch" /><span>Parent · {parentEntry.item.title}</span>
-            </button>}
-            {item!.kind === 'idea' && <button type="button" className="secondary" disabled={disabled || title !== item!.title}
-              onClick={() => save([{ action: 'promote', operation: uuid(), id: item!.id, revision: item!.revision }])}>
+            </button> : <button type="button" className="secondary" disabled={disabled || title !== item!.title}
+              onClick={() => { if (canLeaveTask()) void save([{ action: 'promote', operation: uuid(), id: item!.id, revision: item!.revision }]); }}>
               <Icon name="promote" />Promote to task
             </button>}
+            <button type="button" ref={trigger} className="task-more" aria-expanded={more} aria-label="More task actions"
+              onClick={() => setMore(!more)}>•••</button>
+            {more && <div className="task-menu" ref={menu}>
+              {item!.kind === 'task' && <SelectForAgent id={item!.id} />}
+              {share && <button type="button" aria-label="Share across spaces" aria-expanded={sharing}
+                onClick={() => { setSharing(!sharing); setMore(false); trigger.current?.focus(); }}>
+                <Icon name="share" />Share across spaces
+              </button>}
+              <button type="button" title="Copies a reference only. Grants no permission to edit."
+                onClick={() => { void copyForT3.copy(); setMore(false); trigger.current?.focus(); }}><Icon name="copy" />Copy for T3</button>
+              <button type="button" className="danger" disabled={disabled}
+                onClick={() => { setConfirm(true); setMore(false); }}>Remove from space</button>
+            </div>}
             <span role="status" className="toolbar-status">{copyForT3.status === 'copied' ? 'Reference copied.' :
               copyForT3.status === 'manual' ? 'Clipboard unavailable. Copy the reference below.' : ''}</span>
           </div>
@@ -321,7 +309,16 @@ export function Sheet({ panel, view, entry, close, disabled, save, notice, share
             <textarea aria-label="T3 reference" readOnly rows={5} value={copyForT3.reference}
               autoFocus onFocus={event => event.target.select()} />
           </div>}
-          {sharing && share && <div id="share-panel" className="sheet-panel">{share}</div>}
+          {sharing && share && <div id="share-panel" className="sheet-panel">
+            <button className="close-share" onClick={() => setSharing(false)} aria-label="Close sharing"><Icon name="close" /></button>{share}
+          </div>}
+          {confirm && placement && <div className="sheet-panel remove">
+            <p>Remove this card from {space.title}? It stays in Ledger and in any other spaces.</p>
+            <button className="danger" disabled={disabled} onClick={() => { if (canLeaveTask()) void save([{
+              action: 'remove-placement', operation: uuid(), spaceId: space.id, itemId: item!.id, revision: placement.revision,
+            }]); }}>Confirm removal</button>
+            <button autoFocus onClick={() => { setConfirm(false); trigger.current?.focus(); }}>Cancel</button>
+          </div>}
         </>}
         <div className="sheet-body">
         {notice}
@@ -329,8 +326,11 @@ export function Sheet({ panel, view, entry, close, disabled, save, notice, share
           space={space.id} task={item.id} automatic={explicit} entries={view!.entries}
           visit={id => { if (canLeaveTask()) visit(id); }} />}
         {details && entry && <ReviewHandoff entry={entry} />}
-        {details && item?.kind === 'task' && space && entry && <ProposalReview key={space.id + item.id} entry={entry} space={space} disabled={disabled} save={save} />}
-        {details && item?.kind === 'task' && space && <UpdateHistory space={space.id} task={item.id} entries={view!.entries} visit={id => { if (canLeaveTask()) visit(id); }} />}
+        {details && entry && <div className="task-now">
+          {usesChildProgress(entry) && <p>From children · {label}{entry.childrenProgress?.incomplete && ' · Some paths are unavailable in this space'}</p>}
+          {entry.updates?.[0] && <p><b>{entry.updates[0].agent}</b> · {entry.updates[0].note}</p>}
+          {item?.completed !== undefined && <p>{item.completed ? 'Completed' : 'Open'}</p>}
+        </div>}
         {item && !details && <div className={item.kind}>
           <span className="kind"><Icon name={item.kind} />{item.kind}</span>
           <h3>{row?.title ?? item.title}</h3>
@@ -367,65 +367,22 @@ export function Sheet({ panel, view, entry, close, disabled, save, notice, share
             </button>
           </fieldset>
         </form>}
-        {!editingRow && item && placement && space && <>
-          {(item.kind === 'idea' || visibleTaskIds(view!.entries).has(item.id)) &&
-            <DescriptionEditor key={item.id} item={item} repositories={space.repositories} disabled={disabled} save={save} />}
-          {(item.kind === 'task' || !!entry?.updates?.length) && <section className="task-section" aria-label="Status">
-            <h3>Status</h3>
-            {entry?.delivery && <section aria-label="Delivery requirements">
-              <h4>Delivery requirements</h4>
-              {entry.delivery.requirements.map(r => {
-                const pr = view?.prNodes?.find(n => n.repo === r.repo && n.number === r.number);
-                return <p key={r.repo + '#' + r.number}>
-                  <PrReference label={r.repo + '#' + r.number} url={'https://github.com/' + r.repo + '/pull/' + r.number}
-                    state={pr?.state === 'draft' ? 'open' : pr?.state === 'unknown' ? undefined : pr?.state}
-                    draft={pr?.state === 'draft'} /> · {r.condition} · {r.reason}
-                </p>;
-              })}
-              {!entry.delivery.localWorkComplete && <p>Local work has not been marked complete.</p>}
-            </section>}
-            {entry && usesChildProgress(entry) && <p>From children · {label}
-              {entry.childrenProgress?.incomplete && ' · Some paths are unavailable in this space'}</p>}
-        {entry?.updates?.length ? <section className="reports" aria-label="Progress reports">
-          <h4>Progress reports</h4>
-          {entry.updates.map(update => <div key={update.revision}>
-            <span className={'chip report ' + update.stage}>
-              <span className="chip-text">{update.stage} · {update.agent}</span>
-            </span>
-            <time dateTime={new Date(update.at).toISOString()}>{new Date(update.at).toLocaleString()}</time>
-            <p>{update.note}</p>
-          </div>)}
-        </section> : null}
-            {item.kind === 'task' && <Prerequisites entry={entry!} entries={view!.entries} disabled={disabled} save={save} />}
+        {details && entry && view && item && space && <>
+          {visible && <DescriptionEditor item={item} repositories={space.repositories} disabled={disabled} save={save} />}
+          {item.link && !/^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+$/.test(item.link) &&
+            <a className="task-link" href={item.link} rel="noreferrer" target="_blank">{item.link}</a>}
+          {visible && <section className="task-section task-links" aria-label="Relationships">
+            {item.kind === 'task' && <>
+              <h3>Relationships</h3>
+              <Relations entry={entry} entries={view.entries} disabled={disabled} save={save} visit={navigate} />
+            </>}
+            <TaskPulls entry={entry} view={view} disabled={disabled} save={save} refresh={refresh} />
           </section>}
-          {item.kind === 'task' && <section className="task-section run-section" aria-label="Run">
-            <h3>Run</h3>
-          <Execution key={JSON.stringify([space.id, item.id])} spaceId={space.id} itemId={item.id}
-            parent={parentEntry?.item} />
-          <Worktree key={JSON.stringify(['worktree', space.id, item.id])} spaceId={space.id} itemId={item.id} />
-          <Usage key={JSON.stringify(['usage', space.id, item.id])} spaceId={space.id} itemId={item.id} />
-            <PlacementPreview entry={entry!} disabled={disabled} save={save} />
-          </section>}
-          <section className="task-section" aria-label="Record">
-            <h3>Record</h3>
-          <dl>
-            {item.completed !== undefined && <><dt>Progress</dt><dd>{item.completed ? 'Completed' : 'Open'}</dd></>}
-            {item.link && <><dt>Link</dt><dd><PullLink url={item.link} fallback={<a href={item.link} rel="noreferrer" target="_blank">{item.link}</a>} /></dd></>}
-            <dt>Item ID</dt><dd><code>{item.id}</code></dd>
-            <dt>Revision</dt><dd>{item.revision}</dd>
-            <dt>Space</dt><dd>{space.title}</dd>
-            <dt>Position</dt><dd>{placement.position ?
-              `${Math.round(placement.position.x)}, ${Math.round(placement.position.y)}` : 'Automatic'}</dd>
-          </dl>
-          <History spaceId={space.id} itemId={item.id} revision={item.revision} />
-          </section>
-          <div className="remove">
-            {confirm && <p>Remove this card from {space.title}? The item stays in Ledger and in any other spaces.</p>}
-            <button className="danger" disabled={disabled} onClick={() => confirm ?
-              save([{ action: 'remove-placement', operation: uuid(), spaceId: space.id, itemId: item.id, revision: placement.revision }]) :
-              setConfirm(true)}>{confirm ? 'Confirm removal' : 'Remove from space'}</button>
-            {confirm && <button onClick={() => setConfirm(false)}>Cancel</button>}
-          </div>
+          <TaskDetails entry={entry} space={space} entries={view.entries} parent={parentEntry?.item} disabled={disabled} save={save} visit={navigate}
+            history={<History spaceId={space.id} itemId={item.id} revision={item.revision} />}
+            technical={visible && <DescriptionEditor mode="technical" item={item} repositories={space.repositories} disabled={disabled} save={save} />}>
+            {item.kind === 'task' && <ProposalReview entry={entry} space={space} disabled={disabled} save={save} />}
+          </TaskDetails>
         </>}
         </div>
       </div>

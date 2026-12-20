@@ -167,6 +167,8 @@ h1, .card code, .folded strong { white-space: nowrap; text-overflow: ellipsis; o
 .card .content, .card .content:hover:enabled {
   background: transparent;
   color: var(--text);
+}
+.card .content {
   width: 100%;
   height: 129px;
   padding: 13px 15px;
@@ -174,11 +176,10 @@ h1, .card code, .folded strong { white-space: nowrap; text-overflow: ellipsis; o
   align-items: start;
   justify-content: start;
   gap: 7px;
-  cursor: grab;
+  cursor: pointer;
   text-align: left;
   white-space: normal;
 }
-.card .content:active { cursor: grabbing; }
 .card-actions { display: flex; position: absolute; top: 6px; right: 6px; }
 .card-actions svg { color: currentColor; }
 .card-actions button[aria-pressed=true] svg { color: var(--area); }
@@ -196,11 +197,13 @@ h1, .card code, .folded strong { white-space: nowrap; text-overflow: ellipsis; o
   white-space: nowrap; color: var(--muted); background: var(--surface); flex: 0 0 auto;
 }
 .chip-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.chip.progress { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.chip.progress.all-checked { color: var(--text); font-weight: 550; }
-.chip.needs { background: var(--blue); color: var(--on-area); border-color: transparent; font-weight: 600; gap: 2px; }
+.chips .progress { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.chips .progress.all-checked { color: var(--text); font-weight: 550; }
+/* Only the state is a pill. Counts share a single quiet line beside it. */
+.chips { color: var(--text); font-size: 11px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.chips .needs, .chips .hidden-count { flex: none; }
 .chip.kind, .chip.report {
-  margin-left: auto; border-color: transparent; font-weight: 600;
+  border-color: transparent; font-weight: 600;
   background: var(--pill-bg); color: var(--pill-fg);
 }
 .chip.kind svg { color: inherit; width: 12px; height: 12px; }
@@ -268,7 +271,7 @@ h1, .card code, .folded strong { white-space: nowrap; text-overflow: ellipsis; o
 }
 .card code { font: 700 13px ui-monospace, monospace; color: color-mix(in srgb, var(--area) 45%, var(--text)); max-width: calc(100% - 62px); }
 .card.state-verified code { color: var(--grey); font-weight: 600; }
-.folded .content, .folded .content:hover:enabled { height: 100%; flex-direction: row; align-items: center; padding: 0 74px 0 14px; gap: 8px; }
+.folded .content { height: 100%; flex-direction: row; align-items: center; padding: 0 74px 0 14px; gap: 8px; }
 .folded .card-actions { top: 50%; transform: translateY(-50%); }
 .folded strong { flex: 1; min-width: 0; }
 
@@ -644,7 +647,7 @@ main { --dependency: light-dark(#a04409, #fbbf77); }
   background: color-mix(in srgb, color-mix(in srgb, var(--area), var(--wash)) 20%, var(--bg));
   box-shadow: none;
 }
-.card.nest .content, .card.nest .content:hover:enabled {
+.card.nest .content {
   height: 58px; background: var(--wash); border-radius: 10px 10px 0 0;
   flex-direction: row; align-items: center; padding: 0 111px 0 14px; gap: 12px;
 }
@@ -655,8 +658,8 @@ main { --dependency: light-dark(#a04409, #fbbf77); }
 /* Keep the child count legible beside the compact state symbol. */
 .folded .chips:has(.child-progress) { max-width: 66%; gap: 3px; }
 .folded .child-progress { flex-shrink: 0; }
-.folded .child-progress ~ .report { padding-inline: 4px; }
-.folded .child-progress ~ .report .chip-text { display: none; }
+.folded .chips:has(.child-progress) .report { padding-inline: 4px; }
+.folded .chips:has(.child-progress) .report .chip-text { display: none; }
 
 .card.idea .content:has(.idea-note) { height: 100%; }
 .idea-note {
@@ -665,7 +668,7 @@ main { --dependency: light-dark(#a04409, #fbbf77); }
   overflow: hidden; font-weight: 400; opacity: .85;
 }
 
-.card[data-agent-selected] { box-shadow: 0 0 0 3px var(--surface), 0 0 0 6px var(--accent), var(--shadow); }
+.card[data-flow][data-agent-selected] { box-shadow: 0 0 0 3px var(--surface), 0 0 0 6px var(--accent), var(--shadow); }
 .card[data-agent-selected]::before {
   content: 'Agent';
   position: absolute;
@@ -727,12 +730,12 @@ main { --flow-line: light-dark(#46749d, #85b8e5); }
   background: color-mix(in srgb, var(--area) 8%, var(--bg));
   border-color: color-mix(in srgb, var(--area) 75%, var(--border));
 }
-.card[data-flow].nest .content, .card[data-flow].nest .content:hover:enabled {
+.card[data-flow].nest .content {
   height: 82px;
   flex-direction: column;
   align-items: flex-start;
-  justify-content: center;
-  padding: 8px 110px 8px 15px;
+  justify-content: flex-start;
+  padding: 8px 80px 8px 15px;
   gap: 5px;
   background: color-mix(in srgb, var(--area) 25%, var(--surface));
   border-bottom: 1px solid color-mix(in srgb, var(--area) 40%, var(--border));
@@ -742,8 +745,8 @@ main { --flow-line: light-dark(#46749d, #85b8e5); }
 .card[data-flow].nest .chips { max-width: 100%; }
 .card[data-flow].nest .card-actions { top: 23px; }
 .card[data-flow].task:not(.nest) { background: color-mix(in srgb, var(--area) 6%, var(--surface)); }
-.card[data-flow].task:not(.nest) .content, .card[data-flow].task:not(.nest) .content:hover:enabled {
-  height: 90px; flex-direction: column; align-items: flex-start; justify-content: center;
+.card[data-flow].task:not(.nest) .content {
+  height: 90px; flex-direction: column; align-items: flex-start; justify-content: flex-start;
   padding: 7px 10px; gap: 6px;
 }
 .card[data-flow].task:not(.nest) .content:has(.flow-summary) { height: 144px; }
@@ -754,7 +757,7 @@ main { --flow-line: light-dark(#46749d, #85b8e5); }
 }
 .card[data-flow].task:not(.nest).folded .content { height: 100%; }
 .card[data-flow].task:not(.nest) .chips {
-  order: -1; margin: 0; width: auto; max-width: calc(100% - 98px);
+  order: -1; flex: none; margin: 0; width: auto; max-width: calc(100% - 66px);
 }
 .card[data-flow].task:not(.nest) .card-actions { top: 3px; transform: none; }
 .card[data-flow].task:not(.nest) strong {
@@ -782,7 +785,6 @@ main { --flow-line: light-dark(#46749d, #85b8e5); }
 }
 .card[data-flow].state-verified strong { color: var(--text); }
 .card[data-flow].task:not(.nest):not(.folded) .chip.report { padding-inline: 5px; gap: 3px; }
-.card[data-flow].task:not(.nest):not(.folded) .chip.needs { padding-inline: 4px; }
 
 /* Run signals decorate the card without changing its layout or selection ring. */
 .card[data-running]::after {

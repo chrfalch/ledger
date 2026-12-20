@@ -1,0 +1,26 @@
+.task-pulls { gap: 4px; max-width: 560px; font-size: 13px; }
+.task-pulls h4 { margin: 0; font-size: inherit; font-weight: 650; }
+.task-pulls p { margin: 0; }
+.task-pulls small { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.task-pulls :is(.pull-line, .pull-row, .pull-buttons, .pull-suggestions) {
+  display: flex; align-items: center; gap: 4px; min-width: 0; min-height: 34px;
+}
+.task-pulls .pull-line { justify-content: space-between; gap: 8px; }
+.task-pulls .pull-line > span { min-width: 0; overflow-wrap: anywhere; }
+.task-pulls .pull-add { flex: none; color: var(--accent); }
+.task-pulls .pull-main { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; }
+.task-pulls .pull-main .pr-reference { min-width: 0; }
+.task-pulls .pull-main > small { flex: 1 1 100%; }
+.task-pulls .pull-reviews { color: var(--muted); font-size: 12px; }
+.task-pulls .pull-row > button { flex: none; padding: 0; width: 34px; height: 34px; color: var(--muted); }
+.task-pulls .pull-row[data-outcome=blocked] > .pull-main > small { color: var(--danger); }
+.task-pulls .pull-edit { display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; padding: 6px 0; }
+.task-pulls .pull-buttons { justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
+.task-pulls .pull-suggestions { flex-wrap: wrap; gap: 4px 8px; }
+.task-pulls .pull-suggestions button { color: var(--accent); }
+.task-pulls [role=alert] { color: var(--danger); }
+.task-pulls .description-line { padding-block: 0; }
+@media (max-width: 680px), (pointer: coarse) {
+  .task-pulls button, .task-pulls .pull-row > button { min-width: 44px; min-height: 44px; }
+  .task-pulls :is(input, select) { font-size: 16px; }
+}

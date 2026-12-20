@@ -48,6 +48,8 @@ try {
   const dialog = page.getByRole('dialog');
   const badge = page.locator('.agent-badge');
   const selected = page.locator('.card[data-agent-selected]');
+  const more = dialog.getByRole('button', { name: 'More task actions' });
+  await more.click();
   const select = dialog.getByText('Select for agent', { exact: true });
   await select.click();
   await selected.locator('#card-task').waitFor();
@@ -60,11 +62,16 @@ try {
   await selected.locator('#card-other').waitFor();
   assert.equal(page.url(), url);
   await page.keyboard.press('Escape');
+  await more.waitFor();
+  assert.equal(await more.getAttribute('aria-expanded'), 'false');
+  await page.keyboard.press('Escape');
   await page.locator('#card-task').click({ modifiers: ['Shift'] });
   await badge.getByText('2 tasks selected').waitFor();
   assert.equal(await selected.count(), 2);
   await page.locator('#card-task').click();
+  await more.click();
   await dialog.getByRole('button', { name: 'Clear agent selection' }).waitFor();
+  await page.keyboard.press('Escape');
   await badge.getByText('task', { exact: true }).waitFor();
   await page.keyboard.press('Escape');
   await page.locator('#card-other').click();

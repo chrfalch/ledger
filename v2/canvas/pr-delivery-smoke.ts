@@ -63,7 +63,7 @@ try {
   assert.equal(await changes.locator('.pr-reference a').getAttribute('href'), link);
   await badge.waitFor({ state: 'detached' });
   await page.getByRole('group', { name: 'Task actions' }).getByText('Blocked', { exact: true }).waitFor();
-  assert.equal(await page.getByRole('region', { name: 'Delivery requirements' }).count(), 0);
+  assert.equal(await page.getByRole('group', { name: 'Pull requests' }).count(), 0);
   await page.keyboard.press('Escape');
   await filter.click();
   await page.getByRole('button', { name: 'Select all' }).click();
@@ -72,7 +72,7 @@ try {
   await parent.getByTitle('Unfold', { exact: true }).click();
   await page.locator('.react-flow__node[data-id=compile]').getByText('Blocked', { exact: true }).waitFor();
   await page.locator('#card-compile').click();
-  const requirements = page.getByRole('region', { name: 'Delivery requirements' });
+  const requirements = page.getByRole('group', { name: 'Pull requests' });
   await requirements.getByText(reason).waitFor();
   assert.equal(await requirements.locator('.pr-reference a').getAttribute('href'), link);
   await page.keyboard.press('Escape');

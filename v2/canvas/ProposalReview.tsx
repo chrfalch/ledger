@@ -26,7 +26,7 @@ export function ProposalReview({ entry, space, save, disabled }: {
       issue = error instanceof SyntaxError ? 'Paste the complete proposal JSON.' : (error as Error).message;
     }
   }
-  return <details className="proposal-review">
+  return <details className="proposal-review" data-unsaved-proposal={!!draft}>
     <summary>Review agent proposal</summary>
     <label>Paste proposal JSON
       <textarea rows={3} spellCheck={false} value={draft} disabled={disabled}
