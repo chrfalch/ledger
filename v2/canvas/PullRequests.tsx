@@ -47,6 +47,8 @@ function content(pr: ExternalNode) {
       <CiStatus value={status?.checks} stale={!!status && !pr.fresh} />
       <span><Icon name="code-review" />Reviews · {status?.reviews ?? 'Unknown'}</span>
     </>,
+    // A confirmed merge is permanent. CI and review data can still age.
+    cachedMerge: !issue && !pr.fresh && state === 'merged',
     fresh: pr.fresh, date: pr.observedAt,
   };
 }
@@ -55,7 +57,7 @@ export function PullRequest({ id, data: { pr, handles, side } }: NodeProps<PullN
   const update = useUpdateNodeInternals();
   const layout = handles.join('/');
   useLayoutEffect(() => update(id), [id, layout, side, update]);
-  const { label, kind, title, header, signals, fresh, date: observedAt } = content(pr);
+  const { label, kind, title, header, signals, fresh, cachedMerge, date: observedAt } = content(pr);
   const card = useRef<HTMLElement>(null);
   const tipId = useId();
   const touch = useRef(false);
@@ -78,9 +80,9 @@ export function PullRequest({ id, data: { pr, handles, side } }: NodeProps<PullN
     };
   }, [tip]);
   const date = observedAt == null ? undefined : new Date(observedAt);
-  const freshness = date ? (fresh ? 'Checked' : kind === 'npm' ? 'Last check' : 'Stale') : 'Not checked';
+  const freshness = date ? (fresh ? 'Checked' : cachedMerge || kind === 'npm' ? 'Last check' : 'Stale') : 'Not checked';
   const checked = date ? freshness + ' · ' + date.toLocaleString() : freshness;
-  return <article data-stale={!fresh || undefined} ref={card} className={`pull-node nodrag nopan ${kind}-node`} aria-label={label}>
+  return <article data-stale={(!fresh && !cachedMerge) || undefined} ref={card} className={`pull-node nodrag nopan ${kind}-node`} aria-label={label}>
     {header}
     <button type="button" className="pull-summary" aria-label={'Details for ' + label} aria-describedby={tip ? tipId : undefined}
       onPointerEnter={e => { if (e.pointerType === 'mouse') show(); }}

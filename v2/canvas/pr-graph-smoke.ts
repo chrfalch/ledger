@@ -136,6 +136,18 @@ try {
     await compile.getByText(label, { exact: true }).waitFor();
   }
   assert.equal(store.view('s')!.entries.find(e => e.item.id === 'compile')!.updates?.[0].stage, 'Working');
+  // The age of the observation must not change the merge badge colour.
+  const badgeColor = (article: typeof first) => article.getByText('Merged', { exact: true })
+    .evaluate(el => getComputedStyle(el).color);
+  prs[1].lastKnown = { state: 'merged', checks: 'SUCCESS' };
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await second.getByText(/Last check ·/).waitFor();
+  assert.equal(await badgeColor(second), await badgeColor(first));
+  assert.match(await second.innerText(), /Last CI/);
+  assert.doesNotMatch(await second.innerText(), /Stale/);
+  prs[1].lastKnown = { state: 'open', checks: 'SUCCESS' };
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await second.getByText(/Stale ·/).waitFor();
   const filter = page.getByRole('button', { name: /^Task state:/ });
   await filter.click();
   await page.getByRole('button', { name: 'Select none' }).click();
