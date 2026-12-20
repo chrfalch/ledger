@@ -222,9 +222,22 @@ test('reconcile separates a published tool from its downstream bump on host and 
   await apply({ action: 'link-npm', taskId: 'a', operation: 'package', revision: 0,
     name: 'tool', version: '1.0.0', kind: 'delivery' });
   await apply({ action: 'set-pr-handoff', taskId: 'a', operation: 'complete', revision: 0, localWorkComplete: true });
-  follows.observe(pr, { ...observation, at: Date.now(), state: 'merged', merged: true });
   const db = new DatabaseSync(plan);
   t.after(() => db.close());
+  const order = { action: 'set-delivery-order', operation: 'order', revision: 0, fulfilment: 'agent-with-approval',
+    source: { type: 'npm', taskId: 'a', name: 'tool', version: '1.0.0' },
+    prerequisites: [{ type: 'pr', taskId: 'a', repoId: pr.repoId, number: pr.number }] };
+  await apply(order);
+  await assert.rejects(apply({ ...order, operation: 'stale' }), /Stale revision.*reconcile/);
+  await npmTick(db, { fetch: async () => Response.json({ name: 'tool', versions: {} }) });
+  const waiting = await read('a');
+  assert.equal(waiting.deliverySteps[0].state, 'waiting');
+  assert.match(waiting.deliverySteps[0].nextAction, /team\/issues#1/);
+  follows.observe(pr, { ...observation, at: Date.now(), state: 'merged', merged: true });
+  const ready = await read('a');
+  assert.equal(ready.deliverySteps[0].state, 'ready');
+  assert.match(ready.deliverySteps[0].nextAction, /approval.*tool@1.0.0/i);
+  db.exec('UPDATE npm_cache SET attempted=0,due=0');
   await npmTick(db, {
     fetch: async () => Response.json({ name: 'tool', versions: { '1.0.0': { version: '1.0.0' } } }),
     settle: space => store.settleNpm(space, links => observedPrs(inbox, links)),
@@ -232,6 +245,7 @@ test('reconcile separates a published tool from its downstream bump on host and 
   const release = await read('a');
   assert.equal(release.stage, 'Verified');
   assert.equal(release.npmLinks[0].status, 'published');
+  assert.equal(release.deliverySteps[0].state, 'satisfied');
   assert.deepEqual(release.advisories, []);
 
   const link = ['link-pr', 'b', 'team/issues#2', '--delivery', '--base', 'main', '--operation', 'bump'];

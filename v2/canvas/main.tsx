@@ -247,7 +247,7 @@ function App() {
             const entries = current.view.entries.map(entry => {
               const recent = live.get(entry.item.id);
               return { ...entry, npmLinks: recent?.npmLinks, delivery: recent?.delivery, foldedDelivery: recent?.foldedDelivery,
-                completion: recent?.completion, childrenProgress: recent?.childrenProgress,
+                deliverySteps: recent?.deliverySteps, completion: recent?.completion, childrenProgress: recent?.childrenProgress,
                 updates: recent?.updates };
             });
             return { ...current, view: { ...current.view, entries, workers: observed.workers, prNodes: observed.prNodes, issueNodes: observed.issueNodes } };

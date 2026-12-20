@@ -178,6 +178,27 @@ the top level. Omitting the parent preserves it on rename. Recheck the
 preview before applying an authorised change. Move active children out
 before removing a space and restore removed ancestors first.
 
+**Delivery order (LLP 0018).** Read `--space SPACE reconcile TASK_ID` and
+check `deliverySteps` for each source's prerequisites, state, reasons,
+fulfilment and nextAction. Linked PRs and releases have no implicit order.
+A release can wait for a PR even when both are required by the same task.
+Check the current evidence before acting. Never repeat an observed action.
+Automatic means observe. Operator means hand off. Agent work needs existing
+authority, and agent-with-approval also needs explicit approval. Without a
+specified owner, clarify responsibility when needed. These fields do not
+authorise merges, publication, new agents or background work.
+
+For requested planning edits use `schema apply set-delivery-order`.
+Copy the owning task ID and active delivery identities from `pr-links TASK_ID`
+(repoId and number) or `npm-links TASK_ID` (name and exact version). A task
+prerequisite uses its own task ID. Use the source rule revision from
+`reconcile`, zero only on first creation. Replace prerequisites and
+fulfilment together. If `hiddenPrerequisites` is positive, read the full list
+with `reconcile` first. If `missingPrerequisites` is positive, resolve the
+missing targets before replacing the list. Preview with
+`apply --dry-run`, then apply and reconcile again. To clear, send an empty
+list and omit fulfilment. The cleared rule retains its revision.
+
 **Public npm releases.** Use `--space SPACE npm-links TASK_ID` for status,
 removed links, revisions and shared handoff. Only link explicitly requested
 public packages. The host sends package names to registry.npmjs.org.

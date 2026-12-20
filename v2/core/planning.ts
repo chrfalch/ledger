@@ -1,3 +1,5 @@
+import { applyOrder, readOrders, targetKey, validateOrders, type OrderCommand, type DeliveryStep } from './delivery-order.js';
+import { deliveryResolver } from './delivery-steps.js';
 import { llpResolver, type LlpReference } from './llp.js';
 import { applyNpmRequirement, readNpmRequirements, hasNpmLinks, type NpmCommand, type NpmEvidence } from './npm-requirements.js';
 import { coordinatorSnapshot, guardReport, reportRoot } from './report-owner.js';
@@ -43,6 +45,7 @@ export type RemovedPlacement = PlacementKey & { revision: number; removed: true 
 export type Dependency = DependencyEdge & { revision: number; removed?: never };
 export type RemovedDependency = DependencyEdge & { revision: number; removed: true };
 type SpaceEntry = {
+  deliverySteps?: DeliveryStep[];
   completion?: import('./completion.js').Completion;
   llps?: LlpReference[];
   missingLlps?: string[];
@@ -491,9 +494,14 @@ export class PlanningStore {
     if(row) return JSON.parse(String(row.result)) as import('./pr-requirements.js').PrLink;
   }
 
+  applyDeliveryOrder(command: OrderCommand) {
+    return this.#transaction(() => applyOrder(this.#db, command));
+  }
+
   applyNpmRequirement(command: NpmCommand) {
     return this.#transaction(() => {
       const result = applyNpmRequirement(this.#db, command);
+      validateOrders(this.#db);
       graph.reconcileEdits(this.#db, null, id => this.#gates(id));
       return result;
     });
@@ -506,6 +514,7 @@ export class PlanningStore {
   applyPrRequirement(command: PrCommand, verify?: Parameters<typeof applyPrRequirement>[2]) {
     return this.#transaction(() => {
       const receipt = applyPrRequirement(this.#db, command, verify);
+      validateOrders(this.#db);
       graph.reconcileEdits(this.#db, null, id => this.#gates(id));
       return receipt;
     });
@@ -524,7 +533,7 @@ export class PlanningStore {
       };
       const parent = task.parentId ? placed(task.parentId) : undefined;
       const entries = this.#view(spaceId, false, observe, 'all')!.entries;
-      const completion = entries.find(e => e.item.id === taskId)?.completion;
+      const { completion, deliverySteps } = entries.find(e => e.item.id === taskId)!;
       const parentStage = parent && entries.find(e => e.item.id === parent.id)?.completion?.stage;
       const references = llpResolver(id => id === task.parentId ? parent : placed(id));
       const reports = recent(this.#db, spaceId, new Set(parent ? [taskId, parent.id] : [taskId]));
@@ -533,7 +542,7 @@ export class PlanningStore {
         return { taskId: item.id, title: item.title, stage: report?.stage ?? 'Planned', reportRevision: report?.revision ?? 0 };
       }
       return { spaceId, ...summary(task), ...references(task), report: reports.get(taskId)?.[0] ?? null,
-        completion, parent: parent ? { ...summary(parent), stage: parentStage ?? summary(parent).stage } : null,
+        completion, ...(deliverySteps && {deliverySteps}), parent: parent ? { ...summary(parent), stage: parentStage ?? summary(parent).stage } : null,
         acceptanceCriteria: task.description?.acceptanceCriteria, pr, npmLinks };
     }, 'read');
   }
@@ -740,6 +749,8 @@ export class PlanningStore {
     this.#db.prepare('INSERT INTO events(operation,item,space,rowId,dependsOn,revision,request,result) VALUES (?,?,?,?,?,?,?,?)')
       .run(operation, item, space, rowId, dependsOn, 'row' in result ? result.row.revision : result.revision,
         request, JSON.stringify(result));
+    if (['add-dependency','add-placement','reparent','promote-row'].includes(command.action))
+      validateOrders(this.#db);
     if (['add-dependency','remove-dependency','remove-placement','add-placement','reparent',
         'create-row','delete-row','promote-row','set-container','set-requirements'].includes(command.action))
       graph.reconcileEdits(this.#db, space, id => this.#gates(id));
@@ -1134,6 +1145,7 @@ export class PlanningStore {
       if (!removed && parent && this.#archived(parent)) throw Error('Restore the parent space first');
       this.#db.exec('CREATE TABLE IF NOT EXISTS removed_spaces(id TEXT PRIMARY KEY REFERENCES spaces(id)) STRICT');
       this.#db.prepare(removed ? 'INSERT INTO removed_spaces VALUES (?)' : 'DELETE FROM removed_spaces WHERE id=?').run(id);
+      if (!removed) validateOrders(this.#db);
       return { id, revision: revision + 1, removed };
     });
   }
@@ -1174,6 +1186,7 @@ export class PlanningStore {
     return this.#transaction(() => {
       const view = this.#view(spaceId, false, observe, 'all');
       if (!view) return 0;
+      graph.deliveryAttention(this.#db, view);
       const changes = prepareCompletions(this.#db, view);
       if (!changes.length) return 0;
       const before = this.#gates(spaceId);
@@ -1322,7 +1335,9 @@ export class PlanningStore {
         };
       }
     }
+    const orders = projection === 'journal' ? [] : readOrders(this.#db, spaceId);
     const identities = new Map<string, string[]>();
+    const linkProof = new Map<string, string>();
     for (const link of [...requirements.links, ...npm]) {
       if (link.removed || link.kind !== 'delivery') continue;
       const keys = identities.get(link.taskId) ?? [];
@@ -1330,13 +1345,30 @@ export class PlanningStore {
         ? ['pr', link.pr.repoId, link.pr.number, link.condition, link.base, link.revision]
         : ['npm', link.name, link.version, link.revision]));
       identities.set(link.taskId, keys);
+      if (orders.length) linkProof.set(targetKey('pr' in link
+        ? { type: 'pr', taskId: link.taskId, repoId: link.pr.repoId, number: link.pr.number }
+        : { type: 'npm', taskId: link.taskId, name: link.name, version: link.version }), keys.at(-1)!);
+    }
+    // A past verification can bridge stale evidence only for the same gates.
+    // Follow delivery targets independently of unrelated work on their tasks.
+    const rules = new Map(orders.map(rule => [targetKey(rule.source), rule]));
+    for (const [source, rule] of rules) {
+      if (!rule.prerequisites.length || !linkProof.has(source)) continue;
+      const keys = identities.get(rule.source.taskId)!;
+      const reachable = new Set([source]);
+      for (const key of reachable) {
+        const targets = rules.get(key)?.prerequisites.map(targetKey).sort() ?? [];
+        keys.push(JSON.stringify(['order', key, linkProof.get(key), targets]));
+        for (const target of targets) if (linkProof.has(target)) reachable.add(target);
+      }
     }
     const proofs = new Map([...identities].map(([id, keys]) =>
       [id, createHash('sha256').update(JSON.stringify(keys.sort())).digest('hex')]));
     parentProgress(view.entries, reports, visible, dependencies, projection === 'journal' ? undefined : {
+      resolve: deliveryResolver(orders, entries, requirements.links, visible),
       reports: automaticReports(this.#db, spaceId), proofs, protectedTask: id => !!reportRoot(this.#db, id),
     }, projection === 'journal');
-    for (const entry of view.entries) if (!visible.has(entry.item.id)) { delete entry.delivery; delete entry.npmLinks; }
+    for (const entry of view.entries) if (!visible.has(entry.item.id)) { delete entry.delivery; delete entry.npmLinks; delete entry.deliverySteps; }
     for (const [id, updates] of reports) {
       if (visible.has(id)) entries.get(id)!.updates = updates;
       else if (pending && updates[0]?.stage === 'Review') entries.get(id)!.updates = [updates[0]];

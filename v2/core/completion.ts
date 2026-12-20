@@ -12,6 +12,7 @@ export type Completion = {
   proof?: string;
 };
 export type CompletionContext = {
+  resolve?: ReturnType<typeof import('./delivery-steps.js').deliveryResolver>;
   reports: Map<string, {revision: number; stage: string; proof?: string}>;
   protectedTask: (id: string) => boolean;
   proofs: Map<string, string>;
@@ -58,6 +59,14 @@ export function completion(entry: Entry, context: CompletionContext, automatic: 
     if (release.status === 'published' || (confirmed && ['stale','unavailable'].includes(release.status))) continue;
     reasons.push(release.name + '@' + release.version + ' · ' + release.status);
     if (release.status === 'withdrawn' || release.status === 'changed') blocked = true;
+  }
+  for (const step of entry.deliverySteps ?? []) {
+    if (!step.reasons.length) continue;
+    // The direct gate above already checks the source observation. Only
+    // the additional prerequisites can delay it here.
+    if (confirmed && step.state === 'unknown') continue;
+    reasons.push(step.nextAction);
+    if (step.state === 'blocked') blocked = true;
   }
   if (local) reasons.push('Local work is not marked complete');
   if (context.protectedTask(item.id)) reasons.push('Coordinator verification required');

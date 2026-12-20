@@ -230,6 +230,7 @@ export type TreeNode = {
   completed?: boolean;
   requirements?: string[];
   description?: Item['description'];
+  deliverySteps?: SpaceEntry['deliverySteps'];
   completion?: SpaceEntry['completion'];
   llps?: SpaceEntry['llps'];
   missingLlps?: SpaceEntry['missingLlps'];
@@ -311,6 +312,7 @@ export function inspectTree(store: PlanningStore, spaceRef: string, rootRef?: st
       ...(entry.item.completed !== undefined ? { completed: entry.item.completed } : {}),
       ...(entry.item.containerOnly === undefined ? {} : { containerOnly: entry.item.containerOnly }),
       ...(entry.item.requirements ? { requirements: entry.item.requirements } : {}),
+      ...(entry.deliverySteps && { deliverySteps: entry.deliverySteps }),
       ...(entry.completion && { completion: entry.completion }),
       ...(entry.llps && { llps: entry.llps }),
       ...(entry.missingLlps && { missingLlps: entry.missingLlps }),
@@ -354,6 +356,7 @@ export function inspectTree(store: PlanningStore, spaceRef: string, rootRef?: st
 }
 
 export type FindMatch = {
+  deliverySteps?: SpaceEntry['deliverySteps'];
   completion?: SpaceEntry['completion'];
   id: string;
   kind: Item['kind'];
@@ -397,6 +400,7 @@ export function findItems(store: PlanningStore, spaceRef: string, query: string,
       title: entry.item.title,
       revision: entry.item.revision,
       ...(entry.item.parentId ? { parentId: entry.item.parentId } : {}),
+      ...(entry.deliverySteps && { deliverySteps: entry.deliverySteps }),
       ...(entry.completion && { completion: entry.completion }),
       matchedOn,
       ...(matchedRows.length ? { matchedRows } : {}),

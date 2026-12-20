@@ -1,3 +1,4 @@
+import type { OrderCommand, Rule } from '../core/delivery-order.js';
 import type { ActivityPage, Command, InlineRow, Item, Layout, Placement, Space, SpaceView } from '../core/planning.js';
 import type { Fleet } from '../server/fleet.js';
 import type { FixtureCommand } from '../server/commands.js';
@@ -13,7 +14,7 @@ export const removedSpaces = async (signal: AbortSignal) =>
   (await request<Space[]>('/api/removed-spaces', { signal })).data;
 
 async function request<T>(path: string, options: {
-  command?: OperatorCommand | WorkflowCommand | GithubEdit | FixtureCommand | SpaceChange | NpmEdit | PrEdit | { repoId: string; number: number }; signal?: AbortSignal; viewTag?: string;
+  command?: OrderCommand | OperatorCommand | WorkflowCommand | GithubEdit | FixtureCommand | SpaceChange | NpmEdit | PrEdit | { repoId: string; number: number }; signal?: AbortSignal; viewTag?: string;
 } = {}) {
   const { command, signal, viewTag } = options;
   const timeout = AbortSignal.timeout(15000);
@@ -133,6 +134,9 @@ export async function loadPrLinks(space: string, task: string, signal?: AbortSig
 export async function resolvePr(space: string, task: string, reference: string) {
   return (await request<ResolvedPr>(prPath(space, task, 'pr-resolve?ref=' + encodeURIComponent(reference)))).data;
 }
+
+export const sendOrder = (command: OrderCommand) =>
+  request<Rule>(prPath(command.spaceId, command.source.taskId, 'delivery-order'), { command });
 
 export const sendPr = (space: string, command: PrEdit) => request<unknown>(prPath(space, command.taskId, 'pr-links'), { command });
 

@@ -1,3 +1,4 @@
+import { DeliveryOrder } from './DeliveryOrder';
 import { TaskNpm } from './TaskNpm';
 import { nextCheck, reviewerNames } from './progress';
 import { TaskReason, taskReason } from './TaskReason';
@@ -233,7 +234,7 @@ export function Sheet({ docked, leaveGuard, refresh, spaces, panel, view, entry,
   }
   function canLeaveTask() {
     const unsaved = details && ((draftTitle !== undefined && title.trim() !== initialTitle) ||
-      dialog.current?.querySelector('[data-unsaved-description="true"], [data-unsaved-relation="true"], [data-unsaved-pr="true"], [data-unsaved-npm="true"], [data-unsaved-requirements="true"], [data-unsaved-proposal="true"]'));
+      dialog.current?.querySelector('[data-unsaved-description="true"], [data-unsaved-relation="true"], [data-unsaved-pr="true"], [data-unsaved-npm="true"], [data-unsaved-order="true"], [data-unsaved-requirements="true"], [data-unsaved-proposal="true"]'));
     return !unsaved || window.confirm('Discard unsaved changes and leave this task? Cancel to keep editing or save.');
   }
   useImperativeHandle(leaveGuard, () => canLeaveTask);
@@ -479,6 +480,7 @@ export function Sheet({ docked, leaveGuard, refresh, spaces, panel, view, entry,
               refresh={refresh} addRequest={issueRequest} />}
             {item.kind === 'task' && <TaskNpm entry={entry} space={space.id} disabled={disabled} refresh={refresh} addRequest={npmRequest} />}
             <TaskPulls entry={entry} view={view} disabled={disabled} save={save} refresh={refresh} addRequest={addRequest} />
+            {item.kind === 'task' && <DeliveryOrder key={'order-' + item.id} entry={entry} view={view} disabled={disabled} refresh={refresh} />}
             {item.kind === 'task' && <Relations entry={entry} entries={view.entries} disabled={disabled}
               save={save} visit={navigate} addNpm={() => setNpmRequest(n => n + 1)} addIssue={() => setIssueRequest(n => n + 1)} addPull={() => setAddRequest(n => n + 1)} />}
           </section>}

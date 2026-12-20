@@ -36,6 +36,11 @@ const knownErrors = new Set([
   'Invalid action', 'Invalid ID', 'Invalid title', 'Invalid position', 'Invalid kind',
   'Invalid layout flags', 'Parent space is missing or removed', 'A space cannot have itself or a descendant as parent',
   'Mark local work complete before verifying an npm release',
+  'Specify the delivery order space with --space only', 'Unexpected delivery order fields',
+  'Invalid delivery order target', 'Invalid delivery order revision', 'Invalid delivery order fulfilment',
+  'Expected a PR or npm delivery source', 'Expected delivery prerequisites array',
+  'Duplicate delivery prerequisite', 'Delivery prerequisite cycle', 'Invalid PR number',
+  'Expected an active delivery source in this space', 'Expected a task or active delivery prerequisite in this space',
   'Expected a public npm package name', 'Expected an exact npm version', 'Unexpected npm command fields',
   'Expected an active npm link', 'Invalid npm revision', 'Invalid npm scope or operation', 'Invalid npm action or kind',
   'Expected an active PR link', 'Unexpected PR command fields', 'Invalid PR identity',
@@ -132,7 +137,7 @@ async function refusal(response, fallback, planning) {
     if (planning) {
       const label = planningLabel(planning, typeof data?.error === 'string' ? data.error : '');
       const pr = ['apply link-pr', 'apply unlink-pr', 'apply set-pr-handoff'].includes(label);
-      const links = pr ? 'pr-links' : ['apply link-npm', 'apply unlink-npm', 'apply refresh-npm'].includes(label) ? 'npm-links' : null;
+      const links = label === 'apply set-delivery-order' ? 'reconcile' : pr ? 'pr-links' : ['apply link-npm', 'apply unlink-npm', 'apply refresh-npm'].includes(label) ? 'npm-links' : null;
       const hint = 'Check input fields and revisions with schema ' + label + ' and ' + (links ? links + ' TASK_ID.' : 'plan-tree.');
       const reason = links && detail === 'Stale revision' ? 'Stale revision. Read ' + links + ' TASK_ID again.' : detail;
       const prefix = detail?.startsWith(label.split(' ').at(-1) + ':') ? planning.verb : label;
@@ -665,7 +670,18 @@ const prEdge = { taskId: 'ID', revision: 'link revision from pr-links, 0 only if
 const npmEdge = { taskId: 'ID', name: 'public package or @scope/package', version: 'exact version, e.g. 1.2.3 or 1.2.3-rc.1',
   revision: 'link revision from npm-links, 0 only if never linked' };
 const npmRules = 'Read npm-links TASK_ID first, including removed links. Only link explicitly requested public packages. The host discloses package names to registry.npmjs.org. No tags, ranges, private registries or publishing. Delivery automatically verifies the task after handoff, exact publication and satisfaction of all other gates. Tracking never gates delivery. Refresh queues a check and advances the link revision. Dry runs never queue checks. Use set-pr-handoff for shared local completion.';
+const orderRules = 'All-spaces planning only. Select the space with --space. Use reconcile TASK_ID for deliverySteps and order revisions. Use pr-links and npm-links for active delivery identities, never tracking links. Replace the complete list and fulfilment together. Empty prerequisites with omitted fulfilment clears the rule and retains its revision. For hiddenPrerequisites, read the full list with reconcile. Resolve missingPrerequisites before replacing the list. Cycles are rejected. Planning never publishes, merges, launches agents or grants authority.';
+const deliverySources = [
+  { type: 'pr', taskId: 'ID', repoId: 'repository ID string', number: 'positive PR number' },
+  { type: 'npm', taskId: 'ID', name: 'public package', version: 'exact version' },
+];
 const applyShapes = {
+  'set-delivery-order': {
+    source: { oneOf: deliverySources },
+    prerequisites: [{ oneOf: [{ type: 'task', taskId: 'ID' }, ...deliverySources] }],
+    'fulfilment?': 'automatic | agent | agent-with-approval | operator. Omit for unknown.',
+    revision: 'matching deliverySteps revision, 0 only if never configured',
+  },
   'link-npm': { ...npmEdge, kind: 'tracking | delivery' },
   'unlink-npm': npmEdge,
   'refresh-npm': npmEdge,
@@ -923,7 +939,7 @@ export function schema(args = []) {
     throw Error('Expected ' + usage + (shapes ? '. Valid actions: ' + Object.keys(shapes).join(', ') : ''));
   if (command === 'reconcile') return {
     command, usage: 'reconcile TASK_ID', llp: llpGuidance,
-    rules: 'Read-only handoff check for a placed task. stage and parent.stage are effective. reportedStage is null without a report. Use reportRevision for edits. Check completion.reasons, needsLocalWork, eligible and automatic before handoff. Compare the latest report, parent, local completion and active PR/npm conditions against the intended work. Ignore removed links. A pending registration is unfinished. Check acceptance before reporting or setting local completion. Read back after corrections.',
+    rules: 'Read-only handoff check for a placed task. stage and parent.stage are effective. reportedStage is null without a report. Use reportRevision for edits. Read deliverySteps for prerequisites, fulfilment, state, reasons and nextAction. Use schema apply set-delivery-order for changes. A suggested action grants no authority. Check completion.reasons, needsLocalWork, eligible and automatic before handoff. Compare the latest report, parent, local completion and active PR/npm conditions against the intended work. Ignore removed links. A pending registration is unfinished. Check acceptance before reporting or setting local completion. Read back after corrections.',
   };
   if (command === 'npm-links') return { command, usage: 'npm-links TASK_ID', rules: npmRules };
   if (command === 'pr-links') return { command, usage: 'pr-links TASK_ID',
@@ -949,9 +965,13 @@ export function schema(args = []) {
   if (command === 'apply') {
     const prRules = 'Read pr-links TASK_ID first. Use link-pr to attach or change a PR. Use a fresh, explicitly refreshed observation for the repository ID and delivery base. Delivery defaults to merge. Review requires a new submission after registration. Approval and checks require current policy evidence. Tracking imposes no requirement. Description URLs are passive.';
     if (['link-npm', 'unlink-npm', 'refresh-npm'].includes(name)) return { ...info, types, rules: npmRules, actions };
+    if (name === 'set-delivery-order') return { ...info, types, rules: orderRules, actions,
+      example: { action: name, operation: 'release-after-merge', revision: 0,
+        source: { type: 'npm', taskId: 'fix', name: '@team/cli', version: '1.2.3' },
+        prerequisites: [{ type: 'pr', taskId: 'fix', repoId: '42', number: 7 }], fulfilment: 'agent-with-approval' } };
     if (name === 'set-pr-handoff') return { ...info, types, rules: 'Hand off independent local work only after meeting local criteria. This applies to the task and all PR and npm delivery requirements. Children, rows and prerequisites still count.', actions };
     const prAction = ['link-pr', 'unlink-pr'].includes(name);
-    return { ...info, types, rules: prAction ? prRules : name ? rules : rules + ' ' + prRules + ' ' + npmRules, actions };
+    return { ...info, types, rules: prAction ? prRules : name ? rules : rules + ' ' + prRules + ' ' + npmRules + ' ' + orderRules, actions };
   }
   return { ...info, types, rules: rules + ' rootRevision requires rootId. Supply at least one operation.',
     input: { ...treeBase, 'rootId?': 'ID', 'rootRevision?': 'item revision', operations: 'array of actions below' },

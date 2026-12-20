@@ -449,6 +449,16 @@ and reason format, then work in parallel.
 - **B.19.4** Align CLI reads and handoff guidance across machines.
 - **B.19.5** Qualify the complete flow, including reopened requirements.
 
+#### B.20 · Delivery prerequisites
+
+Follow [LLP 0018](0018-delivery-prerequisites.decision.md).
+
+1. Define scoped, revision-guarded rules and check mixed cycles.
+2. Resolve requirements and integrate completion and attention.
+3. Expose ordering and fulfilment to fresh agents through planning tools.
+4. Draw the relationships and show the next action on the canvas.
+5. Qualify the end-to-end release sequence, regressions and replay.
+
 ### C · Metering and workflow improvement
 
 - **C.1** collects real worker usage, including delegates and failed

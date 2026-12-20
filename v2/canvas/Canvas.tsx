@@ -1,7 +1,8 @@
 import { taskReason } from './TaskReason';
 import { rolledUp } from './rollup';
 import { deliveryNote, stateLabel } from './delivery';
-import { PullRequest, pullGraph, type PullNode } from './PullRequests';
+import { nodeId } from './DeliveryOrder';
+import { PullRequest, pullGraph, reference, type PullNode } from './PullRequests';
 import { ChangeBadge, PullLink, useChanges } from './Changes';
 import { useAgentSelection } from './AgentSelection';
 import { displayStage, usesChildProgress } from '../core/parent-progress';
@@ -220,7 +221,7 @@ function Curve({ type, sourceX, sourceY, sourcePosition, targetX, targetY, targe
 const edgeTypes = { pull: Curve, dependency: Curve };
 
 // Use the facing sides for neighbours. Prefer vertical links between dependency ranks.
-function anchors(from: CardNode, to: CardNode) {
+function anchors(from: CardNode | PullNode, to: CardNode | PullNode): { sourceHandle: 'prerequisite'|'left'|'up'|'children'; targetHandle: 'waits'|'right'|'parent'|'below' } {
   const dx = to.position.x + to.width! / 2 - from.position.x - from.width! / 2;
   const dy = to.position.y + to.height! / 2 - from.position.y - from.height! / 2;
   const gapY = Math.abs(dy) - (from.height! + to.height!) / 2;
@@ -542,6 +543,38 @@ export function Canvas({ dockedTask, workers, prNodes, issueNodes, camera, recor
 
   const pulls = pullGraph(external, nodes, titles, toggleEdge, selectedEdge?.id, vertical.pulls, measureRelease);
   edges.push(...pulls.edges);
+  const deliveries = new Map(pulls.nodes.map(node => [node.id, node]));
+  const drawn = new Set<string>();
+  for (const { data } of nodes) for (const step of data.deliverySteps ?? []) {
+    const from = deliveries.get(nodeId(step.source));
+    if (!from) continue;
+    for (const requirement of step.prerequisites) {
+      if (!shown.has(requirement.taskId)) continue;
+      const to = requirement.type === 'task' ? visible.get(requirement.taskId) : deliveries.get(nodeId(requirement));
+      if (!to || from === to) continue;
+      // Shared deliveries have one glyph. Show each visible pair only once.
+      const id = 'order:' + JSON.stringify([from.id, to.id]);
+      if (drawn.has(id)) continue;
+      drawn.add(id);
+      const ports = anchors(from, to);
+      (from.data.ports ??= new Set()).add(ports.sourceHandle);
+      if (to.type === 'pull') (to.data.ports ??= new Set()).add(ports.targetHandle);
+      const name = to.type === 'pull' ? reference(to.data.pr) : titles.get(to.id);
+      edges.push({
+        id, source: from.id, target: to.id, ...ports, zIndex: from.zIndex,
+        type: 'dependency', className: 'dependency delivery-order-edge',
+        ariaLabel: reference(from.data.pr) + ' waits for ' + name,
+        markerEnd: { type: MarkerType.ArrowClosed, color: 'var(--dependency)', markerUnits: 'userSpaceOnUse', width: 16, height: 16 },
+        focusable: true, ariaRole: 'button', domAttributes: { 'aria-pressed': selectedEdge?.id === id,
+          onKeyDown: event => {
+            if (event.key !== 'Enter' && event.key !== ' ') return;
+            event.preventDefault();
+            const rect = event.currentTarget.getBoundingClientRect();
+            toggleEdge(id, rect.x + rect.width / 2, rect.y + rect.height / 2);
+          } },
+      });
+    }
+  }
   const tip = selectedEdge ?? hoverEdge;
   const activeEdge = tip && edges.find(edge => edge.id === tip.id);
   useEffect(() => {

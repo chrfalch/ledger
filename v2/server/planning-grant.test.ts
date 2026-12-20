@@ -538,3 +538,52 @@ test('signed tree, reconciliation and canvas agree on inherited LLP sections and
   const local = runLocal([database, 's', 'reconcile', 'sub']);
   assert.deepEqual('data' in local && JSON.parse(JSON.stringify(local.data)), snapshot);
 });
+
+test('delivery ordering needs all-spaces planning and shares preview, revisions and readback with local edits', async t => {
+  const { allow, signature, responseFor, database, store } = await fixture(t);
+  const source = { type: 'npm', taskId: 't', name: '@team/example', version: '1.2.3' };
+  const prerequisites = [{ type: 'task', taskId: 'before' }];
+  const rule = { action: 'set-delivery-order', operation: 'order', source, prerequisites, revision: 0,
+    fulfilment: 'agent-with-approval' };
+  const send = (input: object | string, dryRun = false) => {
+    const command = { action: 'workspace', spaceId: 's', expiresAt: Date.now() + 60_000,
+      verb: typeof input === 'string' ? 'reconcile' : 'apply',
+      argument: typeof input === 'string' ? input : JSON.stringify(input), ...(dryRun && { dryRun }) };
+    return responseFor({ command }, { 'x-ledger-signature': signature(command) });
+  };
+  const local = (...args: string[]) => {
+    const result = runLocal([database, 's', ...args]);
+    if (!('data' in result)) throw Error('Missing response');
+    return JSON.parse(JSON.stringify(result.data));
+  };
+  store.createAndPlace({ action: 'create', operation: 'add-before', id: 'before', kind: 'task', title: 'Prepare' }, 's', 'place-before');
+  local('apply', JSON.stringify({ action: 'link-npm', taskId: 't', name: source.name, version: source.version,
+    kind: 'delivery', revision: 0, operation: 'link-release' }));
+  allow({ tree: true });
+  assert.equal((await send(rule)).status, 403);
+  allow({ access: 'all-spaces', spaceId: undefined });
+  assert.equal((await send({ ...rule, spaceId: 'other' })).status, 400);
+  const initial = local('reconcile', 't').deliverySteps;
+  const preview = local('apply', '--dry-run', JSON.stringify(rule));
+  assert.equal(preview.dryRun, true);
+  assert.deepEqual((await send(rule, true)).body, preview);
+  assert.deepEqual(local('reconcile', 't').deliverySteps, initial);
+  const saved = await send(rule);
+  assert.equal(saved.status, 200);
+  assert.deepEqual(saved.body, preview.result);
+  assert.deepEqual(await send(rule), saved);
+  assert.equal((await send({ ...rule, operation: 'stale-rule' })).status, 409);
+  const steps = local('reconcile', 't').deliverySteps;
+  assert.equal(steps[0].revision, 1);
+  assert.equal(steps[0].fulfilment, rule.fulfilment);
+  assert.deepEqual(steps[0].prerequisites, prerequisites);
+  assert.deepEqual(local('tree', 't').root.deliverySteps, steps);
+  const signed = await send('t');
+  assert.equal(signed.status, 200);
+  assert.deepEqual((signed.body as { deliverySteps: unknown }).deliverySteps, steps);
+  local('apply', JSON.stringify({ ...rule, revision: 1, operation: 'clear', prerequisites: [], fulfilment: undefined }));
+  const cleared = local('reconcile', 't').deliverySteps[0];
+  assert.equal(cleared.revision, 2);
+  assert.deepEqual(cleared.prerequisites, []);
+  assert.equal(cleared.fulfilment, undefined);
+});

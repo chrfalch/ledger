@@ -1,4 +1,4 @@
-# Ledger Everywhere 0.26.0
+# Ledger Everywhere 0.27.0
 
 All-spaces planners can run `reviews [PARENT_ID]` for pending requests, including folded tasks. New Review reports require a reviewer, check and evidence as shown in the skill.
 
@@ -64,6 +64,24 @@ The host queries registry.npmjs.org for the public package name. Use tracking
 for visibility or delivery to require publication. All delivery requirements
 share local handoff. The host automatically verifies the task when publication and all other gates clear.
 Refresh requests respect the host budget. No client publishes packages.
+
+## Order delivery steps
+
+Use `ledger-v2 schema apply set-delivery-order` for the offline example.
+With all-spaces planning, first read `ledger-v2 --space SPACE reconcile fix`
+and the owning tasks' `pr-links` and `npm-links`. Given an existing merge
+link and public release link, preview this example with
+`ledger-v2 --space SPACE apply --dry-run -` on stdin.
+
+```json
+{"action":"set-delivery-order","operation":"release-after-merge","revision":0,"source":{"type":"npm","taskId":"fix","name":"@team/cli","version":"1.2.3"},"prerequisites":[{"type":"pr","taskId":"fix","repoId":"42","number":7}],"fulfilment":"agent-with-approval"}
+```
+
+Use the source's order revision from `deliverySteps` (zero on first creation).
+Apply the complete rule, then reconcile again. To clear, send an empty list
+and omit fulfilment. The revision survives clearing. Each rule applies to
+one task's delivery link in this space. Read `nextAction` and check evidence
+before acting. The rule never grants permission or triggers publication.
 
 ## Space hierarchy
 
@@ -163,8 +181,8 @@ Use Node 22+ on a trusted operator account with Tailscale access to the
 canvas. From this directory, package the release with
 
 ```sh
-COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.26.0.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs skill/SKILL.md README.md PILOT.md
-shasum -a 256 ledger-everywhere-0.26.0.tgz
+COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.27.0.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs skill/SKILL.md README.md PILOT.md
+shasum -a 256 ledger-everywhere-0.27.0.tgz
 ```
 
 Transfer the archive privately. Compare its SHA-256 with the approved

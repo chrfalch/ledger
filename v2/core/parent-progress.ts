@@ -122,6 +122,8 @@ export function parentProgress(entries: Entry[], reports: Map<string, Update[]>,
     if (context && entry.item.kind === 'task') {
       const inherit = children?.length && derives(entry, report);
       const unmet = prerequisites(entry).filter(path => path.incomplete || path.stage !== 'Verified').length;
+      const steps = context.resolve?.(id, taskId => visit(byId.get(taskId)).stage);
+      if (steps?.length) entry.deliverySteps = steps;
       const state = completion(entry, context, automatic, report, inherit ? result.stage : own.stage,
         children?.length ?? 0, unfinished, unmet);
       const stage = state.stage === 'Planned' ? undefined : state.stage;

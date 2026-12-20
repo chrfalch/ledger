@@ -10,9 +10,15 @@ const { width } = pullSize;
 
 type Toggle = (id: string, x: number, y: number) => void;
 type Measure = (id: string, height: number) => void;
-export type PullNode = Node<{ pr: ExternalNode; measure?: Measure; handles: string[]; side: boolean }, 'pull'>;
+const orderPorts = {
+  up: ['source', Position.Top], children: ['source', Position.Bottom],
+  left: ['source', Position.Left], prerequisite: ['source', Position.Right],
+  parent: ['target', Position.Top], below: ['target', Position.Bottom],
+  waits: ['target', Position.Left], right: ['target', Position.Right],
+} as const;
+export type PullNode = Node<{ ports?: Set<keyof typeof orderPorts>; pr: ExternalNode; measure?: Measure; handles: string[]; side: boolean }, 'pull'>;
 
-const reference = (node: ExternalNode) => 'npm' in node
+export const reference = (node: ExternalNode) => 'npm' in node
   ? node.npm.name + '@' + node.npm.version : node.repo + '#' + node.number;
 
 function content(pr: ExternalNode) {
@@ -58,9 +64,9 @@ function content(pr: ExternalNode) {
   };
 }
 
-export function PullRequest({ id, data: { pr, handles, side, measure } }: NodeProps<PullNode>) {
+export function PullRequest({ id, data: { pr, handles, side, measure, ports } }: NodeProps<PullNode>) {
   const update = useUpdateNodeInternals();
-  const layout = handles.join('/');
+  const layout = [...handles, ...ports ?? []].join('/');
   useLayoutEffect(() => update(id), [id, layout, side, update]);
   const { label, kind, title, header, signals, releaseStatus, fresh, cachedMerge, date: observedAt } = content(pr);
   const card = useRef<HTMLElement>(null);
@@ -118,6 +124,10 @@ export function PullRequest({ id, data: { pr, handles, side, measure } }: NodePr
       <strong>{label}</strong>{kind !== 'npm' && title}
       <small className="pull-tip-signals">{signals}{releaseStatus && <span>{releaseStatus}</span>}<span>{checked}</span></small>
     </div>, document.body)}
+    {ports && [...ports].map(port => {
+      const [type, position] = orderPorts[port];
+      return <Handle key={port} className="order-port" id={port} type={type} position={position} isConnectable={false} />;
+    })}
     {handles.map((handle, i) => <Handle key={handle} id={handle} type="target" position={side ? Position.Left : Position.Top}
       isConnectable={false} style={{ [side ? 'top' : 'left']: (i + 1) * 100 / (handles.length + 1) + '%' }} />)}
   </article>;

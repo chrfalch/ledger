@@ -79,3 +79,4 @@
 .npm-node [data-release] { font-weight: 600; }
 .npm-node [data-release="published"] { color: var(--green); }
 .npm-node :is([data-release="withdrawn"], [data-release="changed"]) { color: var(--danger); }
+.pull-node .order-port { width: 0; height: 0; min-width: 0; min-height: 0; border: 0; }

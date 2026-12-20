@@ -144,3 +144,19 @@ test('PR routes degrade without a followed PR database', async t => {
   const handoff = await post({ action: 'set-pr-handoff', operation: 'h', taskId: task, revision: 0, localWorkComplete: false });
   assert.equal(handoff.status, 200);
 });
+
+test('delivery order route binds task, space and revision and requires a guarded write', async t => {
+  const { base, post, store } = await setup(t);
+  const path = base + '/delivery-order';
+  const name = '@team/pkg', version = '1.0.0';
+  store.applyNpmRequirement({action:'link-npm', operation:'release', spaceId:'canvas', taskId:task,
+    revision:0, kind:'delivery', name, version});
+  const cmd = {action:'set-delivery-order', operation:'order', spaceId:'canvas', revision:0,
+    source:{type:'npm', taskId:task, name, version}, prerequisites:[], fulfilment:'operator'};
+  assert.equal((await post(cmd, path, {})).status, 403);
+  assert.equal((await post({...cmd, spaceId:'release'}, path)).status, 400);
+  assert.equal((await post({...cmd, source:{...cmd.source, taskId:'another'}}, path)).status, 400);
+  assert.equal((await post(cmd, path)).status, 200);
+  assert.equal((await post(cmd, path)).status, 200);
+  assert.equal((await post({...cmd, operation:'stale'}, path)).status, 409);
+});

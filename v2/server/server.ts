@@ -219,6 +219,8 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       return !!placement && !('removed' in placement) && store.get(task)?.kind === 'task';
     }
     const prLinks = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/items\/([a-zA-Z0-9_-]{1,128})\/pr-links$/.exec(path);
+    const order = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/items\/([a-zA-Z0-9_-]{1,128})\/delivery-order$/.exec(path);
+    if (order && !visible({space: order[1], task: order[2]})) throw new RequestError(404, 'Unknown task');
     const npmLinks = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/items\/([a-zA-Z0-9_-]{1,128})\/npm-links$/.exec(path);
     if (npmLinks) {
       const [, space, task] = npmLinks;
@@ -416,7 +418,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       }
       return serveStatic(path, staticRoot, response);
     }
-    if (request.method !== 'POST' || (path !== '/api/removed-spaces' && path !== '/api/changes/seen' && path !== '/api/commands' && path !== '/api/arrange' && path !== '/api/work-inbox/read' && path !== '/api/pr-inbox/read' && !canvas && !preferences && !proposals && !prLinks && !npmLinks && !refresh && !hostEdit && !workflowRoute && !operatorRoute)) throw new RequestError(404, 'Not found');
+    if (request.method !== 'POST' || (path !== '/api/removed-spaces' && path !== '/api/changes/seen' && path !== '/api/commands' && path !== '/api/arrange' && path !== '/api/work-inbox/read' && path !== '/api/pr-inbox/read' && !canvas && !preferences && !proposals && !prLinks && !order && !npmLinks && !refresh && !hostEdit && !workflowRoute && !operatorRoute)) throw new RequestError(404, 'Not found');
     if (!proposals && (request.headersDistinct['x-ledger-key'] || request.headersDistinct['x-ledger-signature'])) {
       throw new RequestError(403, 'Expected signed proposal route');
     }
@@ -521,6 +523,12 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
     if (!prLinks && arrangement !== (command.action === 'arrange')) throw new RequestError(400, 'Wrong command route');
     let result;
     try {
+      if (order) {
+        const data = command as unknown as import('../core/delivery-order.js').OrderCommand;
+        if (data.spaceId !== order[1] || data.source?.taskId !== order[2])
+          throw new RequestError(400, 'Invalid delivery order scope');
+        return json(response, 200, store.applyDeliveryOrder(data));
+      }
       if (npmLinks) {
         const data = command as unknown as Record<string, unknown>;
         if ('spaceId' in data || data.taskId !== npmLinks[2]) throw new RequestError(400, 'Invalid npm task scope');

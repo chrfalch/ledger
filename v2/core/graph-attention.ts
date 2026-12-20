@@ -1,3 +1,4 @@
+import { targetKey } from './delivery-order.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { readNpmObservation } from '../follow/npm-observer.js';
 import { displayStage } from './parent-progress.js';
@@ -108,7 +109,7 @@ export function reportBatch(db: DatabaseSync, space: string, inputs: Report[],
     const { itemId, stage } = input;
     // An npm incident already has an independently acknowledgeable receipt.
     const incident = !manualTask && stage === 'Blocked' && supportsIncidents(db) &&
-      db.prepare('SELECT 1 FROM graph_attention WHERE space=? AND task=? AND source IS NOT NULL AND resolved=0')
+      db.prepare("SELECT 1 FROM graph_attention WHERE space=? AND task=? AND source LIKE 'npm:%' AND resolved=0")
         .get(space, itemId);
     if (stage === 'Blocked' && !incident) raise(db, space, itemId, 'blocked', 'Task blocked · ' + input.note);
     else if (stage === 'Review') raise(db, space, itemId, 'decision', 'Review requested · ' + input.review!.check);
@@ -165,8 +166,9 @@ export function reconcileEdits(db: DatabaseSync, affected: string | null, read: 
   if (!exists(db)) return;
   db.exec(`UPDATE graph_attention SET resolved=1 WHERE resolved=0 AND NOT EXISTS
     (SELECT 1 FROM placements WHERE spaceId=space AND itemId=task AND removed=0)`);
-  if (supportsIncidents(db)) db.exec(`UPDATE graph_attention SET resolved=1 WHERE resolved=0
-    AND source IS NOT NULL AND NOT EXISTS (
+  if (supportsIncidents(db) && db.prepare("SELECT 1 FROM sqlite_schema WHERE name='npm_links'").get())
+    db.exec(`UPDATE graph_attention SET resolved=1 WHERE resolved=0
+    AND source LIKE 'npm:%' AND NOT EXISTS (
       SELECT 1 FROM npm_links n WHERE n.taskId=task AND n.removed=0 AND n.kind='delivery'
         AND source='npm:' || n.name || '@' || n.version)`);
   for (const row of db.prepare(`SELECT DISTINCT space FROM graph_attention
@@ -223,4 +225,39 @@ export function reconcileNpmIncidents(db: DatabaseSync, now: number) {
     if (text) db.prepare(`INSERT INTO graph_attention(space,task,source,kind,text,at)
       VALUES (?,?,?,'blocked',?,?)`).run(spaceId, taskId, source, text, now);
   }
+}
+
+
+// Each actionable link has its own acknowledgement. A quiet tick or a
+// restart must never turn an acknowledged action back into a new prompt.
+export function deliveryAttention(db: DatabaseSync, view: SpaceView) {
+  const space = view.space.id;
+  const active = new Map<string, {task: string; text: string}>();
+  const uncertain = new Set<string>();
+  for (const entry of view.entries) {
+    if (!entry.deliverySteps?.length) continue;
+    if (!['Working','Planned','Waiting'].includes(entry.completion?.stage ?? 'Planned')) continue;
+    for (const step of entry.deliverySteps) {
+      if (!step.fulfilment || step.fulfilment === 'automatic') continue;
+      const source = 'order:' + targetKey(step.source);
+      if (step.state === 'unknown') uncertain.add(source);
+      if (step.state === 'ready') active.set(source, {task:entry.item.id, text:step.nextAction});
+    }
+  }
+  if (!supportsIncidents(db)) {
+    if (!active.size) return;
+    ensureIncidents(db);
+  }
+  for (const row of db.prepare(`SELECT id,source,text,seen FROM graph_attention
+      WHERE space=? AND resolved=0 AND source LIKE 'order:%'`).all(space)) {
+    const key = String(row.source);
+    // Suppress an obsolete prompt while evidence is stale. Keep a seen
+    // receipt so the same action cannot reappear just because data refreshed.
+    if (uncertain.has(key) && row.seen) continue;
+    if (active.get(key)?.text === row.text) active.delete(key);
+    else db.prepare('UPDATE graph_attention SET resolved=1 WHERE id=?').run(row.id);
+  }
+  for (const [source, {task,text}] of active)
+    db.prepare(`INSERT INTO graph_attention(space,task,source,kind,text,at)
+      VALUES (?,?,?,'ready',?,?)`).run(space, task, source, text, Date.now());
 }

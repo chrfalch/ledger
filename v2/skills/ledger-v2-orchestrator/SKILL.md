@@ -96,6 +96,13 @@ Include this test plan in worker briefs and use it for your own changes.
   via `link-status OPERATION --wait` can commit the edit. Stay within
   authorisation. Confirm the requirement with `pr-links`. If still pending,
   give the operation and next check. Never loop or assume success.
+- Follow LLP 0018. Check `deliverySteps` in `reconcile` for prerequisites,
+  reasons, fulfilment and nextAction. Parallel links imply no sequence.
+  Observe automatic steps, relay operator steps and check authority for
+  agent steps. Agent-with-approval requires explicit approval. Unspecified
+  responsibility is unknown. Never trigger a release or merge merely
+  because a step is ready. Check existing evidence before repeating work.
+  Use `schema apply set-delivery-order` for authorised ordering edits.
 - When local work is complete, use `schema apply set-pr-handoff` to record it.
   Report Waiting for outstanding external delivery. Check the task and parent
   rollup. Preserve completed siblings. Correct premature verification with a

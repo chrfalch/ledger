@@ -150,6 +150,10 @@ export function workspace(
   if (action === 'apply') {
     if (!arg) throw Error('Expected apply JSON');
     const raw = parseJsonObject(arg, 'apply');
+    if (raw.action === 'set-delivery-order') {
+      if ('spaceId' in raw) throw Error('Specify the delivery order space with --space only');
+      return store.applyDeliveryOrder({ ...raw, spaceId: resolveSpace(store, spaceRef).id });
+    }
     if (['link-npm', 'unlink-npm', 'refresh-npm'].includes(raw.action)) {
       if ('spaceId' in raw) throw Error('Unexpected npm command fields');
       return store.applyNpmRequirement({ ...raw, spaceId: resolveSpace(store, spaceRef).id });
