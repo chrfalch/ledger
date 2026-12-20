@@ -1,3 +1,4 @@
+import { session } from '../rounds/session.js';
 import { dirname, join } from 'node:path';
 import { runLocal, resolveSpace } from './workspace.js';
 import { PlanningStore } from '../core/planning.js';
@@ -7,13 +8,17 @@ import { hostDiscovery, previewService } from '../rounds/live.js';
 // The host uses its own planning store, including when Serve has no loopback.
 async function localPreview(argv: string[]) {
   const [file, , , target, ...args] = argv;
-  const { repo, since } = roundArgs(args);
+  const request = roundArgs(args);
   const dir = dirname(file);
   const inboxFile = join(dir, 'pr-inbox.sqlite');
-  const store = PlanningStore.openReadOnly(file);
+  const store = 'action' in request ? PlanningStore.open(file) : PlanningStore.openReadOnly(file);
   try {
     const space = resolveSpace(store, target);
-    const preview = previewService({store, inboxFile, workFile: join(dir, 'work-inbox.sqlite')}, hostDiscovery(inboxFile));
+    const sources = {store, inboxFile, workFile: join(dir, 'work-inbox.sqlite')};
+    const preview = previewService(sources, hostDiscovery(inboxFile));
+    if ('action' in request) return {data: await session(sources, preview,
+      process.env.LEDGER_V2_WORKFLOW_OPERATOR ?? 'operator', join(dir,'workflows.sqlite'), space.id, request)};
+    const {repo, since} = request;
     return { data: await preview(space.id, new URLSearchParams({repo, since: String(since)}).toString()) };
   } finally { store.close(); }
 }

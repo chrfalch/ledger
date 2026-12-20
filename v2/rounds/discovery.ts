@@ -11,6 +11,7 @@ export type Discovery = {
   repoId: string;
   prs: DiscoveryItem[];
   issues: DiscoveryItem[];
+  updated?: DiscoveryItem[];
   requests: number;
   gaps: string[];
 };
@@ -121,11 +122,9 @@ function page(feed: Feed, data: any, pos: Position, since: number, until: number
         if (item.draft) continue;
         const events = row.timelineItems?.nodes;
         requireValue(Array.isArray(events) && events.length <= 1);
-        if (!events.length) continue;
-        const ready = timestamp(events[0].createdAt);
-        requireValue(ready >= created && ready <= at);
-        if (ready < since) continue;
-        item.event = 'ready-' + ready;
+        const ready = events.length ? timestamp(events[0].createdAt) : undefined;
+        if (ready !== undefined) requireValue(ready >= created && ready <= at);
+        item.event = ready !== undefined && ready >= since ? 'ready-' + ready : 'updated-' + at;
       }
     } else if (created < since) continue;
     found.push(item);
@@ -217,8 +216,12 @@ export async function discoverWithBudget(
       try {
         const rows = page(feed, target[feed], positions[feed], since, until);
         for (const row of rows) {
-          const old = result[feed].find((r) => r.number === row.number);
-          if (!old) result[feed].push(row);
+          const old = result[feed].find((r) => r.number === row.number) ??
+            (feed === 'prs' ? result.updated?.find(r => r.number === row.number) : undefined);
+          if (!old) {
+            if (row.event.startsWith('updated-')) (result.updated ??= []).push(row);
+            else result[feed].push(row);
+          }
           else requireValue(JSON.stringify(old) === JSON.stringify(row));
         }
       } catch {

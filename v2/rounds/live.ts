@@ -33,7 +33,7 @@ export function previewService(sources: Sources, discover: Discover, clock = Dat
       .find((s) => s.id === space)
       ?.repositories?.some((r) => r.toLowerCase() === repo);
 
-  return async (space: string, query: string) => {
+  return async (space: string, query: string, includeUpdates = false) => {
     const params = new URLSearchParams(query);
     const repo = params.get('repo')?.toLowerCase();
     const start = params.get('since') ?? '';
@@ -84,7 +84,10 @@ export function previewService(sources: Sources, discover: Discover, clock = Dat
       internal: data.prs.filter((item) => !item.draft && item.external === false).length,
       unknownAuthor: data.prs.filter((item) => !item.draft && item.external === null).length,
     };
-    const queue = [...data.prs, ...data.issues]
+    // Only a shared round includes older, already tracked PRs with a new update.
+    const updates = includeUpdates ? (data.updated ?? []).filter(i =>
+      links.get('pr:' + i.number)?.some(l => !l.passive)) : [];
+    const queue = [...data.prs, ...updates, ...data.issues]
       .filter(
         (item) =>
           item.at >= since &&

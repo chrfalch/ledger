@@ -1,3 +1,4 @@
+import { session } from '../rounds/session.js';
 import { hostDiscovery, previewService, PreviewError } from '../rounds/live.js';
 import { github, addIssueNodes } from './github.js';
 import { queueRefresh } from '../follow/queue.js';
@@ -511,6 +512,18 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
     if (!prLinks && arrangement !== (command.action === 'arrange')) throw new RequestError(400, 'Wrong command route');
     let result;
     try {
+      if (proposals && (command as {command?:{verb?:string}})?.command?.verb === 'round') {
+        if (!previewRound || !grantFile) throw new RequestError(503, 'Round service unavailable');
+        const authorize = () => {
+          const proposal = signedProposal(grantFile, request, origin, proposals[1], command);
+          if (proposal?.action !== 'workspace' || proposal.verb !== 'round' || proposal.dryRun)
+            throw new RequestError(403, 'Invalid planning grant or signature');
+          return proposal;
+        };
+        const input = JSON.parse(authorize().argument ?? 'null');
+        return json(response, 200, await session({store,inboxFile,workFile,handledFile}, previewRound,
+          operator, join(dirname(grantFile), 'workflows.sqlite'), proposals[1], input, authorize));
+      }
       if (operatorRoute) {
         return json(response, 200, operatorPreferences(operatorRoute[1], command));
       }
@@ -570,7 +583,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       }) : applyFixtureCommand(store, command);
     } catch (error) {
       if (!(error instanceof Error) || 'code' in error) throw error;
-      if (error instanceof RequestError) throw error;
+      if (error instanceof RequestError || error instanceof PreviewError) throw error;
       // The validator's witness may include tasks outside the current space.
       if (error instanceof PlanningGraphError) throw new RequestError(400, 'This change would create a cycle');
       const message = error.message;

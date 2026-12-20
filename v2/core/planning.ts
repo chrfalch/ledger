@@ -411,6 +411,18 @@ export class PlanningStore {
   #inTransaction = false;
   readonly #reportLocks = new Map<string, DatabaseSync>();
 
+  // Checkpoints share the planning transaction with approved task creation.
+  roundCheckpoint(scope: string, next?: string): string | undefined {
+    if (next !== undefined) {
+      if (!this.#inTransaction) throw Error('Round updates require a planning batch');
+      this.#db.exec('CREATE TABLE IF NOT EXISTS on_call_rounds(scope TEXT PRIMARY KEY, body TEXT NOT NULL) STRICT');
+      this.#db.prepare('INSERT OR REPLACE INTO on_call_rounds VALUES(?,?)').run(scope, next);
+      return;
+    }
+    if (!this.#db.prepare("SELECT 1 FROM sqlite_schema WHERE name='on_call_rounds'").get()) return;
+    return this.#db.prepare('SELECT body FROM on_call_rounds WHERE scope=?').get(scope)?.body as string | undefined;
+  }
+
   // Reserve the writer before checking guards. Keep the original command
   // receipts so retries (including previously committed prefixes) still replay.
   writeBatch<T>(execute: () => T extends PromiseLike<unknown> ? never : T): T {

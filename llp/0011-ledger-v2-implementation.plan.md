@@ -376,6 +376,19 @@ follows, CI runs or badges. The host records API costs and backoff. Keep
 the B.13 writer simulation separate. A live SDK pilot, release and rollout
 remain distinct decisions. See the [preview contract](../v2/rounds/README.md).
 
+#### B.15 · Continue an on-call round without a timestamp
+
+1. Persist a shared window per operator, space and repository. Start with
+   24 hours. Resume the frozen queue across machines. Advance only on
+   completion to the scan's upper bound, retaining arrivals during triage.
+2. Reconcile tracking links. Confirm one exact batch before creating tasks.
+   Preserve pending registrations across retries. Leave unread changes alone.
+3. Offer Workflow or Skip once per eligible PR. Pin reviewer guidance and
+   check for changed evidence. Keep CI and external actions separately gated.
+4. Test signed and local continuity, incomplete scans, stale answers, grant
+   revocation, rollback and observer delays with disposable data. Retain
+   explicit read-only previews without checkpoint changes.
+
 ### C · Metering and workflow improvement
 
 - **C.1** collects real worker usage, including delegates and failed

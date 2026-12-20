@@ -1,4 +1,33 @@
-# On-call round preview and rehearsal
+# On-call rounds
+
+## Shared rounds in 0.19.0
+
+Ask for “on-call round” or use the all-spaces planner from any project.
+
+```sh
+ledger-v2 --space sdk-on-call on-call-round expo/expo
+```
+
+The host remembers one window per operator, space and repository. A first
+run at 09:00 covers the preceding 24 hours. If you finish at 09:30, the
+next run starts at 09:00 so arrivals during triage remain eligible. An
+interrupted round resumes its original queue with no new discovery calls.
+A preview from 0.18.0 has no saved window.
+
+Append an action and the latest token to the command. Confirm the proposed
+URLs before `add`, or use `decline`. Each `link` attempts one approved task,
+giving untried links priority. The observer may need time to resolve a new
+reference. Return later for pending links. For each PR, `offer` yields a
+single Workflow or Skip question. Use `skip` or `workflow` as answered,
+then `done` after handling the saved workflow. Existing tracked external
+PRs updated during the window join new arrivals. Issues have no PR prompts.
+
+Only `finish` advances coverage after decisions and links are complete.
+An incomplete scan preserves the lower bound. Use `cancel` to abandon a
+queue. It reports unresolved links and retains created tasks and the previous
+cutoff. Reopen after a stale answer or missing reply. A changed PR or
+expired addition preview requires a fresh scan before acting. No action
+marks notifications seen, triggers CI or writes to GitHub.
 
 ## Read-only preview in Ledger Everywhere 0.18.0
 

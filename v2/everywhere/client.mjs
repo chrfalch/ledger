@@ -103,6 +103,13 @@ async function refusal(response, fallback, planning) {
   if ([400, 409].includes(response.status) && /^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type') ?? '')) {
     const data = await response.json().catch(() => null);
     const detail = diagnostic(data?.error);
+    if (planning?.verb === 'round') {
+      const safe = ['Stale round. Resume the round.', 'Expected a registered repository', 'Round scope changed',
+        'Unexpected round step. Resume the round.', 'Round preview expired. Cancel and reopen.', 'Resolve pending links first',
+        'Board links changed. Cancel and reopen.', 'PR changed. Cancel and reopen.', 'Finish decisions and links first',
+        'No saved SDK reviewer workflow', 'Round evidence incomplete', 'Workflow changed. Cancel and reopen.'];
+      return Error(fallback + ' ' + (safe.includes(data?.error) ? data.error : 'Read the current round before retrying. See schema on-call-round.'));
+    }
     if (planning?.verb === 'prefs') {
       const safe = ['Preferences changed. Request a fresh preview.', 'Decision already recorded',
         'Unknown or altered preference ticket', 'No preference change', 'Unsupported preference',
@@ -200,14 +207,22 @@ function preference(root, origin, env) {
 }
 
 const roundSchema = {
-  usage: '--space SPACE on-call-round OWNER/REPO --since ISO_UTC',
+  usage: '--space SPACE on-call-round OWNER/REPO [--since ISO_UTC | ACTION TOKEN]',
+  round: 'Without a cutoff, open or resume the shared round. First window 24 hours, then since the last completed round started. All-spaces planning required.',
+  actions: 'add or decline the proposed batch, link pending references, offer the next PR, workflow or skip, done after handling, finish, or cancel. Pass the latest token each time. Only finish advances the cutoff.',
+  consent: 'Confirm the exact additions before add. Offer Workflow or Skip once. No CI, GitHub actions or mark-seen permission.',
   example: '--space trial on-call-round example/app --since 2026-12-20T08:00:00Z',
-  read: 'Read-only preview for one registered repository. Specify the space and UTC cutoff explicitly. No board edits, acknowledgements, workflow decisions or GitHub writes.',
+  read: 'With --since, read-only preview only. No board edits, acknowledgements, workflow decisions or GitHub writes.',
   coverage: 'If complete is false, report gaps. An empty partial queue cannot establish that nothing changed.',
 };
 
 export function roundArgs(args) {
   const [, repo, flag, stamp] = args;
+  if (typeof repo === 'string' && repo.length <= 256 && /^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/i.test(repo)) {
+    if (args.length === 2) return {repo:repo.toLowerCase(),action:'open'};
+    if (args.length === 4 && ['add','decline','link','offer','skip','workflow','done','finish','cancel'].includes(flag) &&
+        /^[a-f0-9-]{36}$/.test(stamp)) return {repo:repo.toLowerCase(),action:flag,token:stamp};
+  }
   const since = Date.parse(stamp);
   if (args.length !== 4 || flag !== '--since' || repo.length > 256 ||
       !/^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/i.test(repo) ||
@@ -230,6 +245,8 @@ export async function dispatch(origin, defaultSpace, args, root, profile, env = 
     throw Error('Expected --canvas NUMBER COMMAND or --space SPACE COMMAND');
   if (args[0] === 'on-call-round') throw Error('Specify --space SPACE explicitly for an on-call round');
   const round = args[0] === '--space' && args[2] === 'on-call-round' ? roundArgs(args.slice(2)) : null;
+  if (round?.action && profile !== 'all-spaces-planning')
+    throw Error('Shared rounds require all-spaces planning. Use --since for preview. See schema on-call-round.');
   const resolved = await resolveArgs(origin, defaultSpace, args);
   if ('result' in resolved) {
     if (explicit) throw Error('Use spaces without --canvas');
@@ -237,6 +254,7 @@ export async function dispatch(origin, defaultSpace, args, root, profile, env = 
   }
   const spaceOverride = args[0] === '--space';
   args = resolved.args;
+  if (round?.action) return signedWorkspace(origin, resolved.space, 'round', JSON.stringify(round), root, false);
   if (round) {
     const path = '/api/spaces/' + resolved.space + '/on-call-round?repo=' +
       encodeURIComponent(round.repo) + '&since=' + round.since;
@@ -586,7 +604,7 @@ async function signedWorkspace(origin, spaceId, verb, argument, root, dryRun) {
   const response = await get(origin + '/api/spaces/' + spaceId + '/proposals', {
     method: 'POST', headers: { origin, 'content-type': 'application/json', 'x-ledger-fixture': '1',
       'x-ledger-key': keyId, 'x-ledger-signature': signature(payload) }, body,
-  }, command);
+  }, command, verb === 'round' ? 45000 : 10000);
   if (dryRun) check(response?.dryRun === true && Object.hasOwn(response, 'result'));
   return response;
 }
