@@ -506,6 +506,26 @@ export class PlanningStore {
     });
   }
 
+  // Read task-scoped evidence in one snapshot, including folded reports.
+  // A shared placement never grants access to an unplaced parent.
+  handoffSnapshot(spaceId: string, taskId: string) {
+    return this.#transaction(() => {
+      const pr = readPrRequirements(this.#db, spaceId, taskId);
+      const npmLinks = readNpmRequirements(this.#db, spaceId, taskId);
+      const task = this.get(taskId)!;
+      const placement = task.parentId && this.getPlacement(spaceId, task.parentId);
+      const parent = placement && !('removed' in placement) ? this.get(placement.itemId) : undefined;
+      const reports = recent(this.#db, spaceId, new Set(parent ? [taskId, parent.id] : [taskId]));
+      function summary(item: Item) {
+        const report = reports.get(item.id)?.[0];
+        return { taskId: item.id, title: item.title, stage: report?.stage ?? 'Planned', reportRevision: report?.revision ?? 0 };
+      }
+      return { spaceId, ...summary(task), report: reports.get(taskId)?.[0] ?? null,
+        parent: parent ? summary(parent) : null,
+        acceptanceCriteria: task.description?.acceptanceCriteria, pr, npmLinks };
+    }, 'read');
+  }
+
   readPrRequirements(spaceId: string, taskId?: string) {
     return this.#transaction(() => readPrRequirements(this.#db, spaceId, taskId), 'read');
   }

@@ -1,4 +1,4 @@
-# Ledger Everywhere 0.23.0
+# Ledger Everywhere 0.24.0
 
 All-spaces planners can run `reviews [PARENT_ID]` for pending requests, including folded tasks. New Review reports require a reviewer, check and evidence as shown in the skill.
 
@@ -36,6 +36,13 @@ repository. Run `ledger-v2 schema link-pr`, `schema link-issue` and
 `schema changes` for offline help. A pending operation needs an authorised
 retry to finish. The existing low-level `apply` commands still require
 fresh evidence and an explicit repository ID.
+
+For delivery PRs, `link-pr` accepts `--wait` for one bounded retry.
+`link-status OPERATION --wait` can finish an interrupted registration and
+requires the original authority. If still pending, retain the operation ID.
+Use read-only `ledger-v2 --space SPACE reconcile TASK_ID` at handoff, even
+for past work. Check the actual report, parent, requirements and local
+completion. A pending request or description URL cannot satisfy a PR gate.
 
 ## Public npm releases
 
@@ -144,8 +151,8 @@ Use Node 22+ on a trusted operator account with Tailscale access to the
 canvas. From this directory, package the release with
 
 ```sh
-COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.23.0.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs skill/SKILL.md README.md PILOT.md
-shasum -a 256 ledger-everywhere-0.23.0.tgz
+COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.24.0.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs skill/SKILL.md README.md PILOT.md
+shasum -a 256 ledger-everywhere-0.24.0.tgz
 ```
 
 Transfer the archive privately. Compare its SHA-256 with the approved

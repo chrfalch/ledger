@@ -108,6 +108,11 @@ exec "/path/to/node" "$HOME/Library/Application Support/Ledger-v2-canvas/plan.mj
 Existing commands (`list`, `show ID`, `activity`, `apply JSON`, `report JSON`) use the same wrapper. New Review reports require the handoff below. To work across
 arbitrary spaces without changing the wrapper:
 
+- `"$plan" --space SPACE reconcile TASK_ID` reads the report, parent,
+  active requirements, local completion and advisories without editing.
+  Check this before returning, including for tasks created after delivery.
+  A pending registration needs an authorised retry. Use `--wait` on
+  `link-pr` or `link-status OPERATION` for a single bounded retry.
 - `"$plan" spaces` lists all spaces with IDs, titles, revisions, optional parentSpaceId, item counts
   and copyable space links (even if the default space is absent).
 - `"$plan" --space <space-id-or-name> ...` (or `-s`, before or after the

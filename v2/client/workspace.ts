@@ -1,11 +1,11 @@
 import { observedPrs } from '../server/pr-inbox.js';
-import { applyPrEdit, inspectPrLinks } from './pr-links.js';
+import { applyPrEdit, inspectPrLinks, reconcile } from './pr-links.js';
 import { stageRequest } from '../migration/stage-request.js';
 import { stagedHistory } from '../migration/history.js';
 import { github } from '../server/github.js';
 import { workflow } from '../procedures/shared.js';
 import { preference } from '../preferences/store.js';
-import { githubArgs, workflowArgs, schema, preferenceArgs, publishPreferences } from '../everywhere/client.mjs';
+import { githubArgs, githubWait, githubRetry, GITHUB_WAIT_MS, workflowArgs, schema, preferenceArgs, publishPreferences } from '../everywhere/client.mjs';
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { currentAttention, recent, handle } from '../follow/recent.js';
@@ -89,6 +89,7 @@ Commands (planning only — no task launches or execution):
   prefs global ACTION | --space SPACE prefs REPO ACTION   See schema prefs
   --space SPACE workflow ACTION ...                  Run schema workflow for scope and consent
   --space SPACE link-pr|link-issue TASK REF ...       Run schema COMMAND for options
+  reconcile TASK_ID     Read report, parent, actual delivery requirements and handoff advice
   npm-links TASK_ID     Inspect public npm releases, revisions and handoff
   pr-links TASK_ID      Inspect PR links, revisions and handoff
   apply JSON|-          Apply one low-level planning command
@@ -132,6 +133,10 @@ export function workspace(
     return listSpaces(store, canvasUrl);
   }
 
+  if (action === 'reconcile') {
+    if (!arg) throw Error('Expected task ID');
+    return reconcile(store, resolveSpace(store, spaceRef).id, arg, options.inboxFile);
+  }
   if (action === 'npm-links') {
     if (!arg) throw Error('Expected task ID');
     const spaceId = resolveSpace(store, spaceRef).id;
@@ -459,7 +464,8 @@ export function runLocal(
         space.repositories ?? [], input) };
     } finally { store.close(); }
   }
-  const input=githubArgs(positionals);
+  const registration = githubWait(positionals, dryRun);
+  const input=githubArgs(registration.args);
   if(input){
     if(!spaceOverride || canvasRef || limit || before || revision!==undefined) throw Error('Specify --space SPACE explicitly for GitHub commands');
     if(dryRun && !['link-pr','link-issue','unlink-pr','unlink-issue','refresh-issue'].includes(action)) throw Error('Unsupported --dry-run action');
@@ -467,8 +473,16 @@ export function runLocal(
     const dir=dirname(file);
     try{
       const space=resolveSpace(store,spaceOverride).id;
-      const result=store.writeBatch(()=>github({store,inboxFile:join(dir,'pr-inbox.sqlite'),workFile:join(dir,'work-inbox.sqlite'),
-        handledFile:join(dir,'handled.sqlite')},space,'host',JSON.parse(JSON.stringify(input)),dryRun));
+      const send = (command: typeof input) => store.writeBatch(()=>github({store,inboxFile:join(dir,'pr-inbox.sqlite'),workFile:join(dir,'work-inbox.sqlite'),
+        handledFile:join(dir,'handled.sqlite')},space,'host',JSON.parse(JSON.stringify(command)),dryRun));
+      let result = send(input);
+      const retry = registration.wait && githubRetry(input, result);
+      if (retry) {
+        // This synchronous CLI runs in its own process. Release the write transaction
+        // before waiting for the observer and revalidate the same operation once.
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, GITHUB_WAIT_MS);
+        result = send(retry);
+      }
       return {data:dryRun?{dryRun:true,result}:result};
     } finally {store.close();}
   }
@@ -514,7 +528,7 @@ export function runLocal(
 
   const noArgActions = new Set(['status', 'forget-canvas', 'spaces', 'list', 'activity', 'selected', 'selected-changes', 'deselect']);
   const oneArgActions = new Set([
-    'pr-links', 'npm-links', 'report-history', 'use-canvas', 'find', 'show', 'link', 'apply', 'create-tree', 'update-tree', 'report', 'highlight', 'focus', 'handled',
+    'pr-links', 'npm-links', 'reconcile', 'report-history', 'use-canvas', 'find', 'show', 'link', 'apply', 'create-tree', 'update-tree', 'report', 'highlight', 'focus', 'handled',
   ]);
   const jsonActions = new Set(['handled', 'apply', 'create-tree', 'update-tree', 'report']);
 
@@ -541,7 +555,7 @@ export function runLocal(
     arg = readStdin();
   }
 
-  const store = ['report-history', 'selected-changes', 'selected', 'status', 'use-canvas', 'forget-canvas'].includes(action) ? PlanningStore.openReadOnly(file) : PlanningStore.open(file);
+  const store = ['reconcile', 'report-history', 'selected-changes', 'selected', 'status', 'use-canvas', 'forget-canvas'].includes(action) ? PlanningStore.openReadOnly(file) : PlanningStore.open(file);
   try {
     const routing = canvasTarget(store.canvases, canvasUrl ? new URL(canvasUrl).origin : file, env);
     if (action === 'use-canvas' || action === 'forget-canvas') {

@@ -328,11 +328,21 @@ test('signed and local PR registration share evidence, projection, receipts and 
   const inspected = local('pr-links', 't');
   assert.deepEqual((await send('t')).body, 'data' in inspected && JSON.parse(JSON.stringify(inspected.data)));
   assert.equal((await graph())?.[0].state, 'draft');
+  const snapshot = local('reconcile', 't');
+  assert.ok('data' in snapshot);
+  assert.match(JSON.stringify(snapshot.data), /set-pr-handoff/);
+  assert.match(JSON.stringify(snapshot.data), /Use Waiting/);
+
   store.createAndPlace({ action: 'create', id: 'u', operation: 'u', kind: 'task', title: 'Docs' }, 's', 'place-u');
   const tracking = { ...link, taskId: 'u', kind: 'tracking', base: undefined, operation: 'track' };
   local('apply', '--dry-run', JSON.stringify(tracking));
   assert.equal((await graph())?.[0].links.length, 1);
   local('apply', JSON.stringify(tracking));
+  const watcher = local('reconcile', 'u');
+  assert.ok('data' in watcher);
+  assert.match(JSON.stringify(watcher.data), /No active delivery requirement/);
+  assert.doesNotMatch(JSON.stringify(watcher.data), /set-pr-handoff/);
+
   const nodes = await graph();
   assert.equal(nodes?.length, 1);
   assert.deepEqual(nodes?.[0].links, [{ taskId: 't', condition: 'merge' }, { taskId: 'u', condition: null }]);
@@ -448,4 +458,51 @@ test('signed npm links share local revisions and handoff, with no writes in prev
   assert.equal(result.links[0].removed, true);
   assert.equal(result.links[0].revision, 3);
   assert.equal(result.handoffs[0].localWorkComplete, true);
+});
+
+test('reconcile reads the placed report and parent, checks delivery and never reports or hands off', async t => {
+  const { store, database, allow, responseFor, signature } = await fixture(t);
+  const read = (argument: string, extra = {}) => {
+    const command = { action: 'workspace', spaceId: 's', verb: 'reconcile', argument, expiresAt: Date.now() + 60_000, ...extra };
+    return responseFor({ command }, { 'x-ledger-signature': signature(command) });
+  };
+  const local = (...args: string[]) => runLocal([database, 's', ...args]);
+  allow({ tree: true });
+  assert.equal((await read('t')).status, 403);
+  allow({ access: 'all-spaces', spaceId: undefined });
+  assert.equal((await read('t', { dryRun: true })).status, 403);
+  assert.equal((await read('Initial')).status, 400);
+  assert.equal((await read('')).status, 400);
+  assert.throws(() => local('reconcile', 't', 'extra'), /one argument/);
+  local('update-tree', JSON.stringify({ operation: 'setup', spaceRevision: 1, operations: [
+    { action: 'add-child', id: 'child', parentId: 't', title: 'Release' },
+  ] }));
+  store.report({ spaceId: 's', itemId: 't', agent: 'Codex', revision: 0, stage: 'Working', note: 'Prepare' });
+  const release = { taskId: 'child', name: '@org/tool', version: '1.2.3' };
+  local('apply', JSON.stringify({ ...release, kind: 'delivery', action: 'link-npm', operation: 'npm', revision: 0 }));
+  const before = store.view('s');
+  const result = await read('child');
+  assert.equal(result.status, 200);
+  const snapshot = local('reconcile', 'child');
+  assert.ok('data' in snapshot);
+  assert.deepEqual(result.body, JSON.parse(JSON.stringify(snapshot.data)));
+  const first = result.body as ReturnType<typeof import('../client/pr-links.js').reconcile>;
+  assert.deepEqual(first.parent, { taskId: 't', title: 'Initial', stage: 'Working', reportRevision: 1 });
+  assert.equal(first.stage, 'Planned');
+  assert.equal(first.reportRevision, 0);
+  assert.equal(first.localWorkComplete, false);
+  assert.equal(first.handoffRevision, 0);
+  assert.equal(first.npmLinks[0].kind, 'delivery');
+  assert.match(first.advisories.join(' '), /No progress report.*set-pr-handoff/);
+  assert.deepEqual(store.view('s'), before);
+  local('apply', JSON.stringify({ taskId: 'child', action: 'set-pr-handoff', localWorkComplete: true, operation: 'done', revision: 0 }));
+  store.report({ spaceId: 's', itemId: 'child', agent: 'Codex', revision: 0, stage: 'Waiting', note: 'Publication' });
+  const next = (await read('child')).body as typeof first;
+  assert.equal(next.stage, 'Waiting');
+  assert.equal(next.report?.note, 'Publication');
+  assert.deepEqual(((await read('t')).body as typeof first).advisories, []);
+  assert.equal(next.reportRevision, 1);
+  assert.equal(next.localWorkComplete, true);
+  assert.equal(next.handoffRevision, 1);
+  assert.doesNotMatch(next.advisories.join(' '), /set-pr-handoff/);
 });

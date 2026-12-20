@@ -415,6 +415,19 @@ Follow [LLP 0015](0015-npm-releases.plan.md). Define exact release identity,
 then build registry observation, task readiness and agent commands in parallel.
 Add canvas controls and qualify the complete handoff before rollout.
 
+#### B.18 · Reconcile task state and delivery at handoff
+
+1. **B.18.1** Read the task, report, parent, actual PR and npm conditions and
+   local completion together. Flag missing progress and distinguish external
+   waits from outstanding local work without inferring acceptance.
+2. **B.18.2** Let an authorised caller finish pending PR registration with
+   one bounded wait and retry. Preserve the operation, base and revision.
+3. **B.18.3** Teach host and portable agents to reconcile new and backfilled
+   tasks, including explicit tracking, before returning.
+4. **B.18.4** Qualify both clients on disposable data. Reproduce the released
+   tool and separate downstream bump, pending evidence and interrupted retry.
+   No live task corrections or releases are part of this trial.
+
 ### C · Metering and workflow improvement
 
 - **C.1** collects real worker usage, including delegates and failed

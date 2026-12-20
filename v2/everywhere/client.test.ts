@@ -379,7 +379,7 @@ test('dry-run signs the preview flag for each write and rejects invalid flags be
       publicKey, Buffer.from(signature, 'base64')));
     if (command.verb === 'apply' && command.argument.includes('refresh-npm'))
       return Response.json({ error: 'Stale revision' }, { status: 409 });
-    if (command.verb === 'pr-links' || command.verb === 'npm-links') {
+    if (command.verb === 'pr-links' || command.verb === 'npm-links' || command.verb === 'reconcile') {
       assert.equal(command.spaceId, 's');
       assert.equal(command.argument, 'task-1');
       assert.ok(!('dryRun' in command));
@@ -397,12 +397,12 @@ test('dry-run signs the preview flag for each write and rejects invalid flags be
   await call('apply', '{}', '--dry-run');
   for (const args of [['apply', '--dry-run'], ['apply', '--dry-run=false'], ['report', '--dry-run', '{}', '--dry-run'],
     ['list', '--dry-run'], ['apply', '--dry-rnu', '{}']]) await assert.rejects(call(...args), /Expected/);
-  for (const verb of ['pr-links', 'npm-links']) {
+  for (const verb of ['pr-links', 'npm-links', 'reconcile']) {
     for (const args of [[], ['task-1', 'task-2'], ['task-1', '--dry-run'], ['not/an/id']])
       await assert.rejects(call(verb, ...args), /Expected/);
     await assert.rejects(dispatch(origin, 's', [verb, 'task-1'], root, 'selected-planning', {}), /Requires all-spaces/);
     assert.deepEqual(await call(verb, 'task-1'), { links: [], handoffs: [] });
   }
   await assert.rejects(call('apply', '{"action":"refresh-npm"}'), /409.*refresh-npm.*Read npm-links TASK_ID again/);
-  assert.deepEqual(posted, [...verbs, 'apply', 'pr-links', 'npm-links']);
+  assert.deepEqual(posted, [...verbs, 'apply', 'pr-links', 'npm-links', 'reconcile']);
 });

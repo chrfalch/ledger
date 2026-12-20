@@ -430,23 +430,24 @@ Use an explicit `--space SPACE` and the placed task ID. Inspect
 `pr-links TASK` or `issue-links TASK` first. Confirm the repository is
 registered on that space. Use `schema COMMAND` offline for exact flags.
 
-- Watch only with `link-pr TASK owner/repo#42 --track` or
+- For explicit watch-only or informational links use
+  `link-pr TASK owner/repo#42 --track` or
   `link-issue TASK owner/repo#45`. GitHub URLs work too. Issues never gate delivery.
-- For authorised delivery use `link-pr TASK owner/repo#42 --delivery --base main`
+- For the task’s own delivery PR use
+  `link-pr TASK owner/repo#42 --delivery --base main`
   with the actual intended base. Merge is the default. Use `--require review`,
   `--require approval` or `--require checks` instead of `--delivery` when requested.
-  A pasted URL alone is passive. Record local completion separately via
-  `schema apply set-pr-handoff` only when local work is complete.
+  A pasted URL is passive. See `schema apply set-pr-handoff`.
 - Preview edits with `--dry-run`. An unresolved preview queues nothing.
   Use a unique `--operation ID` and retain it for retries. Supply the latest
   `--revision N` for existing or removed links, including `unlink-pr TASK REF`,
   `unlink-issue TASK REF` and `refresh-issue TASK REF`.
-- A pending registration needs no browser follow or repository ID. Let the
-  host observer read the source. After its next tick (normally a minute,
-  longer under load), `link-status OPERATION` **can commit the pending edit**
-  under the original authorisation. Only retry while still authorised.
-  If a base is returned, confirm it and repeat the original command with
-  `--operation ID --base BRANCH`. Never busy-poll. Read the links back.
+- Use `--wait` on an authorised live `link-pr` for one bounded retry.
+  To resume an interrupted registration, `link-status OPERATION --wait`
+  **can commit the pending edit**. Use only while authorised. If asked for
+  a base, confirm it and repeat the original command with the same operation
+  and `--base BRANCH`. Never loop. If still pending, give the operation ID
+  and next check. Never claim it is linked until read back.
 - On request, `changes` returns unseen events for visible tasks in this space.
   Use `changes --cursor CURSOR` for another page or `changes --task TASK`
   for detail. Reading leaves updates unseen. Only on explicit instruction
@@ -579,13 +580,18 @@ the first run. Inspect the log and retry individual failures before repeating
 a suite. Only call a failure pre-existing with matching evidence from the
 unchanged base under equivalent conditions. Otherwise report it as unresolved.
 
-At handoff, check the delivery task and its parent in the shared space.
-Report Blocked with a resume check when quota or access stops work.
-For delivery PRs, confirm the actual requirement with `pr-links` after
-registration. A note alone is insufficient. Record local completion with
-`set-pr-handoff` and use Waiting while the external condition is pending.
-Verify the condition and acceptance evidence before Verified. Correct
-premature reports with a new revision. Tracking never grants merge authority.
+Before returning from task edits, including work recorded after the fact,
+run read-only `--space SPACE reconcile TASK_ID`. Compare the report, parent,
+active PR and npm requirements and local completion to the actual work.
+Check advisories. A new task stays Planned without a report. Record the
+evidenced stage within scope. Use Working only during work, Blocked with
+a resume check for quota or access, and Waiting for external conditions.
+Confirm the intended PR, base and condition with `pr-links`. Only record
+`set-pr-handoff` when all local criteria are met, including any runtime
+checks. Keep a release separate from downstream adoption. Never change
+acceptance to claim Verified. Correct premature reports by revision.
+Reconcile again after corrections. Report remaining gaps. Tracking never
+grants merge authority.
 
 ## Teach and recall review workflows
 

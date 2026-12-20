@@ -40,7 +40,10 @@ export function applyPrEdit(store: PlanningStore, spaceId: string, raw: Record<s
 }
 
 export function inspectPrLinks(store: PlanningStore, spaceId: string, taskId: string, file?: string) {
-  const { links, handoffs } = store.readPrRequirements(spaceId, taskId);
+  return withEvidence(taskId, store.readPrRequirements(spaceId, taskId), file);
+}
+
+function withEvidence(taskId: string, { links, handoffs }: ReturnType<PlanningStore['readPrRequirements']>, file?: string) {
   const observations = observedPrs(file, links);
   const now = Date.now();
   return { taskId, handoffs, links: links.map(link => {
@@ -51,4 +54,35 @@ export function inspectPrLinks(store: PlanningStore, spaceId: string, taskId: st
       : prSnapshot(record, now);
     return { ...link, evidence };
   }) };
+}
+
+// Only assess registered requirements. Intent and independent acceptance
+// criteria need the caller's judgement, even when every link is satisfied.
+export function reconcile(store: PlanningStore, spaceId: string, taskId: string, file?: string) {
+  const { pr, ...task } = store.handoffSnapshot(spaceId, taskId);
+  const { links: prLinks, handoffs } = withEvidence(taskId, pr, file);
+  const localWorkComplete = handoffs[0]?.localWorkComplete ?? false;
+  const outcomes = prLinks.flatMap(link =>
+    !link.removed && link.kind === 'delivery' && 'evidence' in link && 'outcome' in link.evidence
+      ? [link.evidence.outcome] : []);
+  for (const link of task.npmLinks) {
+    if (link.removed || link.kind !== 'delivery') continue;
+    outcomes.push(link.status === 'published' ? 'satisfied' : link.status === 'missing' ? 'waiting'
+      : link.status === 'changed' || link.status === 'withdrawn' ? 'blocked' : 'unknown');
+  }
+  const advisories: string[] = [];
+  if (!task.reportRevision) advisories.push('No progress report. Record the evidenced stage for work already underway.');
+  if (!outcomes.length) {
+    if (prLinks.length || task.npmLinks.length) advisories.push('No active delivery requirement. If delivery is intended, confirm registration and read back the condition. Tracking never gates delivery.');
+  } else {
+    if (task.stage === 'Verified' && outcomes.some(outcome => outcome !== 'satisfied'))
+      advisories.push('Verified conflicts with current delivery evidence. Check for changed conditions or an incorrect report.');
+    if (!localWorkComplete) advisories.push('Local work is incomplete or unconfirmed. Use set-pr-handoff only when all local work is complete.');
+    if (outcomes.includes('blocked')) advisories.push('Delivery is blocked. Check the cause and record a resume condition.');
+    if (outcomes.includes('unknown')) advisories.push('Delivery evidence is unknown or stale. Recheck before claiming completion.');
+    if (outcomes.includes('waiting')) advisories.push('Delivery is pending. Use Waiting if only external work remains.');
+    if (outcomes.every(outcome => outcome === 'satisfied') && task.stage !== 'Verified')
+      advisories.push('Delivery conditions are satisfied. Check remaining acceptance criteria and read back the resulting stage.');
+  }
+  return { ...task, prLinks, localWorkComplete, handoffRevision: handoffs[0]?.revision ?? 0, advisories };
 }

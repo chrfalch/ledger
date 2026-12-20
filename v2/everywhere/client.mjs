@@ -1,4 +1,5 @@
 import { homedir } from 'node:os';
+import { setTimeout as delay } from 'node:timers/promises';
 import { instructions, ruleText } from './rules.mjs';
 import { preview as previewRules, apply as applyRules } from './distribute.mjs';
 import { createHash, randomUUID } from 'node:crypto';
@@ -239,7 +240,7 @@ export function roundArgs(args) {
   return { repo: repo.toLowerCase(), since };
 }
 
-export async function dispatch(origin, defaultSpace, args, root, profile, env = process.env) {
+export async function dispatch(origin, defaultSpace, args, root, profile, env = process.env, sleep = delay) {
   if (args[0] === 'schema') return schema(args.slice(1));
   if (args.length === 1 && ['--help', '-h', 'help'].includes(args[0]))
     return { usage: 'ledger-v2 [--space SPACE | --canvas NUMBER] COMMAND', planning: schema([]),
@@ -309,8 +310,15 @@ export async function dispatch(origin, defaultSpace, args, root, profile, env = 
     const dry=clean.length!==args.length;
     if(dry && (args.length-clean.length!==1 || !['link-pr','link-issue','unlink-pr','unlink-issue','refresh-issue'].includes(args[0])))
       throw Error('Unsupported --dry-run action');
-    const input=githubArgs(clean);
-    const result=await signedWorkspace(origin,resolved.space,'github',JSON.stringify(input),root,dry);
+    const options=githubWait(clean,dry);
+    const input=githubArgs(options.args);
+    const send=command=>signedWorkspace(origin,resolved.space,'github',JSON.stringify(command),root,dry);
+    const result=await send(input);
+    const retry=options.wait && githubRetry(input,result);
+    if (retry) {
+      await sleep(GITHUB_WAIT_MS);
+      return send(retry);
+    }
     if(input.action==='changes') for(const item of result.items) item.url=origin+'/'+item.url;
     return result;
   }
@@ -340,11 +348,11 @@ export async function dispatch(origin, defaultSpace, args, root, profile, env = 
     return { ...canvas, reference: pin(canvas) };
   }
   const full = profile === 'all-spaces-planning';
-  if (['apply', 'create-tree', 'update-tree', 'report', 'planning-check', 'list', 'link', 'reviews', 'plan-tree', 'pr-links', 'npm-links'].includes(action)) {
+  if (['apply', 'create-tree', 'update-tree', 'report', 'planning-check', 'list', 'link', 'reviews', 'plan-tree', 'pr-links', 'npm-links', 'reconcile'].includes(action)) {
     if (!full) throw Error('Requires all-spaces planning');
     if (explicit) throw Error('Use --space SPACE for direct planning, or prepare and submit for a selected task');
     const json = ['apply', 'create-tree', 'update-tree', 'report'].includes(action);
-    const links = action === 'pr-links' || action === 'npm-links';
+    const links = action === 'pr-links' || action === 'npm-links' || action === 'reconcile';
     if (links && (args.length !== 2 || !validId(target))) throw Error('Expected ' + action + ' TASK_ID');
     if (args.length !== ((json || action === 'link' || links) ? 2 : ['plan-tree', 'reviews'].includes(action) && target ? 2 : 1))
       throw Error('Expected a planning command and its exact arguments');
@@ -806,16 +814,32 @@ export function workflowArgs([action, repo, role, context, ...args]) {
 }
 
 const githubCommands = {
-  'link-pr':'TASK REF (--track | --require merge|review|approval|checks | --delivery) [--base BRANCH]',
+  'link-pr':'TASK REF (--track | --require merge|review|approval|checks | --delivery) [--base BRANCH] [--wait]',
   'unlink-pr':'TASK REF --revision N',
   'link-issue':'TASK REF',
   'unlink-issue':'TASK REF --revision N',
   'refresh-issue':'TASK REF --revision N',
   'issue-links':'TASK',
-  'link-status':'OPERATION',
+  'link-status':'OPERATION [--wait]',
   changes:'[--task TASK | --cursor CURSOR]',
   'mark-seen':'TASK --through TOKEN',
 };
+
+// Keep waiting local. Each request is independently authorised by the host.
+export const GITHUB_WAIT_MS = 65_000;
+export function githubWait(args, dryRun) {
+  if (!['link-pr','link-status'].includes(args[0]) || !args.includes('--wait')) return {args, wait:false};
+  const clean = args.filter(arg => arg !== '--wait');
+  if (clean.length !== args.length - 1 || dryRun) throw Error('Use --wait once and without --dry-run');
+  return {args:clean, wait:true};
+}
+
+export function githubRetry(input, result) {
+  if (!['link-pr','link-status'].includes(input.action) || result?.status !== 'pending' ||
+      result.unresolved !== true || result.base !== undefined) return;
+  check(validId(input.operation) && result.operation === input.operation);
+  return {action:'link-status', operation:input.operation};
+}
 
 export function githubArgs(args) {
   const [action,...words] = args;
@@ -859,16 +883,17 @@ export function githubArgs(args) {
 export function schema(args = []) {
   args = args.flatMap(arg => arg.trim().split(/\s+/));
   const [command, name] = args;
-  const usage = 'schema [prefs | workflow | on-call-round | apply|update-tree [ACTION] | create-tree | report | pr-links | npm-links | stage-v1 | import-v1 | v1-history]';
+  const usage = 'schema [prefs | workflow | on-call-round | apply|update-tree [ACTION] | create-tree | report | pr-links | npm-links | reconcile | stage-v1 | import-v1 | v1-history]';
   if (args.length === 1 && command === 'prefs') return preferenceSchema;
   if (args.length === 1 && command === 'workflow') return workflowSchema;
   if (args.length === 1 && command === 'on-call-round') return roundSchema;
-  const commands = ['prefs', 'workflow', 'on-call-round', ...Object.keys(githubCommands),'apply', 'update-tree', 'create-tree', 'report', 'pr-links', 'npm-links', 'stage-v1', 'import-v1', 'v1-history'];
+  const commands = ['prefs', 'workflow', 'on-call-round', ...Object.keys(githubCommands),'apply', 'update-tree', 'create-tree', 'report', 'pr-links', 'npm-links', 'reconcile', 'stage-v1', 'import-v1', 'v1-history'];
   if(args.length===1 && Object.hasOwn(githubCommands,command)){
     const edit=['link-pr','link-issue','unlink-pr','unlink-issue','refresh-issue'].includes(command);
     return {usage:'--space SPACE '+command+' '+githubCommands[command]+(edit?' [--operation ID] [--dry-run]':''),
       ...(edit && {ref:'owner/repo#N or GitHub URL in a registered repository. Add --revision N for an existing or removed link. First revision is 0.',
         pending:'Run link-status OPERATION after the next observer tick to finish a pending edit. For a pending base, repeat link-pr with the same --operation and --base BRANCH. Preview never queues a read.'}),
+      ...(['link-pr','link-status'].includes(command) && {wait:'--wait retries link-status once after 65 seconds if evidence is pending. It can commit the original edit. No --dry-run. A pending result still needs follow-up. Confirm any proposed base explicitly.'}),
       ...(command==='link-pr' && {delivery:'--delivery defaults to merge. --track adds no requirement.'}),
       ...(command==='changes' && {read:'Up to 20 actionable updates. Pass cursor to continue. Task transitions can resolve attention. Use mark-seen only with approval and the displayed task and through token.'}),
       ...(command==='link-status' && {effect:'Reauthorizes and completes a pending registration if evidence is ready.'})};
@@ -890,6 +915,10 @@ export function schema(args = []) {
   const shapes = command === 'apply' ? applyShapes : command === 'update-tree' ? updateShapes : null;
   if (!commands.includes(command) || args.length > 2 || (args.length === 2 && (!shapes || !Object.hasOwn(shapes, name))))
     throw Error('Expected ' + usage + (shapes ? '. Valid actions: ' + Object.keys(shapes).join(', ') : ''));
+  if (command === 'reconcile') return {
+    command, usage: 'reconcile TASK_ID',
+    rules: 'Read-only handoff check for a placed task. Compare the latest report, parent, local completion and active PR/npm conditions against the intended work. Ignore removed links. A pending registration is unfinished. Check acceptance before reporting or setting local completion. Read back after corrections.',
+  };
   if (command === 'npm-links') return { command, usage: 'npm-links TASK_ID', rules: npmRules };
   if (command === 'pr-links') return { command, usage: 'pr-links TASK_ID',
     rules: 'Read links, removed links and local handoff revisions for one placed task. Use apply for edits.' };

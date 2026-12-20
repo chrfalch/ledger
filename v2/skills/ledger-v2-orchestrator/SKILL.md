@@ -70,19 +70,26 @@ Include this test plan in worker briefs and use it for your own changes.
 
 ## Reconcile the board before handoff or stopping
 
+- Run read-only `--space SPACE reconcile TASK_ID` for each affected task,
+  including retrospective entries. Compare the report, parent, PR and npm
+  requirements and local completion with the evidence. A new record alone
+  stays Planned. Record the evidenced stage within scope and recheck edits.
 - Use Working only for active work. If quota, access or another prerequisite
   prevents progress, report Blocked with the cause and a concrete resume check.
 - On the delivery task, inspect `pr-links TASK` and register the actual PR
   using `link-pr TASK REF --delivery --base BASE` unless a different condition
   was chosen. Keep informational PRs tracking-only. A note or T3 watch is
-  insufficient. Resolve pending operations with `link-status OPERATION` and
-  confirm the requirement with `pr-links`. Report unresolved blockers.
+  insufficient. Use `link-pr` with `--wait` for one bounded retry. Resuming
+  via `link-status OPERATION --wait` can commit the edit. Stay within
+  authorisation. Confirm the requirement with `pr-links`. If still pending,
+  give the operation and next check. Never loop or assume success.
 - When local work is complete, use `schema apply set-pr-handoff` to record it.
   Report Waiting for outstanding external delivery. Check the task and parent
   rollup. Preserve completed siblings. Correct premature verification with a
   new report. A required merge that closed unmerged is Blocked.
 - Verify the actual condition and acceptance evidence before Verified.
-  Stop at the agreed boundary even if the PR remains open. Never infer
+  Never narrow acceptance to fit the result. Keep downstream adoption
+  separate from a completed release. Stop at the agreed boundary even if the PR remains open. Never infer
   merge, deployment or background monitoring permission from this rule.
 
 ## Recognise a real stop

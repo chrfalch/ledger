@@ -194,6 +194,24 @@ before continuing. An idle check-in is read-only unless continuation is
 requested. Only explicit operator direction can extend or widen a mandate.
 Protected actions still require their own approvals.
 
+## Reconcile the shared plan before returning
+
+For authorised task edits, including work recorded after the fact, check the
+actual shared task and parent before claiming success. Report the evidenced
+stage. A new record alone leaves work Planned. Treat a PR delivering the task
+as a merge requirement by default, respect explicit watch-only intent and
+clarify ambiguous scope. A pending operation is unfinished. Resume once after
+the observer tick while still authorised, read back the active requirement
+and report any unresolved operation with its next check. Never silently
+change the base or downgrade a requirement.
+
+Record local completion only after all local acceptance work is done. Use
+Waiting for remaining external conditions. Verify the resulting stage and
+each separate acceptance criterion. A published package can finish a release
+while adoption and runtime checks remain on a separate task. Never rewrite
+acceptance to make a task pass. Reconciliation itself is read-only and gives
+no new authority to write, merge, publish or poll.
+
 ## One handoff
 
 1. **Inspect on request.** Answer ordinary questions without consulting
