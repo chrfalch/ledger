@@ -138,6 +138,22 @@ zoom, including inside parent groups. Zooming alone preserves positions. Prefer 
 at the top and fitting the available width, even when more work continues
 below the viewport. Keep an explicit control to fit the entire graph.
 
+### SDK on-call example (planned)
+
+I keep one SDK on-call space. A weekly parent can group the tasks I took
+on that week. I can ask an agent on my MacBook to track a colleague's PR
+and the issue it addresses. Ledger resolves both on the host. The task
+shows the PR's draft, review and CI status alongside the issue's state.
+Closing the issue leaves my task open for my own decision.
+
+If a second task needs the first PR to land, I explicitly require its
+merge. A backport can have a separate task and target branch. A merge
+into main says nothing about the backport. When I ask “What changed in
+SDK on-call?”, any agent can group the updates by task and tell me what
+still needs attention. Reading this summary leaves badges alone. I can
+ask to acknowledge specific updates. Posting a reply, closing an issue
+or merging a PR always needs my separate instruction.
+
 ### Show me where work is happening
 
 Use one short halo in the card's state colour. Pulse once for a new card or

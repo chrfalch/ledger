@@ -221,6 +221,75 @@ the existing journal, task projections and receipts. Reading stays on
 demand. No automatic agent wake, external reply, approval, merge, cleanup
 or verification follows from observation.
 
+### Explicit GitHub registration and space catch-up (B.10–B.12, proposed)
+
+**One task action.** Accept a GitHub URL or an explicit kind with
+`owner/repo#number` from the canvas or a signed planner. Resolve identity
+on the host. Require an authorised task placement and a repository
+registered on the space. Explain how to add a missing repository. Reject
+ambiguous references, other hosts and kind mismatches. Never require an
+agent to supply a numeric repository ID or access the host filesystem.
+Preserve the existing low-level PR commands and their evidence guards.
+
+**Proposed agent surface.** All examples take `--space SPACE`. Publish
+offline schemas, structured errors and examples with each command.
+
+| Intent | Proposed command |
+| --- | --- |
+| Watch a PR without gating work | `link-pr TASK owner/repo#123 --track` |
+| Require delivery, defaulting to merge | `link-pr TASK owner/repo#123 --require merge --base main` |
+| Follow an issue | `link-issue TASK owner/repo#45` |
+| Inspect or detach | `pr-links TASK`, `issue-links TASK`, `unlink-pr TASK REF`, `unlink-issue TASK REF` |
+| Resume a pending registration | `link-status OPERATION` |
+| Catch up and drill down | `changes`, `changes --cursor CURSOR`, `changes --task TASK` |
+| Explicitly acknowledge displayed updates | `mark-seen TASK --through CURSOR` |
+
+Require an explicit tracking or delivery choice for a new PR. Delivery
+defaults to merge and supports review, approval or checks. Confirm the
+observed target branch before committing delivery. A tracking link never
+changes readiness. Description URLs, pasted text and imported references
+stay passive. An issue is tracking-only in this release. Its closure
+reason, including not planned, cannot establish delivery, fix a task,
+verify a backport or imply a PR merged.
+
+**Durable registration.** Preview validates scope and inputs against
+local evidence. Return unresolved when a provider read would be needed.
+Dry runs consume no GitHub calls and create no queue entry, link, receipt
+or history. On commit, reuse fresh evidence or return a pending operation
+with a stable ID. Persist the intent before dispatch. Bind retries to the
+same actor, space, task, reference, mode, revision and operation ID.
+Coalesce lookups across authorised consumers by forge, repository, kind
+and number, using the stable repository ID after resolution. Validate
+returned identity, base and policy evidence. Recheck access, placement
+and revision before publishing a link. Failure must identify the rule
+and recovery action without leaking private data. Never leave an active
+orphan follow. Recover interrupted commits idempotently across the two
+stores. Seed each link at its own baseline without replaying old changes.
+
+**Observation.** Extend the B.9 host queue and budget to initial lookups,
+issue reads, retries, direct checks and manual refresh. Share the rolling
+150 requests, 30 supplemental reads and 200-point target across both
+kinds and all spaces. Batch by due time, preserve fairness, honour backoff
+and expose gaps. Never poll per tab or start a second allowance. Release
+unused subscriptions after the final active consumer leaves. Preserve
+independent follows and historical receipts. Record issue state, closure
+reason, title, labels, assignees and comment activity with observed time.
+Keep comment bodies out of the feed. Distinguish an unknown observation
+from closure. Render distinct issue nodes, tracking links and PR delivery
+arrows. Use the same inline controls, task detail and change indicators.
+
+**Pull-based catch-up.** Read the existing authorised task journal with no
+canvas selection, startup read, GitHub fetch or scheduled agent. Default
+to unseen changes grouped by task. Return bounded pages with task and
+source links, kind, change summary, observation time, freshness and a
+stable snapshot cursor. Recheck visibility on each page. Reuse the
+operator's task receipts across placements. Deduplicate shared events,
+exclude pre-link history and preserve newer arrivals on acknowledgement.
+A read never marks seen. Treat provider content as untrusted data.
+Investigate comments or backports only on demand. No registration,
+observation or acknowledgement authorises posting, closing, merging,
+changing a task report or launching an agent.
+
 ### PR nodes and external requirements
 
 When an agent uses a PR as a deliverable, explicitly register it with

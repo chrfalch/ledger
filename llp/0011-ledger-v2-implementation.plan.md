@@ -198,6 +198,61 @@ no false green, duplicate unread event, lost draft or idle model turn.
 Pilot on explicitly selected PRs. Verify stop and rollback preserve
 history and manual checks before expanding coverage.
 
+#### B.10–B.12 · GitHub follow-up from any agent (planned)
+
+The current CLI and canvas both require a fresh follow before linking.
+Deliver PR registration first. After B.10.1, start issue persistence and
+space change reads in parallel with the host resolver. Ship PR-only catch-up
+as soon as B.12.2 and B.10.6 pass. Issue support and mixed catch-up follow
+independently of the deferred B.9.3 event stream.
+
+##### B.10 · Link a PR from any machine
+
+Attach a new GitHub PR from a task in one explicit action. A fresh client and the canvas can link a previously unseen PR, share one observation and safely remove it.
+
+| Task | Deliverable | Depends on | Acceptance check |
+| --- | --- | --- | --- |
+| B.10.1 | Define the shared GitHub reference contract | Ready | Specify typed URLs and owner/repo#number, stable identity, permissions, operation receipts and safe errors. Reject wrong kinds and unregistered repositories before observation. |
+| B.10.2 | Queue and resolve first observations | B.10.1 | Coalesce concurrent requests with the B.9 scheduler. Reuse fresh evidence, persist pending work across restart and respect the existing combined budget and backoff. |
+| B.10.3 | Commit guarded tracking and delivery links | B.10.2 | Recheck placement, access, identity, revision and delivery evidence at commit. Test retry, stale base, partial failure and cancellation without orphan follows or duplicate events. |
+| B.10.4 | Expose PR linking in Ledger Everywhere | B.10.3 | Add signed link-pr, status and offline schema help. Preview without side effects. Verify tracking, default delivery merge and explicit review, approval and checks from outside a checkout. |
+| B.10.5 | Resolve a new PR from the task sheet | B.10.3 | Use the same host path for Add PR. Show pending, retry, tracking or delivery, the next wait reason and unlink. Retain drafts during refresh. |
+| B.10.6 | Qualify and roll out PR linking | B.10.4, B.10.5 | Test two machines racing to link one PR, old clients, rollback and last-consumer cleanup. Verify all four clients and both agent skills on disposable tasks. |
+
+##### B.11 · Track GitHub issues on tasks
+
+Give issues their own links, status and change history across spaces. A linked issue can close, reopen and receive updates without changing task completion or granting GitHub write access.
+
+| Task | Deliverable | Depends on | Acceptance check |
+| --- | --- | --- | --- |
+| B.11.1 | Persist typed issue links and history | B.10.1 | Add versioned issue links and observations. Preserve PR data, enforce kind checks, isolate repositories and support many-to-many links, detach and replay. |
+| B.11.2 | Observe issue changes within the shared budget | B.11.1, B.10.2 | Capture title, state, closure reason, reopen, labels, assignees and comment activity. Exercise gaps and mixed PR and issue traffic without a second request allowance. |
+| B.11.3 | Link and inspect issues from the CLI | B.11.2, B.10.3 | Support signed link-issue, issue-links, unlink, preview and schema examples. Test repository scope, wrong kind, retry and replay from a remote agent. |
+| B.11.4 | Show issues in the flow and task sheet | B.11.2, B.10.5 | Use distinct issue icons, labels, timestamps, one shared node and tracking lines. Support add, remove, refresh and What’s new. Test touch, keyboard, folded parents and stale evidence. |
+| B.11.5 | Qualify issue lifecycle and rollout | B.11.3, B.11.4, B.10.6 | Verify close, not planned, reopen, comment, unlink, permission loss and old client compatibility. Confirm tasks remain unchanged and receipts remain scoped. |
+
+##### B.12 · Catch up across a space on demand
+
+Let an agent explain changed tasks across an authorised space without selecting a canvas or running a schedule. A fresh conversation can page through unseen PR and issue updates, inspect one task and leave all receipts intact until explicit acknowledgement.
+
+| Task | Deliverable | Depends on | Acceptance check |
+| --- | --- | --- | --- |
+| B.12.1 | Project a bounded space change feed | B.10.1 | Reuse task receipts and What’s new. Test stable paging, concurrent arrivals, shared tasks, hidden placements, gaps and revoked access. No GitHub requests on read. |
+| B.12.2 | Expose changes and scoped acknowledgement | B.12.1 | Add changes, task drill-down, cursor paging and explicit mark-seen in CLI schemas and skills. Require exact displayed cursors. Test no selection, no startup reads and no automatic clears. |
+| B.12.3 | Include issue events in the same feed | B.11.2, B.12.1 | Route issue changes through the same task receipts as PRs. Show source type, references and observed time. Verify shared links do not duplicate task counts. |
+| B.12.4 | Rehearse SDK on-call in a disposable space | B.10.6, B.11.5, B.12.2, B.12.3 | Use synthetic tracking PRs, a merge dependency, a backport task and an issue. Verify cross-machine catch-up, mixed-load fairness, draft safety, rollback and zero external writes or agent wakes. |
+
+**Release gates.** Deploy backward-compatible host reads and migrations
+before enabling writes. Pilot with disposable fixtures before upgrading
+the canvas and clients. Verify M5 Pro 1, M5 Pro 2, Mini M4 and MacBook,
+including discovery from unrelated projects in Claude and Codex. Simulate
+500 mixed references, restarts, competing links and quota exhaustion.
+Compare request counts, points and oldest due time with B.9. Stop on any
+access leak, unexpected external action, duplicate receipt or starvation.
+Disable new registrations first for rollback, drain or cancel pending
+operations and retain journal data and existing PR links. A real on-call
+migration needs a separate operator request.
+
 ### C · Metering and workflow improvement
 
 - **C.1** collects real worker usage, including delegates and failed
