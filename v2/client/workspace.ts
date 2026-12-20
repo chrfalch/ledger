@@ -89,7 +89,7 @@ Commands (planning only — no task launches or execution):
   prefs global ACTION | --space SPACE prefs REPO ACTION   See schema prefs
   --space SPACE workflow ACTION ...                  Run schema workflow for scope and consent
   --space SPACE link-pr|link-issue TASK REF ...       Run schema COMMAND for options
-  reconcile TASK_ID     Read report, parent, actual delivery requirements and handoff advice
+  reconcile TASK_ID     Read effective stage, report, parent, requirements and handoff advice
   npm-links TASK_ID     Inspect public npm releases, revisions and handoff
   pr-links TASK_ID      Inspect PR links, revisions and handoff
   apply JSON|-          Apply one low-level planning command
@@ -222,7 +222,7 @@ export function workspace(
     if (action !== 'select' && arg !== undefined) throw Error(`Unexpected argument for ${action}`);
     const inspect = ({ revision, itemIds }: { revision: number; itemIds: string[] }) => {
       if (!itemIds.length) return { revision, itemId: null, task: null };
-      const view = store.view(space.id)!;
+      const view = store.canvasSnapshot(space.id, links => observedPrs(options.inboxFile, links))!;
       const tasks = itemIds.map(id => {
         const entry = view.entries.find(e => e.item.id === id);
         if (!entry) throw Error('Selection changed, read selected again');
@@ -261,7 +261,8 @@ export function workspace(
         legacy: !update.review, link: formatTaskLink(space.id, item.id, item.title, canvasUrl) }];
     }).sort((a, b) => (a.review?.since ?? a.at) - (b.review?.since ?? b.at) || a.itemId.localeCompare(b.itemId));
   }
-  const view = action === 'show' ? store.canvasSnapshot(space.id, links => observedPrs(options.inboxFile, links))!
+  const view = action === 'show' || action === 'list'
+    ? store.canvasSnapshot(space.id, links => observedPrs(options.inboxFile, links))!
     : store.view(space.id)!;
   const exactEntry = (id: string) => {
     const match = view.entries.find(e => e.item.id === id);
@@ -271,7 +272,8 @@ export function workspace(
 
   if (action === 'list') {
     if (arg !== undefined) throw Error('Unexpected argument for list');
-    return view.entries.map(({ item }) => ({
+    return view.entries.map(({ item, completion }) => ({
+      ...(completion && { completion }),
       id: item.id,
       kind: item.kind,
       title: item.title,
@@ -282,7 +284,7 @@ export function workspace(
   }
   if (action === 'find') {
     if (!arg) throw Error('Expected a search query');
-    return findItems(store, space.id, arg, canvasUrl);
+    return findItems(store, space.id, arg, canvasUrl, links => observedPrs(options.inboxFile, links));
   }
   if (action === 'show') {
     if (!arg) throw Error('Expected an item ID or name');

@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
 import { PlanningGraphError, PlanningStore } from './planning.js';
 
+const planned = { stage: 'Planned', automatic: false, eligible: false, needsLocalWork: false, reasons: [] };
 const create = { operation: 'a', id: 'one', action: 'create', kind: 'idea', title: 'Measure startup' } as const;
 function file(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), 'v2-test-'));
@@ -117,19 +118,19 @@ test('spaces reopen with independent layouts and current shared items', t => {
   const store = PlanningStore.open(path);
   t.after(() => store.close());
   assert.deepEqual(store.listSpaces(), [backlog, space]);
-  assert.deepEqual(store.view(spaceId), { space, entries: [{ item, placement: layout }] });
-  assert.deepEqual(store.view(backlog.id), { space: backlog, entries: [{ item, placement: otherLayout }] });
+  assert.deepEqual(store.view(spaceId), { space, entries: [{ item, placement: layout, completion: planned }] });
+  assert.deepEqual(store.view(backlog.id), { space: backlog, entries: [{ item, placement: otherLayout, completion: planned }] });
   assert.deepEqual(store.history(itemId), [idea, task, item]);
   assert.deepEqual(store.apply(createSpace), originalSpace);
   assert.deepEqual(store.apply(add), placed);
   assert.deepEqual(store.apply({ ...update, position: { y: 42.25, x: -12.5 } }), layout);
-  assert.deepEqual(store.view(spaceId), { space, entries: [{ item, placement: layout }] });
+  assert.deepEqual(store.view(spaceId), { space, entries: [{ item, placement: layout, completion: planned }] });
   const reset = store.apply({
     ...update, operation: 'reset-layout', revision: layout.revision, position: null, folded: false, bookmarked: false,
   });
   assert.deepEqual(reset, { ...placed, revision: 3 });
-  assert.deepEqual(store.view(spaceId), { space, entries: [{ item, placement: reset }] });
-  assert.deepEqual(store.view(backlog.id), { space: backlog, entries: [{ item, placement: otherLayout }] });
+  assert.deepEqual(store.view(spaceId), { space, entries: [{ item, placement: reset, completion: planned }] });
+  assert.deepEqual(store.view(backlog.id), { space: backlog, entries: [{ item, placement: otherLayout, completion: planned }] });
 });
 
 test('stale and reused operations cannot change a placement or a space', t => {
@@ -279,7 +280,7 @@ test('inline rows keep insertion order, check revisions, and replay across conne
   assert.throws(() => store.apply({ ...editRow, title: 'Different' }), /reused/);
   assert.deepEqual(store.apply({ ...addRow, completed: false }), first);
   assert.deepEqual(store.apply(editRow), edited);
-  assert.deepEqual(store.view(space.id), { space, entries: [{ item: task, placement, rows: [edited, second] }] });
+  assert.deepEqual(store.view(space.id), { space, entries: [{ item: task, placement, completion: { ...planned, stage: 'Verified', eligible: true }, rows: [edited, second] }] });
   assert.deepEqual(store.history(task.id).map(item => item.revision), [1, 2]);
 });
 
@@ -768,7 +769,7 @@ test('createAndPlace commits ideas and tasks atomically and rolls back failed pl
   assert.deepEqual(store.getPlacement('canvas', createdTask.id), taskPlacement);
   assert.deepEqual(store.view('canvas'), {
     space: canvas,
-    entries: [{ item: idea, placement: ideaPlacement }, { item: createdTask, placement: taskPlacement }],
+    entries: [{ item: idea, placement: ideaPlacement }, { item: createdTask, placement: taskPlacement, completion: planned }],
   });
   assert.deepEqual(store.history(idea.id), [idea]);
   assert.deepEqual(store.history(createdTask.id), [createdTask]);

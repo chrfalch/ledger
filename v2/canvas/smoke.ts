@@ -552,7 +552,7 @@ try {
   await edge.nth(1).waitFor({ state: 'attached' });
   assert.equal(await page.locator('.card').count(), stateItems.length);
   await selectLine('[data-id="dependency:st-checked:st-open"]', 'Open planned task waits for Task with checked checklist');
-  // Checklist completion must stay distinct from report states (partial or full checklist stays 'planned').
+  // A partial checklist stays planned.
   assert.equal(await node('st-idea').locator('.card').getAttribute('data-state'), 'idea');
   assert.equal(await node('st-open').locator('.card').getAttribute('data-state'), 'planned');
   assert.equal(await node('st-checked').locator('.card').getAttribute('data-state'), 'planned');
@@ -561,11 +561,11 @@ try {
   assert.equal(await node('st-blocked').locator('.card').getAttribute('data-state'), 'blocked');
   assert.equal(await node('st-verified').locator('.card').getAttribute('data-state'), 'verified');
 
-  // Check the second row on st-checked -> 2/2 checked, still 'planned' (not 'verified' or 'working').
+  // Finishing a checklist verifies its task and leaves its consumer planned.
   await node('st-checked').getByRole('checkbox', { name: 'Step two' }).click();
-  await node('st-checked').getByText('2/2 checked').waitFor();
-  assert.equal(await node('st-checked').locator('.card').getAttribute('data-state'), 'planned');
-  assert.equal(await node('st-checked').locator('.progress.all-checked').count(), 1);
+  await node('st-checked').locator('.card[data-state="verified"]').waitFor();
+  assert.match((await node('st-checked').locator('.card').getAttribute('aria-label'))!, /2 of 2 subtasks checked/);
+  assert.equal(await node('st-open').locator('.card').getAttribute('data-state'), 'planned');
 
   // Accessible labels on cards, compact chips, and icon-only buttons.
   const workingLabel = await node('st-working').locator('.card').getAttribute('aria-label');
@@ -691,14 +691,14 @@ try {
     const verifiedChip = v.verified.chips.find(c => c.cls.includes('Verified'))!;
     assert.ok(verifiedChip, 'verified badge');
     assert.equal(v.deferred.borderStyle, 'dotted', `${theme}: deferred border must be dotted`);
-    assert.deepEqual(v.checked.bg, v.open.bg, `${theme}: 2/2 checked task keeps planned surface`);
-    assert.deepEqual(v.checked.border, v.open.border, `${theme}: 2/2 checked task keeps planned border`);
+    assert.deepEqual(v.checked.bg, v.verified.bg, `${theme}: 2/2 checked task gets verified surface`);
+    assert.deepEqual(v.checked.border, v.verified.border, `${theme}: 2/2 checked task gets verified border`);
     assert.notDeepEqual(v.working.bg, v.checked.bg, `${theme}: working card distinct from checked task`);
     assert.notDeepEqual(v.review.bg, v.working.bg, `${theme}: review card distinct from working`);
     assert.notDeepEqual(v.review.bg, v.idea.bg, `${theme}: review card distinct from idea`);
     // Verified recedes with no shadow like v1 done.
     assert.equal(v.verified.boxShadow, 'none', `${theme}: verified card should have no shadow`);
-    assert.notDeepEqual(v.verified.bg, v.checked.bg, `${theme}: verified card distinct from checked planned task`);
+    assert.notDeepEqual(v.verified.bg, v.open.bg, `${theme}: verified card distinct from planned task`);
     // Every chip across all cards reaches WCAG AA (>= 4.5:1) and fits cleanly inside its card.
     for (const [name, info] of Object.entries(v)) {
       if (name === 'surface' || !('chips' in info)) continue;

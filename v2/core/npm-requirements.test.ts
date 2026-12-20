@@ -66,7 +66,8 @@ test('only exact fresh publications and handoff make a task ready, verification 
   versions['2.0.0']={version:'2.0.0'};
   db.exec('UPDATE npm_cache SET attempted=0,due=0');
   await observer.refresh(link.name);
-  assert.ok(readyForVerification(entry()));
+  assert.equal(displayStage(entry()), 'Verified');
+  assert.ok(entry().completion?.eligible);
   assert.deepEqual(store.attention(),[]);
   verify();
   assert.deepEqual(store.attention().map(a=>a.task).sort(),['one','two']);
@@ -80,7 +81,8 @@ test('PR and npm gates compose, and loss of integrity is a blocker', async t => 
   handoff();
   const observer = new NpmObserver(db,{fetch:async()=>Response.json({name:link.name,versions:{[link.version]:{version:link.version,dist:{integrity:'first'}}}})});
   await observer.refresh(link.name);
-  assert.ok(readyForVerification(entry()));
+  assert.equal(displayStage(entry()), 'Verified');
+  assert.ok(entry().completion?.eligible);
   store.applyPrRequirement({action:'link-pr',spaceId:'s',taskId:'release',revision:0,operation:'pr',kind:'delivery',
     pr:{forge:'github.com',repo:'team/repo',repoId:'1',number:1},base:'main'});
   assert.equal(readyForVerification(entry()),false);

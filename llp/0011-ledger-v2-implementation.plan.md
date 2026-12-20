@@ -438,6 +438,17 @@ Add canvas controls and qualify the complete handoff before rollout.
    tool and separate downstream bump, pending evidence and interrupted retry.
    No live task corrections or releases are part of this trial.
 
+#### B.19 · Verify tasks when requirements are met
+
+Follow [LLP 0017](0017-automatic-completion.decision.md). Agree on one decision
+and reason format, then work in parallel.
+
+- **B.19.1** Resolve task eligibility and outstanding requirements across the graph.
+- **B.19.2** Record host transitions, recover after restart and preserve attention.
+- **B.19.3** Show outstanding requirements and local completion on the canvas.
+- **B.19.4** Align CLI reads and handoff guidance across machines.
+- **B.19.5** Qualify the complete flow, including reopened requirements.
+
 ### C · Metering and workflow improvement
 
 - **C.1** collects real worker usage, including delegates and failed

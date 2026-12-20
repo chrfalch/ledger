@@ -147,3 +147,19 @@ test('required release incidents survive verification, preserve other receipts a
     operation: 'track', name: 'shared', version: '2.0.0', revision: 1, kind: 'tracking' });
   assert.deepEqual(store.attention(), []);
 });
+
+test('configured host settles all spaces even without registry links and stops between spaces', { timeout: 5000 }, async t => {
+  const { startNpmObserver } = await import('./npm-tick.js');
+  const { db } = fixture(t);
+  const seen: string[] = [];
+  const path = String(db.prepare('PRAGMA database_list').get()!.file);
+  await new Promise<void>(resolve => {
+    const stop = startNpmObserver(path, () => ['one', 'two', 'three'], space => {
+      seen.push(space);
+      if (space === 'two') { stop(); resolve(); }
+    });
+    t.after(stop);
+  });
+  assert.deepEqual(seen, ['one', 'two']);
+  assert.equal(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='npm_cache'").get(), undefined);
+});

@@ -1,5 +1,5 @@
 import type { SpaceView } from '../core/planning.js';
-import { readyForVerification, usesChildProgress } from '../core/parent-progress.js';
+import { displayStage, readyForVerification, usesChildProgress } from '../core/parent-progress.js';
 import { visibleTaskIds } from '../core/visibility.js';
 import type { LogLine } from '../server/changes.js';
 
@@ -28,6 +28,7 @@ export function reviewContext(entries: Entry[]) {
 
 export function nextCheck(entry: Entry, entries: Entry[], visible: boolean) {
   if (!visible) return 'Unfold the parent to inspect progress.';
+  if (entry.completion?.stage === 'Verified') return;
   if (readyForVerification(entry))
     return usesChildProgress(entry) ? 'Check subtask evidence before verifying.' : 'Check delivery evidence before verifying.';
   const report = entry.updates?.[0];
@@ -38,8 +39,7 @@ export function nextCheck(entry: Entry, entries: Entry[], visible: boolean) {
   for (const id of entry.dependencyIds) {
     const other = allowed.has(id) && entries.find(e => e.item.id === id);
     if (!other) return 'Prerequisite status unknown in this view.';
-    // Child summaries and PR gates cannot verify a prerequisite.
-    const stage = other.updates?.[0]?.stage;
+    const stage = other.completion ? displayStage(other) : other.updates?.[0]?.stage;
     if (stage !== 'Verified') return 'Check prerequisite · ' + other.item.title + ' · ' + (stage ?? 'No report');
   }
 }

@@ -104,7 +104,8 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
   const report = data.updates?.[0];
   const derived = usesChildProgress(data) || stage !== report?.stage || label !== stage;
   const latest = stage && (derived
-    ? { stage, agent: usesChildProgress(data) ? 'Children' : 'PR', note: deliveryNote(data) || count }
+    ? { stage, agent: usesChildProgress(data) ? 'Children' : data.completion ? 'Requirements' : 'PR',
+        note: data.completion?.reasons.join(' · ') || deliveryNote(data) || count || 'All requirements met' }
     : report);
   const checklist = rows.filter(row => !row.promoted);
   const done = checklist.filter(row => row.completed).length;

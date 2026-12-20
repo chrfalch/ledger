@@ -84,7 +84,8 @@ function simulate(store: PlanningStore, inbox: FollowStore, inboxFile: string) {
   assert.deepEqual(store.readPrRequirements(space), { links: [], handoffs: [] });
   assert.deepEqual(snapshot(), before);
   store.writeBatch(register);
-  assert.deepEqual(store.view(space), before);
+  const unchanged = () => store.view(space)!.entries.map(({delivery, completion, ...entry}) => entry);
+  assert.deepEqual(unchanged(), before.entries.map(({delivery, completion, ...entry}) => entry));
   const parent = () => current(root.item.id);
   const fourth = pulls[3];
   const requirement = () => current(fourth.taskId).delivery!.requirements[0].outcome;
@@ -108,20 +109,21 @@ function simulate(store: PlanningStore, inbox: FollowStore, inboxFile: string) {
     assert.equal(readyForVerification(parent()), false);
     for (const pull of pulls) pull.observe('merged');
     assert.equal(requirement(), 'satisfied');
-    assert.ok(pulls.every(p => readyForVerification(current(p.taskId))));
-    assert.ok(readyForVerification(parent()));
-    assert.equal(parent().childrenProgress?.verified, 3);
+    assert.ok(pulls.every(p => displayStage(current(p.taskId)) === 'Verified'));
+    assert.equal(parent().completion?.eligible, false);
+    assert.equal(parent().childrenProgress?.verified, 7);
     assert.equal(displayStage(current(docs.item.id)), undefined);
-    assert.equal(displayStage(current(fourth.taskId)), 'Waiting');
+    assert.equal(displayStage(current(fourth.taskId)), 'Verified');
     assert.equal(parent().updates?.[0].stage, 'Working');
   });
   // Compare the entire planning projection, including placement, dependency
   // revisions, ordered rows, descriptions, history and original report states.
-  assert.deepEqual(store.view(space), before);
+
+  assert.deepEqual(unchanged(), before.entries.map(({delivery, completion, ...entry}) => entry));
   return { tasks: before.entries.length, orderedChildren: children.length, urls: pulls.map(p => p.url),
     syntheticEvidence: true, previewRolledBack: true, planningUnchanged: true,
-    independentParent: 'Working', containerAfterReopen: 'Waiting', verifiedAfterMerge: 3,
-    docsWaitingForVerificationOf: fourth.taskId, explicitContainer: root.item.containerOnly ?? null };
+    independentParent: 'Working', containerAfterReopen: 'Waiting', verifiedAfterMerge: 7,
+    docsUnlockedBy: fourth.taskId, explicitContainer: root.item.containerOnly ?? null };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

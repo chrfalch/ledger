@@ -412,7 +412,7 @@ test('three signed delivery gates require current evidence and a separate local 
   const observed = Date.now();
   assert.ok(observed > baseline);
   inbox.observe(pr(1), { ...observation, at: observed, reviewEvidence: { ...reviewEvidence, submittedAt: observed } });
-  assert.equal(readyForVerification(await entry()), true);
+  assert.equal(displayStage(await entry()), 'Verified');
   inbox.observe(pr(3), { ...observation, at: at + 1, checksEvidence: { ...checksEvidence, at: at + 1, required: ['failed'] } });
   assert.equal(displayStage(await entry()), 'Blocked');
   inbox.gap(pr(3), at + 2);

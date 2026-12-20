@@ -1,4 +1,4 @@
-# Ledger Everywhere 0.25.0
+# Ledger Everywhere 0.26.0
 
 All-spaces planners can run `reviews [PARENT_ID]` for pending requests, including folded tasks. New Review reports require a reviewer, check and evidence as shown in the skill.
 
@@ -50,6 +50,11 @@ requires the original authority. If still pending, retain the operation ID.
 Use read-only `ledger-v2 --space SPACE reconcile TASK_ID` at handoff, even
 for past work. Check the actual report, parent, requirements and local
 completion. A pending request or description URL cannot satisfy a PR gate.
+Use `stage` and `parent.stage` for effective state. The last report has
+`reportedStage` and `reportRevision` (null and 0 if absent). Check
+`completion.reasons` for outstanding work and `completion.needsLocalWork`
+for independent work. A group or checklist can finish automatically.
+Record required checks as rows before handing off. A read writes no report.
 
 ## Public npm releases
 
@@ -158,8 +163,8 @@ Use Node 22+ on a trusted operator account with Tailscale access to the
 canvas. From this directory, package the release with
 
 ```sh
-COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.25.0.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs skill/SKILL.md README.md PILOT.md
-shasum -a 256 ledger-everywhere-0.25.0.tgz
+COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.26.0.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs skill/SKILL.md README.md PILOT.md
+shasum -a 256 ledger-everywhere-0.26.0.tgz
 ```
 
 Transfer the archive privately. Compare its SHA-256 with the approved

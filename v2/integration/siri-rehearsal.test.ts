@@ -34,8 +34,8 @@ test('repeat a four-PR stack rehearsal without writing to the source or releasin
   } finally { store.close(); }
   const before = readFileSync(file);
   const result = rehearseSiri(file);
-  assert.equal(result.docsWaitingForVerificationOf, 'pr4');
-  assert.equal(result.verifiedAfterMerge, 3);
+  assert.equal(result.docsUnlockedBy, 'pr4');
+  assert.equal(result.verifiedAfterMerge, 7);
   assert.deepEqual(rehearseSiri(file), result);
   assert.deepEqual(readFileSync(file), before);
   assert.deepEqual(readdirSync(dir), ['input.sqlite']);

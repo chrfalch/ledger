@@ -43,8 +43,8 @@ export function inspectPrLinks(store: PlanningStore, spaceId: string, taskId: st
   return withEvidence(taskId, store.readPrRequirements(spaceId, taskId), file);
 }
 
-function withEvidence(taskId: string, { links, handoffs }: ReturnType<PlanningStore['readPrRequirements']>, file?: string) {
-  const observations = observedPrs(file, links);
+function withEvidence(taskId: string, { links, handoffs }: ReturnType<PlanningStore['readPrRequirements']>, file?: string,
+  observations = observedPrs(file, links)) {
   const now = Date.now();
   return { taskId, handoffs, links: links.map(link => {
     if (link.removed) return link;
@@ -59,8 +59,14 @@ function withEvidence(taskId: string, { links, handoffs }: ReturnType<PlanningSt
 // Only assess registered requirements. Intent and independent acceptance
 // criteria need the caller's judgement, even when every link is satisfied.
 export function reconcile(store: PlanningStore, spaceId: string, taskId: string, file?: string) {
-  const { pr, ...task } = store.handoffSnapshot(spaceId, taskId);
-  const { links: prLinks, handoffs } = withEvidence(taskId, pr, file);
+  let observations: ReturnType<typeof observedPrs> | undefined;
+  const { pr, ...task } = store.handoffSnapshot(spaceId, taskId, links => {
+    observations = observedPrs(file, links);
+    return observations;
+  });
+  const stage = task.completion?.stage ?? task.stage;
+  const reportedStage = task.report?.stage ?? null;
+  const { links: prLinks, handoffs } = withEvidence(taskId, pr, file, observations);
   const localWorkComplete = handoffs[0]?.localWorkComplete ?? false;
   const outcomes = prLinks.flatMap(link =>
     !link.removed && link.kind === 'delivery' && 'evidence' in link && 'outcome' in link.evidence
@@ -75,18 +81,20 @@ export function reconcile(store: PlanningStore, spaceId: string, taskId: string,
     const references = task.missingLlps.map(id => 'LLP ' + id).join(', ');
     advisories.push('Missing document links for ' + references + '. Confirm the relevant sections and add them to description.links on the governing task.');
   }
-  if (!task.reportRevision) advisories.push('No progress report. Record the evidenced stage for work already underway.');
+  if (stage === 'Planned' && !task.reportRevision) advisories.push('No progress report. Record the evidenced stage for work already underway.');
+  const localOnly = task.completion?.needsLocalWork && task.completion.reasons.length === 1;
+  if ((localOnly || outcomes.length) && !localWorkComplete && stage !== 'Verified')
+    advisories.push('Local work is incomplete or unconfirmed. Use set-pr-handoff only when all local work is complete.');
   if (!outcomes.length) {
     if (prLinks.length || task.npmLinks.length) advisories.push('No active delivery requirement. If delivery is intended, confirm registration and read back the condition. Tracking never gates delivery.');
   } else {
-    if (task.stage === 'Verified' && outcomes.some(outcome => outcome !== 'satisfied'))
+    if (reportedStage === 'Verified' && !task.completion?.automatic && outcomes.some(outcome => outcome !== 'satisfied'))
       advisories.push('Verified conflicts with current delivery evidence. Check for changed conditions or an incorrect report.');
-    if (!localWorkComplete) advisories.push('Local work is incomplete or unconfirmed. Use set-pr-handoff only when all local work is complete.');
     if (outcomes.includes('blocked')) advisories.push('Delivery is blocked. Check the cause and record a resume condition.');
-    if (outcomes.includes('unknown')) advisories.push('Delivery evidence is unknown or stale. Recheck before claiming completion.');
-    if (outcomes.includes('waiting')) advisories.push('Delivery is pending. Use Waiting if only external work remains.');
-    if (outcomes.every(outcome => outcome === 'satisfied') && task.stage !== 'Verified')
+    if (outcomes.includes('unknown') && !(stage === 'Verified' && task.completion?.automatic)) advisories.push('Delivery evidence is unknown or stale. Recheck before claiming completion.');
+    if (outcomes.includes('waiting') && (stage === 'Planned' || stage === 'Working')) advisories.push('Delivery is pending. Use Waiting if only external work remains.');
+    if (outcomes.every(outcome => outcome === 'satisfied') && stage !== 'Verified')
       advisories.push('Delivery conditions are satisfied. Check remaining acceptance criteria and read back the resulting stage.');
   }
-  return { ...task, prLinks, localWorkComplete, handoffRevision: handoffs[0]?.revision ?? 0, advisories };
+  return { ...task, stage, reportedStage, prLinks, localWorkComplete, handoffRevision: handoffs[0]?.revision ?? 0, advisories };
 }

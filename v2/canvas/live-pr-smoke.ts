@@ -50,6 +50,7 @@ try {
   await pulls.getByText('Draft',{exact:true}).waitFor();
   await pulls.getByText('Waiting to be marked ready for review', { exact:true }).waitFor();
   await page.locator('.task-reason').getByText(/Requires merge · Waiting to be marked ready for review/).waitFor();
+  assert.equal(await page.locator('.completion-reasons').count(), 0);
   await pulls.getByText('CI · pending').waitFor();
   await page.getByLabel('Add field').selectOption('goal');
   const goal = page.getByRole('textbox',{name:'Goal'});
@@ -72,6 +73,9 @@ try {
   snapshot = { ...snapshot, at:Date.now()-3600000 };
   await pulls.getByText('Last CI · passed').waitFor();
   await page.locator('.task-reason').getByText(/stale PR evidence/).waitFor();
+  snapshot = { ...snapshot, at: Date.now(), state: 'merged', merged: true };
+  await page.locator('.sheet-toolbar').getByText('Verified', { exact: true }).waitFor();
+  assert.equal(await page.locator('.task-reason, .completion-reasons').count(), 0);
   assert.equal(await goal.inputValue(), 'Unfinished draft');
   assert.deepEqual(posts, [['/api/spaces/s/items/sample/pr-refresh', {repoId:pr.repoId, number:42}]]);
   await goal.press('Control+Enter');

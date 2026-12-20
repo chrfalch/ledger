@@ -75,8 +75,12 @@ Include this test plan in worker briefs and use it for your own changes.
   after moving tasks. Repair confirmed omissions within scope or flag them.
 - Run read-only `--space SPACE reconcile TASK_ID` for each affected task,
   including retrospective entries. Compare the report, parent, PR and npm
-  requirements and local completion with the evidence. A new record alone
-  stays Planned. Record the evidenced stage within scope and recheck edits.
+  requirements and local completion with the evidence. Under LLP 0017,
+  `stage` is effective and `reportedStage` is the latest report or null.
+  Check `completion.reasons` and `needsLocalWork` before handing off.
+  Model runtime checks as checklist rows. Respect explicit holds and
+  coordinator verification. Avoid duplicate Verified reports on groups
+  and checklists that finish automatically. Recheck edits by revision.
 - Use Working only for active work. If quota, access or another prerequisite
   prevents progress, report Blocked with the cause and a concrete resume check.
 - On the delivery task, inspect `pr-links TASK` and register the actual PR

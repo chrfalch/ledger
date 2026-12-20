@@ -458,10 +458,10 @@ export async function run(origin, space, args, canvas) {
   const header = { space, title: view.space.title, ...(parentSpaceId && { parentSpaceId }), context };
   if (action === 'doctor') return { ...header, online: true, items: entries.size };
 
-  function summary({ item, updates }) {
+  function summary({ item, updates, completion }) {
     const { id, title, kind, parentId } = item;
     const latest = updates?.[0];
-    return { id, title, kind, parentId, url: link(id),
+    return { id, title, kind, parentId, url: link(id), ...(action !== 'recap' && completion && { completion }),
       latest: latest && { ...latest, at: new Date(latest.at).toISOString() } };
   }
   if (action === 'tree') {
@@ -923,7 +923,7 @@ export function schema(args = []) {
     throw Error('Expected ' + usage + (shapes ? '. Valid actions: ' + Object.keys(shapes).join(', ') : ''));
   if (command === 'reconcile') return {
     command, usage: 'reconcile TASK_ID', llp: llpGuidance,
-    rules: 'Read-only handoff check for a placed task. Compare the latest report, parent, local completion and active PR/npm conditions against the intended work. Ignore removed links. A pending registration is unfinished. Check acceptance before reporting or setting local completion. Read back after corrections.',
+    rules: 'Read-only handoff check for a placed task. stage and parent.stage are effective. reportedStage is null without a report. Use reportRevision for edits. Check completion.reasons, needsLocalWork, eligible and automatic before handoff. Compare the latest report, parent, local completion and active PR/npm conditions against the intended work. Ignore removed links. A pending registration is unfinished. Check acceptance before reporting or setting local completion. Read back after corrections.',
   };
   if (command === 'npm-links') return { command, usage: 'npm-links TASK_ID', rules: npmRules };
   if (command === 'pr-links') return { command, usage: 'pr-links TASK_ID',
@@ -949,7 +949,7 @@ export function schema(args = []) {
   if (command === 'apply') {
     const prRules = 'Read pr-links TASK_ID first. Use link-pr to attach or change a PR. Use a fresh, explicitly refreshed observation for the repository ID and delivery base. Delivery defaults to merge. Review requires a new submission after registration. Approval and checks require current policy evidence. Tracking imposes no requirement. Description URLs are passive.';
     if (['link-npm', 'unlink-npm', 'refresh-npm'].includes(name)) return { ...info, types, rules: npmRules, actions };
-    if (name === 'set-pr-handoff') return { ...info, types, rules: 'Local completion applies to all PR and npm delivery requirements on this task.', actions };
+    if (name === 'set-pr-handoff') return { ...info, types, rules: 'Hand off independent local work only after meeting local criteria. This applies to the task and all PR and npm delivery requirements. Children, rows and prerequisites still count.', actions };
     const prAction = ['link-pr', 'unlink-pr'].includes(name);
     return { ...info, types, rules: prAction ? prRules : name ? rules : rules + ' ' + prRules + ' ' + npmRules, actions };
   }

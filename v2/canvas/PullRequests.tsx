@@ -25,7 +25,7 @@ function content(pr: ExternalNode) {
       kind: 'npm', label: 'npm release ' + reference(pr), title: name,
       header: <a className="npm-release-link" href={`https://www.npmjs.com/package/${name}/v/${version}`}
         target="_blank" rel="noopener noreferrer" aria-label={'Open ' + reference(pr) + ' on npm'}>
-        <svg aria-hidden="true" viewBox="0 0 16 5" width="48" height="15" fill="currentColor">
+        <svg aria-hidden="true" viewBox="0 0 16 5" width="36" height="11.25" fill="currentColor">
           <path d="M0 0h4v4H3V1H2v3H0Z" />
           <path fillRule="evenodd" d="M5 0h4v4H7v1H5ZM7 1v2h1V1Z" />
           <path d="M10 0h6v4h-1V1h-1v3h-1V1h-1v3h-2Z" />

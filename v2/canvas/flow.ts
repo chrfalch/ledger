@@ -38,10 +38,12 @@ export function cardRepository({ item }: CardBox['entry']) {
   return item.kind === 'task' ? item.description?.repository : undefined;
 }
 
-export function flowSummary({ item, updates }: CardBox['entry']) {
+export function flowSummary({ item, updates, completion }: CardBox['entry']) {
   if (item.kind !== 'task') return '';
   const { goal, context } = item.description ?? {};
-  return [goal, context, updates?.[0]?.note].map(text => text?.trim())
+  const report = updates?.[0];
+  const oldWait = report?.stage === 'Waiting' && completion && (completion.stage !== 'Waiting' || completion.needsLocalWork);
+  return [goal, context, oldWait ? undefined : report?.note].map(text => text?.trim())
     .find(text => text && text !== item.title) ?? '';
 }
 

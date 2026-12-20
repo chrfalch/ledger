@@ -27,7 +27,8 @@ const catalogue: Record<string, string> = {
   '0013-space-hierarchy.decision.md': 'Organise spaces as a tree',
   '0014-actionable-attention.decision.md': 'Actionable attention',
   '0015-npm-releases.plan.md': 'npm releases as delivery requirements',
-  '0016-task-llp-references.decision.md': 'Trace tasks to their plans and decisions'
+  '0016-task-llp-references.decision.md': 'Trace tasks to their plans and decisions',
+  '0017-automatic-completion.decision.md': 'Verify work when its requirements are met'
 };
 
 export function parseLlp(url: string, sourceId: string): LlpReference | undefined {

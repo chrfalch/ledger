@@ -117,6 +117,11 @@ arbitrary spaces without changing the wrapper:
 
 - `"$plan" --space SPACE reconcile TASK_ID` reads the report, parent,
   active requirements, local completion and advisories without editing.
+  Use `stage` and `parent.stage` for effective state. The last report has
+  `reportedStage` and `reportRevision` (null and 0 if absent). Check
+  `completion.reasons` for outstanding work and `completion.needsLocalWork`
+  for independent work. A group or checklist can finish automatically.
+  Record required checks as rows before handing off. A read writes no report.
   Check this before returning, including for tasks created after delivery.
   A pending registration needs an authorised retry. Use `--wait` on
   `link-pr` or `link-status OPERATION` for a single bounded retry.

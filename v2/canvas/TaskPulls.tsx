@@ -288,10 +288,12 @@ function Pulls({ entry, view, disabled, save, refresh, addRequest }: Props) {
   }
   const empty = addRequest !== undefined && !active.length && !suggestions.length;
   const npmRequired = entry.npmLinks?.some(link => link.kind === 'delivery');
-  if (empty && !npmRequired && !draft && !loadError && !complete && !error) return null;
-  return <fieldset id="task-pulls" className="task-pulls" aria-label="Pull requests" disabled={disabled || busy} data-unsaved-pr={dirty}>
+  const showHandoff = entry.completion?.needsLocalWork || complete || npmRequired || active.some(link => link.kind === 'delivery');
+  if (empty && !showHandoff && !draft && !loadError && !error) return null;
+  const heading = empty && !draft && showHandoff ? 'Delivery' : 'Pull requests';
+  return <fieldset id="task-pulls" className="task-pulls" aria-label={heading} disabled={disabled || busy} data-unsaved-pr={dirty}>
     <div className="pull-line">
-      <h3>{empty && npmRequired ? 'Delivery' : 'Pull requests'}{active.length ? ' · ' + active.length : ''}</h3>
+      <h3>{heading}{active.length ? ' · ' + active.length : ''}</h3>
       {!empty && <button type="button" ref={add} className="pull-add" aria-label="Add pull request" disabled={!data || !!draft}
         onClick={event => begin(event.currentTarget, { type: 'add', text: '', choice: 'merge', operation: uuid() })}>
         <Icon name="add" />Add</button>}
@@ -325,8 +327,8 @@ function Pulls({ entry, view, disabled, save, refresh, addRequest }: Props) {
         <button type="submit" className="primary" disabled={!parsed || busy}>{draft.base ? 'Confirm delivery' : draft.host ? 'Retry' : 'Link PR'}</button>
       </div>
     </form>}
-    {data && (npmRequired || complete || active.some(link => link.kind === 'delivery')) && <div className="pull-line pull-handoff">
-      <span>{complete ? 'Local work marked complete' : 'Local work not marked complete'}</span>
+    {data && showHandoff && <div className="pull-line pull-handoff">
+      {complete ? <span>Local work marked complete</span> : !entry.completion?.needsLocalWork && <span>Local work not marked complete</span>}
       <button type="button" className="pull-add" disabled={busy || !!draft} onClick={event => {
         trigger.current = event.currentTarget;
         void run(async () => ({ action: 'set-pr-handoff', operation: handoffOperation.current, taskId: item.id,

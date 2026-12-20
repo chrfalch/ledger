@@ -53,6 +53,7 @@
 .edge-tip .pull-tip-signals { display: grid; }
 .pull-tip-signals svg { width: 13px; height: 13px; margin-right: 4px; }
 .npm-release-link {
+  min-width: 48px;
   display: inline-flex;
   align-items: center;
   height: 22px;

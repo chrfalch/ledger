@@ -442,3 +442,63 @@ test('local and portable task reads agree on inherited LLP sections and missing 
     assert.deepEqual(entry.missingLlps, ['0015']);
   }
 });
+
+test('reconcile, show, selection and tree distinguish a complete group from a reported task', async t => {
+  const { workspace, updateTree } = await import('../client/workspace.js');
+  const store = PlanningStore.memory();
+  const spaceId = 'plans';
+  store.apply({ action: 'create-space', operation: 'space', spaceId, title: 'Plans' });
+  updateTree(store, spaceId, { operation: 'tree', operations: [
+    { action: 'create-and-place', id: 'parent', title: 'Plan' },
+    { action: 'add-child', parentId: 'parent', id: 'child', title: 'Ship' },
+  ] });
+  store.report({ spaceId, itemId: 'child', revision: 0, stage: 'Working', agent: 'Tester', note: 'Started' });
+  store.report({ spaceId, itemId: 'child', revision: 1, stage: 'Verified', agent: 'Tester', note: 'Shipped' });
+  const { server, url } = await startFixtureServer(store, '.');
+  t.after(() => { server.close(); store.close(); });
+  store.canvases.sync('b'.repeat(32), spaceId);
+  const canvas = store.canvases.sync('b'.repeat(32), spaceId, { revision: 0, itemIds: ['parent'] });
+  const remote = (...args: string[]) => run(url, spaceId, ['--canvas', String(canvas.number), ...args]);
+  const local = (action: string, id?: string) => {
+    const result = workspace(store, spaceId, action, id, { canvas });
+    assert.ok(result && typeof result === 'object');
+    return result;
+  };
+  const check = local('reconcile', 'parent');
+  assert.ok('advisories' in check);
+  assert.equal(check.stage, 'Verified');
+  assert.equal(check.reportedStage, null);
+  assert.equal(check.reportRevision, 0);
+  assert.deepEqual(check.advisories, []);
+  const child = local('reconcile', 'child');
+  assert.ok('advisories' in child);
+  assert.equal(child.parent?.stage, 'Verified');
+  assert.equal(child.reportedStage, 'Verified');
+  assert.equal(child.reportRevision, 2);
+  const selected = local('selected');
+  assert.ok('task' in selected);
+  const tree = local('tree', 'parent');
+  assert.ok('root' in tree);
+  for (const entry of [selected.task, tree.root, local('show', 'parent'),
+    await remote('show', 'parent'), (await remote('selected')).selected[0], (await remote('tree', 'parent')).tasks[0]]) {
+    assert.equal(entry.completion.stage, 'Verified');
+    assert.equal(entry.completion.eligible, true);
+    assert.deepEqual(entry.completion.reasons, []);
+  }
+  assert.equal(store.handoffSnapshot(spaceId, 'parent').reportRevision, 0);
+
+  store.report({ spaceId, itemId: 'parent', revision: 0, stage: 'Working', agent: 'Tester', note: 'Additional verification' });
+  const active = local('reconcile', 'parent');
+  assert.ok('advisories' in active);
+  assert.equal(active.completion?.needsLocalWork, true);
+  assert.match(active.advisories.join(' '), /set-pr-handoff/);
+  const { applyPrEdit } = await import('../client/pr-links.js');
+  applyPrEdit(store, spaceId, { action: 'set-pr-handoff', taskId: 'parent', operation: 'done',
+    revision: 0, localWorkComplete: true });
+  const complete = local('reconcile', 'parent');
+  assert.ok('advisories' in complete);
+  assert.equal(complete.stage, 'Verified');
+  assert.equal(complete.reportedStage, 'Working');
+  assert.equal(complete.reportRevision, 1);
+  assert.deepEqual(complete.advisories, []);
+});

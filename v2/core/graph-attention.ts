@@ -97,14 +97,27 @@ function eligible(stage?: Stage) {
 // after an upgrade, retries and unchanged reports never manufacture transitions.
 export function reported(db: DatabaseSync, input: Report,
   before: Map<string, Gate>, after: Map<string, Gate>) {
-  const { spaceId: space, itemId, stage } = input;
-  if (stage === 'Blocked') raise(db, space, itemId, 'blocked', 'Task blocked · ' + input.note);
-  else if (stage === 'Review') raise(db, space, itemId, 'decision', 'Review requested · ' + input.review!.check);
-  else resolve(db, space, itemId);
+  reportBatch(db, input.spaceId, [input], before, after, input.itemId);
+}
+
+// Handle all local decisions first and compare dependent gates only once.
+// Replaying the same before/after pair per report would duplicate alerts.
+export function reportBatch(db: DatabaseSync, space: string, inputs: Report[],
+  before: Map<string, Gate>, after: Map<string, Gate>, manualTask?: string) {
+  for (const input of inputs) {
+    const { itemId, stage } = input;
+    // An npm incident already has an independently acknowledgeable receipt.
+    const incident = !manualTask && stage === 'Blocked' && supportsIncidents(db) &&
+      db.prepare('SELECT 1 FROM graph_attention WHERE space=? AND task=? AND source IS NOT NULL AND resolved=0')
+        .get(space, itemId);
+    if (stage === 'Blocked' && !incident) raise(db, space, itemId, 'blocked', 'Task blocked · ' + input.note);
+    else if (stage === 'Review') raise(db, space, itemId, 'decision', 'Review requested · ' + input.review!.check);
+    else resolve(db, space, itemId);
+  }
 
   for (const [task, gate] of after) {
     const prior = before.get(task);
-    if (!prior || task === itemId) continue;
+    if (!prior || task === manualTask) continue;
     if (!eligible(gate.stage) && gate.stage !== 'Working') continue;
     if (gate.ready && !prior.ready && eligible(gate.stage)) {
       raise(db, space, task, 'ready', 'All prerequisite tasks verified', []);

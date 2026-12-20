@@ -230,6 +230,7 @@ export type TreeNode = {
   completed?: boolean;
   requirements?: string[];
   description?: Item['description'];
+  completion?: SpaceEntry['completion'];
   llps?: SpaceEntry['llps'];
   missingLlps?: SpaceEntry['missingLlps'];
   link: TaskLink;
@@ -310,6 +311,7 @@ export function inspectTree(store: PlanningStore, spaceRef: string, rootRef?: st
       ...(entry.item.completed !== undefined ? { completed: entry.item.completed } : {}),
       ...(entry.item.containerOnly === undefined ? {} : { containerOnly: entry.item.containerOnly }),
       ...(entry.item.requirements ? { requirements: entry.item.requirements } : {}),
+      ...(entry.completion && { completion: entry.completion }),
       ...(entry.llps && { llps: entry.llps }),
       ...(entry.missingLlps && { missingLlps: entry.missingLlps }),
       ...(entry.item.description ? { description: entry.item.description } : {}),
@@ -352,6 +354,7 @@ export function inspectTree(store: PlanningStore, spaceRef: string, rootRef?: st
 }
 
 export type FindMatch = {
+  completion?: SpaceEntry['completion'];
   id: string;
   kind: Item['kind'];
   title: string;
@@ -362,12 +365,13 @@ export type FindMatch = {
   link: TaskLink;
 };
 
-export function findItems(store: PlanningStore, spaceRef: string, query: string, canvasUrl?: string) {
+export function findItems(store: PlanningStore, spaceRef: string, query: string, canvasUrl?: string,
+  observe?: Parameters<PlanningStore['canvasSnapshot']>[1]) {
   const trimmed = query?.trim();
   if (!trimmed) throw Error('Expected a non-empty search query');
   const base = normalizeCanvasUrl(canvasUrl);
   const space = resolveSpace(store, spaceRef);
-  const view = store.view(space.id)!;
+  const view = observe ? store.canvasSnapshot(space.id, observe)! : store.view(space.id)!;
   const lower = trimmed.toLowerCase();
   const matches: FindMatch[] = [];
 
@@ -393,6 +397,7 @@ export function findItems(store: PlanningStore, spaceRef: string, query: string,
       title: entry.item.title,
       revision: entry.item.revision,
       ...(entry.item.parentId ? { parentId: entry.item.parentId } : {}),
+      ...(entry.completion && { completion: entry.completion }),
       matchedOn,
       ...(matchedRows.length ? { matchedRows } : {}),
       link: formatTaskLink(space.id, entry.item.id, entry.item.title, base),

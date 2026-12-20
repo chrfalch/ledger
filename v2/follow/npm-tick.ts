@@ -1,3 +1,4 @@
+import { setImmediate } from 'node:timers/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { reconcileNpmIncidents } from '../core/graph-attention.js';
 import { hasNpmLinks } from '../core/npm-requirements.js';
@@ -62,19 +63,33 @@ export async function npmTick(db: DatabaseSync, options: Options = {}) {
 
 // Only the configured host starts this loop. A slow request delays the next
 // tick rather than creating overlapping workers. Shutdown lets in-flight I/O finish.
-export function startNpmObserver(path: string, settle: (space: string) => void) {
+export function startNpmObserver(path: string, spaces: () => string[], settle: (space: string) => void) {
   let stopped = false;
   const run = async () => {
     try {
       const db = new DatabaseSync(path);
       try {
         db.exec('PRAGMA busy_timeout=1000');
-        await npmTick(db, { settle: space => { if (!stopped) settle(space); } });
+        await npmTick(db);
       } finally {
         db.close();
       }
     } catch {
       console.error('npm observation tick failed. Retrying on the next cycle.');
+    }
+    // Local settlement is independent of registry availability and runs even
+    // without npm links. Yield between spaces so requests can make progress.
+    if (!stopped) {
+      try {
+        for (const space of spaces()) {
+          await setImmediate();
+          if (stopped) return;
+          try { settle(space); }
+          catch { console.error('Task settlement failed for %s. Retrying on the next cycle.', space); }
+        }
+      } catch {
+        console.error('Could not list spaces for settlement. Retrying on the next cycle.');
+      }
     }
     if (!stopped) timer = setTimeout(run, 15_000).unref();
   };

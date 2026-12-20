@@ -286,9 +286,9 @@ test('folded child evidence updates a container without revealing reports, title
   store.applyPrRequirement({ ...scope, operation: 'handoff', action: 'set-pr-handoff', localWorkComplete: true });
   assert.equal(displayStage(project('closed')), 'Blocked');
   assert.equal(displayStage(project('open')), 'Waiting');
-  assert.equal(readyForVerification(project('merged')), true);
+  assert.equal(displayStage(project('merged')), 'Verified');
   assert.equal(readyForVerification(project('merged', Date.now())), false);
-  assert.equal(displayStage(store.view(spaceId)!.entries.find(e => e.item.id === 'p')!), 'Working');
+  assert.equal(displayStage(store.view(spaceId)!.entries.find(e => e.item.id === 'p')!), 'Waiting');
 });
 
 test('historical children cannot verify a container or its prerequisites', () => {

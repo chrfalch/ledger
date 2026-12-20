@@ -130,7 +130,7 @@ try {
   assert.equal(await camera(), before);
   assert.deepEqual(store.view('s')!.entries.find(e => e.item.id === 'root')!.placement.position, { x: 120, y: 140 });
   const compile = page.locator('.react-flow__node[data-id=compile]');
-  for (const [state, label] of [['closed', 'Blocked'], ['open', 'Waiting'], ['merged', 'Ready for verification']] as const) {
+  for (const [state, label] of [['closed', 'Blocked'], ['open', 'Waiting'], ['merged', 'Verified']] as const) {
     prs[0].state = state;
     await page.getByRole('button', { name: 'Refresh', exact: true }).click();
     await compile.getByText(label, { exact: true }).waitFor();
@@ -139,7 +139,7 @@ try {
   const filter = page.getByRole('button', { name: /^Task state:/ });
   await filter.click();
   await page.getByRole('button', { name: 'Select none' }).click();
-  await page.getByRole('checkbox', { name: 'Waiting', exact: true }).check();
+  await page.getByRole('checkbox', { name: 'Verified', exact: true }).check();
   await second.waitFor({ state: 'hidden' });
   await first.waitFor();
   await edges.first().waitFor({ state: 'attached' });
@@ -256,6 +256,8 @@ try {
   assert.equal(await npm.getByRole('link').getAttribute('href'), 'https://www.npmjs.com/package/@expo/example/v/1.0.0-beta.2');
   const wordmark = npm.getByRole('link', { name: 'Open @expo/example@1.0.0-beta.2 on npm' }).locator('svg');
   assert.equal(await wordmark.evaluate(el => getComputedStyle(el).fill), await npm.evaluate(el => getComputedStyle(el).color));
+  assert.equal(await wordmark.evaluate(el => getComputedStyle(el).width), '36px');
+  assert.equal(await npm.getByRole('link').evaluate(el => el.clientWidth), 48);
   const required = edges.and(page.locator('[aria-label*="requires publication of @expo/example@1.0.0-beta.2"]'));
   await required.waitFor({ state: 'attached' });
   assert.equal(await required.locator('.react-flow__edge-path[marker-end]').count(), 1);

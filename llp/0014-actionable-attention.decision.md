@@ -25,8 +25,8 @@ starts work, completes a task, grants permission or releases a dependency.
 Keep ordinary successful observations in history. For example, a required
 merge into the intended branch is quiet when it is the only change.
 A closed unmerged PR, a tracking-only observation, an observation gap or
-a mixed update containing a comment still deserves inspection. Verification
-remains an explicit check. If the verified delivery unlocks a planned
+a mixed update containing a comment still deserves inspection. Under [LLP 0017](0017-automatic-completion.decision.md), verification
+follows satisfaction of every registered requirement and local handoff where needed. If the verified delivery unlocks a planned
 backport, the badge belongs on that backport. With no follow-up there is
 no badge. Never infer tasks from titles or repository conventions.
 

@@ -1,0 +1,71 @@
+import type { SpaceView } from './planning.js';
+import type { Update } from './progress.js';
+
+type Entry = SpaceView['entries'][number];
+type Stage = Update['stage'];
+export type Completion = {
+  stage: Stage | 'Planned';
+  eligible: boolean;
+  automatic: boolean;
+  needsLocalWork: boolean;
+  reasons: string[];
+  proof?: string;
+};
+export type CompletionContext = {
+  reports: Map<string, {revision: number; stage: string; proof?: string}>;
+  protectedTask: (id: string) => boolean;
+  proofs: Map<string, string>;
+};
+
+// A completed prerequisite enables work. It cannot stand in for doing it.
+// An explicit human or agent decision always wins over derived evidence.
+export function completion(entry: Entry, context: CompletionContext, automatic: boolean,
+  report: Stage | undefined, projected: Stage | undefined, children: number,
+  unfinished: number, unmet: number): Completion {
+  const { item, delivery } = entry;
+  const reasons: string[] = [];
+  const result = (stage: Completion['stage'], eligible = false, needsLocalWork = false): Completion =>
+    ({ stage, eligible, automatic, needsLocalWork, reasons });
+  if (report && report !== 'Working' && report !== 'Waiting') return result(report);
+
+  const checks = entry.rows?.filter(row => !row.promoted) ?? [];
+  const remaining = checks.filter(row => !row.completed).length;
+  const prs = delivery?.requirements ?? [];
+  const releases = entry.npmLinks?.filter(link => !link.removed && link.kind === 'delivery') ?? [];
+  const external = !!(prs.length || releases.length);
+  const handedOff = delivery?.localWorkComplete === true;
+  const hasWork = external || children > 0 || checks.length > 0;
+  const local = !handedOff && (external || !!delivery || item.containerOnly === false ||
+    (item.containerOnly !== true && (!!item.requirements?.length || (!!children && !!report))));
+  if (unfinished) reasons.push(unfinished === 1 ? '1 unfinished subtask' : unfinished + ' unfinished subtasks');
+  if (remaining) reasons.push(remaining === 1 ? '1 unchecked item' : remaining + ' unchecked items');
+  if (unmet) reasons.push(unmet === 1 ? '1 unmet prerequisite' : unmet + ' unmet prerequisites');
+  if (!hasWork && !automatic) {
+    if (delivery && local) reasons.push('Local work is not marked complete');
+    return result(projected ?? 'Planned', false, !!delivery && local);
+  }
+
+  const proof = context.proofs.get(item.id);
+  const previous = automatic && context.reports.get(item.id);
+  const confirmed = previous && previous.stage === 'Verified' && !!proof && previous.proof === proof;
+  let blocked = false;
+  for (const pr of prs) {
+    if (pr.outcome === 'satisfied' || (confirmed && pr.outcome === 'unknown')) continue;
+    reasons.push(pr.repo + '#' + pr.number + ' · ' + pr.reason);
+    if (pr.outcome === 'blocked') blocked = true;
+  }
+  for (const release of releases) {
+    if (release.status === 'published' || (confirmed && ['stale','unavailable'].includes(release.status))) continue;
+    reasons.push(release.name + '@' + release.version + ' · ' + release.status);
+    if (release.status === 'withdrawn' || release.status === 'changed') blocked = true;
+  }
+  if (local) reasons.push('Local work is not marked complete');
+  if (context.protectedTask(item.id)) reasons.push('Coordinator verification required');
+  if (!hasWork) reasons.push('No remaining completion evidence');
+  const eligible = reasons.length === 0;
+  let stage = projected;
+  if (blocked) stage = 'Blocked';
+  else if (eligible) stage = 'Verified';
+  else if (stage === 'Verified' || (!stage && (automatic || handedOff))) stage = 'Waiting';
+  return { ...result(stage ?? 'Planned', eligible, local), ...(proof && {proof}) };
+}

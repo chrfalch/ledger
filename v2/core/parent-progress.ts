@@ -1,3 +1,4 @@
+import { completion, type CompletionContext } from './completion.js';
 import type { SpaceView } from './planning.js';
 import type { Update } from './progress.js';
 
@@ -28,15 +29,17 @@ function derives(entry: Entry, report?: Stage) {
 }
 
 export function usesChildProgress(entry: Entry): boolean {
-  return !!entry.childrenProgress && derives(entry, entry.updates?.[0]?.stage);
+  return !!entry.childrenProgress && derives(entry, entry.completion?.automatic ? undefined : entry.updates?.[0]?.stage);
 }
 
 export function displayStage(entry: Entry) {
+  if (entry.completion) return entry.completion.stage === 'Planned' ? undefined : entry.completion.stage;
   if (entry.foldedDelivery) return entry.foldedDelivery.stage;
   return usesChildProgress(entry) ? entry.childrenProgress?.inherited : ownPath(entry, entry.updates?.[0]?.stage).stage;
 }
 
 export function readyForVerification(entry: Entry): boolean {
+  if (entry.completion) return false;
   if (entry.foldedDelivery) return !!entry.foldedDelivery.ready;
   return usesChildProgress(entry) ? !!entry.childrenProgress?.ready : !!ownPath(entry, entry.updates?.[0]?.stage).ready;
 }
@@ -55,18 +58,21 @@ function aggregate(paths: Path[]): Stage | undefined {
 // Resolve the complete space before filtering or folding. Never turn visual
 // progress into a report, a completed checklist row or a dependency release.
 export function parentProgress(entries: Entry[], reports: Map<string, Update[]>, visible: Set<string>,
-  dependencies: ReadonlyMap<string, string> = new Map()) {
+  dependencies: ReadonlyMap<string, string> = new Map(), context?: CompletionContext, journal = false) {
   const byId = new Map(entries.map(entry => [entry.item.id, entry]));
   const resolved = new Map<string, Path>();
   const unknown: Path = { incomplete: true };
 
   // A planned task is still planned. Only its contribution to an ancestor's
   // wait can follow prerequisite paths. Never infer verification this way.
-  function planned(entry: Entry): Path {
+  function prerequisites(entry: Entry): Path[] {
     const json = dependencies.get(entry.item.id);
     const ids = json ? (JSON.parse(json) as [string | null, number, number][])
       .filter(([, , removed]) => !removed).map(([id]) => id) : entry.dependencyIds ?? [];
-    const paths = ids.map(id => id ? visit(byId.get(id)) : unknown);
+    return ids.map(id => id ? visit(byId.get(id)) : unknown);
+  }
+  function planned(entry: Entry): Path {
+    const paths = prerequisites(entry);
     if (paths.some(path => path.incomplete)) return unknown;
     const stage = aggregate(paths);
     return stage === 'Waiting' || stage === 'Blocked' ? { stage } : {};
@@ -78,7 +84,10 @@ export function parentProgress(entries: Entry[], reports: Map<string, Update[]>,
     const cached = resolved.get(id);
     if (cached) return cached;
     resolved.set(id, unknown); // Do not claim a wait through a cyclic path.
-    const report = reports.get(id)?.[0]?.stage;
+    const latest = reports.get(id)?.[0];
+    const automatic = !!context && !!latest && context.reports.get(id)?.revision === latest.revision;
+    const report = automatic ? undefined : latest?.stage;
+    let unfinished = 0;
     const own = ownPath(entry, report);
     const children = entry.rows?.filter(row => row.promoted);
     let result: Path;
@@ -89,13 +98,18 @@ export function parentProgress(entries: Entry[], reports: Map<string, Update[]>,
       });
       const total = paths.length;
       const verified = paths.filter(path => path.stage === 'Verified').length;
+      unfinished = total - verified;
       const incomplete = paths.some(path => path.incomplete);
       const inherit = derives(entry, report);
       // A parent's own delivery is a separate gate, never an extra child.
       // A ready child can be verified even while a sibling waits, but a
       // parent's own delivery cannot be ready before all children finish.
       const gates = entry.delivery?.requirements.length || entry.npmLinks?.some(link => link.kind === 'delivery') ? [...paths, own] : paths;
-      const inherited = inherit ? aggregate(gates) : undefined;
+      // For attention, only pure grouping parents inherit a journal
+      // transition immediately. Other parents settle on their own tick.
+      const independent = journal && (entry.delivery || entry.rows?.some(row => !row.promoted)
+        || prerequisites(entry).some(path => path.incomplete || path.stage !== 'Verified') || entry.item.requirements?.length);
+      const inherited = inherit && !independent ? aggregate(gates) : undefined;
       const ready = inherited === 'Waiting' &&
         (paths.some(path => path.ready) || (verified === total && !!own.ready));
       if (visible.has(id)) entry.childrenProgress = {
@@ -105,10 +119,23 @@ export function parentProgress(entries: Entry[], reports: Map<string, Update[]>,
     } else {
       result = own.stage ? own : planned(entry);
     }
+    if (context && entry.item.kind === 'task') {
+      const inherit = children?.length && derives(entry, report);
+      const unmet = prerequisites(entry).filter(path => path.incomplete || path.stage !== 'Verified').length;
+      const state = completion(entry, context, automatic, report, inherit ? result.stage : own.stage,
+        children?.length ?? 0, unfinished, unmet);
+      const stage = state.stage === 'Planned' ? undefined : state.stage;
+      if (visible.has(id)) entry.completion = state;
+      if (inherit && entry.childrenProgress) {
+        entry.childrenProgress.inherited = stage;
+        delete entry.childrenProgress.ready;
+      }
+      result = stage ? { stage, incomplete: result.incomplete } : planned(entry);
+    }
     // A folded task can still be opened through What's New. Keep only
     // its status, without projecting hidden PRs or prerequisite details.
     if (!visible.has(id) && entry.delivery) {
-      const status = children?.length && derives(entry, report) ? result : own;
+      const status = context || (children?.length && derives(entry, report)) ? result : own;
       entry.foldedDelivery = { stage: status.stage, ready: status.ready };
     }
     resolved.set(id, result);

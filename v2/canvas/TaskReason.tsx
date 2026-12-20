@@ -9,6 +9,7 @@ type Reason = {
   short: string;
   target?: 'task-npm' | 'task-pulls' | 'task-dependencies';
   report?: true;
+  local?: true;
   delivery?: { label: string; reason: string };
 };
 
@@ -52,12 +53,16 @@ export function taskReason(entry: Entry, byId: ReadonlyMap<string, Entry>): Reas
     const text = title ? stage + ' subtask · ' + title : stage + ' through subtasks';
     return { text, short: text, target: 'task-dependencies' };
   }
+  if (entry.completion?.needsLocalWork) {
+    const text = 'Local work is not marked complete';
+    return { text, short: text, target: 'task-pulls', local: true };
+  }
   return manual;
 }
 
 export function TaskReason({ entry, reason }: { entry: Entry; reason: Reason }) {
   const { text, target } = reason;
-  const jumpLabel = target === 'task-npm' ? 'View releases' : target === 'task-pulls' ? 'View PRs' : reason.report ? 'Prerequisites' : 'View subtasks';
+  const jumpLabel = reason.local ? 'Local work' : target === 'task-npm' ? 'View releases' : target === 'task-pulls' ? 'View PRs' : reason.report ? 'Prerequisites' : 'View subtasks';
   function jump() {
     const section = target && document.getElementById(target);
     if (!section) return;

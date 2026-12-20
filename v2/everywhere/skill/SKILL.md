@@ -355,7 +355,13 @@ unchanged base under equivalent conditions. Otherwise report it as unresolved.
 Before returning from task edits, including work recorded after the fact,
 run read-only `--space SPACE reconcile TASK_ID`. Compare the report, parent,
 active PR and npm requirements and local completion to the actual work.
-Check advisories. A new task stays Planned without a report. Record the
+Check advisories and `completion.reasons`. The effective `stage` can differ
+from `reportedStage` (null without a report). Use `reportRevision` for edits.
+A grouping parent or checklist can finish automatically. Do not report
+Verified again. A cleared prerequisite alone only unlocks the next task.
+Model required runtime checks as checklist rows before handoff. If
+`completion.needsLocalWork` is true, check independent work even on a parent.
+Respect explicit holds and coordinator verification. Record the
 evidenced stage within scope. Use Working only during work, Blocked with
 a resume check for quota or access, and Waiting for external conditions.
 Confirm the intended PR, base and condition with `pr-links`. Only record

@@ -145,8 +145,9 @@ When local work is complete, record the handoff and report Waiting for the
 outstanding external condition. A parent can inherit that wait from the
 delivery child while independently completed siblings remain Verified.
 Check the visible parent state. A PR closed without its required merge is
-Blocked. A satisfied requirement is ready for verification. Check current
-evidence and acceptance criteria before reporting Verified. Correct a
+Blocked. Check acceptance criteria before handing off independent work.
+Once every gate is satisfied, [LLP 0017](0017-automatic-completion.decision.md)
+defines when Ledger records Verified automatically. Correct a
 premature report with a new revision so the history stays intact.
 
 A mandate ending at PR creation still ends there. Tracking delivery gives
@@ -210,7 +211,9 @@ the observer tick while still authorised, read back the active requirement
 and report any unresolved operation with its next check. Never silently
 change the base or downgrade a requirement.
 
-Record local completion only after all local acceptance work is done. Use
+Follow [LLP 0017](0017-automatic-completion.decision.md). Turn independent
+acceptance checks into explicit requirements before handoff. Record local
+completion only after all local acceptance work is done. Use
 Waiting for remaining external conditions. Verify the resulting stage and
 each separate acceptance criterion. A published package can finish a release
 while adoption and runtime checks remain on a separate task. Never rewrite

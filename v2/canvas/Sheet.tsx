@@ -213,6 +213,10 @@ export function Sheet({ docked, leaveGuard, refresh, spaces, panel, view, entry,
   const showNote = latest && !reason?.report && (!handoff || (latest.review &&
     latest.note !== latest.review.check && latest.note !== latest.review.evidence));
   const next = details && entry && item.kind === 'task' && view && nextCheck(entry, view.entries, !!visible);
+  const remaining = details && visible && entry?.completion?.reasons.filter(text =>
+    text !== reason?.text && !(reason?.delivery && text.startsWith(reason.delivery.label + ' · ')) &&
+    !(next && text === '1 unmet prerequisite') &&
+    !(reason?.target === 'task-dependencies' && !reason.report && text === '1 unfinished subtask'));
   function navigate(id: string) {
     if (item && id !== item.id && canLeaveTask()) visit(id, [...trail, item.id]);
   }
@@ -409,13 +413,14 @@ export function Sheet({ docked, leaveGuard, refresh, spaces, panel, view, entry,
         {details && entry && <div className="task-now">
           {usesChildProgress(entry) && (!reason || entry.childrenProgress?.incomplete) && <p>From children · {label}{entry.childrenProgress?.incomplete && ' · Some paths are unavailable in this space'}</p>}
           {item.kind === 'task' && visible && (latest ? <>
-            <p>Reported by <b>{latest.agent}</b>{showReportedAt
+            <p>{entry.completion && latest.stage !== label && <>Last report · {latest.stage} · </>}Reported by <b>{latest.agent}</b>{showReportedAt
               ? <> · <time dateTime={new Date(latest.at).toISOString()}>{new Date(latest.at).toLocaleString()}</time></>
               : null}</p>
             {showNote && <p>Latest note · {latest.note}</p>}
           </> : !usesChildProgress(entry) && <p>No progress report yet</p>)}
           {visible && view && item.kind === 'task' && !item.parentId &&
             <Coordinator key={view.space.id + '/' + item.id} space={view.space.id} root={item.id} />}
+          {remaining && remaining.length > 0 && <p className="completion-reasons"><b>Remaining</b> · {remaining.join(' · ')}</p>}
           {next && <p><b>Next</b> · {next}</p>}
           {item?.completed && <p>Completed</p>}
         </div>}
