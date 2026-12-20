@@ -2,10 +2,11 @@ import { visibleTaskIds } from '../core/visibility.js';
 import { pullDetail } from '../follow/detail.js';
 import { issueLinks } from '../follow/issues.js';
 import { mergeFreshnessMs } from '../follow/merge.js';
+import { quietDelivery } from '../follow/quiet.js';
 import { parseReference } from '../follow/reference.js';
 import { FollowStore, type Ref } from '../follow/store.js';
 import { access } from '../follow/work.js';
-import { pulls, routeChanges, unseen, type Receipt, type Sources } from '../server/changes.js';
+import { attentionDetail, pulls, routeChanges, unseen, type Receipt, type Sources } from '../server/changes.js';
 
 type Link = {
   kind: 'pr' | 'issue';
@@ -71,11 +72,12 @@ export function inventory(
     for (const url of description?.links ?? []) mention(item.id, url);
     for (const row of rows ?? []) if (!row.childId) mention(item.id, row.link);
   }
-  function note(task: string, source: 'work' | 'pr', cursor: number, summary: string) {
+  function note(task: string, source: 'work' | 'pr' | 'attention', cursor: number, summary: string) {
     const title = titles.get(task);
     if (!title) return;
     const row: Unread = unread.get(task) ?? { task, title, work: 0, pr: 0, count: 0, summaries: [] };
-    row[source] = cursor;
+    if (source === 'attention') (row.attention ??= []).push(cursor);
+    else row[source] = cursor;
     row.count++;
     if (visible.has(task)) {
       row.summaries.push(summary);
@@ -100,7 +102,8 @@ export function inventory(
     for (const row of db
       .prepare(unseen + ' AND t.value IN (SELECT value FROM json_each(?)) ORDER BY c.cursor')
       .iterate(JSON.stringify([...titles.keys()]))) {
-      const { detail } = pullDetail(row, requirements);
+      if (quietDelivery(row, requirements)) continue;
+      const { detail } = pullDetail(row, requirements.filter((link) => link.taskId === row.task));
       note(String(row.task), 'pr', Number(row.cursor), detail.label + ' · ' + detail.text);
     }
   });
@@ -114,6 +117,10 @@ export function inventory(
         note(String(row.task), 'work', Number(row.cursor), 'Work · ' + row.kind);
       }
     });
+  for (const row of store.attention(space)) {
+    const detail = attentionDetail(row);
+    note(row.task, 'attention', row.id, detail.label + ' · ' + detail.text);
+  }
   return {
     links: [...links.values()],
     unread: [...unread.values()].sort((a, b) => a.task.localeCompare(b.task)),

@@ -8,7 +8,7 @@ import type { Notice } from './work.js';
 
 export type PullReference = { label: string; state?: Observation['state']; draft?: boolean };
 export type Detail = PullReference & {
-  issue?: boolean; deliveryReason?: string; text: string; url?: string; kind?: Notice['kind'] | 'observe' | 'gap' | 'reconnect';
+  quiet?: boolean; issue?: boolean; deliveryReason?: string; text: string; url?: string; kind?: Notice['kind'] | 'blocked' | 'decision' | 'observe' | 'gap' | 'reconnect';
   observedAt?: number; answered?: boolean; handled?: boolean; head?: string; checks?: string;
   changes?: string[]; reviewStates?: string[];
 };

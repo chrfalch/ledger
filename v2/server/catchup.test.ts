@@ -362,3 +362,54 @@ test('SDK on-call rehearsal with mixed observer batches, a second reader and spa
     second.close();
   }
 });
+
+test('a quiet merge stays in history and verification alerts only the newly ready dependent', t => {
+  const { s, follow, read, db } = setup(t);
+  const { store } = s;
+  store.apply({ action: 'add-dependency', operation: 'dep', taskId: task, dependsOn: 'keyboard', revision: 0 });
+  const observation = { at: Date.now() - 500, head: 'b'.repeat(40), base: 'main', checks: 'SUCCESS',
+    reviews: 'none', comments: 'none', draft: false };
+  follow.follow(ref);
+  follow.observe(ref, { ...observation, state: 'open', merged: false });
+  applyPrEdit(store, space, { action: 'link-pr', taskId: 'keyboard', operation: 'delivery',
+    revision: 0, pr: ref, kind: 'delivery', base: 'main' }, s.inboxFile);
+  follow.observe(ref, { ...observation, at: Date.now(), state: 'merged', merged: true });
+  assert.deepEqual(read().items, []);
+  assert.deepEqual(changes(s)!.spaces, []);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM github_reads').get()!.n, 0);
+  assert.equal(follow.get(ref)?.observation?.state, 'merged');
+  store.report({ spaceId: space, itemId: 'keyboard', revision: 0, stage: 'Verified', note: 'Checked', agent: 'Agent' });
+  const snapshot = changes(s)!;
+  assert.deepEqual(snapshot.spaces.map(x => x.space), [space]);
+  assert.equal(changes(s, task, space)!.details[0].kind, 'ready');
+  assert.deepEqual(read().items.map(i => [i.task,i.updates[0].kind]), [[task,'ready']]);
+  store.report({ spaceId: space, itemId: task, revision: 0, stage: 'Working', note: 'Started', agent: 'Agent' });
+  assert.deepEqual(read().items, []);
+  assert.deepEqual(changes(s)!.spaces, []);
+});
+
+test('graph receipts survive paging and cannot consume a later signal or another placement', t => {
+  const { s, read, notice, mark } = setup(t);
+  for (let i = 0; i < 20; i++) notice('instruction' + i);
+  const block = { itemId: task, stage: 'Blocked' as const, revision: 0, agent: 'Agent', note: 'Access needed' };
+  s.store.report({ ...block, spaceId: space });
+  const first = read();
+  const next = read(first.cursor);
+  assert.equal(next.items[0].updates[0].kind, 'blocked');
+  const group = changes(s, task, space)!.spaces[0];
+  s.store.report({ ...block, spaceId: 'release' });
+  s.store.report({ ...block, spaceId: space, revision: 1, stage: 'Working' });
+  s.store.report({ ...block, spaceId: space, revision: 2 });
+  mark(first.items[0].through);
+  mark(next.items[0].through);
+  clearChanges(s, group);
+  assert.equal(read().items[0].updates.length, 1);
+  assert.equal(s.store.attention().length, 2);
+  const current = read().items[0].through;
+  mark(current);
+  mark(current);
+  assert.deepEqual(read().items, []);
+  assert.deepEqual(s.store.attention().map(r => r.space), ['release']);
+  clearChanges(s, changes(s, task, 'release')!.spaces[0]);
+  assert.deepEqual(s.store.attention(), []);
+});

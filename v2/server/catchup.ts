@@ -5,12 +5,17 @@ import { mergeFreshnessMs } from '../follow/merge.js';
 import { applyHandled } from '../follow/recent.js';
 import { FollowStore } from '../follow/store.js';
 import { access, noticeColumns } from '../follow/work.js';
-import { githubRows, pulls, routeChanges, unseen, type Sources } from './changes.js';
+import { quietDelivery } from '../follow/quiet.js';
+import { attentionDetail, githubRows, pulls, routeChanges, unseen, type Sources } from './changes.js';
 
 const limit = 20;
-type Row = Projected & { task: string };
-type Page = { task?: string; pr: number; work: number; after: string; journal: 'pr' | 'work'; cursor: number };
-type Receipt = { task: string; pr: number[]; work: number[]; digest: string };
+type Row = (Projected | { source: 'attention'; cursor: number; detail: Projected['detail'] }) & { task: string };
+const journalOrder = { pr: 0, work: 1, attention: 2 };
+function recorded(row: Row): row is Projected & { task: string } {
+  return row.source !== 'attention';
+}
+type Page = { task?: string; pr: number; work: number; after: string; attention?: number; journal: Row['source']; cursor: number };
+type Receipt = { task: string; pr: number[]; work: number[]; attention?: number[]; digest: string };
 
 function signature(secret: string, space: string, purpose: string, body: string) {
   if (!secret) throw Error('Invalid cursor');
@@ -79,7 +84,8 @@ export function catchup(s: Sources, space: string, input: { cursor?: string; tas
   const titles = scope(s, space, task);
   const tasks = JSON.stringify([...titles.keys()]);
   const rows: Row[] = [];
-  const snapshot = { task, pr: page?.pr ?? 0, work: page?.work ?? 0 };
+  const attention = s.store.attention(space);
+  const snapshot = { task, attention: page ? page.attention ?? 0 : attention.at(-1)?.id ?? 0, pr: page?.pr ?? 0, work: page?.work ?? 0 };
   const after = page?.after ?? '';
   pulls(s.inboxFile, false, (db) => {
     if (!page) snapshot.pr = new FollowStore(db, false).cursor();
@@ -88,9 +94,10 @@ export function catchup(s: Sources, space: string, input: { cursor?: string; tas
     const sql =
       unseen +
       ` AND c.cursor<=? AND t.value IN (SELECT value FROM json_each(?))
-      AND (t.value,c.cursor)>(?,?) ORDER BY t.value,c.cursor LIMIT ?`;
-    const start = page?.journal === 'work' ? snapshot.pr : (page?.cursor ?? 0);
-    for (const n of db.prepare(sql).all(snapshot.pr, tasks, after, start, limit + 1)) {
+      AND (t.value,c.cursor)>(?,?) ORDER BY t.value,c.cursor`;
+    const start = page && page.journal !== 'pr' ? snapshot.pr : (page?.cursor ?? 0);
+    for (const n of db.prepare(sql).iterate(snapshot.pr, tasks, after, start)) {
+      if (quietDelivery(n, links)) continue;
       rows.push({
         task: String(n.task),
         ...pullDetail(
@@ -98,6 +105,7 @@ export function catchup(s: Sources, space: string, input: { cursor?: string; tas
           links.filter((l) => l.taskId === n.task),
         ),
       });
+      if (rows.length > limit) break;
     }
   });
   if (s.workFile)
@@ -107,7 +115,7 @@ export function catchup(s: Sources, space: string, input: { cursor?: string; tas
       const sql = `SELECT id,space,task,cursor,kind,message,answer IS NULL AS unanswered,${sent}
       FROM notices WHERE seen=0 AND cursor<=? AND task IN (SELECT value FROM json_each(?))
       AND (task,cursor)>(?,?) ORDER BY task,cursor`;
-      const start = page?.journal === 'work' ? page.cursor : 0;
+      const start = page?.journal === 'attention' ? snapshot.work : page?.journal === 'work' ? page.cursor : 0;
       let count = 0;
       for (const n of db.prepare(sql).iterate(snapshot.work, tasks, after, start)) {
         const placement = s.store.getPlacement(String(n.space), String(n.task));
@@ -118,17 +126,15 @@ export function catchup(s: Sources, space: string, input: { cursor?: string; tas
         if (++count > limit) break;
       }
     });
-  rows.sort((a, b) =>
-    a.task !== b.task
-      ? a.task < b.task
-        ? -1
-        : 1
-      : a.source === b.source
-        ? a.cursor - b.cursor
-        : a.source === 'pr'
-          ? -1
-          : 1,
-  );
+  // Keep the graph journal separate so a late acknowledgement cannot
+  // consume a replacement signal or a work notice with the same number.
+  for (const row of attention) {
+    if (!titles.has(row.task) || row.id > snapshot.attention || row.task < after ||
+        (row.task === after && page?.journal === 'attention' && row.id <= page.cursor)) continue;
+    rows.push({ task: row.task, source: 'attention', cursor: row.id, detail: attentionDetail(row) });
+  }
+  rows.sort((a, b) => a.task !== b.task ? (a.task < b.task ? -1 : 1)
+    : journalOrder[a.source] - journalOrder[b.source] || a.cursor - b.cursor);
   const last = rows[limit - 1];
   const cursor =
     rows.length > limit
@@ -145,9 +151,10 @@ export function catchup(s: Sources, space: string, input: { cursor?: string; tas
     groups.get(row.task)!.push(row);
   }
   const items = [...groups].map(([task, group]) => {
-    if (s.handledFile) applyHandled(s.handledFile, task, group);
+    const events = group.filter(recorded);
+    if (s.handledFile) applyHandled(s.handledFile, task, events);
     const ids = (source: Row['source']) => group.filter((r) => r.source === source).map((r) => r.cursor);
-    const through = sign(secret, space, 'seen', { task, pr: ids('pr'), work: ids('work'), digest: digest(group) });
+    const through = sign(secret, space, 'seen', { task, pr: ids('pr'), work: ids('work'), attention: ids('attention'), digest: digest(events) });
     return {
       task,
       title: titles.get(task)!,
@@ -216,5 +223,6 @@ export function acknowledge(s: Sources, space: string, input: { task: string; th
     });
     if (!rows.length) throw Error('Invalid cursor');
   }
+  if (receipt.attention?.length) s.store.acknowledgeAttention(task, receipt.attention, space);
   return { seen: true };
 }

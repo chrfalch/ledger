@@ -399,6 +399,16 @@ remain distinct decisions. See the [preview contract](../v2/rounds/README.md).
    revocation, rollback and observer delays with disposable data. Retain
    explicit read-only previews without checkpoint changes.
 
+#### B.16 · Actionable attention
+
+Follow LLP 0014. Keep task state independent of attention.
+
+- **B.16.1 · Record dependency transitions and resolve stale attention.**
+- **B.16.2 · Keep expected delivery outcomes quiet.**
+- **B.16.3 · Unify canvas and agent attention receipts.**
+- **B.16.4 · Explain readiness, blockers and decisions on the canvas.**
+- **B.16.5 · Qualify mixed events, recovery and handoff.**
+
 ### C · Metering and workflow improvement
 
 - **C.1** collects real worker usage, including delegates and failed

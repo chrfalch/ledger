@@ -499,10 +499,11 @@ export async function run(origin, space, args, canvas) {
           check(Array.isArray(page?.items) && page.items.every(e => typeof e?.text === 'string'
             && typeof e.seen === 'boolean' && Number.isSafeInteger(e.cursor)));
           const limit = arg ? 20 : 3;
-          return { events: page.items.slice(0, limit), more: page.items.length > limit || page.before != null };
+          return { attention: page.attention ?? [], events: page.items.slice(0, limit), more: page.items.length > limit || page.before != null };
         };
-        const [work, pr] = await Promise.all([history('work'), history('pr')]);
-        tasks.push({ task: id, title: entry.item.title, url: link(id), work, pr });
+        const [{ attention, ...work }, { events, more }] = await Promise.all([history('work'), history('pr')]);
+        const pr = { events, more };
+        tasks.push({ task: id, title: entry.item.title, url: link(id), attention, work, pr });
       }
       const latest = await lookup(origin, pin(canvas), true);
       if (latest.spaceId !== space || latest.revision !== selection.revision || JSON.stringify(latest.itemIds) !== JSON.stringify(ids))
@@ -857,7 +858,7 @@ export function schema(args = []) {
       ...(edit && {ref:'owner/repo#N or GitHub URL in a registered repository. Add --revision N for an existing or removed link. First revision is 0.',
         pending:'Run link-status OPERATION after the next observer tick to finish a pending edit. For a pending base, repeat link-pr with the same --operation and --base BRANCH. Preview never queues a read.'}),
       ...(command==='link-pr' && {delivery:'--delivery defaults to merge. --track adds no requirement.'}),
-      ...(command==='changes' && {read:'Up to 20 unseen updates. Pass cursor to continue. Only mark-seen with the task and its through token clears displayed events.'}),
+      ...(command==='changes' && {read:'Up to 20 actionable updates. Pass cursor to continue. Task transitions can resolve attention. Use mark-seen only with approval and the displayed task and through token.'}),
       ...(command==='link-status' && {effect:'Reauthorizes and completes a pending registration if evidence is ready.'})};
   }
   if (args.length === 1 && command === 'stage-v1') return {

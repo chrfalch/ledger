@@ -126,7 +126,14 @@ test('Everywhere preview joins real fixture stores through HTTP, coalesces disco
     assert.deepEqual(follow.list(), []);
     assert.deepEqual(dbChanges(), original);
     follow.follow({ repo, repoId: '123', number: 1 }, 'keyboard');
+    store.report({
+      spaceId: 'canvas', itemId: 'keyboard', agent: 'Codex', revision: 0,
+      stage: 'Blocked', note: 'Waiting for access',
+    });
     const again = await run();
+    assert.equal(again.changes.length, 1);
+    assert.deepEqual(again.changes[0].attention, [store.attention('canvas')[0].id]);
+    assert.match(again.changes[0].summaries[0], /^Blocked/);
     assert.equal(again.queue[0].reconciliation, 'existing');
     assert.deepEqual(again.queue[0].linked, ['keyboard']);
     assert.equal(again.cached, true);

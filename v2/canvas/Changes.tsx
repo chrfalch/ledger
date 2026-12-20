@@ -110,17 +110,24 @@ export function PullLink({ url, icon, fallback }: { url: string; icon?: boolean;
 function ChildPreview({ space, task, allowLinks }: { space: string; task: string; allowLinks?: boolean }) {
   const [summary, setSummary] = useState<Detail[] | null>();
   const receipt = useChanges().spaces.find(g => g.space === space)?.items.find(i => i.task === task);
+  const attention = receipt?.attention?.join(',');
   useEffect(() => {
     const c = new AbortController();
     load('/' + space + '/' + task, c.signal).then(({ details }) => {
       if (!c.signal.aborted) setSummary(details);
     }).catch(() => { if (!c.signal.aborted) setSummary(null); });
     return () => c.abort();
-  }, [space, task, receipt?.work, receipt?.pr]);
+  }, [space, task, receipt?.work, receipt?.pr, attention]);
   if (!summary) return <small>{summary === null ? 'Open task to retry' : 'Loading…'}</small>;
-  // The two journals have independent clocks. Preview the latest of each.
-  const last = [summary.findLast(d => !d.url), summary.findLast(d => d.url && !d.issue), summary.findLast(d => d.issue)].filter(d => !!d);
-  return <small>{last.map(entry => <ChangeVisual key={entry.url ?? 'work'}
+  // Keep the current dependency reason visible alongside questions and external updates.
+  const isAttention = (d: Detail) => d.kind === 'ready' || d.kind === 'blocked' || d.kind === 'decision';
+  const last = [
+    summary.findLast(isAttention),
+    summary.findLast(d => !d.url && !isAttention(d)),
+    summary.findLast(d => d.url && !d.issue),
+    summary.findLast(d => d.issue),
+  ].filter(d => !!d);
+  return <small>{last.map(entry => <ChangeVisual key={entry.url ?? entry.kind}
     detail={entry} compact={!allowLinks || (!entry.issue && !entry.deliveryReason)} />)}
     {summary.length > last.length && <>+{summary.length - last.length} more</>}
     {!summary.length && 'No unseen changes'}

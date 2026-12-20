@@ -7,6 +7,7 @@ import { deliveries, type Delivery } from './pr-delivery.js';
 import { projectPrNodes } from './pr-graph.js';
 import type { Followed } from '../follow/store.js';
 import type { PrLink } from './pr-requirements.js';
+import * as graph from './graph-attention.js';
 import { parentProgress } from './parent-progress.js';
 import { audit, report, recent, type Update } from './progress.js';
 import { requirements } from './requirements.js';
@@ -484,7 +485,11 @@ export class PlanningStore {
   }
 
   applyPrRequirement(command: PrCommand, verify?: Parameters<typeof applyPrRequirement>[2]) {
-    return this.#transaction(() => applyPrRequirement(this.#db, command, verify));
+    return this.#transaction(() => {
+      const receipt = applyPrRequirement(this.#db, command, verify);
+      graph.reconcileEdits(this.#db, null, id => this.#gates(id));
+      return receipt;
+    });
   }
 
   readPrRequirements(spaceId: string, taskId?: string) {
@@ -689,6 +694,9 @@ export class PlanningStore {
     this.#db.prepare('INSERT INTO events(operation,item,space,rowId,dependsOn,revision,request,result) VALUES (?,?,?,?,?,?,?,?)')
       .run(operation, item, space, rowId, dependsOn, 'row' in result ? result.row.revision : result.revision,
         request, JSON.stringify(result));
+    if (['add-dependency','remove-dependency','remove-placement','add-placement','reparent',
+        'create-row','delete-row','promote-row','set-container','set-requirements'].includes(command.action))
+      graph.reconcileEdits(this.#db, space, id => this.#gates(id));
     return result;
   }
 
@@ -1100,11 +1108,35 @@ export class PlanningStore {
     }, 'read');
   }
 
+  #gates(space: string) {
+    if (this.#archived(space)) return new Map<string, never>();
+    // A completed handoff still requires independent verification. Use
+    // registered gates only, without consulting the forge or its cache.
+    return graph.gates(this.#db, space, () => this.#view(space, false, () => [], true)!);
+  }
+
+  attention(space?: string) {
+    return this.#transaction(() => graph.attention(this.#db, space), 'read');
+  }
+
+  acknowledgeAttention(task: string, ids: number[], space?: string) {
+    this.#transaction(() => graph.acknowledgeAttention(this.#db, task, ids, space));
+  }
+
   report(input: Parameters<typeof guardReport>[2]) {
     return this.#transaction(() => {
       if (this.#archived(input.spaceId)) throw Error('Space removed');
       guardReport(this.#db, this.#reportLocks, input);
-      return report(this.#db, input);
+      const previous = recent(this.#db, input.spaceId, new Set([input.itemId])).get(input.itemId)?.[0];
+      const changed = input.stage !== previous?.stage ||
+        (input.stage === 'Review' && (input.review?.check !== previous.review?.check ||
+          input.review?.reviewer !== previous.review?.reviewer)) ||
+        (input.stage === 'Blocked' && input.note !== previous.note);
+      const before = changed ? this.#gates(input.spaceId) : undefined;
+      const revision = report(this.#db, input);
+      if (before && revision !== previous?.revision)
+        graph.reported(this.#db, input, before, this.#gates(input.spaceId));
+      return revision;
     });
   }
 
@@ -1138,7 +1170,7 @@ export class PlanningStore {
     return this.#transaction(() => this.#view(spaceId, true), 'read');
   }
 
-  #view(spaceId: string, pending = false, observe?: (links: PrLink[]) => Followed[]): SpaceView | undefined {
+  #view(spaceId: string, pending = false, observe?: (links: PrLink[]) => Followed[], allTasks = false): SpaceView | undefined {
     if (this.#archived(spaceId)) return undefined;
     const activeRowFilter = this.#hasDetachedRows() ? ' AND r.id NOT IN (SELECT rowId FROM detached_rows)' : '';
     const rows = this.#db.prepare(`
@@ -1184,7 +1216,7 @@ export class PlanningStore {
       if (row.rowId !== null) (entry.rows ??= []).push(inlineRowFromRow(row));
     }
     const view: SpaceView = { space, entries: [...entries.values()] };
-    const visible = visibleTaskIds(view.entries);
+    const visible = allTasks ? new Set(entries.keys()) : visibleTaskIds(view.entries);
     for (const { item } of view.entries) {
       if (item.kind === 'task' && !visible.has(item.id)) delete item.description;
     }

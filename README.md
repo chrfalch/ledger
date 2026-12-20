@@ -81,7 +81,8 @@ with each board. Move or remove child spaces before removing their parent.
 
 ## What deserves your attention?
 
-- **A task changed.** A red marker on the space chooser leads to counts by space and badges on individual tasks. Open **What’s new** on a task to see the recorded updates, including changes to linked pull requests. Mark them seen when you’re ready.
+- **A task needs attention.** When the final prerequisite is verified, the dependent task gets a Ready badge. Starting work clears that signal. New blockers and review requests appear where they need a response. Expected delivery successes stay in history without an extra badge.
+- **Inspect updates.** A red marker on the space chooser leads to counts by space and badges on individual tasks. Open **What’s new** on a task to see the recorded updates, including changes to linked pull requests. Mark them seen when you’re ready.
 - **Someone needs a review.** A review request names the reviewer, what to check, and the evidence. An all-spaces planner can run `ledger-v2 reviews` to find pending requests even inside folded parents.
 - **You want the details.** Open the space’s live **Activity** log to follow edits, agent reports, and recorded PR checks. Usage reports distinguish observed costs from estimates and gaps. Missing data never means the work was free.
 
