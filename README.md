@@ -68,6 +68,17 @@ ledger-v2 --canvas 042 selected-changes
 
 The default profile is read-only. Canvas controls and signed planning edits require additional permissions. A canvas number tells the agent **where** to look. It grants no access by itself.
 
+## Organise spaces
+
+Open the space chooser and select **New subspace** to group related boards
+under the current space. For example, Expo can contain SDK duty and Siri.
+Use the chevron to expand Expo, or select its name to open its own board.
+Search by name or path to jump straight to a nested space.
+
+To move an existing branch, open **Rename or move space** and choose a
+**Parent space** or **Top level**. Links, tasks and repository settings stay
+with each board. Move or remove child spaces before removing their parent.
+
 ## What deserves your attention?
 
 - **A task changed.** A red marker on the space chooser leads to counts by space and badges on individual tasks. Open **What’s new** on a task to see the recorded updates, including changes to linked pull requests. Mark them seen when you’re ready.

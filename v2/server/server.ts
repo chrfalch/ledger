@@ -465,6 +465,8 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
         });
         return json(response, 200, result);
       } catch (error) {
+        if (error instanceof Error && ['Move or remove child spaces first', 'Restore the parent space first'].includes(error.message))
+          throw new RequestError(409, error.message);
         if (error instanceof Error && error.message === 'Stale revision')
           throw new RequestError(409, 'Space changed. Refresh and review it before trying again.');
         throw error;

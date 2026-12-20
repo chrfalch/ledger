@@ -195,6 +195,23 @@ and the JSON on stdin. This also works for `apply`, `create-tree` and
 revision and grants no approval. Only submit an authorised edit. Recheck
 guards after conflicts. Never probe the live history with test writes.
 
+Use `spaces` to follow `parentSpaceId` links. A missing parent means top
+level. Use stable IDs for repeated names. Paths are display text. Never
+infer a parent from a repository, prefix or checkout. Nesting does not
+share tasks, settings, repositories or permissions. To create a child, add
+`parentSpaceId` to `create-space`. To move a branch, target the moving
+space with `--space ID apply --dry-run` and the following shape.
+
+```json
+{"action":"rename-space","operation":"move-sdk","spaceId":"sdk","revision":2,"title":"SDK duty","parentSpaceId":"expo"}
+```
+
+Preserve the observed title unless renaming. Use the latest space revision,
+a fresh operation ID and the requested parent's ID. Use null to return to
+the top level. Omitting the parent preserves it on rename. Recheck the
+preview before applying an authorised change. Move active children out
+before removing a space and restore removed ancestors first.
+
 Spaces accept `repositories` as an array of GitHub owner/name strings on
 create-space and rename-space. A task's set-description replaces the entire
 description. Read it first and preserve context, goal, acceptanceCriteria

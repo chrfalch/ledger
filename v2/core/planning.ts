@@ -30,7 +30,7 @@ export type InlineRow = {
   title: string; link: string | null; completed: boolean; promoted: boolean; childId?: string;
 };
 export type RowPromotion = { row: InlineRow; child: Item };
-export type Space = { repositories?: string[]; id: string; title: string; revision: number };
+export type Space = { parentSpaceId?: string; repositories?: string[]; id: string; title: string; revision: number };
 export type Position = { x: number; y: number };
 export type Layout = { position: Position | null; folded: boolean; bookmarked: boolean };
 type PlacementKey = { spaceId: string; itemId: string };
@@ -76,7 +76,7 @@ export type ItemCommand = { operation: string; id: string } & (
   | { action: 'promote'; revision: number }
   | { action: 'reparent'; revision: number; parentId: string; rowId: string; parentRevision?: number }
 );
-export type SpaceCommand = { repositories?: string[]; operation: string; spaceId: string; title: string } & (
+export type SpaceCommand = { parentSpaceId?: string | null; repositories?: string[]; operation: string; spaceId: string; title: string } & (
   | { action: 'create-space' }
   | { action: 'rename-space'; revision: number }
 );
@@ -174,6 +174,12 @@ function canonical(input: Command): Command {
     if (!Array.isArray(repos) || repos.length > 64 || repos.some(r => typeof r !== 'string' ||
         !/^[a-zA-Z0-9][a-zA-Z0-9._-]*\/[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(r))) throw Error('Invalid repositories: expected up to 64 owner/name strings');
     (command as SpaceCommand).repositories = [...new Set(repos)];
+  }
+  if ((input.action === 'create-space' || input.action === 'rename-space') && input.parentSpaceId !== undefined) {
+    const parent = input.parentSpaceId;
+    if (parent !== null && (typeof parent !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(parent)))
+      throw Error('Invalid ID: parentSpaceId');
+    (command as SpaceCommand).parentSpaceId = parent;
   }
   const extra = Object.keys(input).find(key => !Object.hasOwn(command, key));
   if (extra !== undefined) throw Error('Unexpected field' + (/^[A-Za-z][A-Za-z0-9_]{0,39}$/.test(extra) ? ': ' + extra : ''));
@@ -765,12 +771,27 @@ export class PlanningStore {
     return { ...before, revision, parentId, sourceRowId: rowId, link, completed: completed === 1 };
   }
 
-  #repositories(id: string, supplied?: string[]) {
-    const raw = supplied === undefined && this.#db.prepare(
-      "SELECT json_extract(result, '$.repositories') AS repos FROM events WHERE space=? AND item IS NULL ORDER BY revision DESC LIMIT 1"
-    ).get(id)?.repos;
-    const repositories = supplied ?? (typeof raw === 'string' ? JSON.parse(raw) as string[] : []);
-    return repositories.length ? { repositories } : {};
+  // @ref LLP 0013 — the last space event already holds its metadata. Legacy
+  // receipts without a parent remain roots, including in read-only stores.
+  #spaceMetadata(id: string): Pick<Space, 'repositories' | 'parentSpaceId'> {
+    const row = this.#db.prepare(
+      'SELECT result FROM events WHERE space=? AND item IS NULL ORDER BY revision DESC LIMIT 1'
+    ).get(id);
+    if (!row) return {};
+    const { repositories, parentSpaceId } = JSON.parse(String(row.result)) as Space;
+    return { ...(repositories?.length && { repositories }), ...(parentSpaceId && { parentSpaceId }) };
+  }
+
+  #checkSpaceParent(id: string, parent: string) {
+    const seen = new Set([id]);
+    const exists = this.#db.prepare('SELECT 1 FROM spaces WHERE id=?');
+    let cursor: string | undefined = parent;
+    while (cursor) {
+      if (seen.has(cursor)) throw Error('A space cannot have itself or a descendant as parent');
+      if (!exists.get(cursor) || this.#archived(cursor)) throw Error('Parent space is missing or removed');
+      seen.add(cursor);
+      cursor = this.#spaceMetadata(cursor).parentSpaceId;
+    }
   }
 
   #applySpace(command: SpaceCommand): Space {
@@ -778,14 +799,18 @@ export class PlanningStore {
     const before = this.#db.prepare('SELECT revision FROM spaces WHERE id=?').get(id);
     if (command.action === 'create-space') {
       if (before) throw Error('Space already exists');
-      this.#db.prepare('INSERT INTO spaces VALUES (?,?,1)').run(id, title);
-      return { id, title, revision: 1, ...this.#repositories(id, command.repositories) };
+    } else {
+      if (!before) throw Error('Unknown space');
+      if (before.revision !== command.revision) throw Error('Stale revision');
     }
-    if (!before) throw Error('Unknown space');
-    if (before.revision !== command.revision) throw Error('Stale revision');
-    const revision = command.revision + 1;
-    this.#db.prepare('UPDATE spaces SET title=?, revision=? WHERE id=?').run(title, revision, id);
-    return { id, title, revision, ...this.#repositories(id, command.repositories) };
+    const prior = this.#spaceMetadata(id);
+    const repositories = command.repositories ?? prior.repositories;
+    const parentSpaceId = command.parentSpaceId === undefined ? prior.parentSpaceId : command.parentSpaceId;
+    if (parentSpaceId && parentSpaceId !== prior.parentSpaceId) this.#checkSpaceParent(id, parentSpaceId);
+    const revision = command.action === 'create-space' ? 1 : command.revision + 1;
+    if (command.action === 'create-space') this.#db.prepare('INSERT INTO spaces VALUES (?,?,1)').run(id, title);
+    else this.#db.prepare('UPDATE spaces SET title=?, revision=? WHERE id=?').run(title, revision, id);
+    return { id, title, revision, ...(repositories?.length && { repositories }), ...(parentSpaceId && { parentSpaceId }) };
   }
 
   #applyPlacement(command: PlacementCommand): Placement | RemovedPlacement {
@@ -1041,7 +1066,7 @@ export class PlanningStore {
   removedSpaces() {
     return this.#transaction(() => this.#archiveExists() ? this.#db.prepare(
       'SELECT id,title,revision FROM spaces JOIN removed_spaces USING(id) ORDER BY title,id'
-    ).all().map(row => ({ id: String(row.id), title: String(row.title), revision: Number(row.revision) })) : [], 'read');
+    ).all().map(row => ({ id: String(row.id), title: String(row.title), revision: Number(row.revision), ...this.#spaceMetadata(String(row.id)) })) : [], 'read');
   }
 
   setSpaceRemoved(id: string, revision: number, removed: boolean) {
@@ -1049,6 +1074,10 @@ export class PlanningStore {
       if (this.#archived(id) === removed ||
           !this.#db.prepare('UPDATE spaces SET revision=revision+1 WHERE id=? AND revision=?').run(id, revision).changes)
         throw Error('Stale revision');
+      if (removed && this.listSpaces().some(space => space.parentSpaceId === id))
+        throw Error('Move or remove child spaces first');
+      const parent = this.#spaceMetadata(id).parentSpaceId;
+      if (!removed && parent && this.#archived(parent)) throw Error('Restore the parent space first');
       this.#db.exec('CREATE TABLE IF NOT EXISTS removed_spaces(id TEXT PRIMARY KEY REFERENCES spaces(id)) STRICT');
       this.#db.prepare(removed ? 'INSERT INTO removed_spaces VALUES (?)' : 'DELETE FROM removed_spaces WHERE id=?').run(id);
       return { id, revision: revision + 1, removed };
@@ -1058,7 +1087,7 @@ export class PlanningStore {
   listSpaces(): Space[] {
     return this.#transaction(() => this.#db.prepare(`SELECT id, title, revision FROM spaces
       ${this.#archiveExists() ? 'WHERE id NOT IN (SELECT id FROM removed_spaces)' : ''} ORDER BY id`).all()
-      .map(row => ({ ...row, ...this.#repositories(row.id as string) }) as Space), 'read');
+      .map(row => ({ ...row, ...this.#spaceMetadata(row.id as string) }) as Space), 'read');
   }
 
   reportHistory(spaceId: string, itemId: string) {
@@ -1140,7 +1169,7 @@ export class PlanningStore {
     `).all(spaceId);
     const first = rows[0];
     if (!first) return undefined;
-    const space: Space = { ...this.#repositories(spaceId), id: spaceId, title: first.spaceTitle as string, revision: first.spaceRevision as number };
+    const space: Space = { ...this.#spaceMetadata(spaceId), id: spaceId, title: first.spaceTitle as string, revision: first.spaceRevision as number };
     const entries = new Map<string, SpaceEntry>();
     const dependencies = new Map<string, string>();
     for (const row of rows) {

@@ -42,7 +42,9 @@ test('directory reads reject redirects, HTTP failures, malformed and duplicate e
   const entry = { id: 's', title: 'Title', revision: 1 };
   const replies = [
     [302, 'text/html', ''], [403, 'application/json', '[]'], [200, 'text/plain', '[]'],
-    ...['{', '{}', '[null]', JSON.stringify([entry, entry]), ...[{ id: '../evil' }, { revision: 0 }, { title: 42 }, { repositories: ['bad'] }, { repositories: 'org/project' }]
+    ...['{', '{}', '[null]', JSON.stringify([entry, entry]),
+      JSON.stringify([{ ...entry, parentSpaceId: 't' }, { ...entry, id: 't', parentSpaceId: 's' }]),
+      ...[{ parentSpaceId: 'absent' }, { parentSpaceId: null }, { parentSpaceId: 3 }, { id: '../evil' }, { revision: 0 }, { title: 42 }, { repositories: ['bad'] }, { repositories: 'org/project' }]
       .map(change => JSON.stringify([{ ...entry, ...change }]))].map(body => [200, 'application/json', body]),
   ] as [number, string, string][];
   const server = createServer((req, res) => {

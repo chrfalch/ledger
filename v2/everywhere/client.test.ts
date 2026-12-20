@@ -147,7 +147,16 @@ test('trusted planning installation prepares locally, signs one selected change 
   writeFileSync(grantFile, JSON.stringify({ [id]: { access: 'all-spaces', expiresAt: Date.now() + 60000,
     publicKey: publicKey.export({ type: 'spki', format: 'pem' }) } }));
   assert.equal((await direct('planning-check')).access, 'all-spaces');
-  await direct('apply', JSON.stringify({ action: 'create-space', operation: 'newspace', spaceId: 'another', title: 'Another' }));
+  const nested = JSON.stringify({ action: 'create-space', operation: 'newspace', spaceId: 'another', title: 'Another', parentSpaceId: 's' });
+  assert.equal((await direct('apply', '--dry-run', nested)).result.parentSpaceId, 's');
+  assert.equal((await direct('spaces')).spaces.length, 1);
+  await direct('apply', nested);
+  const directory = (await direct('spaces')).spaces;
+  assert.equal(directory[0].parentSpaceId, 's');
+  assert.equal(directory[0].url, url + '/#another');
+  assert.equal(directory[1].parentSpaceId, undefined);
+  await assert.rejects(direct('apply', '--dry-run', JSON.stringify({ action: 'rename-space', spaceId: 's',
+    title: 'Space', operation: 'cycle', revision: 1, parentSpaceId: 'another' })), /400.*descendant/);
   const otherSpace = (...args: string[]) => direct('--space', 'another', ...args);
   const input = JSON.stringify({ operation: 'root-op', root: { title: 'Fresh', children: [{ title: 'Nested' }] } });
   const preview = await otherSpace('create-tree', '--dry-run', input);
@@ -192,7 +201,16 @@ test('trusted planning installation prepares locally, signs one selected change 
   assert.equal(await otherSpace('report', JSON.stringify(correction)), 2);
   assert.deepEqual(await otherSpace('reviews', itemId), []);
   assert.deepEqual(await direct('reviews'), []);
-  assert.equal((await otherSpace('plan-tree', itemId)).root.title, 'Renamed');
+  assert.equal((await otherSpace('show', itemId)).parentSpaceId, 's');
+  const inspectedChild = await otherSpace('plan-tree', itemId);
+  assert.equal(inspectedChild.root.title, 'Renamed');
+  assert.equal(inspectedChild.space.parentSpaceId, 's');
+  const detach = JSON.stringify({ action: 'rename-space', operation: 'detach', spaceId: 'another', title: 'Another',
+    revision: inspectedChild.space.revision, parentSpaceId: null });
+  assert.equal((await otherSpace('apply', '--dry-run', detach)).result.parentSpaceId, undefined);
+  assert.equal((await direct('spaces')).spaces[0].parentSpaceId, 's');
+  await otherSpace('apply', detach);
+  assert.equal((await direct('spaces')).spaces[0].parentSpaceId, undefined);
   assert.equal(store.get('t')?.title, 'Task');
   writeFileSync(grantFile, '{}');
   await assert.rejects(direct('planning-check'), /403/);

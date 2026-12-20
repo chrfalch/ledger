@@ -33,7 +33,7 @@ const knownErrors = new Set([
   'No private history staged for this space', 'Resolve history gaps before importing', 'Stale history preview', 'Invalid staged history',
   'Stale progress revision', 'Stale revision', 'Operation reused with different inputs',
   'Invalid action', 'Invalid ID', 'Invalid title', 'Invalid position', 'Invalid kind',
-  'Invalid layout flags',
+  'Invalid layout flags', 'Parent space is missing or removed', 'A space cannot have itself or a descendant as parent',
   'Expected an active PR link', 'Unexpected PR command fields', 'Invalid PR identity',
   'Invalid PR revision', 'Invalid PR repository', 'Invalid PR base', 'Expected tracking or delivery',
   'Tracking links cannot require an outcome', 'localWorkComplete must be a boolean',
@@ -439,7 +439,9 @@ export async function run(origin, space, args, canvas) {
     check(validId(id) && typeof entry.item.title === 'string' && !entries.has(id));
     entries.set(id, entry);
   }
-  const header = { space, title: view.space.title, context };
+  const { parentSpaceId } = view.space;
+  check(parentSpaceId === undefined || (validId(parentSpaceId) && parentSpaceId !== space));
+  const header = { space, title: view.space.title, ...(parentSpaceId && { parentSpaceId }), context };
   if (action === 'doctor') return { ...header, online: true, items: entries.size };
 
   function summary({ item, updates }) {
@@ -623,7 +625,8 @@ const item = { id: 'ID', revision: 'item revision' };
 const placement = { itemId: 'ID', revision: 'placement revision' };
 const promotion = { parentId: 'ID', rowId: 'ID', revision: 'row revision' };
 const dependency = { taskId: 'ID', dependsOn: 'ID', revision: 'dependency revision' };
-const space = { spaceId: 'ID', title: 'string', 'repositories?': 'owner/repo[]' };
+const space = { spaceId: 'ID', title: 'string', 'repositories?': 'owner/repo[]',
+  'parentSpaceId?': 'Active space ID or null for top level. Omit on rename to preserve the parent. A space cannot move under itself or a descendant.' };
 const shared = {
   rename: { ...item, title: 'string' },
   promote: item,

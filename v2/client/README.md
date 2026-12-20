@@ -108,7 +108,7 @@ exec "/path/to/node" "$HOME/Library/Application Support/Ledger-v2-canvas/plan.mj
 Existing commands (`list`, `show ID`, `activity`, `apply JSON`, `report JSON`) use the same wrapper. New Review reports require the handoff below. To work across
 arbitrary spaces without changing the wrapper:
 
-- `"$plan" spaces` lists all spaces with IDs, titles, revisions, item counts
+- `"$plan" spaces` lists all spaces with IDs, titles, revisions, optional parentSpaceId, item counts
   and copyable space links (even if the default space is absent).
 - `"$plan" --space <space-id-or-name> ...` (or `-s`, before or after the
   command) resolves the target space by exact ID, case-insensitive ID, exact

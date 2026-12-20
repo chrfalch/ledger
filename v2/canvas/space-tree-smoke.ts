@@ -1,0 +1,116 @@
+// Exercise the production chooser and write routes against an isolated space directory.
+import assert from 'node:assert/strict';
+import { chromium } from 'playwright';
+import { PlanningStore } from '../core/planning.js';
+import { startFixtureServer } from '../server/server.js';
+
+const store = PlanningStore.memory();
+function create(spaceId: string, title: string, parentSpaceId?: string) {
+  store.apply({
+    action: 'create-space',
+    spaceId,
+    operation: spaceId,
+    title,
+    parentSpaceId: parentSpaceId ?? null,
+  });
+}
+create('expo', 'Expo');
+create('rn', 'React Native');
+create('sdk', 'SDK duty', 'expo');
+create('abi', 'ABI', 'rn');
+create('triage', 'Triage', 'sdk');
+store.createAndPlace(
+  { action: 'create', id: 'ticket', title: 'Audio', kind: 'task', operation: 'audio' },
+  'expo',
+  'place',
+);
+const { server, url } = await startFixtureServer(store, process.env.CANVAS_DIST ?? 'v2/canvas/dist');
+const browser = await chromium.launch();
+try {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(4000);
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.route('**/api/changes', (route) =>
+    route.fulfill({
+      json: {
+        spaces: [{ space: 'triage', items: [{ task: 'work' }] }],
+        details: [],
+      },
+    }),
+  );
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const trigger = page.locator('.space-trigger');
+  const parent = page.getByRole('combobox', { name: 'Parent space' });
+  const search = page.getByRole('searchbox', { name: 'Search spaces' });
+  await page.goto(url + '/#rn');
+  await trigger.click();
+  await button('Expand Expo').locator('.change-dot').waitFor();
+  await button('Expo').focus();
+  await page.keyboard.press('ArrowRight');
+  await button('Collapse Expo').waitFor();
+  await page.keyboard.press('ArrowRight');
+  assert.equal(await page.locator(':focus .overlay-item-label').innerText(), 'SDK duty');
+  await page.keyboard.press('ArrowLeft');
+  assert.equal(await page.locator(':focus .overlay-item-label').innerText(), 'Expo');
+  assert.equal(new URL(page.url()).hash, '#rn');
+  await search.fill('expo triage');
+  await button('Expo › SDK duty › Triage').click();
+  await button('Space: Triage').waitFor();
+  await page.reload();
+  await trigger.click();
+  await button('Collapse SDK duty').waitFor();
+  assert.equal(await page.locator('.space-option[aria-current=true] .change-dot').innerText(), '1');
+  await button('SDK duty').click();
+  await button('Space: SDK duty').waitFor();
+  await page.setViewportSize({ width: 360, height: 740 });
+  await trigger.click();
+  await button('Remove space').click();
+  await page.getByRole('alert').filter({ hasText: 'child spaces' }).waitFor();
+  assert.ok(await button('Remove space').isDisabled());
+  await button('Cancel').click();
+  await trigger.click();
+  await button('Rename or move space').click();
+  assert.equal(await parent.inputValue(), 'expo');
+  assert.deepEqual(
+    await parent
+      .locator('option')
+      .evaluateAll((options) => options.map((o) => (o as HTMLOptionElement).value)),
+    ['', 'expo', 'rn', 'abi'],
+  );
+  await parent.selectOption('rn');
+  await button('Save changes').click();
+  await page.locator('.space-trigger[title="React Native › SDK duty"]').waitFor();
+  assert.equal(new URL(page.url()).hash, '#sdk');
+  assert.equal(store.view('triage')!.space.parentSpaceId, 'sdk');
+  await trigger.click();
+  await button('New subspace').click();
+  assert.equal(await parent.inputValue(), 'sdk');
+  await page.getByLabel('Space name').fill('Next week');
+  await button('Create space').click();
+  await button('Space: Next week').waitFor();
+  const id = store.listSpaces().find((row) => row.title === 'Next week')!.id;
+  assert.equal(store.view(id)?.space.parentSpaceId, 'sdk');
+  await trigger.click();
+  assert.ok(
+    await page.locator('.spaces-overlay .overlay-body').evaluate((el) => el.scrollWidth <= el.clientWidth),
+  );
+  await button('Rename or move space').click();
+  await parent.selectOption('');
+  await button('Save changes').click();
+  await page.locator('.space-trigger[title="Next week"]').waitFor();
+  assert.equal(store.view(id)?.space.parentSpaceId, undefined);
+  await page.goto(url + '/#expo?task=ticket');
+  await page.reload();
+  await button('More task actions').click();
+  await button('Share across spaces').click();
+  await button('Share with React Native › SDK duty › Triage').click();
+  await page.getByText('Shared', { exact: true }).waitFor();
+  assert.equal(store.view('triage')?.entries.length, 1);
+  assert.equal(store.view('sdk')?.entries.length, 0);
+  assert.deepEqual(errors, []);
+} finally {
+  await browser.close();
+  server.close();
+  store.close();
+}

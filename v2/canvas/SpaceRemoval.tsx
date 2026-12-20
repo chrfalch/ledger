@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Space, SpaceView } from '../core/planning.js';
+import { spaceChoices } from './spaceTree';
 import { removedSpaces, changeSpace } from './api';
 
-export function SpaceRemoval({ view, tag, close, done }: {
-  view?: SpaceView; tag?: string | null; close: () => void; done: (id?: string) => void;
+export function SpaceRemoval({ spaces, view, tag, close, done }: {
+  spaces: Space[]; view?: SpaceView; tag?: string | null; close: () => void; done: (id?: string) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [removed, setRemoved] = useState<Space[]>();
@@ -29,19 +30,24 @@ export function SpaceRemoval({ view, tag, close, done }: {
     }
   }
   const count = view?.entries.length ?? 0;
+  const children = view ? spaces.filter(s => s.parentSpaceId === view.space.id) : [];
+  const archived = new Set(removed?.map(s => s.id));
+  const choices = removed ? spaceChoices([...spaces.filter(s => !archived.has(s.id)), ...removed]) : [];
   return <dialog className="space-removal" ref={dialog} aria-labelledby="removal-heading"
     onCancel={event => { event.preventDefault(); if (!busy) close(); }}>
     <h2 id="removal-heading">{view ? <>Remove “{view.space.title}”?</> : 'Removed spaces'}</h2>
     {view ? <>
+      {children.length > 0 && <p role="alert">Move or remove child spaces first. This space contains {children.map(s => s.title).join(', ')}.</p>}
       <p>{count} {count === 1 ? 'item' : 'items'} in this space. Shared items stay in their other spaces.</p>
       <p>Restore this space from the space menu to bring back its items, history and layout.</p>
     </> : !removed ? !error && <p>Loading…</p> : removed.length === 0 ? <p>No removed spaces.</p> :
-      removed.map(space => <div key={space.id}><span>{space.title}</span>
-        <button className="secondary" disabled={busy} aria-label={'Restore ' + space.title}
+      choices.filter(row => archived.has(row.space.id)).map(({space, label}) => <div key={space.id}><span>{label}
+        {space.parentSpaceId && archived.has(space.parentSpaceId) && <small> · Restore the parent first</small>}</span>
+        <button className="secondary" disabled={busy || (!!space.parentSpaceId && archived.has(space.parentSpaceId))} aria-label={'Restore ' + label}
           onClick={() => submit(space)}>Restore</button></div>)}
     {error && <p role="alert">{error}</p>}
     <footer><button className="secondary" disabled={busy} onClick={close}>{view ? 'Cancel' : 'Close'}</button>
-      {view && <button className="danger" disabled={busy || !tag} onClick={() => submit(view.space)}>Remove space</button>}
+      {view && <button className="danger" disabled={busy || !tag || children.length > 0} onClick={() => submit(view.space)}>Remove space</button>}
     </footer>
   </dialog>;
 }

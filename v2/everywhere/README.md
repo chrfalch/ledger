@@ -1,4 +1,4 @@
-# Ledger Everywhere 0.20.0
+# Ledger Everywhere 0.21.0
 
 All-spaces planners can run `reviews [PARENT_ID]` for pending requests, including folded tasks. New Review reports require a reviewer, check and evidence as shown in the skill.
 
@@ -36,6 +36,25 @@ repository. Run `ledger-v2 schema link-pr`, `schema link-issue` and
 `schema changes` for offline help. A pending operation needs an authorised
 retry to finish. The existing low-level `apply` commands still require
 fresh evidence and an explicit repository ID.
+
+## Space hierarchy
+
+Use `spaces` to follow `parentSpaceId` links. A missing parent means top
+level. Use stable IDs for repeated names. Paths are display text. Never
+infer a parent from a repository, prefix or checkout. Nesting does not
+share tasks, settings, repositories or permissions. To create a child, add
+`parentSpaceId` to `create-space`. To move a branch, target the moving
+space with `--space ID apply --dry-run` and the following shape.
+
+```json
+{"action":"rename-space","operation":"move-sdk","spaceId":"sdk","revision":2,"title":"SDK duty","parentSpaceId":"expo"}
+```
+
+Preserve the observed title unless renaming. Use the latest space revision,
+a fresh operation ID and the requested parent's ID. Use null to return to
+the top level. Omitting the parent preserves it on rename. Recheck the
+preview before applying an authorised change. Move active children out
+before removing a space and restore removed ancestors first.
 
 ## Operator preferences (experimental)
 
@@ -116,8 +135,8 @@ Use Node 22+ on a trusted operator account with Tailscale access to the
 canvas. From this directory, package the release with
 
 ```sh
-COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.20.0.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs skill/SKILL.md README.md PILOT.md
-shasum -a 256 ledger-everywhere-0.20.0.tgz
+COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.21.0.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs skill/SKILL.md README.md PILOT.md
+shasum -a 256 ledger-everywhere-0.21.0.tgz
 ```
 
 Transfer the archive privately. Compare its SHA-256 with the approved

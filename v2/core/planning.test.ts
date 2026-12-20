@@ -966,21 +966,22 @@ test('view keeps space metadata in one snapshot across a concurrent WAL commit',
   db.close();
   const writer = PlanningStore.open(path);
   t.after(() => writer.close());
+  writer.apply({ action: 'create-space', operation: 'root', spaceId: 'root', title: 'Parent' });
   const before = writer.apply({ action: 'create-space', operation: 'start', spaceId: 's',
     title: 'Initial', repositories: ['org/first'] });
   const prepare = DatabaseSync.prototype.prepare;
   let committed = false;
   t.mock.method(DatabaseSync.prototype, 'prepare', function (this: DatabaseSync, sql: string) {
-    if (!committed && sql.includes('AS repos')) {
+    if (!committed && sql.includes('SELECT result FROM events WHERE space=? AND item IS NULL')) {
       committed = true;
       writer.apply({ action: 'rename-space', operation: 'change', spaceId: 's', revision: 1,
-        title: 'Changed', repositories: ['org/second'] });
+        title: 'Changed', parentSpaceId: 'root', repositories: ['org/second'] });
     }
     return prepare.call(this, sql);
   });
   assert.deepEqual(reader.view('s')?.space, before);
   assert.ok(committed);
-  assert.deepEqual(reader.view('s')?.space, { id: 's', revision: 2, title: 'Changed', repositories: ['org/second'] });
+  assert.deepEqual(reader.view('s')?.space, { id: 's', revision: 2, title: 'Changed', parentSpaceId: 'root', repositories: ['org/second'] });
 });
 
 test('fixture snapshots refuse writes on a read connection and roll back failed edits', t => {

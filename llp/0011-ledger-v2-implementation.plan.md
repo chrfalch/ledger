@@ -136,6 +136,16 @@ infer a worker account from the orchestrator. Test with an unfamiliar
 provider, mixed parent and child providers, and no provider installed.
 Missing usage leaves an attributed attempt with unknown coverage.
 
+#### A.9 · Organise spaces as a tree
+
+Follow [LLP 0013](0013-space-hierarchy.decision.md). Start with the storage contract. Navigation, editing and client support can then proceed independently.
+
+- **A.9.1 · Store and validate space parents.** Preserve old spaces, prevent cycles, handle removal and restore, test revision guards and replay.
+- **A.9.2 · Navigate branches on desktop and phone.** Expand independently, search and reveal active paths, retain unread indicators and keyboard access.
+- **A.9.3 · Create and move subspaces.** Select a parent on creation or edit, exclude descendants and support moving back to the root. Show paths when sharing.
+- **A.9.4 · Expose hierarchy to local and signed agents.** Include parent IDs in directory and space views. Document mutation and lookup with dry-run coverage.
+- **A.9.5 · Qualify the tree and open a PR.** Run core and canvas checks on disposable data, preserve existing boards and submit a pull request against main.
+
 ### B · Follow-up and waiting
 
 - **E9** follows one standalone PR and one linked PR through changed heads,

@@ -610,3 +610,49 @@ dialog.topbar-sheet::backdrop {
   .topbar .bookmarks-trigger { padding-inline: 0; }
   .topbar .topbar-count { display: none; }
 }
+
+.topbar-popover.spaces-overlay {
+  width: min(320px, calc(100vw - 16px));
+}
+.space-search {
+  display: block;
+  width: 100%;
+  margin-bottom: 6px;
+}
+.space-row {
+  display: flex;
+  align-items: stretch;
+}
+.space-row .space-option {
+  flex: 1;
+  min-width: 0;
+}
+.space-toggle,
+.space-indent {
+  position: relative;
+  flex: 0 0 32px;
+  color: var(--muted);
+}
+.space-toggle .change-dot {
+  position: absolute;
+  top: 5px;
+  right: 2px;
+  height: 8px;
+  min-width: 8px;
+  padding: 0;
+}
+.space-branches .space-option .overlay-item-label {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.topbar-sheet .space-toggle,
+.topbar-sheet .space-indent {
+  flex-basis: 44px;
+}
+.spaces-overlay .overlay-subtitle {
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
