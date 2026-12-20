@@ -52,6 +52,9 @@ try {
   const card = (id: string) => page.locator('[data-id="' + id + '"]');
   const pose = () => page.locator('.react-flow__node').evaluateAll(els => els.map(e => (e as HTMLElement).style.transform));
   await page.locator('.flow-line').nth(3).waitFor({ state: 'attached' });
+  const paths = await page.locator('.flow-line .react-flow__edge-path').evaluateAll(els => els.map(e => e.getAttribute('d')!));
+  assert.equal(paths.length, 4);
+  for (const path of paths) assert.match(path, /^M[^A-Za-z]+C[^A-Za-z]+$/);
   const [start, left, right, end] = await Promise.all(['start','ios','docs','end'].map(async id => (await card(id).boundingBox())!));
   assert.equal(left.y, right.y);
   assert.ok(start.y < left.y && end.y > left.y && start.x === end.x);

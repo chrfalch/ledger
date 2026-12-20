@@ -4,7 +4,7 @@ import { ChangeBadge, PullLink, useChanges } from './Changes';
 import { useAgentSelection } from './AgentSelection';
 import { displayStage, usesChildProgress } from '../core/parent-progress';
 import {
-  Background, BaseEdge, getBezierPath, getSmoothStepPath, Handle, MarkerType, Position as Side, ReactFlow,
+  Background, BaseEdge, getBezierPath, Handle, MarkerType, Position as Side, ReactFlow,
   useReactFlow, useUpdateNodeInternals, useViewport, type Viewport, type Edge, type EdgeProps, type Node, type NodeProps,
 } from '@xyflow/react';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
@@ -185,9 +185,8 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
 
 const nodeTypes = { card: Card, pull: PullRequest };
 
-function Curve({ data, sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition, markerEnd, interactionWidth }: EdgeProps) {
-  const draw = data?.branch ? getSmoothStepPath : getBezierPath;
-  const [path] = draw({ offset: 8, borderRadius: 6, sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition });
+function Curve({ sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition, markerEnd, interactionWidth }: EdgeProps) {
+  const [path] = getBezierPath({ sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition });
   return <BaseEdge path={path} markerEnd={markerEnd} interactionWidth={interactionWidth} />;
 }
 
@@ -464,28 +463,6 @@ export function Canvas({ workers, prNodes, camera, recordCamera, cue, related, c
     }
   }
 
-
-  // Aligned forks and joins share a stem. Keep individual paths and targets
-  // for tooltips, and leave long or sideways links curved.
-  const forks = new Map<string, Set<string>>();
-  const joins = new Map<string, Set<string>>();
-  for (const { source, target } of edges) {
-    if (!forks.has(source)) forks.set(source, new Set());
-    if (!joins.has(target)) joins.set(target, new Set());
-    forks.get(source)!.add(target);
-    joins.get(target)!.add(source);
-  }
-  for (const edge of edges) {
-    const from = visible.get(edge.source)!;
-    const to = visible.get(edge.target)!;
-    const gap = to.position.y - from.position.y - from.height!;
-    if (gap >= 32 && gap <= 90 &&
-        (forks.get(edge.source)!.size > 1 || joins.get(edge.target)!.size > 1)) {
-      edge.sourceHandle = 'children';
-      edge.targetHandle = 'parent';
-      edge.data = { ...edge.data, branch: true };
-    }
-  }
   const pulls = pullGraph(prNodes ?? [], nodes, titles, toggleEdge, selectedEdge?.id, vertical.pulls);
   edges.push(...pulls.edges);
   const tip = selectedEdge ?? hoverEdge;
