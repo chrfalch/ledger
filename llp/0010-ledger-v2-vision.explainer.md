@@ -138,7 +138,7 @@ zoom, including inside parent groups. Zooming alone preserves positions. Prefer 
 at the top and fitting the available width, even when more work continues
 below the viewport. Keep an explicit control to fit the entire graph.
 
-### SDK on-call example (planned)
+### SDK on-call example
 
 I keep one SDK on-call space. A weekly parent can group the tasks I took
 on that week. I can ask an agent on my MacBook to track a colleague's PR

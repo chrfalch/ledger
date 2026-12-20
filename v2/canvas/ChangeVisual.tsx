@@ -1,3 +1,4 @@
+import { Icon as SourceIcon } from './icons';
 import type { Detail } from '../server/changes.js';
 import './change-visual.css';
 
@@ -152,7 +153,14 @@ function workMark({ kind, label }: Detail): Mark {
 
 export function ChangeVisual({ detail, compact, eventsOnly }: VisualProps) {
   return <span className="change-visual" data-compact={compact}>
-    {detail.url ? <PullUpdate detail={detail} compact={compact} eventsOnly={eventsOnly} /> : <>
+    {detail.issue ? <>
+      <span className="change-mark pr-reference" data-tone={detail.kind === 'gap' ? 'amber' : 'blue'}>
+        <SourceIcon name="issue" />Issue
+        {compact ? detail.label : <a href={detail.url} target="_blank" rel="noopener noreferrer">{detail.label}</a>}
+      </span>
+      <span className="change-message">{detail.text}</span>
+      {!compact && detail.observedAt !== undefined && <small>{new Date(detail.observedAt).toLocaleString()}</small>}
+    </> : detail.url ? <PullUpdate detail={detail} compact={compact} eventsOnly={eventsOnly} /> : <>
       <Badge mark={workMark(detail)} />
       {detail.kind === 'question' && detail.answered !== undefined && <Badge mark={detail.answered
         ? ['check-circle', 'Answered', 'green'] : ['clock', 'Awaiting answer', 'amber']} />}

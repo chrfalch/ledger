@@ -2,7 +2,8 @@ import { observedPrs } from '../server/pr-inbox.js';
 import { applyPrEdit, inspectPrLinks } from './pr-links.js';
 import { stageRequest } from '../migration/stage-request.js';
 import { stagedHistory } from '../migration/history.js';
-import { schema } from '../everywhere/client.mjs';
+import { github } from '../server/github.js';
+import { githubArgs, schema } from '../everywhere/client.mjs';
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { recent, handle } from '../follow/recent.js';
@@ -82,6 +83,8 @@ Commands (planning only — no task launches or execution):
   update-tree JSON|-    Apply revision-guarded tree edits (pre-validated, replay-safe)
   --dry-run             Validate apply, create-tree, update-tree or report and roll back
   schema [VERB [ACTION]]  Show offline planning fields and examples
+  --space SPACE changes [--task ID | --cursor TOKEN]   Read unseen updates
+  --space SPACE link-pr|link-issue TASK REF ...       Run schema COMMAND for options
   pr-links TASK_ID      Inspect PR links, revisions and handoff
   apply JSON|-          Apply one low-level planning command
   --space SPACE stage-v1 JSON|-    Stage named roots and preview without importing
@@ -352,6 +355,10 @@ export function runLocal(
 
   for (let i = 0; i < rest.length; i++) {
     const token = rest[i];
+    if (positionals.length && ['changes','link-pr','link-issue','unlink-pr','unlink-issue','issue-links','link-status','refresh-issue','mark-seen'].includes(positionals[0]) && token!=='--dry-run') {
+      positionals.push(token);
+      continue;
+    }
     if (!stopFlags && token === '--dry-run') {
       if (dryRun) throw Error('Duplicate --dry-run');
       dryRun = true;
@@ -415,6 +422,19 @@ export function runLocal(
   }
 
   const [action, ...args] = positionals;
+  const input=githubArgs(positionals);
+  if(input){
+    if(!spaceOverride || canvasRef || limit || before || revision!==undefined) throw Error('Specify --space SPACE explicitly for GitHub commands');
+    if(dryRun && !['link-pr','link-issue','unlink-pr','unlink-issue','refresh-issue'].includes(action)) throw Error('Unsupported --dry-run action');
+    const store=PlanningStore.open(file);
+    const dir=dirname(file);
+    try{
+      const space=resolveSpace(store,spaceOverride).id;
+      const result=store.writeBatch(()=>github({store,inboxFile:join(dir,'pr-inbox.sqlite'),workFile:join(dir,'work-inbox.sqlite'),
+        handledFile:join(dir,'handled.sqlite')},space,'host',JSON.parse(JSON.stringify(input)),dryRun));
+      return {data:dryRun?{dryRun:true,result}:result};
+    } finally {store.close();}
+  }
   if (action === 'stage-v1' || action === 'import-v1' || action === 'v1-history') {
     if (!spaceOverride || canvasRef || revision !== undefined || limit !== undefined || before !== undefined)
       throw Error('Use --space SPACE for v1 history');

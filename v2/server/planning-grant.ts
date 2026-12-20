@@ -6,7 +6,7 @@ import type { Proposal, TreeProposal } from '../core/proposal.js';
 type WorkspaceRequest = {
   action: 'workspace';
   spaceId: string;
-  verb: 'apply' | 'create-tree' | 'update-tree' | 'report' | 'list' | 'tree' | 'reviews' | 'pr-links' | 'link' | 'check' | 'stage-v1' | 'import-v1' | 'v1-history';
+  verb: 'apply' | 'create-tree' | 'update-tree' | 'report' | 'list' | 'tree' | 'reviews' | 'pr-links' | 'link' | 'check' | 'stage-v1' | 'import-v1' | 'v1-history' | 'github';
   argument?: string;
   dryRun?: true;
   expiresAt: number;
@@ -40,10 +40,10 @@ export function signedProposal(file: string | undefined, request: IncomingMessag
     if (!full && (command.action === 'workspace' || grant?.spaceId !== spaceId || (tree && grant.tree !== true))) return;
     if (command.action === 'workspace') {
       const now = Date.now();
-      if (!['apply', 'create-tree', 'update-tree', 'report', 'list', 'tree', 'reviews', 'pr-links', 'link', 'check', 'stage-v1', 'import-v1', 'v1-history'].includes(command.verb) ||
+      if (!['apply', 'create-tree', 'update-tree', 'report', 'list', 'tree', 'reviews', 'pr-links', 'link', 'check', 'stage-v1', 'import-v1', 'v1-history', 'github'].includes(command.verb) ||
           (command.argument !== undefined && typeof command.argument !== 'string') ||
           (command.dryRun !== undefined && (command.dryRun !== true ||
-            !['apply', 'report', 'create-tree', 'update-tree', 'import-v1'].includes(command.verb))) ||
+            !['apply', 'report', 'create-tree', 'update-tree', 'import-v1', 'github'].includes(command.verb))) ||
           Object.keys(command).some(key => !['action', 'spaceId', 'verb', 'argument', 'expiresAt', 'dryRun'].includes(key)) ||
           !Number.isSafeInteger(command.expiresAt) || command.expiresAt <= now || command.expiresAt > now + 120_000) return;
     }

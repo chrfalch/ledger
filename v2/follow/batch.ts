@@ -140,7 +140,7 @@ function decode(ref: Ref, data: unknown, at: number): Hint | null {
   return { at, ...hint, comments, fingerprint, summary, ...(reviewEvidence && { reviewEvidence }) };
 }
 
-export async function readBatch(refs: Ref[], run = gh): Promise<Batch> {
+export async function readBatch(refs: Ref[], run = gh, discover?: (i:number, repoId:string)=>void): Promise<Batch> {
   if (refs.length > 25) throw Error('At most 25 PRs per GitHub batch');
   const items: Batch['items'] = refs.map(() => null);
   const variables: string[] = [],
@@ -206,7 +206,14 @@ export async function readBatch(refs: Ref[], run = gh): Promise<Batch> {
     if (!aliases.has(alias)) throw Error(failure);
     invalid.add(alias);
   }
-  for (const [alias, i] of aliases) if (!invalid.has(alias)) items[i] = decode(refs[i], result.data[alias], at);
+  for (const [alias, i] of aliases) {
+    if (invalid.has(alias)) continue;
+    const repo = result.data[alias];
+    if (discover && !(count(repo?.databaseId) && repo.databaseId > 0)) continue;
+    const repoId = discover ? String(repo.databaseId) : refs[i].repoId;
+    items[i] = decode({...refs[i],repoId},repo,at);
+    if (items[i]) discover?.(i,repoId);
+  }
   const rate = result.data.rateLimit;
   const resetAt = time(rate?.resetAt);
   return {

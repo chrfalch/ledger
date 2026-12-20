@@ -88,7 +88,7 @@ export class FollowStore {
   changes(after = 0, limit = 100) {
     if (!natural(after) || !natural(limit) || limit < 1 || limit > 1000) throw Error('Invalid change window');
     const events: Change[] = this.db.prepare(
-      'SELECT * FROM github_changes WHERE cursor>? ORDER BY cursor LIMIT ?'
+      "SELECT * FROM github_changes WHERE kind!='issue' AND cursor>? ORDER BY cursor LIMIT ?"
     ).all(after, limit).map(row => ({
       cursor: Number(row.cursor), kind: row.kind as Change['kind'], record: decode(row.body),
     }));
@@ -134,7 +134,8 @@ export class FollowStore {
   // changes the projection without creating a new inbox item.
   private update(key: Key, edit: (current: Followed) => Change['kind'] | undefined, initial?: Followed) {
     const identity = keyOf(key);
-    this.db.exec('BEGIN IMMEDIATE');
+    const nested = this.db.isTransaction;
+    this.db.exec(nested ? 'SAVEPOINT follow_update' : 'BEGIN IMMEDIATE');
     try {
       const record = this.get(key) ?? initial;
       if (!record) throw Error('Unknown PR');
@@ -158,12 +159,23 @@ export class FollowStore {
               ...(old?.state === 'closed' && next?.state === 'open' && { reopened: true }) }));
         }
       }
-      this.db.exec('COMMIT');
+      this.db.exec(nested ? 'RELEASE follow_update' : 'COMMIT');
       return record;
     } catch (error) {
-      this.db.exec('ROLLBACK');
+      this.db.exec(nested ? 'ROLLBACK TO follow_update; RELEASE follow_update' : 'ROLLBACK');
       throw error;
     }
+  }
+
+  // Registration has no independent subscription. The planning links alone
+  // determine eligibility, including after interrupted cross-store writes.
+  register(ref: Ref, observation: Observation) {
+    this.update(ref, record => {
+      if (record.active) return;
+      record.active = true;
+      return 'follow';
+    }, { ...ref, standalone:false, tasks:[], active:false, observation:null, gapAt:null });
+    return this.observe(ref,observation);
   }
 
   follow({ repoId, number, repo }: Ref, task?: string) {

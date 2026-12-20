@@ -1,3 +1,4 @@
+import { github, addIssueNodes } from './github.js';
 import { queueRefresh } from '../follow/queue.js';
 import { stageRequest } from '../migration/stage-request.js';
 import { stagedHistory } from '../migration/history.js';
@@ -156,7 +157,9 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
     throw Error('Expected Tailscale Serve hostname with port and login');
   }
   function canvasView(id: string): SpaceView | undefined {
-    return store.canvasSnapshot(id, links => observedPrs(inboxFile, links));
+    const view=store.canvasSnapshot(id, links => observedPrs(inboxFile, links));
+    if(view) addIssueNodes(view,inboxFile);
+    return view;
   }
   const server = createServer({ requestTimeout: 10_000, headersTimeout: 5_000 }, (request, response) => {
     response.setHeader('Cache-Control', 'no-store');
@@ -193,6 +196,13 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       return !!placement && !('removed' in placement) && store.get(task)?.kind === 'task';
     }
     const prLinks = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/items\/([a-zA-Z0-9_-]{1,128})\/pr-links$/.exec(path);
+    const hostEdit = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/items\/([a-zA-Z0-9_-]{1,128})\/github$/.exec(path);
+    const issues = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/items\/([a-zA-Z0-9_-]{1,128})\/issue-links$/.exec(path);
+    if(request.method==='GET' && issues){
+      if(!visible({space:issues[1],task:issues[2]}) || !store.listSpaces().some(s=>s.id===issues[1])) throw new RequestError(404,'Unknown task');
+      if(!inboxFile || !lstatSync(inboxFile,{throwIfNoEntry:false})) return json(response,200,{taskId:issues[2],links:[]});
+      return json(response,200,github({store,inboxFile},issues[1],'canvas',{action:'issue-links',taskId:issues[2]}));
+    }
     const refresh = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/items\/([a-zA-Z0-9_-]{1,128})\/pr-refresh$/.exec(path);
     // PR routes read and write local records only. Evidence comes from the
     // followed PR database; nothing here contacts GitHub.
@@ -360,7 +370,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       }
       return serveStatic(path, staticRoot, response);
     }
-    if (request.method !== 'POST' || (path !== '/api/removed-spaces' && path !== '/api/changes/seen' && path !== '/api/commands' && path !== '/api/arrange' && path !== '/api/work-inbox/read' && path !== '/api/pr-inbox/read' && !canvas && !preferences && !proposals && !prLinks && !refresh)) throw new RequestError(404, 'Not found');
+    if (request.method !== 'POST' || (path !== '/api/removed-spaces' && path !== '/api/changes/seen' && path !== '/api/commands' && path !== '/api/arrange' && path !== '/api/work-inbox/read' && path !== '/api/pr-inbox/read' && !canvas && !preferences && !proposals && !prLinks && !refresh && !hostEdit)) throw new RequestError(404, 'Not found');
     if (!proposals && (request.headersDistinct['x-ledger-key'] || request.headersDistinct['x-ledger-signature'])) {
       throw new RequestError(403, 'Expected signed proposal route');
     }
@@ -463,12 +473,25 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
     if (!prLinks && arrangement !== (command.action === 'arrange')) throw new RequestError(400, 'Wrong command route');
     let result;
     try {
+      if(hostEdit){
+        const data=command as unknown as Record<string,unknown>;
+        if(!['link-pr','link-issue','unlink-issue','refresh-issue'].includes(String(data.action)) || 'taskId' in data)
+          throw Error('Invalid GitHub command');
+        const result=store.writeBatch(()=>github({store,inboxFile},hostEdit[1],'canvas',{...data,taskId:hostEdit[2]}));
+        return json(response,200,result);
+      }
       result = prLinks ? applyPrEdit(store, prLinks[1], command as unknown as Record<string, unknown>, inboxFile)
       : proposals ? store.writeBatch(() => {
         const proposal = signedProposal(grantFile, request, origin, proposals[1], command);
         if (!proposal) throw new RequestError(403, 'Invalid planning grant or signature');
         if (proposal.action === 'workspace') {
           if (!store.listSpaces().some(space => space.id === proposal.spaceId)) throw new RequestError(404, 'Unknown space');
+          if(proposal.verb==='github'){
+            let input;
+            try {input=JSON.parse(proposal.argument??'');}catch{throw Error('Invalid GitHub command');}
+            const result=github({store,inboxFile,workFile,handledFile},proposal.spaceId,request.headersDistinct['x-ledger-key']![0],input,proposal.dryRun);
+            return proposal.dryRun?{dryRun:true,result}:result;
+          }
           if (proposal.verb === 'check') return { access: 'all-spaces', spaceId: proposal.spaceId };
           if (proposal.verb === 'stage-v1') return stageRequest(store, grantFile!, proposal.spaceId, proposal.argument);
           if (proposal.verb === 'import-v1') {

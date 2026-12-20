@@ -52,7 +52,7 @@ type SpaceEntry = {
 export type AgentSelections = { revision: number; itemIds: string[] };
 export type AgentSelection = { revision: number; itemId: string | null };
 export type WorkerActivity = { id: string; run: string; until: number; model?: string; machine?: string };
-export type SpaceView = { workers?: WorkerActivity[]; space: Space; entries: SpaceEntry[]; prNodes?: import('./pr-graph.js').PrNode[] };
+export type SpaceView = { issueNodes?: (import('../follow/issues.js').IssueLink & {taskIds:string[]})[]; workers?: WorkerActivity[]; space: Space; entries: SpaceEntry[]; prNodes?: import('./pr-graph.js').PrNode[] };
 
 export type ActivityEntry = { sequence: number; itemId: string; revision: number } & (
   | { action: 'set-description' }
@@ -457,6 +457,12 @@ export class PlanningStore {
         this.#reportLocks.clear();
       }
     }
+  }
+
+  prReceipt(operation:string, spaceId:string, taskId:string) {
+    if (!this.#db.prepare("SELECT 1 FROM sqlite_schema WHERE name='pr_events'").get()) return;
+    const row=this.#db.prepare("SELECT result FROM pr_events WHERE operation=? AND taskId=? AND json_extract(request,'$.spaceId')=? AND edge!='handoff'").get(operation,taskId,spaceId);
+    if(row) return JSON.parse(String(row.result)) as import('./pr-requirements.js').PrLink;
   }
 
   applyPrRequirement(command: PrCommand, verify?: Parameters<typeof applyPrRequirement>[2]) {

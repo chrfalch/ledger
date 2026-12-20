@@ -13,7 +13,7 @@ export const removedSpaces = async (signal: AbortSignal) =>
   (await request<Space[]>('/api/removed-spaces', { signal })).data;
 
 async function request<T>(path: string, options: {
-  command?: FixtureCommand | SpaceChange | PrEdit | { repoId: string; number: number }; signal?: AbortSignal; viewTag?: string;
+  command?: GithubEdit | FixtureCommand | SpaceChange | PrEdit | { repoId: string; number: number }; signal?: AbortSignal; viewTag?: string;
 } = {}) {
   const { command, signal, viewTag } = options;
   const timeout = AbortSignal.timeout(15000);
@@ -138,4 +138,20 @@ export const sendPr = (space: string, command: PrEdit) => request<unknown>(prPat
 
 export async function requestPrRefresh(space: string, task: string, repoId: string, number: number) {
   return (await request<{ queued: boolean }>(prPath(space, task, 'pr-refresh'), { command: { repoId, number } })).data;
+}
+
+export type GithubEdit = {
+  action: 'link-pr' | 'link-issue' | 'unlink-issue' | 'refresh-issue';
+  operation: string; revision: number; ref: string;
+  kind?: 'delivery' | 'tracking'; condition?: PrCondition; base?: string;
+};
+
+export async function editGithub(space: string, task: string, command: GithubEdit) {
+  return (await request<{ status: 'pending' | 'linked' | 'removed'; operation: string; base?: string }>(
+    prPath(space, task, 'github'), { command })).data;
+}
+
+export async function loadIssues(space: string, task: string, signal?: AbortSignal) {
+  return (await request<{ taskId: string; links: import('../follow/issues.js').IssueLink[] }>(
+    prPath(space, task, 'issue-links'), { signal })).data.links;
 }

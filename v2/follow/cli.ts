@@ -67,7 +67,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     process.umask(0o077);
     db = new DatabaseSync(file);
     db.exec('PRAGMA busy_timeout=2000');
-    if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name NOT IN ('github_follows','github_changes','github_reads','github_refreshes','sqlite_sequence')").get())
+    if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name NOT IN ('github_follows','github_changes','github_reads','github_refreshes','pr_lookups','github_intents','issue_sources','issue_links','issue_operations','sqlite_sequence')").get())
       throw Error('Use a separate PR tracking database');
     const store = new FollowStore(db);
     const result = ['follow','check','check-required'].includes(args[0])

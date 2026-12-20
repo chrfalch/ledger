@@ -1,3 +1,4 @@
+import { issueLinks } from '../follow/issues.js';
 import { routePulls } from '../follow/routing.js';
 import { lstatSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
@@ -9,14 +10,14 @@ import { FollowStore } from '../follow/store.js';
 
 export type Receipt = { task: string; work: number; pr: number };
 export type { Detail } from '../follow/detail.js';
-type Sources = { store: PlanningStore; inboxFile?: string; workFile?: string; handledFile?: string };
+export type Sources = { store: PlanningStore; inboxFile?: string; workFile?: string; handledFile?: string };
 const id = (key: unknown): key is string => typeof key === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(key);
 function placed(store: PlanningStore, space: string, task: string) {
   const p = store.getPlacement(space, task);
   return p && !('removed' in p) && store.get(task)?.kind === 'task';
 }
 
-function pulls(file: string | undefined, write: boolean, fn: (db: DatabaseSync) => void) {
+export function pulls(file: string | undefined, write: boolean, fn: (db: DatabaseSync) => void) {
   const stat = file && lstatSync(file, { throwIfNoEntry: false });
   if (!file || !stat) return;
   if (!stat.isFile()) throw Error('Invalid observation store');
@@ -29,11 +30,28 @@ function pulls(file: string | undefined, write: boolean, fn: (db: DatabaseSync) 
   } finally { db.close(); }
 }
 
+// Both sources use the same append-only cursor and per-task read receipts.
+// An issue cannot acquire PR delivery links, even if the numbers match.
+export function routeChanges(db: DatabaseSync, links: Parameters<typeof routePulls>[1]) {
+  const routes = routePulls(db, links);
+  const active = new Map(issueLinks(db).filter(l => !l.removed)
+    .map(l => [l.repoId + '#' + l.number + ':' + l.taskId, l.afterCursor]));
+  db.function('issue_tasks', (body, cursor) => {
+    const r = JSON.parse(String(body));
+    return JSON.stringify([...new Set<string>(r.tasks)].filter(task =>
+      Number(cursor) > (active.get(r.repoId + '#' + r.number + ':' + task) ?? Infinity)));
+  });
+  return routes;
+}
+
+export const githubRows = `SELECT c.cursor, c.kind, c.body, t.value AS task FROM github_changes c,
+  json_each(CASE WHEN c.kind='issue' THEN issue_tasks(c.body,c.cursor)
+    ELSE ledger_tasks(c.body,c.cursor) END) t WHERE c.kind IN ('observe','gap','reconnect','issue')`;
+
 // Keep independent receipts for tasks sharing a PR. Honour legacy operator receipts.
-const unseen = `SELECT c.cursor, c.kind, c.body, t.value AS task FROM github_changes c,
-  json_each(ledger_tasks(c.body,c.cursor)) t WHERE c.kind IN ('observe','gap','reconnect')
+export const unseen = githubRows + `
   AND NOT EXISTS (SELECT 1 FROM github_reads r WHERE r.cursor=c.cursor
-    AND r.reader IN ('operator','task:' || t.value)) ORDER BY c.cursor`;
+    AND r.reader IN ('operator','task:' || t.value))`;
 
 export function changes({ store, inboxFile, workFile, handledFile }: Sources, target?: string, space?: string) {
   const tasks = new Map<string, Receipt>();
@@ -56,8 +74,8 @@ export function changes({ store, inboxFile, workFile, handledFile }: Sources, ta
   });
   pulls(inboxFile, false, db => {
     const links = placements.flatMap(s => store.readPrRequirements(s.id, target).links);
-    const routes = routePulls(db, links);
-    for (const n of db.prepare(unseen).iterate()) {
+    const routes = routeChanges(db, links);
+    for (const n of db.prepare(unseen + ' ORDER BY c.cursor').iterate()) {
       const task = String(n.task);
       if (target && target !== task) continue;
       add(task, 'pr', Number(n.cursor));
@@ -99,9 +117,9 @@ export function clearChanges({ store, inboxFile, workFile }: Sources, input: unk
   if (items.some(r => r.pr)) {
     if (!inboxFile || !lstatSync(inboxFile).isFile()) throw Error('Missing PR updates');
     pulls(inboxFile, true, db => {
-      routePulls(db, store.readPrRequirements(space).links);
+      routeChanges(db, store.readPrRequirements(space).links);
       const mark = db.prepare('INSERT OR IGNORE INTO github_reads(reader,cursor) VALUES (?,?)');
-      for (const n of db.prepare(unseen).all()) {
+      for (const n of db.prepare(unseen + ' ORDER BY c.cursor').all()) {
         const r = limits.get(String(n.task));
         if (r && Number(n.cursor) <= r.pr) mark.run('task:' + r.task, n.cursor);
       }

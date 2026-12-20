@@ -1,15 +1,15 @@
 import { Handle, MarkerType, Position, useUpdateNodeInternals, type Edge, type Node, type NodeProps } from '@xyflow/react';
 import { createPortal } from 'react-dom';
 import { useLayoutEffect, useState, useRef, useId } from 'react';
-import type { PrNode } from '../core/pr-graph.js';
+import { IssueReference, issueState } from './IssueReference';
 import { CiStatus, Icon, PrReference } from './ChangeVisual';
 import './pull-requests.css';
 
-import { pullSize } from './flow';
+import { externalId, pullSize, type ExternalNode } from './flow';
 const { width, height } = pullSize;
 
 type Toggle = (id: string, x: number, y: number) => void;
-export type PullNode = Node<{ pr: PrNode; handles: string[]; side: boolean }, 'pull'>;
+export type PullNode = Node<{ pr: ExternalNode; handles: string[]; side: boolean }, 'pull'>;
 
 export function PullRequest({ id, data: { pr, handles, side } }: NodeProps<PullNode>) {
   const update = useUpdateNodeInternals();
@@ -37,16 +37,17 @@ export function PullRequest({ id, data: { pr, handles, side } }: NodeProps<PullN
       window.removeEventListener('wheel', close);
     };
   }, [tip]);
+  const issue = pr.issue;
   const status = pr.fresh ? pr : pr.lastKnown;
   const state = status?.state ?? 'unknown';
   const ci = <CiStatus value={status?.checks} stale={!!status && !pr.fresh} />;
   const date = pr.observedAt == null ? undefined : new Date(pr.observedAt);
   const freshness = date ? (pr.fresh ? 'Checked' : 'Stale') : 'Not checked';
   const checked = date ? freshness + ' · ' + date.toLocaleString() : freshness;
-  return <article data-stale={!pr.fresh || undefined} ref={card} className="pull-node nodrag nopan" aria-label={label}>
-    <PrReference label={'#' + pr.number} url={'https://github.com/' + pr.repo + '/pull/' + pr.number}
+  return <article data-stale={!pr.fresh || undefined} ref={card} className={'pull-node nodrag nopan' + (issue ? ' issue-node' : '')} aria-label={issue ? 'Issue ' + label : label}>
+    {issue ? <IssueReference issue={issue} compact /> : <PrReference label={'#' + pr.number} url={'https://github.com/' + pr.repo + '/pull/' + pr.number}
       openLabel="Ready for review"
-      state={state === 'draft' ? 'open' : state === 'unknown' ? undefined : state} draft={state === 'draft'} />
+      state={state === 'draft' ? 'open' : state === 'unknown' ? undefined : state} draft={state === 'draft'} />}
     <button type="button" className="pull-summary" aria-label={'Details for ' + label} aria-describedby={tip ? tipId : undefined}
       onPointerEnter={e => { if (e.pointerType === 'mouse') show(); }}
       onPointerLeave={e => { if (e.pointerType === 'mouse') setTip(undefined); }}
@@ -55,8 +56,10 @@ export function PullRequest({ id, data: { pr, handles, side } }: NodeProps<PullN
       onClick={e => { if (tip && (touch.current || !e.detail)) setTip(undefined); else show(); }}>
       <strong>{pr.title || 'Title unavailable'}</strong>
       <span className="pull-signals">
-        {ci}
-        <span><Icon name="code-review" />Reviews · {status?.reviews ?? 'Unknown'}</span>
+        {issue ? <><span>{issueState(issue)}</span><span>Tracking only</span></> : <>
+          {ci}
+          <span><Icon name="code-review" />Reviews · {status?.reviews ?? 'Unknown'}</span>
+        </>}
         <span>{date ? freshness + ' · ' + date.toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' }) : freshness}</span>
       </span>
     </button>
@@ -65,7 +68,7 @@ export function PullRequest({ id, data: { pr, handles, side } }: NodeProps<PullN
       ...(tip.top > window.innerHeight / 2 ? { bottom: window.innerHeight - tip.top + 8 } : { top: tip.bottom + 8 }),
     }}>
       <strong>{label}</strong>{pr.title || 'Title unavailable'}
-      <small>{ci}<br />Reviews · {status?.reviews ?? 'Unknown'}<br />{checked}</small>
+      <small>{issue ? issueState(issue) : <>{ci}<br />Reviews · {status?.reviews ?? 'Unknown'}</>}<br />{checked}</small>
     </div>, document.body)}
     {handles.map((handle, i) => <Handle key={handle} id={handle} type="target" position={side ? Position.Left : Position.Top}
       isConnectable={false} style={{ [side ? 'top' : 'left']: (i + 1) * 100 / (handles.length + 1) + '%' }} />)}
@@ -74,7 +77,7 @@ export function PullRequest({ id, data: { pr, handles, side } }: NodeProps<PullN
 
 // A derived band fits inside the existing task width. Only actual task cards
 // participate in saved layouts, frame counts, dragging and agent selection.
-export function pullGraph(prs: PrNode[], tasks: Node[], titles: Map<string, string>, toggle: Toggle, selected?: string, inline?: Map<string, { x: number; y: number }>) {
+export function pullGraph(prs: ExternalNode[], tasks: Node[], titles: Map<string, string>, toggle: Toggle, selected?: string, inline?: Map<string, { x: number; y: number }>) {
   const nodes: PullNode[] = [];
   const edges: Edge[] = [];
   if (!tasks.length || !prs.length) return { nodes, edges };
@@ -92,7 +95,7 @@ export function pullGraph(prs: PrNode[], tasks: Node[], titles: Map<string, stri
     return { pr, links, x };
   }).filter(p => p.links.length).sort((a, b) => a.x - b.x || a.pr.repoId.localeCompare(b.pr.repoId) || a.pr.number - b.pr.number);
   for (const { pr, links, x } of sorted) {
-    const pullId = 'pr:' + pr.repoId + ':' + pr.number;
+    const pullId = externalId(pr);
     const point = inline?.get(pullId);
     const side = !!point;
     const handles = links.map(({ taskId, condition }) => {

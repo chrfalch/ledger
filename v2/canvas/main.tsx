@@ -237,7 +237,7 @@ function App() {
                 childrenProgress: recent?.childrenProgress,
                 updates: entry.item.id === panel.id ? recent?.updates : entry.updates };
             });
-            return { ...current, view: { ...current.view, entries, workers: observed.workers, prNodes: observed.prNodes } };
+            return { ...current, view: { ...current.view, entries, workers: observed.workers, prNodes: observed.prNodes, issueNodes: observed.issueNodes } };
           });
           return;
         }
@@ -357,7 +357,7 @@ function App() {
           <div className="board" ref={board} inert={drawerOpen}>
             <AgentBadge entries={entries} />
             {space && <RemovalFade key={space.id} entries={entries} />}
-            {entries.length ? <Canvas workers={view?.workers} prNodes={view?.prNodes} camera={restored.camera} recordCamera={recordCamera} cue={cue} related={related} clearRelated={() => setRelated(undefined)} filter={filter} board={board} key={space!.id + ':' + focusId + ':' + restored.epoch} entries={entries} jump={jump}
+            {entries.length ? <Canvas workers={view?.workers} prNodes={view?.prNodes} issueNodes={view?.issueNodes} camera={restored.camera} recordCamera={recordCamera} cue={cue} related={related} clearRelated={() => setRelated(undefined)} filter={filter} board={board} key={space!.id + ':' + focusId + ':' + restored.epoch} entries={entries} jump={jump}
               setGesturing={setGesturing}
               busy={disabled} open={openTask} save={save} visit={visit} /> :
               <div className="empty">

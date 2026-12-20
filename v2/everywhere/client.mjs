@@ -14,6 +14,13 @@ const validId = value => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.t
 // diagnostics or fixed vocabulary, even for authenticated JSON responses.
 const requirementRule = 'One per category, e.g. repo.owner.name, runtime.node22, tool.xcode, tool.xcode=27.3 (exact) or tool.xcode>=27.3 (minimum). Use 1–3 numeric version components with 1–3 digits each and no leading zeros.';
 const knownErrors = new Set([
+  'Invalid GitHub command','Unknown link operation','Invalid cursor','Invalid request',
+  'Register this repository on the space before linking','GitHub observation store unavailable',
+  'PR unavailable. Check repository access and reference before retrying.',
+  'Required check evidence unavailable. Retry later.', 'Expected a GitHub issue. Use link-pr for pull requests.',
+  'Issue unavailable. Verify repository access and retry with a new operation ID.',
+  'Issue operation conflict. Use a new operation ID.', 'Stale issue revision. Reload issue links.',
+  'Issue link missing. Reload issue links.', 'Invalid pull request reference','Invalid GitHub repository',
   'Expected stage-v1 roots with repo and slug. See schema stage-v1.',
   'Stale selection. Preview the existing stage before replacing it.',
   'No accessible private v1 snapshots configured on the host',
@@ -209,6 +216,18 @@ export async function dispatch(origin, defaultSpace, args, root, profile, env = 
     if (!preview && !(args.length === 3 && args[1] === '--commit' && /^[a-f0-9]{64}$/.test(args[2])))
       throw Error('Expected import-v1 --dry-run or import-v1 --commit DIGEST');
     return signedWorkspace(origin, resolved.space, args[0], args[2], root, preview);
+  }
+  if(Object.hasOwn(githubCommands,args[0])){
+    if (profile!=='all-spaces-planning') throw Error('Requires all-spaces planning');
+    if (!spaceOverride || explicit) throw Error('Specify --space SPACE explicitly for GitHub commands');
+    const clean=args.filter(a=>a!=='--dry-run');
+    const dry=clean.length!==args.length;
+    if(dry && (args.length-clean.length!==1 || !['link-pr','link-issue','unlink-pr','unlink-issue','refresh-issue'].includes(args[0])))
+      throw Error('Unsupported --dry-run action');
+    const input=githubArgs(clean);
+    const result=await signedWorkspace(origin,resolved.space,'github',JSON.stringify(input),root,dry);
+    if(input.action==='changes') for(const item of result.items) item.url=origin+'/'+item.url;
+    return result;
   }
   const dryRun = args.includes('--dry-run');
   if (dryRun) {
@@ -583,11 +602,71 @@ const knownFields = new Set(['action', 'repo', ...Object.keys(prKey), 'operation
   ...[...Object.values(applyShapes), ...Object.values(updateShapes), treeBase, node, description, reportShape]
     .flatMap(shape => Object.keys(shape).map(key => key.replace(/\?$/, '')))]);
 
+const githubCommands = {
+  'link-pr':'TASK REF (--track | --require merge|review|approval|checks | --delivery) [--base BRANCH]',
+  'unlink-pr':'TASK REF --revision N',
+  'link-issue':'TASK REF',
+  'unlink-issue':'TASK REF --revision N',
+  'refresh-issue':'TASK REF --revision N',
+  'issue-links':'TASK',
+  'link-status':'OPERATION',
+  changes:'[--task TASK | --cursor CURSOR]',
+  'mark-seen':'TASK --through TOKEN',
+};
+
+export function githubArgs(args) {
+  const [action,...words] = args;
+  if (!Object.hasOwn(githubCommands,action)) return;
+  const usage = () => Error('Expected --space SPACE ' + action + ' ' + githubCommands[action]);
+  if (action==='changes') {
+    if(!words.length) return {action};
+    if(words.length!==2 || !['--cursor','--task'].includes(words[0]) || !words[1] ||
+      (words[0]==='--task' && !validId(words[1]))) throw usage();
+    return {action,[words[0].slice(2)]:words[1]};
+  }
+  const taskId = words.shift();
+  if(!taskId || !validId(taskId)) throw usage();
+  if(action==='mark-seen'){
+    if(words.length!==2 || words[0]!=='--through' || !words[1]) throw usage();
+    return {action,task:taskId,through:words[1]};
+  }
+  if(action==='link-status'||action==='issue-links'){
+    if(words.length) throw usage();
+    return action==='link-status'?{action,operation:taskId}:{action,taskId};
+  }
+  const ref=words.shift();
+  if(!ref || ref.startsWith('-')) throw usage();
+  let revision, operation, kind, condition, base;
+  while(words.length){
+    const flag=words.shift();
+    if(flag==='--revision' && revision===undefined && /^(0|[1-9]\d*)$/.test(words[0])) revision=Number(words.shift());
+    else if(flag==='--operation' && !operation && words[0] && validId(words[0])) operation=words.shift();
+    else if(action==='link-pr' && !kind && flag==='--track') kind='tracking';
+    else if(action==='link-pr' && !kind && flag==='--delivery') kind='delivery';
+    else if(action==='link-pr' && !kind && flag==='--require' && ['merge','review','approval','checks'].includes(words[0])){
+      kind='delivery'; condition=words.shift();
+    } else if(action==='link-pr' && !base && flag==='--base' && words[0] && !words[0].startsWith('-')) base=words.shift();
+    else throw usage();
+  }
+  if((action==='link-pr' && !kind) || (base && kind!=='delivery') ||
+     (revision===undefined && !action.startsWith('link-')) || !Number.isSafeInteger(revision??0)) throw usage();
+  return {action,taskId,ref,operation:operation??randomUUID(),revision:revision??0,kind,condition,base};
+}
+
 export function schema(args = []) {
   args = args.flatMap(arg => arg.trim().split(/\s+/));
   const [command, name] = args;
   const usage = 'schema [apply|update-tree [ACTION] | create-tree | report | pr-links | stage-v1 | import-v1 | v1-history]';
-  const commands = ['apply', 'update-tree', 'create-tree', 'report', 'pr-links', 'stage-v1', 'import-v1', 'v1-history'];
+  const commands = [...Object.keys(githubCommands),'apply', 'update-tree', 'create-tree', 'report', 'pr-links', 'stage-v1', 'import-v1', 'v1-history'];
+  if(args.length===1 && Object.hasOwn(githubCommands,command)){
+    const edit=['link-pr','link-issue','unlink-pr','unlink-issue','refresh-issue'].includes(command);
+    return {usage:'--space SPACE '+command+' '+githubCommands[command]+(edit?' [--operation ID] [--dry-run]':''),
+      ...(edit && {ref:'owner/repo#N or GitHub URL in a registered repository. Add --revision N for an existing or removed link. First revision is 0.',
+        pending:'Run link-status OPERATION after the next observer tick to finish a pending edit. For a pending base, repeat link-pr with the same --operation and --base BRANCH. Preview never queues a read.'}),
+      ...(command==='link-pr' && {delivery:'--delivery defaults to merge. --track adds no requirement.'}),
+      ...(command==='changes' && {read:'Up to 20 unseen updates. Pass cursor to continue. Only mark-seen with the task and its through token clears displayed events.'}),
+      ...(command==='link-status' && {effect:'Reauthorizes and completes a pending registration if evidence is ready.'})};
+  }
   if (args.length === 1 && command === 'stage-v1') return {
     usage:'--space SPACE stage-v1 JSON|-',
     example:{roots:[{repo:'owner/repo',slug:'root-task'}]},

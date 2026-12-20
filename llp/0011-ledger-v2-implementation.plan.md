@@ -198,13 +198,14 @@ no false green, duplicate unread event, lost draft or idle model turn.
 Pilot on explicitly selected PRs. Verify stop and rollback preserve
 history and manual checks before expanding coverage.
 
-#### B.10–B.12 · GitHub follow-up from any agent (planned)
+#### B.10–B.12 · GitHub follow-up from any agent
 
-The current CLI and canvas both require a fresh follow before linking.
-Deliver PR registration first. After B.10.1, start issue persistence and
-space change reads in parallel with the host resolver. Ship PR-only catch-up
-as soon as B.12.2 and B.10.6 pass. Issue support and mixed catch-up follow
-independently of the deferred B.9.3 event stream.
+Ledger Everywhere 0.15.0 implements the three paths together. Registration
+uses the existing host observer and a signed retry. The observer never
+commits a pending task edit by itself. Validate with disposable fixtures
+before upgrading the host, then verify clients from unrelated directories.
+Keep the real on-call import and any external actions separate. B.9.3
+event streams remain deferred.
 
 ##### B.10 · Link a PR from any machine
 

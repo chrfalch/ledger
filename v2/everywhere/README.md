@@ -1,4 +1,4 @@
-# Ledger Everywhere 0.14.0
+# Ledger Everywhere 0.15.0
 
 All-spaces planners can run `reviews [PARENT_ID]` for pending requests, including folded tasks. New Review reports require a reviewer, check and evidence as shown in the skill.
 
@@ -17,12 +17,13 @@ to list actions or `ledger-v2 schema update-tree edit-row` for a single
 operation. See `schema report` for the Waiting stage and corrections,
 and `schema apply set-description` for task repository, branch and PR fields.
 
-All-spaces planners can inspect `ledger-v2 --space SPACE pr-links TASK_ID`.
-See `schema apply link-pr`, `schema apply unlink-pr` and
-`schema apply set-pr-handoff`. The [host observer](../follow/README.md)
-must explicitly refresh a PR before registration. Delivery defaults to merge
-into the pinned branch. Review, approval and required checks are explicit choices
-when the observer can establish their evidence. Tracking links and description URLs never gate work.
+All-spaces planners can register a PR or issue without first following it
+in a browser. See the [agent commands](skill/SKILL.md) and the
+[host budget](../follow/README.md). Use an explicit space and a registered
+repository. Run `ledger-v2 schema link-pr`, `schema link-issue` and
+`schema changes` for offline help. A pending operation needs an authorised
+retry to finish. The existing low-level `apply` commands still require
+fresh evidence and an explicit repository ID.
 
 ## Prepare and install
 
@@ -30,8 +31,8 @@ Use Node 22+ on a trusted operator account with Tailscale access to the
 canvas. From this directory, package the release with
 
 ```sh
-COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.14.0.tgz install.mjs client.mjs spaces.mjs skill/SKILL.md README.md PILOT.md
-shasum -a 256 ledger-everywhere-0.14.0.tgz
+COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.15.0.tgz install.mjs client.mjs spaces.mjs skill/SKILL.md README.md PILOT.md
+shasum -a 256 ledger-everywhere-0.15.0.tgz
 ```
 
 Transfer the archive privately. Compare its SHA-256 with the approved

@@ -1,10 +1,11 @@
+import type { FollowStore } from '../follow/store.js';
 import type { PlanningStore } from '../core/planning.js';
 import type { PrCommand } from '../core/pr-requirements.js';
 import { evaluateDelivery } from '../core/pr-delivery.js';
 import { prSnapshot, resolvePr } from '../follow/merge.js';
 import { access, observedPrs } from '../server/pr-inbox.js';
 
-export function applyPrEdit(store: PlanningStore, spaceId: string, raw: Record<string, unknown>, file?: string) {
+export function applyPrEdit(store: PlanningStore, spaceId: string, raw: Record<string, unknown>, file?: string, current?: FollowStore) {
   if ('spaceId' in raw) throw Error('Unexpected PR command fields');
   const input = { ...raw, spaceId } as PrCommand;
   if (input.action !== 'set-pr-handoff') {
@@ -16,10 +17,11 @@ export function applyPrEdit(store: PlanningStore, spaceId: string, raw: Record<s
     if (link.kind === 'delivery' && !link.base) throw Error('Delivery requires base');
     let ref;
     try {
-      ref = access(file, false, inbox => {
+      const lookup = (inbox:FollowStore) => {
         const resolved = resolvePr(inbox, link.pr.repo + '#' + link.pr.number);
         return { ...resolved, record: inbox.get(resolved), afterCursor: inbox.cursor() };
-      });
+      };
+      ref = current ? lookup(current) : access(file,false,lookup);
     } catch { ref = null; }
     if (!ref) throw Error('Refresh the followed PR before linking');
     if (ref.repoId !== link.pr.repoId || (link.kind === 'delivery' && ref.base !== link.base))

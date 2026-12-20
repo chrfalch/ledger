@@ -8,7 +8,7 @@ import type { Notice } from './work.js';
 
 export type PullReference = { label: string; state?: Observation['state']; draft?: boolean };
 export type Detail = PullReference & {
-  deliveryReason?: string; text: string; url?: string; kind?: Notice['kind'] | 'observe' | 'gap' | 'reconnect';
+  issue?: boolean; deliveryReason?: string; text: string; url?: string; kind?: Notice['kind'] | 'observe' | 'gap' | 'reconnect';
   observedAt?: number; answered?: boolean; handled?: boolean; head?: string; checks?: string;
   changes?: string[]; reviewStates?: string[];
 };
@@ -33,6 +33,20 @@ export function pullReference(r: Followed): PullReference {
 
 // Expose only display metadata. A review outcome belongs to its review, never the PR as a whole.
 export function pullDetail(n: Record<string, SQLOutputValue>, links: PrLink[] = []): Projected {
+  if (n.kind === 'issue') {
+    const r = JSON.parse(String(n.body));
+    const label = r.repo + '#' + r.number;
+    const ref = parseReference(label);
+    const url = 'https://github.com/' + ref.repo + '/issues/' + ref.number;
+    const gap = r.gapAt != null;
+    const changed = (r.changes as string[]).filter(field => !['closed', 'reason', 'reconnect'].includes(field));
+    const kind = gap ? 'gap' : r.changes.includes('reconnect') ? 'reconnect' : 'observe';
+    const text = gap ? 'Observation gap' : [kind === 'reconnect' && 'Reconnected',
+      r.state, r.reason?.replaceAll('_', ' '), ...changed].filter(Boolean).join(' · ');
+    return { source: 'pr', cursor: Number(n.cursor), digest: fingerprint(n.kind, n.body),
+      detail: { issue: true, label, url, text, kind,
+        observedAt: r.gapAt ?? r.at, changes: r.changes } };
+  }
   const r: Followed = JSON.parse(String(n.body));
   const kind = n.kind as 'observe' | 'reconnect' | 'gap';
   const label = r.repo + '#' + r.number;

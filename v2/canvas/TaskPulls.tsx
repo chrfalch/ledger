@@ -3,7 +3,7 @@ import type { SpaceView } from '../core/planning.js';
 import type { PrCondition } from '../core/pr-requirements.js';
 import { parseReference } from '../follow/reference.js';
 import type { FixtureCommand } from '../server/commands.js';
-import { loadPrLinks, requestPrRefresh, Rejected, resolvePr, sendPr, uuid, type PrEdit, type TaskPrLink, type TaskPrLinks } from './api';
+import { editGithub, type GithubEdit, loadPrLinks, requestPrRefresh, Rejected, resolvePr, sendPr, uuid, type PrEdit, type TaskPrLink, type TaskPrLinks } from './api';
 import { CiStatus, PrReference } from './ChangeVisual';
 import { PullLink } from './Changes';
 import { DescriptionEditor } from './Description';
@@ -21,7 +21,7 @@ type Props = {
 };
 type Choice = PrCondition | 'tracking';
 type Draft =
-  | { type: 'add'; text: string; choice: Choice; operation: string }
+  | { type: 'add'; text: string; choice: Choice; operation: string; host?: GithubEdit; local?: PrEdit; base?: string }
   | { type: 'edit' | 'remove'; key: string; revision: number; choice: Choice; operation: string };
 
 const choices: [Choice, string][] = [
@@ -131,16 +131,20 @@ function Pulls({ entry, view, disabled, save, refresh, addRequest }: Props) {
   }
   // A definite rejection ends the operation. Any other failure may have been
   // committed, so the next attempt replays the same operation ID.
-  async function run(build: () => Promise<PrEdit>) {
+  async function run(build: () => Promise<PrEdit | 'pending' | 'linked'>) {
     if (disabled || busy) return;
     setBusy(true);
     setError(undefined);
     try {
-      await sendPr(spaceId, await build());
+      const command = await build();
+      if (command === 'pending') { setBusy(false); return; }
+      if (command !== 'linked') await sendPr(spaceId, command);
     } catch (cause) {
       if (cause instanceof Rejected) {
         handoffOperation.current = uuid();
-        setDraft(current => current && { ...current, operation: uuid() });
+        setDraft(current => current && (current.type === 'add'
+          ? { type: 'add', text: current.text, choice: current.choice, operation: uuid() }
+          : { ...current, operation: uuid() }));
         if (cause.message === 'Stale revision') {
           await reload();
           setError('This changed elsewhere. Review the latest state before trying again.');
@@ -160,12 +164,36 @@ function Pulls({ entry, view, disabled, save, refresh, addRequest }: Props) {
     if (current.type === 'add') {
       if (!parsed) return;
       void run(async () => {
-        const { base, ...pr } = await resolvePr(spaceId, item.id, parsed.url);
-        const existing = data?.links.find(link => keyOf(link.pr) === keyOf(pr));
-        if (existing && !existing.removed) throw new Rejected('This PR is already linked. Edit its row instead');
-        const link = { ...scope, action: 'link-pr' as const, revision: existing?.revision ?? 0, pr };
-        return current.choice === 'tracking' ? { ...link, kind: 'tracking' }
-          : { ...link, kind: 'delivery', condition: current.choice, base };
+        // Once a write is attempted, replay the exact request, even if a
+        // subsequent local resolve would now find the newly observed PR.
+        if (current.local) return current.local;
+        const mode = current.choice === 'tracking' ? { kind: 'tracking' as const }
+          : { kind: 'delivery' as const, condition: current.choice };
+        let host = current.host;
+        if (!host) {
+          const resolved = await resolvePr(spaceId, item.id, parsed.url).catch(error => {
+            if (error instanceof Rejected && error.message.startsWith('Follow or refresh')) return undefined;
+            throw error;
+          });
+          if (resolved) {
+            const { base, ...pr } = resolved;
+            const existing = data?.links.find(link => keyOf(link.pr) === keyOf(pr));
+            if (existing && !existing.removed) throw new Rejected('This PR is already linked. Edit its row instead');
+            const local: PrEdit = { ...scope, action: 'link-pr', revision: existing?.revision ?? 0, pr,
+              ...(mode.kind === 'delivery' ? { ...mode, base } : mode) };
+            setDraft({ ...current, local, base: mode.kind === 'delivery' ? base : undefined });
+            return mode.kind === 'delivery' ? 'pending' : local;
+          }
+          const existing = data?.links.find(link => labelOf(link.pr) === labelOf(parsed));
+          if (existing && !existing.removed) throw new Rejected('This PR is already linked. Edit its row instead');
+          host = { action: 'link-pr', revision: existing?.revision ?? 0, operation: current.operation, ref: parsed.url, ...mode };
+        }
+        setDraft({ ...current, host });
+        const result = await editGithub(spaceId, item.id, host);
+        if (result.status === 'linked') return 'linked';
+        const base = mode.kind === 'delivery' ? result.base : undefined;
+        setDraft({ ...current, host: base ? { ...host, base } : host, base });
+        return 'pending';
       });
     } else if (editing && !stale) {
       const { repo, repoId, number } = editing.pr;
@@ -179,11 +207,15 @@ function Pulls({ entry, view, disabled, save, refresh, addRequest }: Props) {
       });
     }
   }
+  function revise(text: string, choice: Choice) {
+    setError(undefined);
+    setDraft({ type: 'add', text, choice, operation: uuid() });
+  }
   const escape = (event: React.KeyboardEvent) => {
     if (event.key !== 'Escape' || event.nativeEvent.isComposing) return;
     event.preventDefault();
     event.stopPropagation();
-    close();
+    if (!busy) close();
   };
   const alert = error && <p role="alert">{error}</p>;
 
@@ -256,7 +288,7 @@ function Pulls({ entry, view, disabled, save, refresh, addRequest }: Props) {
   }
   const empty = addRequest !== undefined && !active.length && !suggestions.length;
   if (empty && !draft && !loadError && !complete && !error) return null;
-  return <fieldset id="task-pulls" className="task-pulls" aria-label="Pull requests" disabled={disabled} data-unsaved-pr={dirty}>
+  return <fieldset id="task-pulls" className="task-pulls" aria-label="Pull requests" disabled={disabled || busy} data-unsaved-pr={dirty}>
     <div className="pull-line">
       <h3>Pull requests{active.length ? ' · ' + active.length : ''}</h3>
       {!empty && <button type="button" ref={add} className="pull-add" aria-label="Add pull request" disabled={!data || !!draft}
@@ -275,19 +307,21 @@ function Pulls({ entry, view, disabled, save, refresh, addRequest }: Props) {
       submit(draft);
     }}>
       <input autoFocus aria-label="Pull request" placeholder="https://github.com/owner/repo/pull/123"
-        value={draft.text} onChange={event => { setError(undefined); setDraft({ ...draft, text: event.target.value }); }} />
+        value={draft.text} onChange={event => revise(event.target.value, draft.choice)} />
       {!!suggestions.length && <div className="pull-suggestions">
         <small>Referenced here</small>
         {suggestions.map(url => <button type="button" key={url} aria-label={'Use ' + labelOf(reference(url)!)}
-          onClick={() => { setError(undefined); setDraft({ ...draft, text: url }); }}>{labelOf(reference(url)!)}</button>)}
+          onClick={() => revise(url, draft.choice)}>{labelOf(reference(url)!)}</button>)}
       </div>}
-      <Requirement label="Requirement" value={draft.choice} change={choice => setDraft({ ...draft, choice })} />
+      <Requirement label="Requirement" value={draft.choice} change={choice => revise(draft.text, choice)} />
       {draft.text.trim() && !parsed && <p role="alert">Enter a GitHub pull request URL or owner/repo#number.</p>}
       {alert}
-      <small>Only a followed PR with fresh evidence can be linked. Nothing here contacts GitHub.</small>
+      <small role="status">{busy ? 'Checking pull request…' : draft.base ? <>Confirm delivery to <strong>{draft.base}</strong> · {choices.find(([choice]) => choice === draft.choice)?.[1]}</>
+        : draft.host ? 'Waiting for GitHub evidence. Retry to finish linking.'
+        : 'Ledger may request a GitHub check. Tracking does not affect readiness.'}</small>
       <div className="pull-buttons">
         <button type="button" className="secondary" onClick={close}>Cancel</button>
-        <button type="submit" className="primary" disabled={!parsed || busy}>Link PR</button>
+        <button type="submit" className="primary" disabled={!parsed || busy}>{draft.base ? 'Confirm delivery' : draft.host ? 'Retry' : 'Link PR'}</button>
       </div>
     </form>}
     {data && (complete || active.some(link => link.kind === 'delivery')) && <div className="pull-line pull-handoff">

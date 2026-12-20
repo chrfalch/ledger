@@ -15,7 +15,7 @@ import type { SpaceView, WorkerActivity } from '../core/planning.js';
 import type { FixtureCommand } from '../server/commands.js';
 import { update, uuid } from './api';
 import { expandedHeight, layout, width } from './layout';
-import { flowLayout, flowSummary, pullSize } from './flow';
+import { externalNodes, flowLayout, flowSummary, pullSize } from './flow';
 import { installTouchNavigation } from './touch-navigation';
 import { boundary } from './groups';
 import { useAttention } from './attention';
@@ -310,7 +310,7 @@ function Camera({ recordCamera, restored, readFromTop, related, clearRelated, hi
   </div>;
 }
 
-export function Canvas({ workers, prNodes, camera, recordCamera, cue, related, clearRelated, board, entries, filter, jump, setGesturing, ...actions }: Actions & {
+export function Canvas({ workers, prNodes, issueNodes, camera, recordCamera, cue, related, clearRelated, board, entries, filter, jump, setGesturing, ...actions }: Actions & {
   related?: string; clearRelated: () => void;
   board: RefObject<HTMLDivElement | null>;
   camera?: Viewport; recordCamera: (camera: Viewport) => void;
@@ -318,6 +318,7 @@ export function Canvas({ workers, prNodes, camera, recordCamera, cue, related, c
   entries: Entry[];
   workers?: WorkerActivity[];
   prNodes?: SpaceView['prNodes'];
+  issueNodes?: SpaceView['issueNodes'];
   filter: StateFilter;
   jump: RefObject<((id: string) => void) | null>;
   setGesturing: (active: boolean) => void;
@@ -418,7 +419,8 @@ export function Canvas({ workers, prNodes, camera, recordCamera, cue, related, c
   // Pick a lane budget on entry. Panning, zooming and opening a sheet
   // must never change the dependency ranks or wrap the active graph.
   const [flowWidth] = useState(() => Math.max(536, Math.min(1200, board.current?.clientWidth || window.innerWidth)));
-  const vertical = useMemo(() => flowLayout(subset, prNodes ?? [], flowWidth), [subset, prNodes, flowWidth]);
+  const external = useMemo(() => externalNodes(prNodes, issueNodes), [prNodes, issueNodes]);
+  const vertical = useMemo(() => flowLayout(subset, external, flowWidth), [subset, external, flowWidth]);
   const { cards, boxes, owner } = vertical;
   const [tick, setTick] = useState(0);
   const { active, summaries } = useMemo(() => parallelActivity(entries, workers), [entries, workers, tick]);
@@ -468,7 +470,7 @@ export function Canvas({ workers, prNodes, camera, recordCamera, cue, related, c
     }
   }
 
-  const pulls = pullGraph(prNodes ?? [], nodes, titles, toggleEdge, selectedEdge?.id, vertical.pulls);
+  const pulls = pullGraph(external, nodes, titles, toggleEdge, selectedEdge?.id, vertical.pulls);
   edges.push(...pulls.edges);
   const tip = selectedEdge ?? hoverEdge;
   const activeEdge = tip && edges.find(edge => edge.id === tip.id);
@@ -511,7 +513,7 @@ export function Canvas({ workers, prNodes, camera, recordCamera, cue, related, c
           ...(tip.y < window.innerHeight / 2
             ? { top: tip.y + 14 } : { bottom: window.innerHeight - tip.y + 14 }),
         }}>
-          <strong>{activeEdge.type === 'pull' ? 'Pull request' : 'Prerequisite'}</strong>
+          <strong>{activeEdge.target.startsWith('issue:') ? 'Issue' : activeEdge.type === 'pull' ? 'Pull request' : 'Prerequisite'}</strong>
           {activeEdge.ariaLabel}
         </div>
       )}

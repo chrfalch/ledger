@@ -1,6 +1,7 @@
 import { TaskReason, taskReason } from './TaskReason';
 import { Relations } from './Relations';
 import { TaskDetails } from './TaskDetails';
+import { TaskIssues } from './TaskIssues';
 import { TaskPulls } from './TaskPulls';
 import './task-sheet.css';
 import { stateLabel } from './delivery';
@@ -163,6 +164,7 @@ export function Sheet({ refresh, panel, view, entry, close, disabled, save, noti
   // The details sheet names itself after its item; the smaller form panels keep a generic heading.
   const details = panel.type === 'details' && !!item;
   const visible = details && view && (item.kind === 'idea' || visibleTaskIds(view.entries).has(item.id));
+  const [issueRequest, setIssueRequest] = useState(0);
   const [addRequest, setAddRequest] = useState(0);
   const trail = panel.type === 'details' ? panel.trail ?? [] : [];
   const previous = view?.entries.find(e => e.item.id === trail.at(-1));
@@ -387,9 +389,11 @@ export function Sheet({ refresh, panel, view, entry, close, disabled, save, noti
           {item.link && !/^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+$/.test(item.link) &&
             <a className="task-link" href={item.link} rel="noreferrer" target="_blank">{item.link}</a>}
           {visible && <section className="task-section task-links" aria-label="Relationships">
+            {item.kind === 'task' && <TaskIssues key={item.id} task={item.id} view={view} disabled={disabled}
+              refresh={refresh} addRequest={issueRequest} />}
             <TaskPulls entry={entry} view={view} disabled={disabled} save={save} refresh={refresh} addRequest={addRequest} />
             {item.kind === 'task' && <Relations entry={entry} entries={view.entries} disabled={disabled}
-              save={save} visit={navigate} addPull={() => setAddRequest(n => n + 1)} />}
+              save={save} visit={navigate} addIssue={() => setIssueRequest(n => n + 1)} addPull={() => setAddRequest(n => n + 1)} />}
           </section>}
           <TaskDetails entry={entry} space={space} entries={view.entries} parent={parentEntry?.item} disabled={disabled} save={save} visit={navigate}
             history={<History spaceId={space.id} itemId={item.id} revision={item.revision} />}

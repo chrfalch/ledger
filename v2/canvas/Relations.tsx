@@ -10,6 +10,7 @@ import './relations.css';
 
 type Entry = SpaceView['entries'][number];
 type Props = {
+  addIssue: () => void;
   addPull: () => void;
   entry: Entry;
   entries: Entry[];
@@ -232,6 +233,7 @@ function TaskRelations(props: Props) {
         }}>Add subtask</button>
         <button disabled={picking} onClick={() => { setAdding(false); pick(true); }}>Add prerequisite</button>
         <button onClick={() => { setAdding(false); props.addPull(); }}>Add pull request</button>
+        <button onClick={() => { setAdding(false); props.addIssue(); }}>Add issue</button>
       </div>}
     </div>
   </fieldset>;

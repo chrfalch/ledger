@@ -119,9 +119,9 @@ function ChildPreview({ space, task, allowLinks }: { space: string; task: string
   }, [space, task, receipt?.work, receipt?.pr]);
   if (!summary) return <small>{summary === null ? 'Open task to retry' : 'Loading…'}</small>;
   // The two journals have independent clocks. Preview the latest of each.
-  const last = [summary.findLast(d => !d.url), summary.findLast(d => d.url)].filter(d => !!d);
+  const last = [summary.findLast(d => !d.url), summary.findLast(d => d.url && !d.issue), summary.findLast(d => d.issue)].filter(d => !!d);
   return <small>{last.map(entry => <ChangeVisual key={entry.url ?? 'work'}
-    detail={entry} compact={!allowLinks || !entry.deliveryReason} />)}
+    detail={entry} compact={!allowLinks || (!entry.issue && !entry.deliveryReason)} />)}
     {summary.length > last.length && <>+{summary.length - last.length} more</>}
     {!summary.length && 'No unseen changes'}
   </small>;

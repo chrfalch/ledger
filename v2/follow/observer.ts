@@ -1,8 +1,10 @@
+import { acquireBatch } from './registration.js';
 import { DatabaseSync } from 'node:sqlite';
 import { existsSync, renameSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { FollowStore, type Observation } from './store.js';
+import { observeIssues } from './issues-observer.js';
 import { readBatch } from './batch.js';
 import { gh, readGitHub } from './github.js';
 import { readChecksEvidence } from './checks-gate.js';
@@ -32,11 +34,19 @@ export async function tick(planning: string, inbox: string, execute = gh) {
       const active = new Set(all.map((t) => key(t.record)));
       for (const id of Object.keys(state.slots)) if (!active.has(id)) delete state.slots[id];
       const due = selectDue(all, state.slots, new Set(manual.keys()), Date.now());
+      // Split the two primary batches when both kinds have work.
+      const issues = await observeIssues(db, plan, runner);
+      if (issues.due) due.splice(25);
       // Rotate the single supplemental read among eligible PRs.
       const last = (t: (typeof due)[number]) => state.slots[key(t.record)]?.supplemented ?? 0;
       due.sort((a, b) => last(a) - last(b));
-      let failed = false;
+      let failed = issues.failed;
       let extra = runner.available() && state.budget.calls.filter((c) => c.detail).length < 30 ? 1 : 0;
+      if (runner.available()) {
+        try {
+          if (await acquireBatch(db,store,runner.run,!!extra)) extra=0;
+        } catch { failed=true; }
+      }
       for (let start = 0; start < due.length && runner.available(); start += 25) {
         const group = due.slice(start, start + 25);
         const began = Date.now();
@@ -133,8 +143,8 @@ export async function tick(planning: string, inbox: string, execute = gh) {
         requestsHour: state.budget.calls.length,
         budgetHour,
         nextAt: Math.max(at + minute, state.budget.pause),
-        tracked: all.length,
-        due: due.length,
+        tracked: all.length + issues.tracked,
+        due: due.length + issues.due,
       };
       writeFileSync(prefix + '.tmp', JSON.stringify(health), { mode: 0o600 });
       renameSync(prefix + '.tmp', prefix + '.json');

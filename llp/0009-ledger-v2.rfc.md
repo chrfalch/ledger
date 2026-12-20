@@ -221,7 +221,7 @@ the existing journal, task projections and receipts. Reading stays on
 demand. No automatic agent wake, external reply, approval, merge, cleanup
 or verification follows from observation.
 
-### Explicit GitHub registration and space catch-up (B.10–B.12, proposed)
+### Explicit GitHub registration and space catch-up (B.10–B.12)
 
 **One task action.** Accept a GitHub URL or an explicit kind with
 `owner/repo#number` from the canvas or a signed planner. Resolve identity
@@ -231,18 +231,23 @@ ambiguous references, other hosts and kind mismatches. Never require an
 agent to supply a numeric repository ID or access the host filesystem.
 Preserve the existing low-level PR commands and their evidence guards.
 
-**Proposed agent surface.** All examples take `--space SPACE`. Publish
+**Agent surface.** All examples take `--space SPACE`. Publish
 offline schemas, structured errors and examples with each command.
 
-| Intent | Proposed command |
+| Intent | Command |
 | --- | --- |
 | Watch a PR without gating work | `link-pr TASK owner/repo#123 --track` |
 | Require delivery, defaulting to merge | `link-pr TASK owner/repo#123 --require merge --base main` |
 | Follow an issue | `link-issue TASK owner/repo#45` |
-| Inspect or detach | `pr-links TASK`, `issue-links TASK`, `unlink-pr TASK REF`, `unlink-issue TASK REF` |
+| Inspect or detach | `pr-links TASK`, `issue-links TASK`, `unlink-pr TASK REF --revision N`, `unlink-issue TASK REF --revision N` |
 | Resume a pending registration | `link-status OPERATION` |
 | Catch up and drill down | `changes`, `changes --cursor CURSOR`, `changes --task TASK` |
-| Explicitly acknowledge displayed updates | `mark-seen TASK --through CURSOR` |
+| Explicitly acknowledge displayed updates | `mark-seen TASK --through TOKEN` |
+
+The page cursor advances the read. Each task has its own acknowledgement token.
+The feed respects folded visibility. The original actor can use `link-status`
+to finish an authorised edit once evidence is available. If the branch was
+omitted, repeat the request with its operation ID and confirmed base.
 
 Require an explicit tracking or delivery choice for a new PR. Delivery
 defaults to merge and supports review, approval or checks. Confirm the

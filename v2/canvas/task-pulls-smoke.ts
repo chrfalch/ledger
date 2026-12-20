@@ -15,6 +15,8 @@ const inbox = join(dir, 'pr-inbox.sqlite');
 const db = new DatabaseSync(inbox);
 const follow = new FollowStore(db);
 const spaceId = 'canvas', taskId = 'shared-layout', ideaId = 'inbox';
+store.apply({ action: 'rename-space', operation: 'repos', spaceId, title: 'Canvas', revision: 1,
+  repositories: ['team/project'] });
 const nine = { repo: 'team/project', repoId: 'R_team', number: 9 };
 const ten = { ...nine, number: 10 };
 const url = (number: number) => 'https://github.com/team/project/pull/' + number;
@@ -40,7 +42,7 @@ try {
   page.setDefaultTimeout(5000);
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
-  const pulls = page.locator('.task-pulls');
+  const pulls = page.locator('#task-pulls');
   const button = (name: string) => pulls.getByRole('button', { name, exact: true });
   const alert = (text: RegExp) => pulls.getByRole('alert').filter({ hasText: text });
   const row = (number: number) => pulls.locator('.pull-row').filter({ hasText: 'team/project#' + number });
@@ -71,7 +73,14 @@ try {
   assert.equal(await pulls.locator('.pull-row').count(), 0);
   assert.equal(await unsaved(), 0);
 
-  // Only a followed PR with fresh evidence resolves.
+  // A new PR waits for the host. The observed target requires explicit confirmation.
+  const host = '**/api/spaces/canvas/items/shared-layout/github';
+  const attempts: Record<string, unknown>[] = [];
+  await page.route(host, route => {
+    const command = route.request().postDataJSON();
+    attempts.push(command);
+    return route.continue();
+  });
   await button('Add pull request').click();
   const input = pulls.getByRole('textbox', { name: 'Pull request', exact: true });
   const submit = button('Link PR');
@@ -79,13 +88,27 @@ try {
   await alert(/Enter a GitHub pull request URL/).waitFor();
   assert.equal(await submit.isDisabled(), true);
   assert.equal(await unsaved(), 1);
-  await button('Use team/project#10').click();
-  assert.equal(await input.inputValue(), url(10));
+  await input.fill(url(11));
   await submit.click();
-  await alert(/Follow or refresh this PR/).waitFor();
-  assert.deepEqual(links(), []);
+  await pulls.locator('button:enabled').filter({ hasText: 'Retry' }).waitFor();
+  const acquired = { ref: { ...nine, number: 11 }, observation: { ...follow.get(nine)!.observation, base: 'release' } };
+  db.prepare('UPDATE pr_lookups SET result=? WHERE number=11').run(JSON.stringify(acquired));
+  await button('Retry').click();
+  await pulls.getByText(/Confirm delivery to/).waitFor();
+  assert.deepEqual(attempts[1], attempts[0]);
+  await button('Confirm delivery').click();
+  await row(11).getByText('Waiting for review').waitFor();
+  assert.equal(stored(11)?.base, 'release');
+  assert.deepEqual(attempts[2], { ...attempts[0], base: 'release' });
+  await page.unroute(host);
+  await button('Remove team/project#11').click();
+  await button('Confirm removal').click();
+  await row(11).waitFor({ state: 'detached' });
 
   // An unconfirmed write is replayed with its original operation.
+  await button('Add pull request').click();
+  await button('Use team/project#10').click();
+  assert.equal(await input.inputValue(), url(10));
   observe(ten);
   await pulls.getByRole('combobox', { name: 'Requirement', exact: true }).selectOption('tracking');
   const operations: string[] = [];
@@ -96,7 +119,7 @@ try {
   });
   await submit.click();
   await alert(/Not confirmed/).waitFor();
-  assert.deepEqual(links(), []);
+  assert.equal(stored(10), undefined);
   await submit.click();
   await row(10).getByText('Tracking only').waitFor();
   await page.unroute(requests);
@@ -110,6 +133,7 @@ try {
   await button('Add pull request').click();
   await button('Use team/project#9').click();
   await submit.click();
+  await button('Confirm delivery').click();
   await row(9).getByText('Waiting for review').waitFor();
   await row(9).getByText('CI · passed').waitFor();
   await row(9).getByText('Ready for review').waitFor();
@@ -173,6 +197,7 @@ try {
   await button('Add pull request').click();
   await button('Use team/project#9').click();
   await submit.click();
+  await button('Confirm delivery').click();
   await row(9).getByText('Waiting for review').waitFor();
   assert.deepEqual([stored(9)?.condition, stored(9)?.removed, stored(9)?.revision], ['merge', false, 4]);
 
@@ -194,6 +219,38 @@ try {
   await pulls.getByRole('textbox', { name: 'Pull request' }).waitFor();
   await button('Cancel').click();
   await pulls.waitFor({ state: 'detached' });
+
+  // The fixture substitutes provider observations, leaving the host, SQLite
+  // operation binding, sheet and graph refresh on the production paths.
+  const taskBefore = store.get('keyboard');
+  await add.click();
+  await page.getByRole('button', { name: 'Add issue', exact: true }).click();
+  const issues = page.locator('#task-issues');
+  const issueButton = (name: string) => issues.getByRole('button', { name, exact: true });
+  const field = issues.getByRole('textbox');
+  await field.fill(url(12));
+  assert.equal(await issueButton('Link issue').isDisabled(), true);
+  await field.fill('https://github.com/team/project/issues/12');
+  await issueButton('Link issue').click();
+  await issues.getByText(/Waiting for GitHub/).waitFor();
+  const observeIssue = (state: string, reason?: string) => db.prepare(
+    'UPDATE issue_sources SET repoId=?, snapshot=?, generation=generation+1 WHERE number=12'
+  ).run(nine.repoId, JSON.stringify({ title: 'Layout issue', state, reason, labels: ['ui'], assignees: [],
+    at: Date.now(), comments: 'none' }));
+  observeIssue('open');
+  await issueButton('Retry').click();
+  await issues.getByText('Open · Tracking only').waitFor();
+  await page.locator('.issue-node').waitFor({ state: 'attached' });
+  await issueButton('Refresh issue team/project#12').click();
+  await issues.getByText(/Waiting for GitHub/).waitFor();
+  observeIssue('closed', 'not_planned');
+  await issueButton('Retry').click();
+  await issues.getByText('Closed · not planned · Tracking only').waitFor();
+  await issueButton('Remove issue team/project#12').click();
+  await issueButton('Confirm removal').click();
+  await issues.waitFor({ state: 'detached' });
+  await page.locator('.issue-node').waitFor({ state: 'detached' });
+  assert.deepEqual(store.get('keyboard'), taskBefore);
 
   // Ideas show passive references only.
   await open(ideaId);

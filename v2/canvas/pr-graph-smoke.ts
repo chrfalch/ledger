@@ -31,6 +31,11 @@ const prs: PrNode[] = [
   { repoId: 'a', repo: 'expo/expo', number: 43, title: 'Document Siri skills', state: 'unknown', fresh: false, lastKnown: { state: 'draft', checks: 'SUCCESS' },
     observedAt: 1000, links: [{ taskId: 'docs', condition: 'merge' }] },
 ];
+const issue = {
+  repo: 'expo/expo', repoId: 'a', number: 42, taskIds: ['compile', 'docs'], title: 'Build failure',
+  state: 'closed', reason: 'not_planned', fresh: false, observedAt: 1000,
+};
+let showIssue = false;
 const browser = await chromium.launch();
 try {
   const page = await browser.newPage({ hasTouch: true, viewport: { width: 1240, height: 960 } });
@@ -47,7 +52,7 @@ try {
       observation: { at: Date.now(), head: 'a'.repeat(40), base: 'main', draft: false,
         state: prs[0].state === 'closed' ? 'closed' : prs[0].state === 'merged' ? 'merged' : 'open',
         merged: prs[0].state === 'merged', checks: 'SUCCESS', reviews: 'r', comments: 'c' },
-    }]), prNodes: prs } });
+    }]), prNodes: prs, issueNodes: showIssue ? [issue] : [] } });
     if (['/api/commands', '/api/arrange'].includes(path)) {
       const command = request.postDataJSON();
       if (command.action === 'arrange') moves = command.moves.map((m: { itemId: string }) => m.itemId);
@@ -159,12 +164,33 @@ try {
   assert.equal(await page.locator('.stage-heading').count(), 0);
   assert.equal(await compile.locator('code').count(), 0);
   assert.deepEqual(moves, []);
+  showIssue = true;
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+  const shared = page.getByRole('article', { name: 'Issue expo/expo#42' });
+  await shared.waitFor();
+  assert.equal(await shared.count(), 1);
+  assert.match(await shared.innerText(), /Stale/);
+  assert.equal(await shared.getByRole('link').getAttribute('href'), 'https://github.com/expo/expo/issues/42');
+  await edges.nth(4).waitFor({ state: 'attached' });
+  assert.equal(await edges.count(), 5);
+  assert.equal(await edges.locator('.react-flow__edge-path[marker-end]').count(), 2);
+  const issueDetails = shared.getByRole('button');
+  await issueDetails.tap();
+  await details.getByText(/not planned/).waitFor();
+  await page.keyboard.press('Escape');
+  await details.waitFor({ state: 'hidden' });
+  await issueDetails.press('Enter');
+  await details.getByText(/not planned/).waitFor();
+  await page.keyboard.press('Escape');
   await parent.getByTitle('Fold', { exact: true }).click();
   await first.waitFor({ state: 'hidden' });
+  await shared.waitFor({ state: 'hidden' });
   assert.equal(await edges.count(), 0);
   await parent.getByTitle('Unfold', { exact: true }).click();
   await first.waitFor();
   assert.deepEqual(moves, []);
+  await shared.waitFor();
+  showIssue = false;
   await page.setViewportSize({ width: 390, height: 844 });
   await page.reload();
   await summary.waitFor();

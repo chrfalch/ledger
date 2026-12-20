@@ -242,3 +242,18 @@ Check the space activity log for heartbeat and usage. Stop with
 `launchctl bootout "gui/$(id -u)/local.ledger-v2.observer"` and move the
 plist out of LaunchAgents to disable future logins. Keep the inbox and
 sidecars in place. History and direct CLI checks remain available.
+
+### First observations and issues
+
+The host batches pending PR identities separately from active follows.
+An authorised retry publishes the link after validation. Abandoned PR
+lookups expire after an hour. An issue is always tracking-only. Its
+observer records a baseline, then journals changes for linked tasks.
+Comment counts and timestamps for the latest 100 comments can signal
+activity. Edits outside that window can be missed. Bodies stay on GitHub.
+
+Initial lookups, ongoing observations and supplemental reads share the
+host budget. A mixed fixture exercises 250 PRs and 250 issues over 60
+ticks. Its 120 requests measure batching under simulated conditions.
+No browser or agent needs to poll GitHub. A caller can request a bounded
+page of unseen task changes from the host independently of any canvas tab.

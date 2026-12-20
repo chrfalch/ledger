@@ -1,7 +1,16 @@
-import type { Position } from '../core/planning.js';
+import type { Position, SpaceView } from '../core/planning.js';
 import type { PrNode } from '../core/pr-graph.js';
 import { checklistHeight, width } from './layout.js';
 import { boundary, structure, type CardBox, type Frame } from './groups.js';
+
+type IssueNode = NonNullable<SpaceView['issueNodes']>[number];
+export type ExternalNode = PrNode & { issue?: IssueNode };
+export function externalNodes(prs: PrNode[] = [], issues: IssueNode[] = []): ExternalNode[] {
+  return [...prs, ...issues.filter(issue => !issue.removed).map(issue => ({
+    ...issue, issue, links: issue.taskIds.map(taskId => ({ taskId, condition: null })),
+  }))];
+}
+export const externalId = (node: ExternalNode) => (node.issue ? 'issue:' : 'pr:') + node.repoId + ':' + node.number;
 
 export const pullSize = { width: 188, height: 130 };
 export function flowSummary({ item, updates }: CardBox['entry']) {
@@ -17,7 +26,7 @@ type Block = { width: number; height: number; place: (x: number, y: number) => v
 
 // Compute a separate projection. No saved coordinates, stage ordering or
 // viewport transforms participate in the dependency ranks.
-export function flowLayout(cards: CardBox[], prs: PrNode[], available: number) {
+export function flowLayout(cards: CardBox[], prs: ExternalNode[], available: number) {
   const { byId, header } = structure(cards);
   const boxes = new Map<string, Frame>();
   const owner = new Map<string, string>();
@@ -51,7 +60,7 @@ export function flowLayout(cards: CardBox[], prs: PrNode[], available: number) {
     const ids = pr.links.map(l => l.taskId).filter(id => byId.has(id));
     if (!ids.length || ids.some(id => owner.get(id) !== owner.get(ids[0]))) continue;
     const list = attached.get(ids[0]) ?? [];
-    list.push('pr:' + pr.repoId + ':' + pr.number);
+    list.push(externalId(pr));
     attached.set(ids[0], list);
   }
 
