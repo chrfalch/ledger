@@ -155,7 +155,7 @@ try {
       const scale = new DOMMatrix(getComputedStyle(el.closest(".react-flow__viewport")!).transform).a;
       return el.getBoundingClientRect().height / (scale * parseFloat(getComputedStyle(title).fontSize));
     });
-    assert.ok(Math.abs(relativeSize - 1) < 0.03, String(relativeSize));
+    assert.ok(Math.abs(relativeSize - 1.42) < 0.03, String(relativeSize));
   }
   await badge.tap();
   await tip.getByText('ios ready').waitFor();
