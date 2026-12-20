@@ -9,7 +9,7 @@ import {
   Background, BaseEdge, getBezierPath, Handle, MarkerType, Position as Side, ReactFlow,
   useReactFlow, useUpdateNodeInternals, useViewport, type Viewport, type Edge, type EdgeProps, type Node, type NodeProps,
 } from '@xyflow/react';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { cardStates } from '../core/preferences.js';
 import { parallelActivity } from './parallel';
 import type { SpaceView, WorkerActivity } from '../core/planning.js';
@@ -17,7 +17,7 @@ import type { FixtureCommand } from '../server/commands.js';
 import { update, uuid } from './api';
 import { expandedHeight, layout, width } from './layout';
 import { LlpLink } from './Llp';
-import { cardLlps, cardRepository, externalNodes, flowLayout, flowSummary, pullSize } from './flow';
+import { cardLlps, cardRepository, externalId, externalNodes, flowLayout, flowSummary, pullSize } from './flow';
 import { installTouchNavigation } from './touch-navigation';
 import { boundary } from './groups';
 import { useAttention } from './attention';
@@ -481,7 +481,13 @@ export function Canvas({ dockedTask, workers, prNodes, issueNodes, camera, recor
   // Pick a lane budget on entry. Panning, zooming and opening a sheet
   // must never change the dependency ranks or wrap the active graph.
   const [flowWidth] = useState(() => Math.max(536, Math.min(1200, board.current?.clientWidth || window.innerWidth)));
-  const external = useMemo(() => externalNodes(prNodes, issueNodes, entries), [prNodes, issueNodes, entries]);
+  const [releaseHeights, setReleaseHeights] = useState(() => new Map<string, number>());
+  const measureRelease = useCallback((id: string, height: number) => {
+    setReleaseHeights(prev => prev.get(id) === height ? prev : new Map(prev).set(id, height));
+  }, []);
+  const external = useMemo(() => externalNodes(prNodes, issueNodes, entries).map(node =>
+    'npm' in node ? { ...node, measuredHeight: releaseHeights.get(externalId(node)) } : node
+  ), [prNodes, issueNodes, entries, releaseHeights]);
   const vertical = useMemo(() => flowLayout(subset, external, flowWidth), [subset, external, flowWidth]);
   const { cards, boxes, owner } = vertical;
   const [tick, setTick] = useState(0);
@@ -534,7 +540,7 @@ export function Canvas({ dockedTask, workers, prNodes, issueNodes, camera, recor
     }
   }
 
-  const pulls = pullGraph(external, nodes, titles, toggleEdge, selectedEdge?.id, vertical.pulls);
+  const pulls = pullGraph(external, nodes, titles, toggleEdge, selectedEdge?.id, vertical.pulls, measureRelease);
   edges.push(...pulls.edges);
   const tip = selectedEdge ?? hoverEdge;
   const activeEdge = tip && edges.find(edge => edge.id === tip.id);

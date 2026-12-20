@@ -6,6 +6,7 @@ import { boundary, structure, type CardBox, type Frame } from './groups.js';
 
 type IssueNode = NonNullable<SpaceView['issueNodes']>[number];
 type ReleaseNode = {
+  measuredHeight?: number;
   npm: Pick<NpmEvidence, 'name' | 'version' | 'status' | 'checkedAt'>;
   links: { taskId: string; condition: 'publication' | null }[];
 };
@@ -30,6 +31,9 @@ export const externalId = (node: ExternalNode) => 'npm' in node
   : (node.issue ? 'issue:' : 'pr:') + node.repoId + ':' + node.number;
 
 export const pullSize = { width: 188, height: 130 };
+export const externalHeight = (node: ExternalNode) =>
+  'npm' in node ? node.measuredHeight ?? 94 : pullSize.height;
+
 export function cardLlps(entry: CardBox['entry']) {
   return entry.item.kind === 'task' ? entry.llps : undefined;
 }
@@ -82,12 +86,12 @@ export function flowLayout(cards: CardBox[], prs: ExternalNode[], available: num
   }
   const positions = new Map<string, Position>();
   const pulls = new Map<string, Position>();
-  const attached = new Map<string, string[]>();
+  const attached = new Map<string, ExternalNode[]>();
   for (const pr of prs) {
     const ids = pr.links.map(l => l.taskId).filter(id => byId.has(id));
     if (!ids.length || ids.some(id => owner.get(id) !== owner.get(ids[0]))) continue;
     const list = attached.get(ids[0]) ?? [];
-    list.push(externalId(pr));
+    list.push(pr);
     attached.set(ids[0], list);
   }
 
@@ -122,7 +126,7 @@ export function flowLayout(cards: CardBox[], prs: ExternalNode[], available: num
     if (inside) boxes.set(id, { width: w, height: h, rows, count: group!.length });
     const side = attached.get(id) ?? [];
     const branch = branches.get(id);
-    const sideHeight = branch ? 86 : side.length * (pullSize.height + inset) - inset;
+    const sideHeight = branch ? 86 : side.reduce((sum, node) => sum + externalHeight(node) + inset, -inset);
     return {
       width: w + (side.length || branch ? gap + pullSize.width : 0), height: Math.max(h, sideHeight),
       place(x, y) {
@@ -134,9 +138,11 @@ export function flowLayout(cards: CardBox[], prs: ExternalNode[], available: num
           positions.set(branch, { x: x + w + gap, y: y + Math.max(0, (h - sideHeight) / 2) });
           heights.set(branch, sideHeight);
         }
-        side.forEach((key, i) => pulls.set(key, {
-          x: x + w + gap, y: y + Math.max(0, (h - sideHeight) / 2) + i * (pullSize.height + inset),
-        }));
+        let sideY = y + Math.max(0, (h - sideHeight) / 2);
+        for (const node of side) {
+          pulls.set(externalId(node), { x: x + w + gap, y: sideY });
+          sideY += externalHeight(node) + inset;
+        }
       },
     };
   }

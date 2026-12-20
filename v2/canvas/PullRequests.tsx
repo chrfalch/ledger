@@ -5,11 +5,12 @@ import { IssueReference, issueState } from './IssueReference';
 import { CiStatus, Icon, PrReference } from './ChangeVisual';
 import './pull-requests.css';
 
-import { externalId, pullSize, type ExternalNode } from './flow';
-const { width, height } = pullSize;
+import { externalHeight, externalId, pullSize, type ExternalNode } from './flow';
+const { width } = pullSize;
 
 type Toggle = (id: string, x: number, y: number) => void;
-export type PullNode = Node<{ pr: ExternalNode; handles: string[]; side: boolean }, 'pull'>;
+type Measure = (id: string, height: number) => void;
+export type PullNode = Node<{ pr: ExternalNode; measure?: Measure; handles: string[]; side: boolean }, 'pull'>;
 
 const reference = (node: ExternalNode) => 'npm' in node
   ? node.npm.name + '@' + node.npm.version : node.repo + '#' + node.number;
@@ -57,12 +58,22 @@ function content(pr: ExternalNode) {
   };
 }
 
-export function PullRequest({ id, data: { pr, handles, side } }: NodeProps<PullNode>) {
+export function PullRequest({ id, data: { pr, handles, side, measure } }: NodeProps<PullNode>) {
   const update = useUpdateNodeInternals();
   const layout = handles.join('/');
   useLayoutEffect(() => update(id), [id, layout, side, update]);
   const { label, kind, title, header, signals, releaseStatus, fresh, cachedMerge, date: observedAt } = content(pr);
   const card = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const el = card.current;
+    if (!el || !measure) return;
+    // Use unscaled CSS pixels so zooming never changes the graph layout.
+    const resize = () => { if (el.offsetHeight) measure(id, el.offsetHeight); };
+    resize();
+    const observer = new ResizeObserver(resize);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [id, measure]);
   const tipId = useId();
   const touch = useRef(false);
   const [tip, setTip] = useState<DOMRect>();
@@ -114,7 +125,7 @@ export function PullRequest({ id, data: { pr, handles, side } }: NodeProps<PullN
 
 // A derived band fits inside the existing task width. Only actual task cards
 // participate in saved layouts, frame counts, dragging and agent selection.
-export function pullGraph(prs: ExternalNode[], tasks: Node[], titles: Map<string, string>, toggle: Toggle, selected?: string, inline?: Map<string, { x: number; y: number }>) {
+export function pullGraph(prs: ExternalNode[], tasks: Node[], titles: Map<string, string>, toggle: Toggle, selected?: string, inline?: Map<string, { x: number; y: number }>, measure?: Measure) {
   const nodes: PullNode[] = [];
   const edges: Edge[] = [];
   if (!tasks.length || !prs.length) return { nodes, edges };
@@ -158,8 +169,8 @@ export function pullGraph(prs: ExternalNode[], tasks: Node[], titles: Map<string
     });
     const col = next.reduce((best, y, i) => y < next[best] || (y === next[best] &&
       Math.abs(left + i * (width + 36) - x) < Math.abs(left + best * (width + 36) - x)) ? i : best, 0);
-    const size = { width, height };
-    nodes.push({ id: pullId, zIndex, type: 'pull', draggable: false, selectable: false, data: { pr, handles, side },
+    const size = { width, height: externalHeight(pr) };
+    nodes.push({ id: pullId, zIndex, type: 'pull', draggable: false, selectable: false, data: { pr, handles, side, measure: 'npm' in pr ? measure : undefined },
       ...size, measured: size, position: point ?? { x: left + col * (width + 36), y: next[col] } });
     if (!side) next[col] += size.height + 44;
   }

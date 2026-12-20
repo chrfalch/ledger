@@ -259,11 +259,20 @@ try {
     name: '@expo/example', version: '1.0.0-beta.2' } as const;
   store.applyNpmRequirement({ ...release, operation: 'npm-compile', taskId: 'compile', kind: 'delivery' });
   store.applyNpmRequirement({ ...release, operation: 'npm-docs', taskId: 'docs', kind: 'tracking' });
-  store.applyNpmRequirement({ ...release, version: '1.0.0', operation: 'npm-stable', taskId: 'docs', kind: 'tracking' });
+  store.applyNpmRequirement({ ...release, name: '@expo/example-long-package-name-for-wrapping', version: '1.0.0', operation: 'npm-stable', taskId: 'docs', kind: 'tracking' });
   await page.reload();
   const npm = page.getByRole('article', { name: 'npm release @expo/example@1.0.0-beta.2', exact: true });
   await npm.waitFor();
   assert.equal(await page.locator('.npm-node').count(), 2);
+  await page.waitForFunction(() => [...document.querySelectorAll<HTMLElement>('.npm-node')].every(card =>
+    card.offsetHeight === card.closest<HTMLElement>('.react-flow__node')?.offsetHeight));
+  const heights = await page.locator('.npm-node').evaluateAll(cards => cards.map(card => ({
+    height: card.clientHeight, title: card.querySelector('strong')!.clientHeight,
+    clipped: card.scrollHeight > card.clientHeight,
+  })).sort((a, b) => a.height - b.height));
+  assert.ok(heights[0].height < 110 && heights[1].title > heights[0].title, JSON.stringify(heights));
+  assert.equal(heights[1].height - heights[0].height, heights[1].title - heights[0].title);
+  assert.ok(heights.every(h => !h.clipped));
   assert.match(await npm.innerText(), /Not checked/);
   assert.equal(await npm.getByRole('link').getAttribute('href'), 'https://www.npmjs.com/package/@expo/example/v/1.0.0-beta.2');
   const wordmark = npm.getByRole('link', { name: 'Open @expo/example@1.0.0-beta.2 on npm' }).locator('svg');
