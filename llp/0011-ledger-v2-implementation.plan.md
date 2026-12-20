@@ -3,7 +3,7 @@
 **Type:** Plan
 **Status:** Draft
 **Date:** 2026-12-16
-**Updated:** 2026-12-19
+**Updated:** 2026-12-20
 **Related:** LLP 0002, LLP 0008, LLP 0009, LLP 0010, LLP 0012
 
 ## Development roadmap
@@ -160,6 +160,37 @@ intent before deriving Waiting. Include a control with independent parent
 work. Verify keyboard and touch access, GitHub iconography, both themes,
 unchanged manual layout and no extra agent turns. Require an explicit
 conversion preview for existing links. Leave unrelated follows alone.
+
+#### B.9 · Keep tracked pull requests current (planned)
+
+Build on B.8 and E9. Ship a single host observer with a pull-based operator
+experience under LLP 0009. Keep the manual check path available throughout.
+
+| Task | Outcome | Depends on |
+| --- | --- | --- |
+| B.9.1 | Scope active PRs and probe observer access | Ready |
+| B.9.2 | Record authoritative PR snapshots and gaps | B.9.1 |
+| B.9.3 | Subscribe to GitHub Event Streams | B.9.1 |
+| B.9.4 | Batch reconciliation and handle overflow | B.9.1 |
+| B.9.5 | Run one recoverable observer on the Ledger host | B.9.2, B.9.3, B.9.4 |
+| B.9.6 | Keep PR cards and open sheets current | B.9.2 |
+| B.9.7 | Verify scale, recovery and a staged rollout | B.9.5, B.9.6 |
+
+Qualify both paths independently. The [GitHub preview](https://docs.github.com/en/integrations/how-tos/using-github-event-streams)
+currently limits subscriptions to one PR each, 100 active subscriptions
+per principal as documented, and 24 hours per subscription. Recheck at
+rollout. The host bot returned 403 on 2026-12-20. Test denied access,
+partial capacity, renewal, loss of access and reconnect without replay.
+Use simulated streams until eligible. A fallback pass leaves live SSE
+unverified. Never depend on T3 credentials or its watch lifecycle.
+
+Rehearse 500 tracked PRs, plus passive history, with clients closed.
+Measure idle and burst requests, rate budget, update delay, coverage and
+recovery after missed events. Simulate conversation comments, legacy
+statuses, multiple suites, force pushes, merge, close and reopen. Assert
+no false green, duplicate unread event, lost draft or idle model turn.
+Pilot on explicitly selected PRs. Verify stop and rollback preserve
+history and manual checks before expanding coverage.
 
 ### C · Metering and workflow improvement
 

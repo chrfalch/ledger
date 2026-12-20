@@ -5,7 +5,7 @@
 **Systems:** ledger CLI, ledger serve, ledger store, ledger mod, ledger-t3 mod, visualiser
 **Author:** Codex
 **Date:** 2026-12-15
-**Updated:** 2026-12-19
+**Updated:** 2026-12-20
 **Related:** LLP 0000, LLP 0001, LLP 0002, LLP 0003, LLP 0004, LLP 0005, LLP 0006, LLP 0008, LLP 0010, LLP 0011, LLP 0012
 
 ## Proposal
@@ -183,6 +183,38 @@ reconnect and report gaps. Expose changes since a cursor and current
 state to agents and the visualiser. Reading changes leaves decisions open.
 A closed PR alone cannot satisfy a merge condition. Monitoring grants
 no publishing authority.
+
+### Automatic observation of tracked PRs (B.9, planned)
+
+Run one observer on the Ledger host, independent of the canvas, T3 and
+agent sessions. Start observation for explicitly registered delivery links
+and standalone follows. Keep imported history and incidental URLs passive.
+Share observation by forge, stable repository ID and PR number across
+authorised links. Apply access checks separately when projecting results.
+Release live capacity when no active consumer remains. Preserve final
+snapshots, detect reopens for unresolved closed requirements through
+reconciliation and allow explicit refresh.
+
+Prefer outbound [GitHub Event Streams](https://docs.github.com/en/integrations/how-tos/using-github-event-streams).
+Treat events as hints. Open the stream before taking a baseline, coalesce
+bursts by PR and read authoritative state on change and reconnect. Renew
+expired subscriptions. Persist observations and gaps, tolerate duplicates
+and reordering, and never assume replay. Respect account capacity and
+other clients' subscriptions. Release only subscriptions owned by Ledger.
+
+Use bounded, batched GraphQL reconciliation for unavailable or full streams,
+unsupported signals and recovery. Prioritise active requirements and give
+overflow a fair turn. Back off on errors, honour rate limits and avoid
+per-PR timer loops. A heartbeat proves transport health only. Preserve
+the 15-minute evidence limit, refresh before relying on a gate and show
+last-known data with its age when freshness cannot be established.
+Evaluate CI across the current head, including required commit statuses.
+A single completed suite cannot establish that all checks passed.
+
+Automatic collection changes no recorded reports or permissions. Reuse
+the existing journal, task projections and receipts. Reading stays on
+demand. No automatic agent wake, external reply, approval, merge, cleanup
+or verification follows from observation.
 
 ### PR nodes and external requirements
 

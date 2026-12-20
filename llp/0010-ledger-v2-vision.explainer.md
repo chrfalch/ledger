@@ -5,7 +5,7 @@
 **Systems:** visualiser, ledger CLI, ledger serve, ledger store, ledger-t3 mod
 **Author:** Codex, from the operator interview
 **Date:** 2026-12-16
-**Updated:** 2026-12-19
+**Updated:** 2026-12-20
 **Related:** LLP 0001, LLP 0002, LLP 0004, LLP 0005, LLP 0006, LLP 0008, LLP 0009, LLP 0011, LLP 0012
 
 ## What comes first
@@ -114,6 +114,13 @@ merge. I can ask for review, approval or checks instead. If the PR closes
 without the required merge, show Blocked, explain why and flag the task
 in **What's new**. When the final condition clears, show me
 what is ready to verify. I decide when to ask an agent to act.
+
+With automatic PR monitoring (B.9), I can close every canvas and leave
+agents idle. When I return, a tracked PR shows what changed and when
+Ledger last checked it. An open task sheet updates without losing my draft.
+I can refresh a PR or inspect monitoring health in the space log. If
+GitHub is unreachable, I can see the gap. I still decide when to involve
+an agent. A pasted URL or an imported archive starts no monitoring.
 
 Ideas should remain easy to find without crowding the active canvas.
 Support deliberate backlog housekeeping. Avoid automatic promotion,
