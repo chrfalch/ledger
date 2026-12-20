@@ -24,3 +24,18 @@
   .details-sheet :is(.sheet-toolbar,.task-title-row, .task-menu) button { min-width: 44px; min-height: 44px; }
   .details-sheet .sheet-toolbar > .chip { min-width: 0; }
 }
+
+.details-sheet .sheet {
+  width: 100%;
+  max-width: calc(720px + 2 * var(--task-content-inset));
+  margin-inline: auto;
+}
+.details-sheet .task-links :is(.task-pulls, .task-relations) { max-width: none; }
+.task-path { display: flex; gap: 10px; align-items: center; min-width: 0; }
+.task-path .task-back { flex: none; color: var(--accent); padding: 0; }
+.task-back svg { transform: rotate(180deg); }
+.details-sheet .sheet-heading { grid-template-columns: minmax(0,1fr); }
+.details-sheet .task-path .parent-crumb { justify-content: start; }
+@media(max-width:680px), (pointer:coarse) {
+  .task-path button { min-height: 44px; min-width: 44px; }
+}

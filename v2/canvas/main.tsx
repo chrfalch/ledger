@@ -55,20 +55,20 @@ function App() {
   const selected = panel && 'id' in panel ? entries.find(entry => entry.item.id === panel.id) : undefined;
   const disabled = busy || !!removal || !!problem?.retry;
   const [explicit, setExplicit] = useState(false);
-  const open = (id: string, user = true) => {
+  const open = (id: string, user = true, trail: string[] = []) => {
     setExplicit(user);
-    setPanel({ type: 'details', id });
+    setPanel({ type: 'details', id, trail });
   };
 
   const primary = useRef<(id: string) => void>(null);
-  function openTask(id: string) {
+  function openTask(id: string, trail: string[] = []) {
     if (entries.some(e => e.item.id === id && e.item.kind === 'task')) primary.current?.(id);
-    open(id);
+    open(id, true, trail);
   }
 
-  function visit(id: string) {
+  function visit(id: string, trail: string[] = []) {
     jump.current?.(id);
-    openTask(id);
+    openTask(id, trail);
   }
 
   const [restored, setRestored] = useState<{ epoch: number; camera?: Viewport }>({ epoch: 0 });

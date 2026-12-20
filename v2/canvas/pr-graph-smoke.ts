@@ -58,10 +58,11 @@ try {
     return route.abort();
   });
   await page.goto('https://fixture.invalid/#s');
-  const first = page.getByRole('article', { name: 'expo/expo#42' });
-  const second = page.getByRole('article', { name: 'expo/expo#43' });
+  const first = page.getByRole('article', { exact: true, name: 'expo/expo#42' });
+  const second = page.getByRole('article', { exact: true, name: 'expo/expo#43' });
   const link = first.getByRole('link');
   await link.waitFor();
+  await page.locator('.react-flow__node[data-id=compile] .card-reason').filter({ hasText: '#42' }).waitFor();
   assert.equal(await link.getAttribute('href'), 'https://github.com/expo/expo/pull/42');
   assert.match(await first.innerText(), /Draft/);
   assert.match(await second.innerText(), /Stale/);

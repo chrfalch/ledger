@@ -43,6 +43,7 @@ try {
   const rows = () => store.view(spaceId)!.entries.find(e => e.item.id === 'plan')!.rows ?? [];
   await section.getByText('Blocks', { exact: true }).waitFor();
   await section.getByRole('button', { name: /^publish/ }).waitFor();
+  await button('Add relationship').click();
   await button('Add prerequisite').click();
   await search.fill('does-not-exist');
   await section.getByText('No matching visible tasks in this space.').waitFor();
@@ -52,6 +53,7 @@ try {
   assert.equal(await search.getAttribute('aria-activedescendant'), await section.getByRole('option').nth(1).getAttribute('id'));
   await search.press('Escape');
   await search.waitFor({ state: 'hidden' });
+  await button('Add relationship').click();
   await button('Add prerequisite').click();
   await search.fill('package');
   await search.press('Enter');
@@ -61,6 +63,7 @@ try {
   await remove.waitFor();
   assert.deepEqual(store.getDependency('plan','package'), { taskId: 'plan', dependsOn: 'package', revision: 3 });
 
+  await button('Add relationship').click();
   await button('Add subtask').click();
   await title.fill('Write tests');
   page.once('dialog', dialog => void dialog.dismiss());
@@ -89,9 +92,11 @@ try {
   await title.waitFor({ state: 'hidden' });
   assert.deepEqual(rows(), []);
 
+  await button('Add relationship').click();
   await button('Add subtask').click();
   await title.fill('Child');
   await title.press('Enter');
+  await button('Edit subtask Child').click();
   await button('Promote Child to child task').click();
   const child = section.getByRole('button', { name: /^Child/ });
   await child.waitFor();
@@ -100,6 +105,11 @@ try {
   assert.ok(await section.evaluate(el => el.scrollWidth <= el.clientWidth));
   await child.click();
   await page.waitForURL(url => url.hash.endsWith('?task=' + rows()[0].childId));
+  const back = page.getByRole('button', {name:/^Back to /});
+  await back.click();
+  await page.waitForURL(url => url.hash.endsWith('?task=plan'));
+  await child.waitFor();
+  assert.equal(await back.count(), 0);
 } finally {
   await browser.close();
   store.close();

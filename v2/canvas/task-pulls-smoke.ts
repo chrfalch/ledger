@@ -21,7 +21,7 @@ const url = (number: number) => 'https://github.com/team/project/pull/' + number
 const observe = (ref: typeof nine) => {
   follow.follow(ref);
   follow.observe(ref, { at: Date.now() - 100, state: 'open', head: 'a'.repeat(40), checks: 'SUCCESS', draft: false,
-    merged: false, base: 'main', reviews: 'private', comments: 'private', reviewStates: [], reviewFingerprints: [] } as Observation);
+    merged: false, title: 'Improve release notes', base: 'main', reviews: 'private', comments: 'private', reviewStates: [], reviewFingerprints: [] } as Observation);
 };
 const describe = (id: string, operation: string, links: string[], pullRequest?: string) => store.apply({
   action: 'set-description', id, revision: store.get(id)!.revision, operation,
@@ -111,7 +111,10 @@ try {
   await button('Use team/project#9').click();
   await submit.click();
   await row(9).getByText('Requires merge · Waiting for merge into main').waitFor();
-  await row(9).getByText(/CI · /).waitFor();
+  await row(9).getByText('CI · passed').waitFor();
+  await row(9).getByText('Ready for review').waitFor();
+  await row(9).getByText('Improve release notes').waitFor();
+  await row(9).getByText('0 reviews').waitFor();
   assert.equal(await pulls.getByRole('link', { name: 'team/project#9' }).count(), 1);
   assert.equal(await row(9).getByRole('link').getAttribute('href'), url(9));
   assert.equal(await pulls.locator('.description-pulls').count(), 0);
@@ -172,6 +175,25 @@ try {
   await submit.click();
   await row(9).getByText(/^Requires merge · /).waitFor();
   assert.deepEqual([stored(9)?.condition, stored(9)?.removed, stored(9)?.revision], ['merge', false, 4]);
+
+  // An empty task can receive an add request before the initial link read completes.
+  await page.setViewportSize({ width: 390, height: 820 });
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/api/spaces/canvas/items/keyboard/pr-links', async route => {
+    await pending;
+    await route.continue();
+  });
+  await page.goto('about:blank');
+  await page.goto(origin + '/#canvas?task=keyboard');
+  const add = page.getByRole('button', { name: 'Add relationship', exact: true });
+  await add.click();
+  await page.getByRole('button', { name: 'Add pull request', exact: true }).click();
+  assert.equal(await pulls.count(), 0);
+  release();
+  await pulls.getByRole('textbox', { name: 'Pull request' }).waitFor();
+  await button('Cancel').click();
+  await pulls.waitFor({ state: 'detached' });
 
   // Ideas show passive references only.
   await open(ideaId);

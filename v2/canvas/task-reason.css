@@ -1,0 +1,15 @@
+.task-reason {
+  display: flex; align-items: center; gap: 8px; flex: none;
+  max-height: 22dvh; overflow: auto; margin-inline: var(--task-content-inset);
+  color: var(--text); background: color-mix(in srgb, var(--waiting) 11%, var(--surface));
+  border-radius: 8px; padding: 0 12px; font-size: 13px; line-height: 1.4;
+}
+.task-reason[data-stage=Blocked] { background: color-mix(in srgb, var(--red) 10%, var(--surface)); }
+.task-reason span { min-width: 0; overflow-wrap: anywhere; padding-block: 10px; align-self: flex-start; }
+.task-reason button { flex: none; margin-left: auto; min-height: 44px; padding: 0 4px; color: var(--accent); }
+.card-reason {
+  color: var(--text); font-size: 12px; font-weight: 600; line-height: 16px;
+  display: block; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+.card[data-flow].task:not(.nest) .content:has(> .card-reason) { gap: 2px; }
+.card[data-flow].task:not(.nest) .content:has(> .card-reason) strong { -webkit-line-clamp: 1; }

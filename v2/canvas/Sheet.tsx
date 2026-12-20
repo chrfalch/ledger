@@ -1,3 +1,4 @@
+import { TaskReason, taskReason } from './TaskReason';
 import { Relations } from './Relations';
 import { TaskDetails } from './TaskDetails';
 import { TaskPulls } from './TaskPulls';
@@ -18,7 +19,7 @@ import { displayStage, usesChildProgress } from '../core/parent-progress.js';
 
 export type Panel = { type: 'add'; kind?: Item['kind'] }
   | { type: 'create-space' | 'rename-space' }
-  | { type: 'details'; id: string }
+  | { type: 'details'; id: string; trail?: string[] }
   | { type: 'row'; id: string; rowId?: string };
 type Entry = SpaceView['entries'][number];
 
@@ -139,7 +140,7 @@ export function Sheet({ refresh, panel, view, entry, close, disabled, save, noti
   disabled: boolean;
   save: (commands: FixtureCommand[]) => Promise<boolean>;
   notice: ReactNode;
-  visit: (id: string) => void;
+  visit: (id: string, trail?: string[]) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const { item, placement } = entry ?? {};
@@ -162,7 +163,13 @@ export function Sheet({ refresh, panel, view, entry, close, disabled, save, noti
   // The details sheet names itself after its item; the smaller form panels keep a generic heading.
   const details = panel.type === 'details' && !!item;
   const visible = details && view && (item.kind === 'idea' || visibleTaskIds(view.entries).has(item.id));
-  const navigate = (id: string) => { if (canLeaveTask()) visit(id); };
+  const [addRequest, setAddRequest] = useState(0);
+  const trail = panel.type === 'details' ? panel.trail ?? [] : [];
+  const previous = view?.entries.find(e => e.item.id === trail.at(-1));
+  const reason = details && entry && view ? taskReason(entry, new Map(view.entries.map(e => [e.item.id, e]))) : undefined;
+  function navigate(id: string) {
+    if (item && id !== item.id && canLeaveTask()) visit(id, [...trail, item.id]);
+  }
   const editTitleButton = useRef<HTMLButtonElement>(null);
   function endTitleEdit() {
     setTitle(undefined);
@@ -252,11 +259,18 @@ export function Sheet({ refresh, panel, view, entry, close, disabled, save, noti
       <div className="sheet">
         <header>
           {details ? <div className={'sheet-heading ' + item!.kind}>
+            <div className="task-path">
+            {previous && <button type="button" className="task-back" disabled={disabled}
+              aria-label={'Back to ' + previous.item.title} title={'Back to ' + previous.item.title}
+              onClick={() => { if (canLeaveTask()) visit(previous.item.id, trail.slice(0, -1)); }}>
+              <Icon name="unfold" />Back
+            </button>}
             {parentEntry ? <button type="button" className="parent-crumb" disabled={disabled}
               aria-label={'Parent · ' + parentEntry.item.title}
-              onClick={() => { if (canLeaveTask()) visit(parentEntry.item.id); }}>
+              onClick={() => navigate(parentEntry.item.id)}>
               <Icon name="branch" /><span>{parentEntry.item.title}</span>
             </button> : <span className="kind"><Icon name={item!.kind} />{item!.kind}</span>}
+            </div>
             <div className="task-title-row">
               <h2 id="heading" className={draftTitle !== undefined ? 'sr-only' : undefined}>{item!.title}</h2>
               {draftTitle === undefined ? <button type="button" ref={editTitleButton} aria-label="Edit title"
@@ -320,16 +334,17 @@ export function Sheet({ refresh, panel, view, entry, close, disabled, save, noti
             <button autoFocus onClick={() => { setConfirm(false); trigger.current?.focus(); }}>Cancel</button>
           </div>}
         </>}
+        {reason && entry && <TaskReason entry={entry} reason={reason} />}
         <div className="sheet-body">
         {notice}
         {details && item?.kind === 'task' && space && <WhatsNew key={space.id + ':' + item.id}
-          space={space.id} task={item.id} automatic={explicit} entries={view!.entries}
-          visit={id => { if (canLeaveTask()) visit(id); }} />}
+          space={space.id} task={item.id} shownDelivery={reason?.delivery} automatic={explicit} entries={view!.entries}
+          visit={navigate} />}
         {details && entry && <ReviewHandoff entry={entry} />}
         {details && entry && <div className="task-now">
-          {usesChildProgress(entry) && <p>From children · {label}{entry.childrenProgress?.incomplete && ' · Some paths are unavailable in this space'}</p>}
-          {entry.updates?.[0] && <p><b>{entry.updates[0].agent}</b> · {entry.updates[0].note}</p>}
-          {item?.completed !== undefined && <p>{item.completed ? 'Completed' : 'Open'}</p>}
+          {usesChildProgress(entry) && (!reason || entry.childrenProgress?.incomplete) && <p>From children · {label}{entry.childrenProgress?.incomplete && ' · Some paths are unavailable in this space'}</p>}
+          {!reason?.report && entry.updates?.[0] && <p><b>{entry.updates[0].agent}</b> · {entry.updates[0].note}</p>}
+          {item?.completed && <p>Completed</p>}
         </div>}
         {item && !details && <div className={item.kind}>
           <span className="kind"><Icon name={item.kind} />{item.kind}</span>
@@ -372,11 +387,9 @@ export function Sheet({ refresh, panel, view, entry, close, disabled, save, noti
           {item.link && !/^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+$/.test(item.link) &&
             <a className="task-link" href={item.link} rel="noreferrer" target="_blank">{item.link}</a>}
           {visible && <section className="task-section task-links" aria-label="Relationships">
-            {item.kind === 'task' && <>
-              <h3>Relationships</h3>
-              <Relations entry={entry} entries={view.entries} disabled={disabled} save={save} visit={navigate} />
-            </>}
-            <TaskPulls entry={entry} view={view} disabled={disabled} save={save} refresh={refresh} />
+            <TaskPulls entry={entry} view={view} disabled={disabled} save={save} refresh={refresh} addRequest={addRequest} />
+            {item.kind === 'task' && <Relations entry={entry} entries={view.entries} disabled={disabled}
+              save={save} visit={navigate} addPull={() => setAddRequest(n => n + 1)} />}
           </section>}
           <TaskDetails entry={entry} space={space} entries={view.entries} parent={parentEntry?.item} disabled={disabled} save={save} visit={navigate}
             history={<History spaceId={space.id} itemId={item.id} revision={item.revision} />}

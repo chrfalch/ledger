@@ -14,6 +14,7 @@ type Props = {
   entry: SpaceView['entries'][number];
   view: SpaceView;
   disabled: boolean;
+  addRequest?: number;
   save: (commands: FixtureCommand[]) => Promise<boolean>;
   /** Reloads the space after a PR requirement changed. */
   refresh: () => Promise<void>;
@@ -45,7 +46,7 @@ function Requirement({ value, label, change }: { value: Choice; label: string; c
   </select>;
 }
 
-function Pulls({ entry, view, disabled, save, refresh }: Props) {
+function Pulls({ entry, view, disabled, save, refresh, addRequest }: Props) {
   const { item } = entry;
   const spaceId = view.space.id;
   const task = item.kind === 'task';
@@ -98,7 +99,15 @@ function Pulls({ entry, view, disabled, save, refresh }: Props) {
   const dirty = !!draft && (draft.type === 'add' ? !!draft.text.trim() || draft.choice !== 'merge'
     : draft.type === 'edit' && !!editing && draft.choice !== choiceOf(editing));
 
-  function begin(button: HTMLButtonElement, next: Draft) {
+  // Do not consume an early request until the server has returned the link revisions.
+  const consumed = useRef(0);
+  useEffect(() => {
+    if (!addRequest || consumed.current === addRequest || !data || disabled || busy) return;
+    consumed.current = addRequest;
+    if (!draft) begin(null, { type: 'add', text: '', choice: 'merge', operation: uuid() });
+  }, [addRequest, data, disabled, busy, draft]);
+
+  function begin(button: HTMLButtonElement | null, next: Draft) {
     trigger.current = button;
     setError(undefined);
     setDraft(next);
@@ -106,7 +115,7 @@ function Pulls({ entry, view, disabled, save, refresh }: Props) {
   function close() {
     setDraft(undefined);
     setError(undefined);
-    requestAnimationFrame(() => (trigger.current?.isConnected ? trigger.current : add.current)?.focus({ preventScroll: true }));
+    requestAnimationFrame(() => (trigger.current?.isConnected ? trigger.current : add.current ?? document.getElementById('add-relationship'))?.focus({ preventScroll: true }));
   }
   // A definite rejection ends the operation. Any other failure may have been
   // committed, so the next attempt replays the same operation ID.
@@ -198,8 +207,12 @@ function Pulls({ entry, view, disabled, save, refresh }: Props) {
     return <div key={key} className="pull-row" data-outcome={evidence?.outcome}>
       <div className="pull-main">
         {mark}
-        {status?.checks && <CiStatus value={status.checks} stale={!evidence?.fresh} />}
-        {status?.reviews && <span className="pull-reviews">{status.reviews}</span>}
+        {!evidence?.fresh && <span className="pull-stale">{status ? 'Last known' : 'Status unavailable'}</span>}
+        {(evidence?.title || node?.title) && <strong className="pull-title">{evidence?.title || node?.title}</strong>}
+        {status && <div className="pull-results">
+          <CiStatus value={status.checks} stale={!evidence?.fresh} />
+          <span className="pull-reviews">{status.reviews ?? 'Reviews unknown'}</span>
+        </div>}
         <small>{link.kind !== 'delivery' ? 'Tracking only' :
           'Requires ' + (link.condition ?? 'merge') + (evidence?.reason ? ' · ' + evidence.reason : '')}</small>
       </div>
@@ -218,17 +231,19 @@ function Pulls({ entry, view, disabled, save, refresh }: Props) {
   </>;
   if (!task) {
     if (!suggestions.length) return null;
-    return <fieldset className="task-pulls" aria-label="Pull requests" disabled={disabled}>
-      <div className="pull-line"><h4>Pull requests</h4></div>
+    return <fieldset id="task-pulls" className="task-pulls" aria-label="Pull requests" disabled={disabled}>
+      <div className="pull-line"><h3>Pull requests</h3></div>
       {passive}
     </fieldset>;
   }
-  return <fieldset className="task-pulls" aria-label="Pull requests" disabled={disabled} data-unsaved-pr={dirty}>
+  const empty = addRequest !== undefined && !active.length && !suggestions.length;
+  if (empty && !draft && !loadError && !complete && !error) return null;
+  return <fieldset id="task-pulls" className="task-pulls" aria-label="Pull requests" disabled={disabled} data-unsaved-pr={dirty}>
     <div className="pull-line">
-      <h4>Pull requests{active.length ? ' · ' + active.length : ''}</h4>
-      <button type="button" ref={add} className="pull-add" aria-label="Add pull request" disabled={!data || !!draft}
+      <h3>Pull requests{active.length ? ' · ' + active.length : ''}</h3>
+      {!empty && <button type="button" ref={add} className="pull-add" aria-label="Add pull request" disabled={!data || !!draft}
         onClick={event => begin(event.currentTarget, { type: 'add', text: '', choice: 'merge', operation: uuid() })}>
-        <Icon name="add" />Add</button>
+        <Icon name="add" />Add</button>}
     </div>
     {loadError && <div className="pull-line" role="alert">
       <span>Could not load PR requirements. {loadError}</span>
@@ -257,7 +272,7 @@ function Pulls({ entry, view, disabled, save, refresh }: Props) {
         <button type="submit" className="primary" disabled={!parsed || busy}>Link PR</button>
       </div>
     </form>}
-    {data && (complete || active.some(link => link.kind === 'delivery')) && <div className="pull-line">
+    {data && (complete || active.some(link => link.kind === 'delivery')) && <div className="pull-line pull-handoff">
       <span>{complete ? 'Local work marked complete' : 'Local work not marked complete'}</span>
       <button type="button" className="pull-add" disabled={busy || !!draft} onClick={event => {
         trigger.current = event.currentTarget;

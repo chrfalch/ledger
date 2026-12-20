@@ -41,10 +41,12 @@ try {
     const field = (name:string) => edit.getByRole('textbox', { name, exact:true });
     await definition.waitFor();
     assert.equal(await definition.locator('input,textarea').count(),0);
-    await button('Add goal').click();
+    const add = definition.getByRole('combobox', { name:'Add field' });
+    assert.equal(await definition.getByRole('button').count(), 0);
+    await add.selectOption('goal');
     await field('Goal').fill('throwaway');
     await field('Goal').press('Escape');
-    await button('Add context').click();
+    await add.selectOption('context');
     await field('Context').fill('draft\nnotes');
     store.apply({ action: 'set-description', id, revision: 1, operation: 'external-' + id,
       description: { context: 'concurrent edit', goal: 'Keep me', acceptanceCriteria: '', links: [] } });
@@ -57,7 +59,20 @@ try {
     await edit.waitFor({state:'detached'});
     assert.equal(store.get(id)?.description?.context, 'draft\nnotes');
     assert.equal(store.get(id)?.description?.goal, 'Keep me');
-    await button('Add link').click();
+    assert.deepEqual(await add.locator('option').allTextContents(), ['＋ Add field','Acceptance criteria','Link']);
+    const box = definition.locator('.description-box').filter({ hasText:'Keep me' });
+    assert.equal(await box.evaluate(node => getComputedStyle(node).borderTopWidth), '1px');
+    await box.getByText('Keep me').selectText();
+    await box.evaluate(node => (node as HTMLElement).click());
+    assert.equal(await edit.count(), 0);
+    await page.evaluate(() => window.getSelection()?.removeAllRanges());
+    await box.click();
+    assert.equal(await field('Goal').inputValue(), 'Keep me');
+    await field('Goal').press('Escape');
+    await button('Edit context').press('Enter');
+    assert.equal(await field('Context').inputValue(), 'draft\nnotes');
+    await field('Context').press('Escape');
+    await add.selectOption('links');
     await field('Link').fill('javascript:alert(1)');
     assert.equal(await save.isDisabled(), true);
     await field('Link').fill('https://example.org');

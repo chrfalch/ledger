@@ -1,5 +1,5 @@
 import { PullLink } from './Changes';
-import { useId, useRef, useState } from 'react';
+import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { description } from '../core/description.js';
 import type { Item } from '../core/planning.js';
 import type { FixtureCommand } from '../server/commands.js';
@@ -28,6 +28,7 @@ const fields = {
   pullRequest: ['PR reference', 'https://github.com/owner/repo/pull/123', 1],
 } as const;
 type Field = keyof typeof fields;
+const definitionFields = ['goal', 'context', 'acceptanceCriteria'] as const;
 type Draft = { field: Field; original: string; text: string };
 function prUrl(value: string) {
   try { return parseReference(value).url; } catch { return undefined; }
@@ -56,7 +57,7 @@ export function DescriptionEditor({ item, repositories, disabled, save, mode = '
   const stale = !!draft && (draft.field === 'links' || draft.field === 'pullRequest'
     ? !hasOriginal : single(draft.field) !== draft.original);
 
-  function start(button: HTMLButtonElement, field: Field, original = single(field)) {
+  function start(button: HTMLElement, field: Field, original = single(field)) {
     const active = button.closest('dialog')?.querySelector<HTMLElement>('[data-description-editing]');
     if (active) {
       active.closest('details')?.setAttribute('open', '');
@@ -65,15 +66,23 @@ export function DescriptionEditor({ item, repositories, disabled, save, mode = '
     }
     setDraft({field, original, text: original});
   }
+  const restore = useRef<Draft | undefined>(undefined);
   function end() {
+    restore.current = draft;
     setDraft(undefined);
-    requestAnimationFrame(() => {
-      const buttons = Array.from(container.current?.querySelectorAll<HTMLButtonElement>('button[data-field]') ?? []);
-      const matching = buttons.filter(b => b.dataset.field === draft?.field);
-      const previous = matching.find(b => b.dataset.url === draft?.original || b.dataset.url === draft?.text);
-      (previous ?? matching[0] ?? buttons[0])?.focus({preventScroll:true});
-    });
   }
+  // Restore focus in the same render. A delayed callback can steal it from a new editor.
+  useLayoutEffect(() => {
+    const closed = restore.current;
+    if (!closed || draft) return;
+    restore.current = undefined;
+    const buttons = Array.from(container.current?.querySelectorAll<HTMLButtonElement>('button[data-field]') ?? []);
+    const matching = buttons.filter(b => b.dataset.field === closed.field);
+    const previous = matching.find(b => b.dataset.url === closed.original || b.dataset.url === closed.text);
+    const add = container.current?.querySelector('select');
+    const fallback = closed.field === 'links' && !closed.original ? add : matching[0];
+    (previous ?? fallback ?? add ?? matching[0] ?? buttons[0])?.focus({preventScroll:true});
+  }, [draft]);
 
   // Apply just this field to the latest snapshot. A link's identity is its
   // original URL, never an array index that can move during a refresh.
@@ -145,6 +154,18 @@ export function DescriptionEditor({ item, repositories, disabled, save, mode = '
     if (editing) return <div key={key}>{editor(draft)}</div>;
     if (!value) return <button type="button" className="description-add" data-field={field} key={key}
       onClick={event => start(event.currentTarget, field)}><Icon name="add"/>Add {label.toLowerCase()}</button>;
+    if (fields[field][2] > 1) return <div key={key} className="description-multiline">
+      <span className="description-label">{label}</span>
+      <div className="description-box" onClick={event => {
+        const selection = window.getSelection();
+        if (disabled || (selection && !selection.isCollapsed && selection.containsNode(event.currentTarget, true))) return;
+        start(event.currentTarget, field);
+      }}>
+        <p id={id + field}>{value}</p>
+        <button type="button" data-field={field} aria-label={'Edit ' + label.toLowerCase()} aria-describedby={id + field}
+          onClick={event => { event.stopPropagation(); start(event.currentTarget, field); }}><Icon name="edit"/></button>
+      </div>
+    </div>;
     return <div className="description-line" key={key}>
       <div>
         {!link && <span className="description-label">{label}</span>}
@@ -160,9 +181,16 @@ export function DescriptionEditor({ item, repositories, disabled, save, mode = '
   return <fieldset className={'description-editor description-' + mode} ref={container} data-unsaved-description={dirty}
     aria-label={mode === 'definition' ? 'Description' : mode === 'technical' ? 'Repository details' : 'PR references'} disabled={disabled}>
     {mode === 'definition' && <>
-      {row('goal')}{row('context')}{row('acceptanceCriteria')}
+      {definitionFields.map(field => (single(field) || draft?.field === field) && row(field))}
       {ordinary.map(link => row('links',link))}
-      {row('links')}
+      {draft?.field === 'links' && !draft.original && row('links')}
+      {!draft && (definitionFields.every(field => single(field)) ? row('links') :
+        <select className="description-add-field" aria-label="Add field" value=""
+          onChange={event => start(event.currentTarget, event.target.value as Field)}>
+          <option value="" disabled>＋ Add field</option>
+          {definitionFields.map(field => !single(field) && <option key={field} value={field}>{fields[field][0]}</option>)}
+          <option value="links">Link</option>
+        </select>)}
     </>}
     {mode === 'technical' && <>
       {row('repository')}{row('branch')}

@@ -196,7 +196,8 @@ export function ChangeBadge({ space, tasks, titles }: {
   </>;
 }
 
-export function WhatsNew({ space, task, automatic, entries, visit }: {
+export function WhatsNew({ space, task, automatic, entries, visit, shownDelivery }: {
+  shownDelivery?: { label: string; reason: string };
   space: string; task: string; automatic: boolean;
   entries: SpaceView['entries']; visit: (task: string) => void;
 }) {
@@ -227,7 +228,10 @@ export function WhatsNew({ space, task, automatic, entries, visit }: {
   if (!group && !failed && !children.length) return null;
   return <section className="whats-new">
     <strong>What’s new</strong>
-    {page?.details.map((entry,i) => <p key={i}><ChangeVisual detail={entry} /></p>)}
+    {page?.details.map((entry,i) => {
+      const repeated = shownDelivery && shownDelivery.label === entry.label && shownDelivery.reason === entry.deliveryReason;
+      return <p key={i}><ChangeVisual detail={repeated ? { ...entry, deliveryReason: undefined } : entry} eventsOnly /></p>;
+    })}
     {children.length > 0 && <div className="changed-children">
       <p>Changes in {children.length} {children.length === 1 ? 'subtask' : 'subtasks'}</p>
       {children.map(id => <button key={id} type="button" onClick={() => visit(id)}>

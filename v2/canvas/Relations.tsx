@@ -10,6 +10,7 @@ import './relations.css';
 
 type Entry = SpaceView['entries'][number];
 type Props = {
+  addPull: () => void;
   entry: Entry;
   entries: Entry[];
   disabled: boolean;
@@ -64,10 +65,11 @@ function Picker({ choices, disabled, choose, close }: {
 
 type Draft = { original?: InlineRow; title: string; link: string };
 
-function Subtasks({ entry, entries, disabled, save, visit }: Props) {
-  const [draft, edit] = useState<Draft>();
+function Subtasks({ entry, entries, disabled, save, visit, draft, edit, add }: Props & {
+  draft?: Draft; edit: (draft?: Draft) => void; add: React.RefObject<HTMLButtonElement | null>;
+}) {
   const [confirm, setConfirm] = useState(false);
-  const add = useRef<HTMLButtonElement>(null);
+
   const origin = useRef<HTMLButtonElement | null>(null);
   const rows = entry.rows ?? [];
   const byId = new Map(entries.map(e => [e.item.id, e]));
@@ -81,6 +83,7 @@ function Subtasks({ entry, entries, disabled, save, visit }: Props) {
     edit({ original: row, title: row?.title ?? '', link: row?.link ?? '' });
   }
   function close() {
+    setConfirm(false);
     edit(undefined);
     requestAnimationFrame(() => (origin.current?.isConnected ? origin.current : add.current)?.focus());
   }
@@ -105,6 +108,9 @@ function Subtasks({ entry, entries, disabled, save, visit }: Props) {
     {stale && <p role="alert">This subtask changed. Copy your draft before reopening it.</p>}
     {confirm && <p>Delete this subtask from every space?</p>}
     <div className="relation-buttons">
+      {original && !stale && !confirm && <button type="button" title="Promote to child task"
+        aria-label={'Promote ' + original.title + ' to child task'} disabled={!!dirty}
+        onClick={() => void submit(promoteRow(entry.placement.spaceId, original))}>Promote to child task</button>}
       {original && !stale && <button type="button" className="danger" onClick={() => confirm ?
         void submit({ action: 'delete-row', operation: uuid(), parentId: original.parentId,
           rowId: original.rowId, revision: original.revision }) : setConfirm(true)}>
@@ -113,11 +119,10 @@ function Subtasks({ entry, entries, disabled, save, visit }: Props) {
       {!confirm && <button type="submit" className="primary" disabled={!dirty || !draft.title.trim() || !!stale}>Save</button>}
     </div>
   </form>;
+  if (!rows.length && !draft) return null;
   return <div>
     <div className="relation-line">
       <h4>Subtasks{rows.length ? ' · ' + rows.length : ''}</h4>
-      <button ref={add} className="relation-add" aria-label="Add subtask" disabled={!!draft}
-        onClick={e => begin(e.currentTarget)}><Icon name="add" />Add</button>
     </div>
     {rows.map(row => {
       const { rowId, title, childId, link, completed, revision, parentId } = row;
@@ -136,8 +141,6 @@ function Subtasks({ entry, entries, disabled, save, visit }: Props) {
           </label>
           <button title="Edit subtask" aria-label={'Edit subtask ' + title} disabled={!!draft}
             onClick={e => begin(e.currentTarget,row)}><Icon name="edit" /></button>
-          <button title="Promote to child task" aria-label={'Promote ' + title + ' to child task'}
-            onClick={() => void save([promoteRow(entry.placement.spaceId,row)])}><Icon name="promote" /></button>
         </>}
         {link && <a href={link} target="_blank" rel="noreferrer" title={link} aria-label={'Link for ' + title}>
           <PullLink url={link} icon fallback={<Icon name="link" />} /></a>}
@@ -155,9 +158,22 @@ function TaskLink({ other, visit }: {other: Entry; visit: Props['visit']}) {
 
 function TaskRelations(props: Props) {
   const { entry, entries, disabled, save, visit } = props;
+  const [draft, edit] = useState<Draft>();
+  const [adding, setAdding] = useState(false);
   const [picking, pick] = useState(false);
   const [removed, setRemoved] = useState<{id:string; revision:number}>();
   const trigger = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!adding) return;
+    const outside = (e: Event) => { if (!menu.current?.contains(e.target as Node)) setAdding(false); };
+    document.addEventListener('pointerdown', outside);
+    document.addEventListener('focusin', outside);
+    return () => {
+      document.removeEventListener('pointerdown', outside);
+      document.removeEventListener('focusin', outside);
+    };
+  }, [adding]);
   const visible = visibleTaskIds(entries);
   const others = entries.filter(e => e.item.id !== entry.item.id && visible.has(e.item.id));
   const active = (e: Entry) => entry.dependencyIds?.includes(e.item.id);
@@ -176,14 +192,12 @@ function TaskRelations(props: Props) {
       setRemoved(undefined);
     }
   }
-  return <fieldset className="task-relations" disabled={disabled}>
-    <Subtasks {...props} />
+  return <fieldset id="task-dependencies" className="task-relations" disabled={disabled}>
+    <Subtasks {...props} draft={draft} edit={edit} add={trigger} />
     {visible.has(entry.item.id) && <>
-      <div>
+      {!!(waiting.length || picking || undo) && <div>
         <div className="relation-line">
           <h4>Waits for</h4>
-          <button ref={trigger} className="relation-add" aria-label="Add prerequisite"
-            aria-expanded={picking} onClick={() => pick(!picking)}><Icon name="add" />Add</button>
         </div>
         {picking && <Picker choices={others.filter(e => !active(e))} disabled={disabled} close={close}
           choose={id => void link(id)} />}
@@ -201,12 +215,25 @@ function TaskRelations(props: Props) {
         {undo && <div className="relation-line" role="status">
           <span>Removed {undo.item.title}</span><button className="relation-add" onClick={() => void link(undo.item.id)}>Undo</button>
         </div>}
-      </div>
+      </div>}
       {!!blocks.length && <div>
         <div className="relation-line"><h4>Blocks</h4></div>
         {blocks.map(other => <TaskLink key={other.item.id} other={other} visit={visit} />)}
       </div>}
     </>}
+    <div className="relation-menu" ref={menu} onKeyDown={e => {
+      if (adding && e.key === 'Escape') { e.preventDefault(); setAdding(false); trigger.current?.focus(); }
+    }}>
+      <button id="add-relationship" ref={trigger} className="relation-add" aria-expanded={adding}
+        onClick={() => setAdding(!adding)}><Icon name="add" />Add relationship</button>
+      {adding && <div role="group" aria-label="Add relationship">
+        <button disabled={!!draft} onClick={() => {
+          setAdding(false); edit({ title:'', link:'' });
+        }}>Add subtask</button>
+        <button disabled={picking} onClick={() => { setAdding(false); pick(true); }}>Add prerequisite</button>
+        <button onClick={() => { setAdding(false); props.addPull(); }}>Add pull request</button>
+      </div>}
+    </div>
   </fieldset>;
 }
 

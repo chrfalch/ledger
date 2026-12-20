@@ -1,3 +1,4 @@
+import { taskReason } from './TaskReason';
 import { deliveryNote, stateLabel } from './delivery';
 import { PullRequest, pullGraph, type PullNode } from './PullRequests';
 import { ChangeBadge, PullLink, useChanges } from './Changes';
@@ -27,7 +28,7 @@ type Actions = {
   visit: (id: string) => void;
   save: (commands: FixtureCommand[]) => Promise<boolean>;
 };
-type CardNode = Node<Entry & Actions & { worker?: WorkerActivity; parallel?: string; titles: Map<string, string>; group?: number; hiddenChildren?: { count: number; tooltip: string }; autoFolded?: boolean; expand?: () => void; focused?: boolean }, 'card'>;
+type CardNode = Node<Entry & Actions & { reason?: ReturnType<typeof taskReason>; worker?: WorkerActivity; parallel?: string; titles: Map<string, string>; group?: number; hiddenChildren?: { count: number; tooltip: string }; autoFolded?: boolean; expand?: () => void; focused?: boolean }, 'card'>;
 
 export { cardStates };
 type CardState = typeof cardStates[number];
@@ -85,6 +86,7 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
   const { bookmarked } = placement;
   const folded = !data.focused && (placement.folded || !!data.autoFolded);
   const summary = !folded && !data.group && flowSummary(data);
+  const reason = data.reason;
   const progress = data.childrenProgress;
   const count = progress && (data.group
     ? `${progress.verified} of ${progress.total} verified`
@@ -108,6 +110,7 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
     item.title,
     latest ? `${label} (${latest.agent})` : item.kind === 'idea' ? 'Idea' : 'Task',
   ];
+  if (reason) summaryParts.push(reason.text);
   if (count) summaryParts.push(count);
   if (data.hiddenChildren) summaryParts.push(data.hiddenChildren.tooltip);
   if (checklist.length) summaryParts.push(`${done} of ${checklist.length} subtasks checked`);
@@ -142,7 +145,10 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
         title={latest ? `${item.title}\n${label} · ${latest.agent}: ${latest.note}` : item.title}>
         <strong>{item.title}</strong>
         {actor && <span className="worker-label" title={actor + ' · Worker activity within two minutes'}>{actor}</span>}
-        {summary && <span className="flow-summary" title={summary}>{summary}</span>}
+        {summary ? <span className="flow-summary" title={summary}>
+          {reason && <span className="card-reason" title={reason.text}>{reason.short}</span>}
+          {summary !== reason?.text && summary}
+        </span> : reason && !data.group && <span className="card-reason" title={reason.text}>{reason.short}</span>}
         {!folded && item.kind === 'idea' && item.description?.context &&
           <span className="idea-note">{item.description.context}</span>}
         <span className="chips">
@@ -150,6 +156,7 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
             <span className="chip-text">{label}{!folded && !derived && !actor && ' · ' + latest.agent}</span>
           </span>}
           {!latest && !folded && <span className="chip kind"><Icon name={item.kind} />{item.kind}</span>}
+          {data.group && reason && <span className="card-reason" title={reason.text}>{reason.short}</span>}
           {progress && <span className="progress child-progress" title={count}>
             {count}
           </span>}
@@ -355,6 +362,7 @@ export function Canvas({ workers, prNodes, camera, recordCamera, cue, related, c
   useLayoutEffect(() => {
     previousOrder.current = new Map(allCards.map((c, index) => [c.entry.item.id, index]));
   }, [allCards]);
+  const byId = useMemo(() => new Map(entries.map(e => [e.item.id, e])), [entries]);
   const titles = useMemo(() => new Map(entries.map(({ item }) => [item.id, item.title])), [entries]);
   const filtered = filter.length !== cardStates.length;
   const focus = related ? entries.find(e => e.item.id === related) : undefined;
@@ -430,7 +438,7 @@ export function Canvas({ workers, prNodes, camera, recordCamera, cue, related, c
     for (let at = id; owner.has(at); at = owner.get(at)!) depth++;
     depths.set(id, depth);
     return {
-      id, className: id === related ? 'focus-root' : undefined, type: 'card', data: { ...entry, ...actions, titles, worker: active.get(id), parallel: summaries.get(id), focused: !!focus, group: frame?.count, hiddenChildren: hidden.parents.get(id)?.badge,
+      id, className: id === related ? 'focus-root' : undefined, type: 'card', data: { ...entry, ...actions, titles, reason: taskReason(entry, byId), worker: active.get(id), parallel: summaries.get(id), focused: !!focus, group: frame?.count, hiddenChildren: hidden.parents.get(id)?.badge,
         autoFolded: autoFold(entry), expand: () => setInitiallyFolded(ids => {
           const next = new Set(ids);
           next.delete(id);

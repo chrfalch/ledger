@@ -74,6 +74,9 @@ try {
   await page.locator('#card-compile').click();
   const requirements = page.getByRole('group', { name: 'Pull requests' });
   await requirements.getByText(reason).waitFor();
+  await page.locator('.task-reason').getByText(reason).waitFor();
+  await page.getByRole('button', { name: /View PRs/ }).click();
+  assert.ok(await requirements.evaluate(el => document.activeElement === el));
   assert.equal(await requirements.locator('.pr-reference a').getAttribute('href'), link);
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'Activity', exact: true }).click();

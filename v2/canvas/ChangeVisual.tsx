@@ -71,14 +71,14 @@ export function PrIcon(props: PrState) {
   </span>;
 }
 
-export function PrReference({ label, url, compact, openLabel, ...props }: PrState & {
-  label: string; url?: string; compact?: boolean; openLabel?: string;
+export function PrReference({ label, url, compact, openLabel, hideState, ...props }: PrState & {
+  label: string; url?: string; compact?: boolean; openLabel?: string; hideState?: boolean;
 }) {
   const [name, state, tone] = lifecycle(props);
   return <span className="change-mark pr-reference" data-tone={tone}>
     <Icon name={name} />
     {url && !compact ? <a href={url} target="_blank" rel="noopener noreferrer">{label}</a> : <span>{label}</span>}
-    <span className="pr-state">{state === 'Open' && openLabel ? openLabel : state}</span>
+    {!hideState && <span className="pr-state">{state === 'Open' && openLabel ? openLabel : state}</span>}
   </span>;
 }
 
@@ -115,24 +115,27 @@ const activity = new Map<string, Mark>([
   ['comments', ['comment-discussion', 'Discussion updated', 'blue']],
 ]);
 
-function PullUpdate({ detail, compact }: { detail: Detail; compact?: boolean }) {
+type VisualProps = { detail: Detail; compact?: boolean; eventsOnly?: boolean };
+function PullUpdate({ detail, compact, eventsOnly }: VisualProps) {
   const { kind, head, changes = [], reviewStates = [] } = detail;
   const outcomes = [...new Set(reviewStates)].map(s => reviews.get(s)).filter(m => !!m);
   return <>
     {kind === 'gap' && <Badge mark={['alert', detail.state ? 'Observation gap · last known' : 'Observation gap', 'amber']} />}
-    <PrReference label={detail.label} url={detail.url} state={detail.state} draft={detail.draft} compact={compact} />
+    <PrReference label={detail.label} url={detail.url} state={detail.state} draft={detail.draft} compact={compact}
+      hideState={eventsOnly && changes.length > 0 && !changes.includes('state')} />
     {kind === 'reconnect' && <Badge mark={['sync', 'Reconnected', 'teal']} />}
     {kind === 'observe' && !changes.length && <Badge mark={['bell', 'Following', 'neutral']} />}
     {(kind === 'observe' || kind === 'reconnect') && changes.map(field => {
+      if (eventsOnly && field === 'checks' && detail.checks) return null;
       const mark = activity.get(field);
       return mark && <Badge key={field} mark={mark} />;
     })}
-    {detail.checks && <Badge mark={checks.get(detail.checks.toUpperCase()) ?? ['question', 'Checks unknown', 'neutral']} />}
+    {detail.checks && (!eventsOnly || changes.includes('checks')) && <Badge mark={checks.get(detail.checks.toUpperCase()) ?? ['question', 'Checks unknown', 'neutral']} />}
     {kind !== 'gap' && outcomes.length > 0 && <span className="change-outcomes">
       {changes.length ? 'Updated reviews' : 'Individual reviews'}
       {outcomes.map(mark => <Badge key={mark[1]} mark={mark} />)}
     </span>}
-    {head && !compact && <code title={head}>{head.slice(0, 8)}</code>}
+    {head && !compact && !eventsOnly && <code title={head}>{head.slice(0, 8)}</code>}
     {detail.deliveryReason ? <span className="change-message">{detail.deliveryReason}</span>
       : !kind && <span>{detail.text}</span>}
   </>;
@@ -147,9 +150,9 @@ function workMark({ kind, label }: Detail): Mark {
   }
 }
 
-export function ChangeVisual({ detail, compact }: { detail: Detail; compact?: boolean }) {
+export function ChangeVisual({ detail, compact, eventsOnly }: VisualProps) {
   return <span className="change-visual" data-compact={compact}>
-    {detail.url ? <PullUpdate detail={detail} compact={compact} /> : <>
+    {detail.url ? <PullUpdate detail={detail} compact={compact} eventsOnly={eventsOnly} /> : <>
       <Badge mark={workMark(detail)} />
       {detail.kind === 'question' && detail.answered !== undefined && <Badge mark={detail.answered
         ? ['check-circle', 'Answered', 'green'] : ['clock', 'Awaiting answer', 'amber']} />}

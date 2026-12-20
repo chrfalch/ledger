@@ -92,6 +92,7 @@ try {
       await button('Close').click();
       await card.getByText(title).waitFor();
       await card.locator('.content').click();
+      await button('Add relationship').click();
       await button('Add subtask').click();
       const dialog = page.getByRole('dialog');
       await dialog.getByLabel('Subtask title').fill(rowTitle);
@@ -102,6 +103,7 @@ try {
       await card.getByText('1/1').waitFor();
       const start = actions.length;
       await card.locator('.content').click();
+      await button('Edit subtask ' + rowTitle).click();
       await dialog.getByTitle('Promote to child task').click();
       await ready();
       await button('Close').click();
@@ -252,6 +254,7 @@ try {
     const remove = button(`Remove prerequisite ${title} (shared-layout)`);
     const pair = { taskId: 'keyboard', dependsOn: 'shared-layout' };
     async function add(id: string) {
+      await button('Add relationship').click();
       await button('Add prerequisite').press('Enter');
       await choose.fill(id);
       await choose.press('Enter');
@@ -378,6 +381,7 @@ try {
       assert.equal(folded.dependencyIds, undefined);
       assert.deepEqual(folded.dependencyRevisions, { 'shared-layout': 4 });
       await keyboard.locator('.content').click();
+      await button('Add relationship').click();
       await button('Add prerequisite').click();
       assert.doesNotMatch(await page.getByRole('listbox').innerText(), /Test on a smaller screen|Preview captured inbox|Add keyboard navigation/);
       await button('Close').click();

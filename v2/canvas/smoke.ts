@@ -261,6 +261,7 @@ try {
   await spaces.click();
   await button('Research').click();
   await parent.locator('.content').click();
+  await button('Add relationship').click();
   await button('Add subtask').click();
   await title.fill('Check spacing');
   await rowLink.fill('https://example.invalid/draft');
@@ -291,6 +292,7 @@ try {
   dropPromotion = true;
   const startIndex = commands.length;
   await parent.locator('.content').click();
+  await button('Edit subtask Check spacing on phones').click();
   await button('Promote Check spacing on phones to child task').click();
   await page.getByText(/Lost promotion response/).waitFor();
   const promotion = commands[startIndex];
@@ -398,9 +400,11 @@ try {
   // Multiple branches stay distinct and a folded ancestor hides all levels.
   for (const [owner, name] of [[parent, 'Check tablet'], [child, 'Check landscape']] as const) {
     await owner.locator('.content').click();
+    await button('Add relationship').click();
     await button('Add subtask').click();
     await title.fill(name);
     await saveRow.click();
+    await button('Edit subtask ' + name).click();
     await button('Promote ' + name + ' to child task').click();
     await button('Close').click();
     await ready();
