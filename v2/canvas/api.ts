@@ -13,7 +13,7 @@ export const removedSpaces = async (signal: AbortSignal) =>
   (await request<Space[]>('/api/removed-spaces', { signal })).data;
 
 async function request<T>(path: string, options: {
-  command?: GithubEdit | FixtureCommand | SpaceChange | PrEdit | { repoId: string; number: number }; signal?: AbortSignal; viewTag?: string;
+  command?: WorkflowCommand | GithubEdit | FixtureCommand | SpaceChange | PrEdit | { repoId: string; number: number }; signal?: AbortSignal; viewTag?: string;
 } = {}) {
   const { command, signal, viewTag } = options;
   const timeout = AbortSignal.timeout(15000);
@@ -154,4 +154,13 @@ export async function editGithub(space: string, task: string, command: GithubEdi
 export async function loadIssues(space: string, task: string, signal?: AbortSignal) {
   return (await request<{ taskId: string; links: import('../follow/issues.js').IssueLink[] }>(
     prPath(space, task, 'issue-links'), { signal })).data.links;
+}
+
+export type WorkflowScope = { repo: string; role: string; context: string };
+type WorkflowCommand = { action: 'list' } | (WorkflowScope & (
+  { action: 'history' } | { action: 'rollback'; version: number } |
+  { action: 'decide'; ticket: string; answer: 'OK' | 'Cancel' }
+));
+export async function workflowRequest<T>(space: string, command: WorkflowCommand, signal: AbortSignal) {
+  return (await request<T>(`/api/spaces/${encodeURIComponent(space)}/workflows`, { command, signal })).data;
 }

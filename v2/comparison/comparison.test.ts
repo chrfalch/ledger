@@ -3,6 +3,7 @@ import test from 'node:test';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { compare, type Run } from './index.js';
+import { propose } from './workflow.js';
 
 function run(id: string): Run {
   return {
@@ -91,5 +92,81 @@ test('stdin CLI reports synthetic coverage without leaking rejected data', () =>
   assert.equal(JSON.parse(result.stdout).pairs[0].microUsd, null);
   const bad = invoke('private input');
   assert.equal(bad.status, 1);
+  assert.doesNotMatch(bad.stderr, /private input/);
+});
+
+function approved(): Parameters<typeof propose>[0] {
+  const scope: [string,string,string,string] = ['alice','expo/expo','reviewer','sdk-duty'];
+  const pairs = [pair('1'), pair('2')];
+  for (const { baseline, candidate } of pairs) {
+    baseline.scope = candidate.scope = scope.join('/');
+    baseline.corrections = [];
+    candidate.corrections = ['check-backport','check-backport','triage'];
+  }
+  return { approved: true, scope, current: { version: 2, steps: ['triage'] }, pairs };
+}
+
+test('suggests one additional step from distinct candidates without saving or claiming savings', () => {
+  const input = approved();
+  const original = structuredClone(input);
+  const result = propose(input);
+  assert.deepEqual(input, original);
+  assert.equal(result.proposals.length, 1);
+  const [p] = result.proposals;
+  assert.equal(p.authorized, false);
+  assert.deepEqual(p.candidatePairs, [1,2]);
+  assert.deepEqual(p.args, ['workflow','propose','expo/expo','reviewer','sdk-duty','triage','check-backport']);
+  assert.equal(result.pairs[0].candidate.retries, 1);
+  assert.equal(result.pairs[0].candidate.bookkeeping, 5);
+  assert.equal(result.pairs[0].baseline.corrections, 0);
+  assert.equal(result.pairs[0].candidate.corrections, 3);
+  assert.equal(result.pairs[0].microUsd?.baseline.setup, 20);
+  assert.equal(result.savingsClaimed, false);
+  assert.doesNotMatch(JSON.stringify(result), /alice|session-|frozen-review/);
+  input.pairs[0].candidate.usage.pop();
+  assert.equal(propose(input).proposals.length, 1);
+  assert.ok(propose(input).pairs.every(row => row.microUsd === null));
+  input.pairs.pop();
+  assert.deepEqual(propose(input).proposals, []);
+});
+
+test('disabled, full, unmatched and unsafe batches do not propose changes', () => {
+  for (const mutate of [
+    (i: ReturnType<typeof approved>) => i.current.steps = [],
+    (i: ReturnType<typeof approved>) => i.current.steps = ['triage','review','rereview','reply','approvals','wait-review'],
+    (i: ReturnType<typeof approved>) => i.pairs[0].baseline.safe = false,
+    (i: ReturnType<typeof approved>) => i.pairs[1].candidate.model = 'other',
+    (i: ReturnType<typeof approved>) => i.pairs[1].candidate.bookkeeping = null,
+    (i: ReturnType<typeof approved>) => i.pairs[1].baseline.checklistPassed = null,
+  ]) {
+    const i = approved();
+    mutate(i);
+    assert.ok(propose(i).blocked);
+    assert.deepEqual(propose(i).proposals, []);
+  }
+});
+
+test('enforces summary consent, scope, version, unique sessions and vocabulary', () => {
+  const i = approved();
+  assert.throws(() => propose({ ...i, approved: false as true }));
+  assert.throws(() => propose({ ...i, scope: ['bob',...i.scope.slice(1)] as typeof i.scope }));
+  assert.throws(() => propose({ ...i, current: { ...i.current, version: 3 } }));
+  assert.throws(() => propose({ ...i, pairs: [i.pairs[0],i.pairs[0]] }));
+  i.pairs[0].candidate.corrections = ['post reply'];
+  assert.throws(() => propose(i));
+});
+
+test('offline workflow CLI rejects extra fields without echoing rejected data', () => {
+  const invoke = (data: unknown) => spawnSync(process.execPath,
+    ['--import','tsx',fileURLToPath(new URL('./workflow.ts', import.meta.url))],
+    { input: JSON.stringify(data), encoding: 'utf8' });
+  const i = approved();
+  const ok = invoke(i);
+  assert.equal(ok.status, 0);
+  assert.equal(JSON.parse(ok.stdout).proposals[0].add, 'check-backport');
+  Object.assign(i.pairs[1].candidate, { transcript: 'private input' });
+  const bad = invoke(i);
+  assert.equal(bad.status, 1);
+  assert.equal(bad.stdout, '');
   assert.doesNotMatch(bad.stderr, /private input/);
 });

@@ -1,0 +1,74 @@
+dialog.workflows[open] {
+  display: flex;
+  flex-direction: column;
+  width: min(100%, 460px);
+  overflow: hidden;
+}
+.workflows header,
+.workflows footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.workflows header {
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--border);
+}
+.workflows header h2,
+.workflows .workflow-row span:first-child {
+  flex: 1;
+}
+.workflows footer {
+  justify-content: flex-end;
+}
+.workflow-body {
+  display: grid;
+  gap: 14px;
+  padding: 20px 16px calc(20px + env(safe-area-inset-bottom));
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  outline: none;
+}
+.workflows .workflow-row,
+.workflows section {
+  padding: 14px;
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+.workflows .workflow-row {
+  text-align: left;
+  white-space: normal;
+}
+.workflows b {
+  color: var(--text);
+}
+.workflows section {
+  display: grid;
+  gap: 9px;
+}
+.workflows h3 {
+  margin: 0;
+  font-size: 14px;
+}
+.workflows ol {
+  margin: 0;
+  padding-left: 20px;
+  line-height: 1.75;
+}
+.workflows ol:empty {
+  display: none;
+}
+.workflows strong {
+  color: var(--teal);
+}
+@media (max-width: 680px) {
+  dialog.workflows[open] {
+    width: 100%;
+    height: 80dvh;
+  }
+  .workflows button {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}

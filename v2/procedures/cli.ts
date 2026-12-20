@@ -3,17 +3,8 @@ import { closeSync, lstatSync, openSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { parseReference } from '../follow/reference.js';
+import { steps, maxSteps } from './steps.js';
 
-// Only short, closed-vocabulary plans are stored. No free-form prompts or executable commands.
-const steps = {
-  'expo-bot': 'Ask before requesting @expo-bot as reviewer',
-  'wait-review': 'Check for review updates on request',
-  triage: 'Summarize checks and outstanding feedback',
-  review: 'Draft a review for the operator',
-  rereview: 'Revisit earlier findings against the new head',
-  approvals: 'Check required approvals',
-  reply: 'Draft replies for separate sign-off',
-} as const;
 type Step = keyof typeof steps;
 type Plan = { version: number; steps: Step[]; restoredFrom?: number };
 type Offer = {
@@ -62,7 +53,7 @@ function command(db: DatabaseSync, [action, operator, repository, role, context,
   let offer: Offer;
   const common = { id: randomUUID(), scope, base };
   if (action === 'propose') {
-    check(args.length && args.length <= 6 && args.every(s => Object.hasOwn(steps, s)) && new Set(args).size === args.length);
+    check(args.length && args.length <= maxSteps && args.every(s => Object.hasOwn(steps, s)) && new Set(args).size === args.length);
     offer = { ...common, action: 'save', plan: { version: base + 1, steps: args as Step[] },
       effect: 'Save this procedure for future suggestions only.' };
   } else if (action === 'rollback') {

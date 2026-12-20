@@ -100,6 +100,13 @@ async function refusal(response, fallback, planning) {
   if ([400, 409].includes(response.status) && /^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type') ?? '')) {
     const data = await response.json().catch(() => null);
     const detail = diagnostic(data?.error);
+    if (planning?.verb === 'workflow') {
+      const safe = ['Workflow changed. Request a fresh suggestion.', 'PR changed. Request a fresh suggestion.',
+        'Workflow wording changed. Request a fresh suggestion.', 'Unknown or altered workflow ticket',
+        'Decision already recorded', 'Expected a registered repository', 'Expected a PR reference and current head',
+        'Expected an earlier workflow version', 'Different repository', 'Specify a single repository, role and work context'];
+      return Error(fallback + ' ' + (safe.includes(data?.error) ? data.error : 'Invalid workflow request. See schema workflow.'));
+    }
     if (planning) {
       const label = planningLabel(planning, typeof data?.error === 'string' ? data.error : '');
       const pr = ['apply link-pr', 'apply unlink-pr', 'apply set-pr-handoff'].includes(label);
@@ -216,6 +223,11 @@ export async function dispatch(origin, defaultSpace, args, root, profile, env = 
     if (!preview && !(args.length === 3 && args[1] === '--commit' && /^[a-f0-9]{64}$/.test(args[2])))
       throw Error('Expected import-v1 --dry-run or import-v1 --commit DIGEST');
     return signedWorkspace(origin, resolved.space, args[0], args[2], root, preview);
+  }
+  if (args[0] === 'workflow') {
+    if (profile !== 'all-spaces-planning') throw Error('Requires all-spaces planning');
+    if (!spaceOverride || explicit) throw Error('Specify --space SPACE explicitly for workflows');
+    return signedWorkspace(origin, resolved.space, 'workflow', JSON.stringify(workflowArgs(args.slice(1))), root, false);
   }
   if(Object.hasOwn(githubCommands,args[0])){
     if (profile!=='all-spaces-planning') throw Error('Requires all-spaces planning');
@@ -602,6 +614,41 @@ const knownFields = new Set(['action', 'repo', ...Object.keys(prKey), 'operation
   ...[...Object.values(applyShapes), ...Object.values(updateShapes), treeBase, node, description, reportShape]
     .flatMap(shape => Object.keys(shape).map(key => key.replace(/\?$/, '')))]);
 
+const workflowSchema = {
+  usage: '--space SPACE workflow ACTION ...',
+  scope: 'REPO ROLE CONTEXT, e.g. expo/expo reviewer sdk-duty. Use a registered repository. Operator comes from the host.',
+  actions: {
+    list: 'list',
+    history: 'history REPO ROLE CONTEXT',
+    propose: 'propose REPO ROLE CONTEXT STEP... (one to six distinct steps in order)',
+    suggest: 'suggest REPO ROLE CONTEXT PR_REF HEAD_SHA',
+    rollback: 'rollback REPO ROLE CONTEXT EARLIER_VERSION (0 disables)',
+    decide: 'decide REPO ROLE CONTEXT TICKET OK|Cancel [PR_REF HEAD_SHA]',
+  },
+  steps: ['expo-bot','wait-review','check-backport','triage','review','rereview','approvals','reply'],
+  consent: 'Show the exact preview and scope first. Only decide after an explicit answer. Re-read and supply the PR and current head for suggestion OK only. Never reuse approval. No GitHub authority.',
+};
+
+export function workflowArgs([action, repo, role, context, ...args]) {
+  if (action === 'list' && repo === undefined) return { action };
+  const fail = () => { throw Error('Expected workflow ' + (Object.hasOwn(workflowSchema.actions, action)
+    ? workflowSchema.actions[action] : 'action. See schema workflow')); };
+  if (!repo || !role || !context) fail();
+  const scope = { action, repo, role, context };
+  if (action === 'history' && !args.length) return scope;
+  if (action === 'propose' && args.length && args.length <= 6 && new Set(args).size === args.length &&
+      args.every(step => workflowSchema.steps.includes(step))) return { ...scope, steps: args };
+  if (action === 'suggest' && args.length === 2) return { ...scope, ref: args[0], head: args[1] };
+  if (action === 'rollback' && args.length === 1 && /^(0|[1-9][0-9]*)$/.test(args[0]) && Number.isSafeInteger(Number(args[0])))
+    return { ...scope, version: Number(args[0]) };
+  if (action === 'decide') {
+    const [ticket, answer, ref, head] = args;
+    if (args.length === 2 && ['OK', 'Cancel'].includes(answer)) return { ...scope, ticket, answer };
+    if (args.length === 4 && answer === 'OK') return { ...scope, ticket, answer, ref, head };
+  }
+  fail();
+}
+
 const githubCommands = {
   'link-pr':'TASK REF (--track | --require merge|review|approval|checks | --delivery) [--base BRANCH]',
   'unlink-pr':'TASK REF --revision N',
@@ -656,8 +703,9 @@ export function githubArgs(args) {
 export function schema(args = []) {
   args = args.flatMap(arg => arg.trim().split(/\s+/));
   const [command, name] = args;
-  const usage = 'schema [apply|update-tree [ACTION] | create-tree | report | pr-links | stage-v1 | import-v1 | v1-history]';
-  const commands = [...Object.keys(githubCommands),'apply', 'update-tree', 'create-tree', 'report', 'pr-links', 'stage-v1', 'import-v1', 'v1-history'];
+  const usage = 'schema [workflow | apply|update-tree [ACTION] | create-tree | report | pr-links | stage-v1 | import-v1 | v1-history]';
+  if (args.length === 1 && command === 'workflow') return workflowSchema;
+  const commands = ['workflow', ...Object.keys(githubCommands),'apply', 'update-tree', 'create-tree', 'report', 'pr-links', 'stage-v1', 'import-v1', 'v1-history'];
   if(args.length===1 && Object.hasOwn(githubCommands,command)){
     const edit=['link-pr','link-issue','unlink-pr','unlink-issue','refresh-issue'].includes(command);
     return {usage:'--space SPACE '+command+' '+githubCommands[command]+(edit?' [--operation ID] [--dry-run]':''),

@@ -39,3 +39,45 @@ run, excluding setup. A negative delta alone does not establish savings.
 Inspect time, findings, interventions and outcome evidence before deciding.
 Repeated identical candidate corrections across distinct matched runs appear
 as proposals for operator review. No workflow, grant or shared state changes.
+
+## C.7.4 · Review an improvement on request
+
+Run `node --import tsx v2/comparison/workflow.ts < approved.json` from the
+Ledger checkout. This is a local, offline comparison. It reads stdin,
+prints advice and never contacts the host, runs commands or saves a draft.
+
+First ask the operator to approve the exact sanitised summary batch for
+this comparison. Use the C.4 pairs above with the following envelope.
+The example assumes the approved pairs are already in the variable `pairs`.
+
+```js
+const input = {
+  approved: true,
+  scope: ['alice', 'expo/expo', 'reviewer', 'sdk-duty'],
+  current: { version: 2, steps: ['triage'] },
+  pairs
+}
+```
+
+- Read the current plan using `ledger-v2 --space SPACE workflow history
+  expo/expo reviewer sdk-duty`. Use a local operator alias in the batch.
+  The comparison trusts the caller's approval declaration and aliases.
+  It cannot authenticate the operator, verify live versions or detect
+  fabricated summaries. The host handles identity and decisions separately.
+- Every run needs the same `scope` string (here `alice/expo/expo/reviewer/sdk-duty`)
+  and `workflowVersion` (here `"2"`). Use opaque IDs and labels without spaces.
+  Use only [supported steps](../procedures/steps.ts) in `corrections`, e.g.
+  `["check-backport"]`. An empty list means no corrections. Never supply
+  messages, prompts, GitHub content, credentials or additional fields.
+- Each proposal appends one missing step observed in at least two distinct
+  matched candidate runs. `candidatePairs` gives their one-based indices.
+  Review retries, failed attempts, approvals, bookkeeping, findings and
+  quality for both arms. Mismatches, failed outcomes and missing effort
+  suppress proposals. Missing usage or price suppresses cost comparisons.
+  No result establishes savings. Disabled and full plans stay unchanged.
+- Show the proposed change and evidence. After review, pass one proposal's
+  `args` as separate arguments following `ledger-v2 --space SPACE`.
+  Check that the returned scope, base version and ordered steps still match
+  the reviewed proposal. Discard a stale preview and compare again. Saving
+  requires a fresh explicit operator decision. Using a plan and taking any
+  protected action require their own decisions.

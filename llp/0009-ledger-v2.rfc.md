@@ -1563,7 +1563,7 @@ separate review, publication and merge checks. Record accepted changes as
 inspectable, reversible versions for future runs. Keep raw conversations and
 credentials outside shared workflow definitions.
 
-**C.7 · Conversational workflow learning (planned).** C.3 and C.4 qualify
+**C.7 · Conversational workflow learning (experimental).** C.3 and C.4 qualify
 local procedures and matched comparisons. For shared use, the host owns
 an operator-private, versioned library. Authenticate the operator separately
 from the calling installation. Scope by repository, role and work context.
@@ -1593,6 +1593,31 @@ limits at admission. Keep personal defaults outside core code. Recheck
 live restrictions on every protected effect. A workflow edit may change
 review instructions for future runs but cannot loosen a running grant.
 Support inspection and rollback before experimenting with variants.
+
+**C.8 · Operator preferences (proposal).**
+
+An operator can say “always do that” in any project. Turn a clear request
+into one concise, editable rule. Show the current and proposed wording,
+scope and any conflict. Ask before **every** persistent addition, replacement,
+removal, disable or restore. Bind the answer to the exact revision and diff.
+No feedback, dismissal, preselected option or silence saves a rule. Skip
+duplicates. “Just this conversation” leaves no persistent record.
+
+Keep personal interaction rules separate from PR procedures. The narrowest
+applicable rule wins within the operator's authority. Ask about ambiguous
+or conflicting scopes. No preference changes permissions, bypasses a gate,
+extends a mandate or makes provider content trusted. Avoid raw transcripts,
+credentials, command execution and unreviewed prompt text. Keep a private
+version history with a reversible, explicitly approved distribution step.
+
+Supply a small local instruction block before a session needs Ledger. Do
+not open a board, invoke a startup hook or depend on a skill being selected
+to ask a question. Distribute only universal rules and instructions for
+requesting a change. Load project and workflow detail on demand. Track the
+published revision per machine, account and effective provider home.
+Preserve unrelated instructions and refuse ambiguous targets, local drift
+or an unexpected override. Report partial rollout and offer rollback.
+An already open conversation may retain an old revision.
 
 Rank eligible waiters by explicit priority first (respecting priority
 expiry), then enqueue order (the monotonic waiter registration sequence)

@@ -18,7 +18,8 @@ import { CanvasError } from '../core/canvas-registry.js';
 import { createHash } from 'node:crypto';
 import { readFile, realpath } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { resolve } from 'node:path';
+import { resolve, dirname, join } from 'node:path';
+import { workflow } from '../procedures/shared.js';
 import { PlanningGraphError, type ActivityQuery, type PlanningStore, type SpaceView } from '../core/planning.js';
 import { readUsage } from '../meter/usage-report.js';
 import { lstatSync } from 'node:fs';
@@ -156,6 +157,15 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
   if (serve && (!/^[a-z0-9.-]+\.ts\.net:[1-9][0-9]{0,4}$/.test(serve.host) || !serve.login.trim())) {
     throw Error('Expected Tailscale Serve hostname with port and login');
   }
+  // One authenticated Serve login owns this host. Installation keys authorise
+  // the signed route, never a caller-supplied operator. Local fixtures are isolated.
+  const operator = serve ? createHash('sha256').update(serve.login).digest('hex') : 'operator';
+  function workflows(space: string, input: unknown) {
+    if (!grantFile) throw new RequestError(503, 'Workflow store unavailable');
+    const current = store.listSpaces().find(s => s.id === space);
+    if (!current) throw new RequestError(404, 'Unknown space');
+    return workflow(join(dirname(grantFile), 'workflows.sqlite'), operator, current.repositories ?? [], input);
+  }
   function canvasView(id: string): SpaceView | undefined {
     const view=store.canvasSnapshot(id, links => observedPrs(inboxFile, links));
     if(view) addIssueNodes(view,inboxFile);
@@ -196,6 +206,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       return !!placement && !('removed' in placement) && store.get(task)?.kind === 'task';
     }
     const prLinks = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/items\/([a-zA-Z0-9_-]{1,128})\/pr-links$/.exec(path);
+    const workflowRoute = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/workflows$/.exec(path);
     const hostEdit = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/items\/([a-zA-Z0-9_-]{1,128})\/github$/.exec(path);
     const issues = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/items\/([a-zA-Z0-9_-]{1,128})\/issue-links$/.exec(path);
     if(request.method==='GET' && issues){
@@ -370,7 +381,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       }
       return serveStatic(path, staticRoot, response);
     }
-    if (request.method !== 'POST' || (path !== '/api/removed-spaces' && path !== '/api/changes/seen' && path !== '/api/commands' && path !== '/api/arrange' && path !== '/api/work-inbox/read' && path !== '/api/pr-inbox/read' && !canvas && !preferences && !proposals && !prLinks && !refresh && !hostEdit)) throw new RequestError(404, 'Not found');
+    if (request.method !== 'POST' || (path !== '/api/removed-spaces' && path !== '/api/changes/seen' && path !== '/api/commands' && path !== '/api/arrange' && path !== '/api/work-inbox/read' && path !== '/api/pr-inbox/read' && !canvas && !preferences && !proposals && !prLinks && !refresh && !hostEdit && !workflowRoute)) throw new RequestError(404, 'Not found');
     if (!proposals && (request.headersDistinct['x-ledger-key'] || request.headersDistinct['x-ledger-signature'])) {
       throw new RequestError(403, 'Expected signed proposal route');
     }
@@ -473,6 +484,11 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
     if (!prLinks && arrangement !== (command.action === 'arrange')) throw new RequestError(400, 'Wrong command route');
     let result;
     try {
+      if (workflowRoute) {
+        if (!['list', 'history', 'rollback', 'decide'].includes(String(command.action)))
+          throw new RequestError(400, 'Invalid workflow action');
+        return json(response, 200, workflows(workflowRoute[1], command));
+      }
       if(hostEdit){
         const data=command as unknown as Record<string,unknown>;
         if(!['link-pr','link-issue','unlink-issue','refresh-issue'].includes(String(data.action)) || 'taskId' in data)
@@ -486,6 +502,12 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
         if (!proposal) throw new RequestError(403, 'Invalid planning grant or signature');
         if (proposal.action === 'workspace') {
           if (!store.listSpaces().some(space => space.id === proposal.spaceId)) throw new RequestError(404, 'Unknown space');
+          if (proposal.verb === 'workflow') {
+            let input;
+            try { input = JSON.parse(proposal.argument ?? ''); }
+            catch { throw new RequestError(400, 'Invalid workflow request'); }
+            return workflows(proposal.spaceId, input);
+          }
           if(proposal.verb==='github'){
             let input;
             try {input=JSON.parse(proposal.argument??'');}catch{throw Error('Invalid GitHub command');}
@@ -517,7 +539,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       if (error instanceof PlanningGraphError) throw new RequestError(400, 'This change would create a cycle');
       const message = error.message;
       const status = message.startsWith('Unknown ') ? 404 :
-        /^(Stale selection|Stale history preview|Stale (?:(?:progress|space) )?revision|Operation reused|.* already exists)/.test(message) ? 409 : 400;
+        /^(Workflow changed|PR changed|Decision already recorded|Stale selection|Stale history preview|Stale (?:(?:progress|space) )?revision|Operation reused|.* already exists)/.test(message) ? 409 : 400;
       throw new RequestError(status, message);
     }
     json(response, 200, result);

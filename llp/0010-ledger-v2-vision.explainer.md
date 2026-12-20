@@ -314,7 +314,7 @@ gate. Cancellation leaves the proposed action unexecuted. Any broader
 authority must be explicit. Defer personal triage, prioritisation and
 reminders until experience shows which procedures are worth keeping.
 
-**How I want to teach Ledger (C.7, planned).** During SDK duty I say,
+**How I want to teach Ledger (C.7, experimental).** During SDK duty I say,
 “Check whether the backport landed before suggesting we close the PR.”
 The agent shows the one change to my Expo SDK duty procedure and asks
 **Save workflow** or **Cancel**. Next week I start a fresh conversation on
@@ -323,6 +323,15 @@ steps with **Use this time** or **Cancel**. Accepting gives me a plan.
 I still approve any comment or closure separately. A colleague review
 in the same repository gets its own procedure. I can inspect the change,
 disable it or restore a previous version from the canvas.
+
+**How I want to teach an interaction preference (C.8, proposed).**
+I say “Always use the buttons for small decisions. I’m on my phone.”
+The agent asks “Save globally? Use a short question with the recommended
+choice first for simple decisions.” I can save, limit it to this project,
+keep it in this conversation or cancel. I see the final wording and scope
+before saving. The next fresh conversation should follow it even if I
+never mention Ledger. If a decision needs a long explanation, let me read
+and discuss it before opening a question that could cover the explanation.
 
 Make measurement part of the core from the first run. Preserve existing
 meter events and distinguish observed tokens, estimated cost, elapsed

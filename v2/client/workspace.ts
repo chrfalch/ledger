@@ -3,7 +3,8 @@ import { applyPrEdit, inspectPrLinks } from './pr-links.js';
 import { stageRequest } from '../migration/stage-request.js';
 import { stagedHistory } from '../migration/history.js';
 import { github } from '../server/github.js';
-import { githubArgs, schema } from '../everywhere/client.mjs';
+import { workflow } from '../procedures/shared.js';
+import { githubArgs, workflowArgs, schema } from '../everywhere/client.mjs';
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { recent, handle } from '../follow/recent.js';
@@ -84,6 +85,7 @@ Commands (planning only — no task launches or execution):
   --dry-run             Validate apply, create-tree, update-tree or report and roll back
   schema [VERB [ACTION]]  Show offline planning fields and examples
   --space SPACE changes [--task ID | --cursor TOKEN]   Read unseen updates
+  --space SPACE workflow ACTION ...                  Run schema workflow for scope and consent
   --space SPACE link-pr|link-issue TASK REF ...       Run schema COMMAND for options
   pr-links TASK_ID      Inspect PR links, revisions and handoff
   apply JSON|-          Apply one low-level planning command
@@ -422,6 +424,17 @@ export function runLocal(
   }
 
   const [action, ...args] = positionals;
+  if (action === 'workflow') {
+    if (!spaceOverride || canvasRef || limit || before || revision !== undefined || dryRun)
+      throw Error('Expected --space SPACE workflow ACTION');
+    const input = workflowArgs(args);
+    const store = PlanningStore.openReadOnly(file);
+    try {
+      const space = resolveSpace(store, spaceOverride);
+      return { data: workflow(join(dirname(file), 'workflows.sqlite'), env.LEDGER_V2_WORKFLOW_OPERATOR ?? 'operator',
+        space.repositories ?? [], input) };
+    } finally { store.close(); }
+  }
   const input=githubArgs(positionals);
   if(input){
     if(!spaceOverride || canvasRef || limit || before || revision!==undefined) throw Error('Specify --space SPACE explicitly for GitHub commands');

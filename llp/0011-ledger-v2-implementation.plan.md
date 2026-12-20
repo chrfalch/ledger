@@ -271,9 +271,16 @@ migration needs a separate operator request.
 - **C.6** distinguish attempts by installation and run. Report unknown legacy
   coverage when the uploader cannot be established.
 
-#### C.7 · Conversational workflow learning (planned)
+#### C.7 · Conversational workflow learning (experimental)
 
 Teach Ledger a reusable procedure during ordinary work, then recall it safely from another machine and agent.
+
+Version 0.16.0 adds signed CLI proposals and recall, a private host store,
+a canvas history panel and offline evidence proposals. The first vocabulary
+covers PR reviews and SDK duty. The caller must re-read the live PR head.
+The comparison tool trusts explicitly approved inputs. Two isolated signing
+keys on a disposable server exercise sharing. Keep deployment and the real
+cross-harness trial separate from these results.
 
 C.3 and C.4 passed local CLI and comparison tests. Keep those results
 separate from everyday availability. Start with the consent contract,
@@ -298,6 +305,43 @@ the Ledger checkout. Confirm the wrong role receives no suggestion and
 the old version cannot be used after rollback. Use disposable targets
 until the operator chooses a live trial. No scheduled triage or GitHub
 writes are required.
+
+#### C.8 · Operator preferences (research and proposal)
+
+**T3 findings, 2026-12-20.** The M5 Pro 1 service reports v0.1.16.
+The installed v0.1.17 sources agree on the capability flags. The
+[settings contract](https://github.com/pingdotgg/t3code/blob/v0.1.16/packages/contracts/src/settings.ts#L1128)
+has specialised writing settings. We found no general instruction field
+that covers all providers. The [composer panel](https://github.com/pingdotgg/t3code/blob/v0.1.16/apps/web/src/components/chat/ComposerPendingUserInputPanel.tsx#L302)
+can collapse and scroll. Rules can influence the question and timing,
+while T3 controls its placement and visibility.
+
+| Provider | Rule delivery candidate | Structured question evidence |
+| --- | --- | --- |
+| Codex | Inspect the [effective Codex home](https://developers.openai.com/codex/guides/agents-md/) and nonempty AGENTS.override.md before AGENTS.md. Check [custom and shadow homes](https://github.com/pingdotgg/t3code/blob/v0.1.16/docs/user/providers-codex.md#L18). | [requestUserInput](https://github.com/pingdotgg/t3code/blob/v0.1.16/apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts#L7428) and [async questions](https://github.com/pingdotgg/t3code/blob/v0.1.16/docs/user/providers-codex.md#L51) |
+| Claude | Use the effective [user CLAUDE.md](https://code.claude.com/docs/en/memory) or [append a private file](https://github.com/pingdotgg/t3code/blob/v0.1.16/docs/user/providers-claude.md#L27) via T3 launch arguments for T3-only scope. | [AskUserQuestion](https://github.com/pingdotgg/t3code/blob/v0.1.16/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts#L14465) |
+| Antigravity | Check [linked global rule files](https://github.com/pingdotgg/t3code/blob/v0.1.16/apps/server/src/provider/antigravityAuthSupport.ts#L307) and [rule precedence](https://antigravity.google/docs/rules/). | [ask_question mapping](https://github.com/pingdotgg/t3code/blob/v0.1.16/apps/server/src/provider/acp/AntigravityProtocol.ts#L198) |
+| Other providers | Require a tested instruction source. Global files can affect sessions outside T3. Disclose that scope before installation. | Inspect the actual session capability. [Cursor declares no structured questions](https://github.com/pingdotgg/t3code/blob/v0.1.16/packages/provider-cursor/src/server/adapter.ts#L149). Use numbered text when unavailable. |
+
+**First rule to pilot.** For a simple decision, ask one self-contained
+question with two to four short choices. Put the recommendation first and
+state its consequence. Never rely on text above the widget. If material
+trade-offs need discussion, explain them in an earlier turn and wait for
+the operator to be ready. Keep the final choice short. A dismiss or an
+unanswered asynchronous request grants nothing. A child without a widget
+returns the decision to its parent.
+
+These are source findings. Actual provider loading, small-screen usability
+and adherence still need live trials. No changes to user configuration
+are implied by the research.
+
+| Task | Deliverable | Depends on | Acceptance check |
+| --- | --- | --- | --- |
+| C.8.1 | Qualify T3 instruction and question capabilities | Ready | Inspect the running version and provider source, document account and home resolution, fallback and untested paths. |
+| C.8.2 | Define scoped preference changes and consent | C.8.1 | Preview exact additions, replacements, removals and rollback. Reject stale approvals, duplicates and permission changes. Keep conversation-only choices transient. |
+| C.8.3 | Distribute a small rule block safely | C.8.2 | Detect effective provider homes and overrides. Preview a dry run, preserve unrelated text, guard against drift and prove rollback and partial-fleet recovery on disposable homes. |
+| C.8.4 | Teach preferences in ordinary conversation | C.8.2 | Recognise explicit feedback outside Ledger projects. Ask before saving any change. Use a short self-contained widget or numbered fallback. Allow a discussion before long decisions. |
+| C.8.5 | Qualify phone questions and cross-project recall | C.8.3, C.8.4 | Test fresh Codex, Claude and Antigravity conversations in unrelated projects. Verify actual phone layout, dismissal, conflict handling and text fallback. No startup Ledger read. |
 
 ### D · Distributed coordination
 

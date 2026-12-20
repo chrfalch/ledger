@@ -1,4 +1,4 @@
-# Ledger Everywhere 0.15.0
+# Ledger Everywhere 0.16.0
 
 All-spaces planners can run `reviews [PARENT_ID]` for pending requests, including folded tasks. New Review reports require a reviewer, check and evidence as shown in the skill.
 
@@ -25,14 +25,25 @@ repository. Run `ledger-v2 schema link-pr`, `schema link-issue` and
 retry to finish. The existing low-level `apply` commands still require
 fresh evidence and an explicit repository ID.
 
+## Review workflows (experimental)
+
+Use `ledger-v2 schema workflow` for the offline contract. On a matching task,
+`ledger-v2 --space SPACE workflow suggest REPO ROLE CONTEXT PR_REF HEAD_SHA`
+offers the current procedure to the authenticated operator. The host validates
+the registered repository and exact scope. Only all-spaces planners and the
+authorised canvas user have access. See [teaching and confirmation](skill/SKILL.md)
+and the [storage and replay rules](../procedures/README.md). Versioned steps
+are shared across spaces for the same operator, repository, role and context.
+No general user rules, transcripts or GitHub permissions are stored here.
+
 ## Prepare and install
 
 Use Node 22+ on a trusted operator account with Tailscale access to the
 canvas. From this directory, package the release with
 
 ```sh
-COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.15.0.tgz install.mjs client.mjs spaces.mjs skill/SKILL.md README.md PILOT.md
-shasum -a 256 ledger-everywhere-0.15.0.tgz
+COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.16.0.tgz install.mjs client.mjs spaces.mjs skill/SKILL.md README.md PILOT.md
+shasum -a 256 ledger-everywhere-0.16.0.tgz
 ```
 
 Transfer the archive privately. Compare its SHA-256 with the approved
