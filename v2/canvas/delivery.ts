@@ -13,3 +13,10 @@ export function stateLabel(entry: Entry) {
 export function deliveryNote(entry: Entry) {
   return entry.delivery?.requirements.map(r => r.repo + '#' + r.number + ' · ' + r.reason).join('\n');
 }
+
+export function pendingDelivery(entry: Entry, stage: 'Blocked' | 'Waiting') {
+  const delivery = entry.delivery;
+  return delivery?.requirements.filter(r => stage === 'Blocked'
+    ? r.outcome === 'blocked'
+    : delivery.localWorkComplete && (r.outcome === 'waiting' || r.outcome === 'unknown'));
+}

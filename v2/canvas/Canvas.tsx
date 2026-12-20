@@ -1,4 +1,5 @@
 import { taskReason } from './TaskReason';
+import { rolledUp } from './rollup';
 import { deliveryNote, stateLabel } from './delivery';
 import { PullRequest, pullGraph, type PullNode } from './PullRequests';
 import { ChangeBadge, PullLink, useChanges } from './Changes';
@@ -28,7 +29,7 @@ type Actions = {
   visit: (id: string) => void;
   save: (commands: FixtureCommand[]) => Promise<boolean>;
 };
-type CardNode = Node<Entry & Actions & { reason?: ReturnType<typeof taskReason>; worker?: WorkerActivity; parallel?: string; titles: Map<string, string>; group?: number; hiddenChildren?: { count: number; tooltip: string }; autoFolded?: boolean; expand?: () => void; focused?: boolean }, 'card'>;
+type CardNode = Node<Entry & Actions & { reason?: ReturnType<typeof taskReason>; worker?: WorkerActivity; parallel?: string; titles: Map<string, string>; group?: number; hiddenChildren?: { count: number; tooltip: string }; rollup?: string; autoFolded?: boolean; expand?: () => void; focused?: boolean }, 'card'>;
 
 export { cardStates };
 type CardState = typeof cardStates[number];
@@ -88,10 +89,14 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
   const summary = !folded && !data.group && flowSummary(data);
   const reason = data.reason;
   const progress = data.childrenProgress;
-  const count = progress && (data.group
-    ? `${progress.verified} of ${progress.total} verified`
-    : `${progress.verified}/${progress.total} verified`);
+  // A visible child carries the badge. The parent only counts it.
+  const rollup = data.group && !reason?.delivery ? data.rollup : undefined;
   const stage = displayStage(data);
+  // The activity line already separates active runs, working and waiting children.
+  const suffix = stage === 'Waiting' || stage === 'Working' ? undefined : rollup;
+  const count = progress && (data.group
+    ? `${progress.verified} of ${progress.total} verified${suffix ? ' · ' + suffix : ''}`
+    : `${progress.verified}/${progress.total} verified`);
   const label = stateLabel(data);
   const report = data.updates?.[0];
   const derived = usesChildProgress(data) || stage !== report?.stage || label !== stage;
@@ -152,11 +157,11 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
         {!folded && item.kind === 'idea' && item.description?.context &&
           <span className="idea-note">{item.description.context}</span>}
         <span className="chips">
-          {latest && <span className={'chip report ' + latest.stage} title={`${label} · ${latest.agent}: ${latest.note}`}>
+          {latest && !rollup && <span className={'chip report ' + latest.stage} title={`${label} · ${latest.agent}: ${latest.note}`}>
             <span className="chip-text">{label}{!folded && !derived && !actor && ' · ' + latest.agent}</span>
           </span>}
           {!latest && !folded && <span className="chip kind"><Icon name={item.kind} />{item.kind}</span>}
-          {data.group && reason && <span className="card-reason" title={reason.text}>{reason.short}</span>}
+          {data.group && reason && !rollup && <span className="card-reason" title={reason.text}>{reason.short}</span>}
           {progress && <span className="progress child-progress" title={count}>
             {count}
           </span>}
@@ -471,6 +476,7 @@ export function Canvas({ dockedTask, workers, prNodes, issueNodes, camera, recor
     return () => clearTimeout(timer);
   }, [active]);
   const depths = new Map<string, number>();
+  const shown = new Set(cards.map(card => card.entry.item.id));
   const nodes: CardNode[] = cards.map(({ entry, position, height }) => {
     const id = entry.item.id;
     const frame = boxes.get(id);
@@ -480,6 +486,7 @@ export function Canvas({ dockedTask, workers, prNodes, issueNodes, camera, recor
     depths.set(id, depth);
     return {
       id, className: id === related ? 'focus-root' : undefined, type: 'card', data: { ...entry, ...actions, titles, reason: taskReason(entry, byId), worker: active.get(id), parallel: summaries.get(id), focused: !!focus, group: frame?.count, hiddenChildren: hidden.parents.get(id)?.badge,
+        rollup: frame ? rolledUp(entry, byId, shown) : undefined,
         autoFolded: autoFold(entry), expand: () => setInitiallyFolded(ids => {
           const next = new Set(ids);
           next.delete(id);
