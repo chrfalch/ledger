@@ -6,7 +6,7 @@ import type { Item, Space, SpaceView } from '../core/planning.js';
 import { defaultStates } from '../core/preferences.js';
 import { cardState, cardStates, type StateFilter } from './Canvas';
 import { Icon } from './icons';
-import { Workflows } from './Workflows';
+import { Learning } from './Learning';
 import { Search } from './Search';
 import { SpaceUpdates, useChanges } from './Changes';
 import './topbar.css';
@@ -345,7 +345,7 @@ export function TopBar({
   onAddItem,
 }: TopBarProps) {
   const theme = useTheme();
-  const [workflowSpace, setWorkflowSpace] = useState<string>();
+  const [learningSpace, setLearningSpace] = useState<string>();
   const phone = useMediaQuery('(max-width: 680px)');
   const compact = useMediaQuery('(max-width: 820px)');
   const [openMenu, setOpenMenu] = useState<Menu | null>(null);
@@ -373,7 +373,7 @@ export function TopBar({
 
   useEffect(() => {
     setOpenMenu(null);
-    setWorkflowSpace(undefined);
+    setLearningSpace(undefined);
   }, [space?.id]);
 
   useEffect(() => {
@@ -799,8 +799,8 @@ export function TopBar({
             </>
           )}
           {space && <button type="button" className="overlay-item" aria-haspopup="dialog" disabled={disabled}
-            onClick={() => { closeMenu('overflow', false); setWorkflowSpace(space.id); }}>
-            <Icon name="agent" /><span className="overlay-item-label">Workflows</span>
+            onClick={() => { closeMenu('overflow', false); setLearningSpace(space.id); }}>
+            <Icon name="agent" /><span className="overlay-item-label">Preferences &amp; workflows</span>
           </button>}
           <div className="fixture-notice" role="note">
             <span className="fixture-badge">v2</span>
@@ -808,8 +808,8 @@ export function TopBar({
           </div>
         </TopBarOverlay>
       )}
-      {space && workflowSpace === space.id && <Workflows space={space} close={() => {
-        setWorkflowSpace(undefined);
+      {space && learningSpace === space.id && <Learning spaceId={space.id} repositories={space.repositories ?? []} close={() => {
+        setLearningSpace(undefined);
         overflowButton.current?.focus({ preventScroll: true });
       }} />}
     </header>

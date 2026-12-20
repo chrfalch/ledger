@@ -52,6 +52,18 @@ Restore with a confirmed `rollback VERSION` followed by a fresh, approved
 distribution. Version 0 removes managed rules. The client installer and
 its rollback never change global provider files by themselves.
 
+## Manage saved choices in the canvas
+
+Open **More options → Preferences & workflows**. Choose Global or a repository
+in the current space. Preview one change, then confirm or cancel. Clear a
+repository override to inherit the global choice. Version history lets you
+restore an earlier set of choices. Saving does not install rules on machines.
+That requires a separate preview and confirmation.
+
+In **Workflows**, choose an existing procedure or create one for a repository,
+role and context. Reorder the steps, preview and confirm. Restore a previous
+version or disable suggestions from its history. No step runs when you save.
+
 ## Review workflows (experimental)
 
 Use `ledger-v2 schema workflow` for the offline contract. On a matching task,

@@ -93,8 +93,9 @@ Run both suites from the repository root with
 
 The HTTPS route uses the verified Tailscale Serve login for the operator
 namespace. A signed installation also needs its current all-spaces grant.
-The browser can list, inspect and confirm restore or disable from **More
-options → Workflows**. A signed planner can teach and request a plan.
+Open **More options → Preferences & workflows → Workflows** to inspect,
+create, reorder, disable or restore a procedure. Preview the ordered steps
+and confirm the repository, role and context before saving. A signed planner can teach and request a plan.
 Clients cannot set the operator in a request. Each local fixture uses its
 own database and the test operator `operator`.
 

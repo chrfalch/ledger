@@ -167,6 +167,13 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
     if (!current) throw new RequestError(404, 'Unknown space');
     return workflow(join(dirname(grantFile), 'workflows.sqlite'), operator, current.repositories ?? [], input);
   }
+  function operatorPreferences(space: string, input: unknown) {
+    if (!grantFile) throw new RequestError(503, 'Preference store unavailable');
+    const current = store.listSpaces().find(s => s.id === space);
+    if (!current) throw new RequestError(404, 'Unknown space');
+    return preference(join(dirname(grantFile), 'operator-preferences.sqlite'), operator,
+      current.repositories ?? [], input);
+  }
   function canvasView(id: string): SpaceView | undefined {
     const view=store.canvasSnapshot(id, links => observedPrs(inboxFile, links));
     if(view) addIssueNodes(view,inboxFile);
@@ -207,6 +214,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       return !!placement && !('removed' in placement) && store.get(task)?.kind === 'task';
     }
     const prLinks = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/items\/([a-zA-Z0-9_-]{1,128})\/pr-links$/.exec(path);
+    const operatorRoute = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/operator-preferences$/.exec(path);
     const workflowRoute = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/workflows$/.exec(path);
     const hostEdit = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/items\/([a-zA-Z0-9_-]{1,128})\/github$/.exec(path);
     const issues = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/items\/([a-zA-Z0-9_-]{1,128})\/issue-links$/.exec(path);
@@ -382,7 +390,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       }
       return serveStatic(path, staticRoot, response);
     }
-    if (request.method !== 'POST' || (path !== '/api/removed-spaces' && path !== '/api/changes/seen' && path !== '/api/commands' && path !== '/api/arrange' && path !== '/api/work-inbox/read' && path !== '/api/pr-inbox/read' && !canvas && !preferences && !proposals && !prLinks && !refresh && !hostEdit && !workflowRoute)) throw new RequestError(404, 'Not found');
+    if (request.method !== 'POST' || (path !== '/api/removed-spaces' && path !== '/api/changes/seen' && path !== '/api/commands' && path !== '/api/arrange' && path !== '/api/work-inbox/read' && path !== '/api/pr-inbox/read' && !canvas && !preferences && !proposals && !prLinks && !refresh && !hostEdit && !workflowRoute && !operatorRoute)) throw new RequestError(404, 'Not found');
     if (!proposals && (request.headersDistinct['x-ledger-key'] || request.headersDistinct['x-ledger-signature'])) {
       throw new RequestError(403, 'Expected signed proposal route');
     }
@@ -485,8 +493,11 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
     if (!prLinks && arrangement !== (command.action === 'arrange')) throw new RequestError(400, 'Wrong command route');
     let result;
     try {
+      if (operatorRoute) {
+        return json(response, 200, operatorPreferences(operatorRoute[1], command));
+      }
       if (workflowRoute) {
-        if (!['list', 'history', 'rollback', 'decide'].includes(String(command.action)))
+        if (!['list', 'history', 'propose', 'rollback', 'decide'].includes(String(command.action)))
           throw new RequestError(400, 'Invalid workflow action');
         return json(response, 200, workflows(workflowRoute[1], command));
       }
@@ -507,9 +518,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
             let input;
             try { input = JSON.parse(proposal.argument ?? ''); }
             catch { throw new RequestError(400, 'Invalid preference arguments'); }
-            const space = store.listSpaces().find(s => s.id === proposal.spaceId)!;
-            return preference(join(dirname(grantFile!), 'operator-preferences.sqlite'), operator,
-              space.repositories ?? [], input);
+            return operatorPreferences(proposal.spaceId, input);
           }
           if (proposal.verb === 'workflow') {
             let input;

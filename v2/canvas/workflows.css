@@ -1,20 +1,13 @@
-dialog.workflows[open] {
-  display: flex;
-  flex-direction: column;
-  width: min(100%, 460px);
-  overflow: hidden;
-}
-.workflows header,
+.workflows .step-row,
 .workflows footer {
   display: flex;
   align-items: center;
   gap: 8px;
 }
-.workflows header {
-  padding: 8px 16px;
-  border-bottom: 1px solid var(--border);
+.workflows .step-row {
+  padding: 4px 0;
 }
-.workflows header h2,
+.workflows .step-row span,
 .workflows .workflow-row span:first-child {
   flex: 1;
 }
@@ -62,13 +55,13 @@ dialog.workflows[open] {
 .workflows strong {
   color: var(--teal);
 }
-@media (max-width: 680px) {
-  dialog.workflows[open] {
-    width: 100%;
-    height: 80dvh;
-  }
-  .workflows button {
-    min-height: 44px;
-    min-width: 44px;
-  }
+.workflows form {
+  display: grid;
+  gap: 12px;
+}
+.workflows footer {
+  flex-wrap: wrap;
+}
+.workflows button:disabled {
+  opacity: 0.5;
 }

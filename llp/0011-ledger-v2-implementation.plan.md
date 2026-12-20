@@ -351,6 +351,20 @@ are implied by the research.
 | C.8.4 | Teach preferences in ordinary conversation | C.8.2 | Recognise explicit feedback outside Ledger projects. Ask before saving any change. Use a short self-contained widget or numbered fallback. Allow a discussion before long decisions. |
 | C.8.5 | Qualify phone questions and cross-project recall | C.8.3, C.8.4 | Test fresh Codex, Claude and Antigravity conversations in unrelated projects. Verify actual phone layout, dismissal, conflict handling and text fallback. No startup Ledger read. |
 
+#### C.9 · Inspect and edit preferences and workflows in the canvas
+
+Open **More options → Preferences & workflows** on demand. Show the operator’s
+global preferences and overrides for repositories registered in this space.
+A workflow belongs to one repository, role and context. Show ordered steps,
+the current version and earlier versions. Preview the exact change and its
+scope before saving, removing, disabling or restoring. Reject stale edits.
+Cancel and dismissal leave the current version intact.
+
+Saving affects the shared store. Installing global instructions on provider
+machines requires separate consent. Workflow changes grant no execution or
+GitHub authority. Test the panel on desktop and phone widths with private
+fixture stores, including a concurrent edit and rollback.
+
 ### D · Distributed coordination
 
 Test E8 ownership first, then D.1–D.3 together with two independent
