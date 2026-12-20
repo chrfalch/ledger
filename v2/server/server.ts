@@ -1,3 +1,4 @@
+import { hostDiscovery, previewService, PreviewError } from '../rounds/live.js';
 import { github, addIssueNodes } from './github.js';
 import { queueRefresh } from '../follow/queue.js';
 import { stageRequest } from '../migration/stage-request.js';
@@ -154,7 +155,10 @@ function taskUsage(file: string | undefined, taskId: string) {
 
 export async function startFixtureServer(store: PlanningStore, staticRoot: string, port = 0,
   serve?: { host: string; login: string }, fleetFile?: string, timelines?: string, _attentionFile?: string, worktrees?: string,
-  meterFile?: string, inboxFile?: string, workFile?: string, handledFile?: string, grantFile?: string) {
+  meterFile?: string, inboxFile?: string, workFile?: string, handledFile?: string, grantFile?: string,
+  roundDiscovery?: ReturnType<typeof hostDiscovery>) {
+  const discover = roundDiscovery ?? (serve && inboxFile ? hostDiscovery(inboxFile) : undefined);
+  const previewRound = discover && previewService({ store, inboxFile, workFile, handledFile }, discover);
   if (serve && (!/^[a-z0-9.-]+\.ts\.net:[1-9][0-9]{0,4}$/.test(serve.host) || !serve.login.trim())) {
     throw Error('Expected Tailscale Serve hostname with port and login');
   }
@@ -184,7 +188,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
     response.setHeader('X-Content-Type-Options', 'nosniff');
     void handle(request, response).catch((error: unknown) => {
       response.setHeader('Connection', 'close');
-      if (error instanceof RequestError || error instanceof CanvasError) json(response, error.status, { error: error.message });
+      if (error instanceof RequestError || error instanceof PreviewError || error instanceof CanvasError) json(response, error.status, { error: error.message });
       else json(response, 500, { error: 'Fixture server error' });
     });
   });
@@ -232,6 +236,13 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       throw new RequestError(400, 'Invalid viewer');
     }
     if (request.method === 'GET') {
+      const round = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/on-call-round(?:\?(.*))?$/.exec(path);
+      if (round) {
+        if (request.headers['x-ledger-fixture'] !== '1' || request.headersDistinct['x-ledger-key'] ||
+            request.headersDistinct['x-ledger-signature']) throw new RequestError(403, 'Explicit operator preview required');
+        if (!previewRound) throw new RequestError(503, 'On-call discovery is unavailable');
+        return json(response, 200, await previewRound(round[1], round[2] ?? ''));
+      }
       const coordinator = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/items\/([a-zA-Z0-9_-]{1,128})\/coordinator$/.exec(path);
       if (coordinator) {
         // Only the verified operator or the local fixture can inspect this.

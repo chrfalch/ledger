@@ -1,4 +1,4 @@
-# Ledger Everywhere 0.17.0
+# Ledger Everywhere 0.18.0
 
 All-spaces planners can run `reviews [PARENT_ID]` for pending requests, including folded tasks. New Review reports require a reviewer, check and evidence as shown in the skill.
 
@@ -11,6 +11,14 @@ stage named roots with `--space SPACE stage-v1 JSON` and
 preview a [staged multi-repository history](../migration/import-tree.md)
 from any project with `ledger-v2 --space SPACE import-v1 --dry-run`.
 Use `schema stage-v1` for selection, `schema import-v1` for approval and `schema v1-history` for evidence.
+
+Preview an on-call round from any profile against a compatible host.
+Use `ledger-v2 schema on-call-round` offline for the required arguments.
+For example, `ledger-v2 --space trial on-call-round example/app --since 2026-02-01T09:00:00Z`
+reads one registered repository and the space's unread changes. The host
+may reuse GitHub arrivals for 60 seconds. Check the returned upper bound
+and coverage gaps before drawing conclusions. No decision or checkpoint
+is saved and no task, notification or GitHub object is changed.
 
 Every profile includes an offline JSON reference. Run `ledger-v2 schema`
 to list actions or `ledger-v2 schema update-tree edit-row` for a single
@@ -81,8 +89,8 @@ Use Node 22+ on a trusted operator account with Tailscale access to the
 canvas. From this directory, package the release with
 
 ```sh
-COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.17.0.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs skill/SKILL.md README.md PILOT.md
-shasum -a 256 ledger-everywhere-0.17.0.tgz
+COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.18.0.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs skill/SKILL.md README.md PILOT.md
+shasum -a 256 ledger-everywhere-0.18.0.tgz
 ```
 
 Transfer the archive privately. Compare its SHA-256 with the approved

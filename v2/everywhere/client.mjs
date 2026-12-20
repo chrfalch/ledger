@@ -130,15 +130,17 @@ async function refusal(response, fallback, planning) {
   return Error(fallback);
 }
 
-async function get(url, options, planning) {
+async function get(url, options, planning, timeout = 10000) {
   let response;
   try {
-    response = await fetch(url, { ...options, redirect: 'error', signal: AbortSignal.timeout(10000) });
+    response = await fetch(url, { ...options, redirect: 'error', signal: AbortSignal.timeout(timeout) });
   } catch (cause) {
     throw Error('Cannot confirm canvas request. Check Tailscale, TLS and the configured URL. Redirects are disabled.', { cause });
   }
   if (!response.ok) {
     const hint = [401, 403].includes(response.status) ? ' Check the authorised Tailscale login.'
+      : response.status === 404 && url.includes('/on-call-round?') ? ' Check repository registration in this space and the host version.'
+      : [429, 503].includes(response.status) && url.includes('/on-call-round?') ? ' On-call preview unavailable. Retry later.'
       : response.status === 404 && url.includes('/api/canvases/') ? ' Check that the numbered canvas is open and the target exists.'
       : response.status === 404 ? ' Check the configured space and canvas version.' : '';
     throw await refusal(response, 'Canvas HTTP ' + response.status + '.' + hint, planning);
@@ -197,6 +199,25 @@ function preference(root, origin, env) {
   return join(root, 'canvas-defaults', digest);
 }
 
+const roundSchema = {
+  usage: '--space SPACE on-call-round OWNER/REPO --since ISO_UTC',
+  example: '--space trial on-call-round example/app --since 2026-12-20T08:00:00Z',
+  read: 'Read-only preview for one registered repository. Specify the space and UTC cutoff explicitly. No board edits, acknowledgements, workflow decisions or GitHub writes.',
+  coverage: 'If complete is false, report gaps. An empty partial queue cannot establish that nothing changed.',
+};
+
+function roundArgs(args) {
+  const [, repo, flag, stamp] = args;
+  const since = Date.parse(stamp);
+  if (args.length !== 4 || flag !== '--since' || repo.length > 256 ||
+      !/^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/i.test(repo) ||
+      !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(stamp) ||
+      !Number.isSafeInteger(since) || since < 0 || since > Date.now() ||
+      new Date(since).toISOString() !== stamp.replace(/(T\d{2}:\d{2}:\d{2})Z$/, '$1.000Z'))
+    throw Error('Expected ' + roundSchema.usage + '. See schema on-call-round.');
+  return { repo: repo.toLowerCase(), since };
+}
+
 export async function dispatch(origin, defaultSpace, args, root, profile, env = process.env) {
   if (args[0] === 'schema') return schema(args.slice(1));
   if (args.length === 1 && ['--help', '-h', 'help'].includes(args[0]))
@@ -207,6 +228,8 @@ export async function dispatch(origin, defaultSpace, args, root, profile, env = 
   if (explicit) args = args.slice(2);
   if (args.includes('--canvas') || !args.length || (explicit && args.includes('--space')))
     throw Error('Expected --canvas NUMBER COMMAND or --space SPACE COMMAND');
+  if (args[0] === 'on-call-round') throw Error('Specify --space SPACE explicitly for an on-call round');
+  const round = args[0] === '--space' && args[2] === 'on-call-round' ? roundArgs(args.slice(2)) : null;
   const resolved = await resolveArgs(origin, defaultSpace, args);
   if ('result' in resolved) {
     if (explicit) throw Error('Use spaces without --canvas');
@@ -214,6 +237,17 @@ export async function dispatch(origin, defaultSpace, args, root, profile, env = 
   }
   const spaceOverride = args[0] === '--space';
   args = resolved.args;
+  if (round) {
+    const path = '/api/spaces/' + resolved.space + '/on-call-round?repo=' +
+      encodeURIComponent(round.repo) + '&since=' + round.since;
+    const data = await get(origin + path, { headers: { 'X-Ledger-Fixture': '1' } }, undefined, 45000);
+    check(data?.authority === 'none' && data.space === resolved.space && data.repo === round.repo && data.since === round.since &&
+      Number.isSafeInteger(data.until) && data.until >= data.since &&
+      Number.isSafeInteger(data.requests) && data.requests >= 0 &&
+      Array.isArray(data.queue) && Array.isArray(data.changes) && Array.isArray(data.gaps) &&
+      typeof data.complete === 'boolean' && (!data.complete || !data.gaps.length));
+    return data;
+  }
   if (args[0] === 'stage-v1' || args[0] === 'import-v1' || args[0] === 'v1-history') {
     if (profile !== 'all-spaces-planning') throw Error('Requires all-spaces planning');
     if (!spaceOverride || explicit) throw Error('Specify --space SPACE explicitly for v1 history');
@@ -752,10 +786,11 @@ export function githubArgs(args) {
 export function schema(args = []) {
   args = args.flatMap(arg => arg.trim().split(/\s+/));
   const [command, name] = args;
-  const usage = 'schema [prefs | workflow | apply|update-tree [ACTION] | create-tree | report | pr-links | stage-v1 | import-v1 | v1-history]';
+  const usage = 'schema [prefs | workflow | on-call-round | apply|update-tree [ACTION] | create-tree | report | pr-links | stage-v1 | import-v1 | v1-history]';
   if (args.length === 1 && command === 'prefs') return preferenceSchema;
   if (args.length === 1 && command === 'workflow') return workflowSchema;
-  const commands = ['prefs', 'workflow', ...Object.keys(githubCommands),'apply', 'update-tree', 'create-tree', 'report', 'pr-links', 'stage-v1', 'import-v1', 'v1-history'];
+  if (args.length === 1 && command === 'on-call-round') return roundSchema;
+  const commands = ['prefs', 'workflow', 'on-call-round', ...Object.keys(githubCommands),'apply', 'update-tree', 'create-tree', 'report', 'pr-links', 'stage-v1', 'import-v1', 'v1-history'];
   if(args.length===1 && Object.hasOwn(githubCommands,command)){
     const edit=['link-pr','link-issue','unlink-pr','unlink-issue','refresh-issue'].includes(command);
     return {usage:'--space SPACE '+command+' '+githubCommands[command]+(edit?' [--operation ID] [--dry-run]':''),

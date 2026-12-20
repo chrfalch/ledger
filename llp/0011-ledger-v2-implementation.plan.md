@@ -350,6 +350,32 @@ The sample ordering and filters are proposed for this round only. A live
 pilot requires a separate decision. Disable the trigger to stop new runs,
 retain the checkpoint and leave existing tasks and receipts intact.
 
+#### B.14 · Preview an on-call round from a fresh session
+
+The first connected slice stops at a read-only summary. It requires a
+space, one of its registered repositories and a UTC cutoff. The operator
+can supply those together. A missing scope is a question, never a reason
+to scan unrelated spaces or infer the previous round from a checkout.
+
+1. **B.14.1** reads GitHub in bounded pages, including older drafts
+   becoming ready. Use the observer's existing budget and pauses. Count
+   unknown authors separately and exclude them from the external PR queue.
+2. **B.14.2** reads space-wide unread evidence independently of new arrivals.
+   Match repository ID, kind and number. Preserve ambiguity, stale evidence,
+   folded references and passive mentions without creating links.
+3. **B.14.3** requires the operator route and checks repository registration
+   before and after discovery. Coalesce identical reads for up to a minute
+   while rebuilding board matches. Partial results carry explicit gaps.
+4. **B.14.4** exposes the preview in Ledger Everywhere 0.18.0 and the
+   shared skill. A normal review or session startup does no discovery.
+5. **B.14.5** checks the client through the HTTP server with disposable
+   stores, including retries, budget exhaustion and absence of acknowledgements.
+
+A preview does not set the next cutoff. It creates no tasks, decisions,
+follows, CI runs or badges. The host records API costs and backoff. Keep
+the B.13 writer simulation separate. A live SDK pilot, release and rollout
+remain distinct decisions. See the [preview contract](../v2/rounds/README.md).
+
 ### C · Metering and workflow improvement
 
 - **C.1** collects real worker usage, including delegates and failed

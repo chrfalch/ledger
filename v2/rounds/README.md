@@ -1,4 +1,34 @@
-# On-call round rehearsal
+# On-call round preview and rehearsal
+
+## Read-only preview in Ledger Everywhere 0.18.0
+
+After upgrading the host and client, run the following from any project
+with your own registered space, repository and UTC cutoff.
+
+```sh
+ledger-v2 schema on-call-round
+ledger-v2 --space trial on-call-round example/app --since 2026-12-20T08:00:00Z
+```
+
+The response separates space-wide unread changes from arrivals for the
+requested repository. The latter include new open issues, new open external
+PRs and older external drafts marked ready during the window. The host
+uses GitHub author association to classify external contributors. It
+counts excluded drafts, internal PRs and unknown authors separately.
+The preview provides metadata, not per-PR triage comment analysis.
+
+The host checks up to six GitHub pages with 50 results per active feed
+per request, sharing the observer's rolling budget and rate pauses. The
+host stops starting additional calls after 25 seconds. Matching requests
+reuse the original window for up to 60 seconds. Board matches are rebuilt
+on every read. A cache hit reports zero additional GitHub requests.
+
+Read the coverage gaps before interpreting an empty result. An incomplete
+scan labels unmatched arrivals unresolved. Inspect ambiguous, passive or
+stale links before proposing any addition. No checkpoint advances, and
+neither the new queue nor unread changes grant permission to act.
+
+## Offline writer rehearsal
 
 This repository CLI exercises the handover protocol on disposable data.
 It reads supplied observations and writes a private fixture directory.
