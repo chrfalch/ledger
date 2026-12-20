@@ -555,6 +555,12 @@ success marked `quiet` remains historical even if unseen. A Ready signal
 means the task prerequisites cleared. Check the task's remaining constraints
 and permissions before acting. Acknowledgement never starts or verifies work.
 
+For authorised implementation work, start with focused tests and keep
+required broader checks. Capture full output and exit status privately from
+the first run. Inspect the log and retry individual failures before repeating
+a suite. Only call a failure pre-existing with matching evidence from the
+unchanged base under equivalent conditions. Otherwise report it as unresolved.
+
 At handoff, check the delivery task and its parent in the shared space.
 Report Blocked with a resume check when quota or access stops work.
 For delivery PRs, confirm the actual requirement with `pr-links` after
