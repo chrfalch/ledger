@@ -751,6 +751,7 @@ main { --flow-line: light-dark(#46749d, #85b8e5); }
 }
 .card[data-flow].task:not(.nest) .content:has(.flow-summary) { height: 144px; }
 .flow-summary {
+  max-width: 100%;
   display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical;
   overflow: hidden; overflow-wrap: anywhere; color: var(--muted);
   font-size: 12px; line-height: 16px; font-weight: 400; flex: none;

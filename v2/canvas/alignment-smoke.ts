@@ -12,6 +12,11 @@ for (const [id, title] of Object.entries({ short: 'Prebuild packages', long: 'Re
   store.report({ spaceId, itemId: id, revision: 0, stage: 'Working', agent: 'Ledger',
     note: 'Check native dependency resolution for both debug and release builds on two devices.' });
 }
+store.apply({ action:'set-description', operation:'goal', id:'short', revision:1,
+  description:{ goal:'When a JavaScript background task behind an app intent fails, Siri needs readable text. '.repeat(3),
+    context:'', acceptanceCriteria:'', links:[] } });
+store.report({ spaceId, itemId:'short', revision:1, stage:'Waiting', agent:'Claude',
+  note:'#55700 · Waiting to be marked ready for review' });
 const { server, url } = await startFixtureServer(store, process.argv[2] ?? 'v2/canvas/dist', 0);
 const browser = await chromium.launch();
 try {
@@ -27,6 +32,15 @@ try {
         button.querySelector<HTMLElement>(selector)!.offsetTop);
       return [...offsets, (button as HTMLElement).offsetHeight];
     });
+    const fits = await page.locator('#card-short .flow-summary').evaluate(summary => {
+      const reason = summary.querySelector<HTMLElement>('.card-reason')!;
+      const button = summary.parentElement!;
+      const style = getComputedStyle(button);
+      const available = button.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+      return summary.clientWidth <= available + 1 && summary.scrollWidth <= available + 1 &&
+        summary.clientHeight <= 3 * 16 && reason.getClientRects().length === 2;
+    });
+    assert.ok(fits, 'the waiting reason and description should fit inside the card padding');
     const before = await metrics('long');
     await card.hover();
     assert.deepEqual(await metrics('long'), before, 'pointer entry must not move text');

@@ -147,7 +147,7 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
         {actor && <span className="worker-label" title={actor + ' · Worker activity within two minutes'}>{actor}</span>}
         {summary ? <span className="flow-summary" title={summary}>
           {reason && <span className="card-reason" title={reason.text}>{reason.short}</span>}
-          {summary !== reason?.text && summary}
+          {summary !== reason?.text && <>{reason && <br />}{summary}</>}
         </span> : reason && !data.group && <span className="card-reason" title={reason.text}>{reason.short}</span>}
         {!folded && item.kind === 'idea' && item.description?.context &&
           <span className="idea-note">{item.description.context}</span>}

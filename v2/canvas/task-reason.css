@@ -13,3 +13,5 @@
 }
 .card[data-flow].task:not(.nest) .content:has(> .card-reason) { gap: 2px; }
 .card[data-flow].task:not(.nest) .content:has(> .card-reason) strong { -webkit-line-clamp: 1; }
+
+.flow-summary > .card-reason { display: inline; white-space: normal; }
