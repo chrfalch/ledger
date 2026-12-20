@@ -4,12 +4,13 @@ import { ChangeBadge, PullLink, useChanges } from './Changes';
 import { useAgentSelection } from './AgentSelection';
 import { displayStage, usesChildProgress } from '../core/parent-progress';
 import {
-  Background, BaseEdge, getBezierPath, Handle, MarkerType, Position as Side, ReactFlow,
+  Background, BaseEdge, getBezierPath, getSmoothStepPath, Handle, MarkerType, Position as Side, ReactFlow,
   useReactFlow, useUpdateNodeInternals, useViewport, type Viewport, type Edge, type EdgeProps, type Node, type NodeProps,
 } from '@xyflow/react';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { cardStates } from '../core/preferences.js';
-import type { SpaceView } from '../core/planning.js';
+import { parallelActivity } from './parallel';
+import type { SpaceView, WorkerActivity } from '../core/planning.js';
 import type { FixtureCommand } from '../server/commands.js';
 import { promoteRow, update, uuid } from './api';
 import { expandedHeight, layout, width } from './layout';
@@ -27,7 +28,7 @@ type Actions = {
   editRow: (id: string, rowId?: string) => void;
   save: (commands: FixtureCommand[]) => Promise<boolean>;
 };
-type CardNode = Node<Entry & Actions & { titles: Map<string, string>; group?: number; hiddenChildren?: { count: number; tooltip: string }; autoFolded?: boolean; expand?: () => void; focused?: boolean }, 'card'>;
+type CardNode = Node<Entry & Actions & { worker?: WorkerActivity; parallel?: string; titles: Map<string, string>; group?: number; hiddenChildren?: { count: number; tooltip: string }; autoFolded?: boolean; expand?: () => void; focused?: boolean }, 'card'>;
 
 export { cardStates };
 type CardState = typeof cardStates[number];
@@ -118,11 +119,15 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
   const affected = useChanges().marked.get(item.id);
   const changed = folded ? affected?.length : Number(affected?.includes(item.id) ?? false);
   if (changed) summaryParts.push(changed === 1 ? '1 changed task' : changed + ' changed tasks');
+  const worker = data.worker;
+  const actor = worker && [worker.model ?? report?.agent ?? 'Worker', worker.machine].filter(Boolean).join(' · ');
+  if (actor) summaryParts.push(actor);
+  if (data.parallel) summaryParts.push(data.parallel);
   const cardLabel = summaryParts.join(' · ');
   const showProgress = !data.group && checklist.length > 0 && (!folded || (!latest && !progress));
   const showNeeds = needs > 0 && (!folded || (!latest && rows.length === 0));
   return (
-    <article data-flow data-agent-selected={agentSelected || undefined} className={`card${data.group ? ' nest' : ''} state-${state} ${item.kind}${folded ? ' folded' : ''}`} data-state={state} aria-label={cardLabel}>
+    <article data-flow data-running={worker ? true : undefined} data-agent-selected={agentSelected || undefined} className={`card${data.group ? ' nest' : ''} state-${state} ${item.kind}${folded ? ' folded' : ''}`} data-state={state} aria-label={cardLabel}>
       {!!changed && <ChangeBadge space={placement.spaceId} tasks={folded ? affected! : [item.id]}
         titles={data.titles} />}
       <Handle id="up" type="source" position={Side.Top} isConnectable={false} />
@@ -138,6 +143,7 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
         onClick={event => (multiple || event.shiftKey) && item.kind === 'task' ? toggle() : open(item.id)}
         title={latest ? `${item.title}\n${label} · ${latest.agent}: ${latest.note}` : item.title}>
         <strong>{item.title}</strong>
+        {actor && <span className="worker-label" title={actor + ' · Worker activity within two minutes'}>{actor}</span>}
         {summary && <span className="flow-summary" title={summary}>{summary}</span>}
         {!folded && item.kind === 'idea' && item.description?.context &&
           <span className="idea-note">{item.description.context}</span>}
@@ -158,10 +164,12 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
               <><span aria-hidden="true">↳</span>{needs}<span className="sr-only"> {needs === 1 ? 'prerequisite' : 'prerequisites'}</span></>}
           </span>}
           {latest && <span className={'chip report ' + latest.stage} title={`${label} · ${latest.agent}: ${latest.note}`}>
-            <span className="chip-text">{label}{!folded && !derived && ' · ' + latest.agent}</span>
+            <span className="chip-text">{label}{!folded && !derived && !actor && ' · ' + latest.agent}</span>
           </span>}
           {!latest && !folded && <span className="chip kind"><Icon name={item.kind} />{item.kind}</span>}
         </span>
+        {data.group && data.parallel && <span className="parallel-summary"
+          title="Direct children · Active runs have reported within two minutes. Working is a task status.">{data.parallel}</span>}
       </button>
       {!folded && item.kind === 'task' && rows.length > 0 && <Subtasks {...data} />}
       <div className="card-actions nodrag">
@@ -177,14 +185,15 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
 
 const nodeTypes = { card: Card, pull: PullRequest };
 
-function Curve({ sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition, markerEnd, interactionWidth }: EdgeProps) {
-  const [path] = getBezierPath({ sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition });
+function Curve({ data, sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition, markerEnd, interactionWidth }: EdgeProps) {
+  const draw = data?.branch ? getSmoothStepPath : getBezierPath;
+  const [path] = draw({ offset: 8, borderRadius: 6, sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition });
   return <BaseEdge path={path} markerEnd={markerEnd} interactionWidth={interactionWidth} />;
 }
 
 const edgeTypes = { pull: Curve, dependency: Curve };
 
-// Use the facing sides for neighbours. Prefer vertical links across ELK layers.
+// Use the facing sides for neighbours. Prefer vertical links between dependency ranks.
 function anchors(from: CardNode, to: CardNode) {
   const dx = to.position.x + to.width! / 2 - from.position.x - from.width! / 2;
   const dy = to.position.y + to.height! / 2 - from.position.y - from.height! / 2;
@@ -298,12 +307,13 @@ function Camera({ recordCamera, restored, readFromTop, related, clearRelated, hi
   </div>;
 }
 
-export function Canvas({ prNodes, camera, recordCamera, cue, related, clearRelated, board, entries, filter, jump, setGesturing, ...actions }: Actions & {
+export function Canvas({ workers, prNodes, camera, recordCamera, cue, related, clearRelated, board, entries, filter, jump, setGesturing, ...actions }: Actions & {
   related?: string; clearRelated: () => void;
   board: RefObject<HTMLDivElement | null>;
   camera?: Viewport; recordCamera: (camera: Viewport) => void;
   cue?: string | null;
   entries: Entry[];
+  workers?: WorkerActivity[];
   prNodes?: SpaceView['prNodes'];
   filter: StateFilter;
   jump: RefObject<((id: string) => void) | null>;
@@ -338,8 +348,17 @@ export function Canvas({ prNodes, camera, recordCamera, cue, related, clearRelat
     .map(e => e.item.id)));
   const autoFold = (e: Entry) => initiallyFolded.has(e.item.id) && cardState(e) === 'verified'
     && !e.placement.folded && !e.rows?.some(r => r.childId);
-  const allCards = useMemo(() => layout(entries).map(c =>
-    autoFold(c.entry) ? { ...c, height: 52 } : c), [entries, initiallyFolded]);
+  // The server sorts by ID. Append arrivals within a rank so an unrelated
+  // new ID cannot push existing cards sideways during a live refresh.
+  const previousOrder = useRef(new Map<string, number>());
+  const allCards = useMemo(() => {
+    const order = previousOrder.current;
+    return layout(entries).map(c => autoFold(c.entry) ? { ...c, height: 52 } : c)
+      .sort((a, b) => (order.get(a.entry.item.id) ?? order.size) - (order.get(b.entry.item.id) ?? order.size));
+  }, [entries, initiallyFolded]);
+  useLayoutEffect(() => {
+    previousOrder.current = new Map(allCards.map((c, index) => [c.entry.item.id, index]));
+  }, [allCards]);
   const titles = useMemo(() => new Map(entries.map(({ item }) => [item.id, item.title])), [entries]);
   const filtered = filter.length !== cardStates.length;
   const focus = related ? entries.find(e => e.item.id === related) : undefined;
@@ -397,6 +416,15 @@ export function Canvas({ prNodes, camera, recordCamera, cue, related, clearRelat
   const [flowWidth] = useState(() => Math.max(536, Math.min(1200, board.current?.clientWidth || window.innerWidth)));
   const vertical = useMemo(() => flowLayout(subset, prNodes ?? [], flowWidth), [subset, prNodes, flowWidth]);
   const { cards, boxes, owner } = vertical;
+  const [tick, setTick] = useState(0);
+  const { active, summaries } = useMemo(() => parallelActivity(entries, workers), [entries, workers, tick]);
+  useEffect(() => {
+    if (!active.size) return;
+    // Expire stale highlights even while polling is paused or disconnected.
+    const until = Math.min(...Array.from(active.values(), w => w.until));
+    const timer = window.setTimeout(() => setTick(n => n + 1), Math.max(0, until - Date.now()));
+    return () => clearTimeout(timer);
+  }, [active]);
   const depths = new Map<string, number>();
   const nodes: CardNode[] = cards.map(({ entry, position, height }) => {
     const id = entry.item.id;
@@ -406,7 +434,7 @@ export function Canvas({ prNodes, camera, recordCamera, cue, related, clearRelat
     for (let at = id; owner.has(at); at = owner.get(at)!) depth++;
     depths.set(id, depth);
     return {
-      id, className: id === related ? 'focus-root' : undefined, type: 'card', data: { ...entry, ...actions, titles, focused: !!focus, group: frame?.count, hiddenChildren: hidden.parents.get(id)?.badge,
+      id, className: id === related ? 'focus-root' : undefined, type: 'card', data: { ...entry, ...actions, titles, worker: active.get(id), parallel: summaries.get(id), focused: !!focus, group: frame?.count, hiddenChildren: hidden.parents.get(id)?.badge,
         autoFolded: autoFold(entry), expand: () => setInitiallyFolded(ids => {
           const next = new Set(ids);
           next.delete(id);
@@ -437,6 +465,27 @@ export function Canvas({ prNodes, camera, recordCamera, cue, related, clearRelat
   }
 
 
+  // Aligned forks and joins share a stem. Keep individual paths and targets
+  // for tooltips, and leave long or sideways links curved.
+  const forks = new Map<string, Set<string>>();
+  const joins = new Map<string, Set<string>>();
+  for (const { source, target } of edges) {
+    if (!forks.has(source)) forks.set(source, new Set());
+    if (!joins.has(target)) joins.set(target, new Set());
+    forks.get(source)!.add(target);
+    joins.get(target)!.add(source);
+  }
+  for (const edge of edges) {
+    const from = visible.get(edge.source)!;
+    const to = visible.get(edge.target)!;
+    const gap = to.position.y - from.position.y - from.height!;
+    if (gap >= 32 && gap <= 90 &&
+        (forks.get(edge.source)!.size > 1 || joins.get(edge.target)!.size > 1)) {
+      edge.sourceHandle = 'children';
+      edge.targetHandle = 'parent';
+      edge.data = { ...edge.data, branch: true };
+    }
+  }
   const pulls = pullGraph(prNodes ?? [], nodes, titles, toggleEdge, selectedEdge?.id, vertical.pulls);
   edges.push(...pulls.edges);
   const tip = selectedEdge ?? hoverEdge;

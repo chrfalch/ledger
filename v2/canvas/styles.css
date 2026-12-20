@@ -775,3 +775,36 @@ main { --flow-line: light-dark(#46749d, #85b8e5); }
 .card[data-flow].state-verified strong { color: var(--text); }
 .card[data-flow].task:not(.nest):not(.folded) .chip.report { padding-inline: 5px; gap: 3px; }
 .card[data-flow].task:not(.nest):not(.folded) .chip.needs { padding-inline: 4px; }
+
+/* Run signals decorate the card without changing its layout or selection ring. */
+.card[data-running]::after {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  border: 3px solid light-dark(#1474db, #60baff);
+  border-radius: inherit;
+  pointer-events: none;
+  animation: worker-pulse 2.4s ease-in-out infinite;
+}
+@keyframes worker-pulse {
+  0%, 100% { opacity: .6; }
+  50% { opacity: 1; box-shadow: 0 0 9px #3498ff70; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .card[data-running]::after { animation: none; }
+}
+.parallel-summary, .worker-label {
+  color: light-dark(#164a83, #b4dbff);
+  font: 600 12px/16px system-ui;
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: none;
+}
+.worker-label::before { content: '●'; font-size: 9px; margin-right: 5px; }
+.card[data-flow].task.nest .content:has(.parallel-summary),
+.card[data-flow].task.nest .content:has(.worker-label) { gap: 2px; padding-block: 3px; }
+.card[data-running].task:not(.nest) .flow-summary { -webkit-line-clamp: 2; }
+.card[data-flow][data-running].task:not(.nest) .content { gap: 3px; }
+.card[data-flow][data-running].task.folded:not(.nest) strong { -webkit-line-clamp: 1; }

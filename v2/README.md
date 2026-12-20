@@ -162,6 +162,13 @@ Flow places tasks automatically. Zooming and panning leave the layout
 unchanged. Filters change which tasks participate in the layout.
 Verified cards stay green and retain their status chip at every zoom level.
 Working is violet, Waiting blue, Review yellow and Blocked red.
+
+Side-by-side branches show where work can proceed independently. A blue
+outline marks a recent worker claim or progress update. The parent counts
+distinct active runs on direct children and lists other Working and Waiting
+tasks separately. The outline expires after two minutes without a fresh
+signal. A steady outline replaces the pulse when reduced motion is enabled.
+
 The verification count covers direct children even when folded or filtered.
 A parent with only promoted rows, no requirements and no report of its own
 inherits its children's display state. All children must be placed in the

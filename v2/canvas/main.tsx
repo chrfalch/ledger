@@ -229,11 +229,11 @@ function App() {
           setData(current => {
             if (!current.view || current.view.space.id !== space?.id) return current;
             const entries = current.view.entries.map(e => e.item.id === panel.id ? { ...e, updates } : e);
-            return { ...current, view: { ...current.view, entries } };
+            return { ...current, view: { ...current.view, entries, workers: next.view?.workers } };
           });
           return;
         }
-        if (next.viewTag !== viewTag || JSON.stringify(next.spaces) !== JSON.stringify(spaces)) {
+        if (next.viewTag !== viewTag || JSON.stringify(next.view?.workers) !== JSON.stringify(view?.workers) || JSON.stringify(next.spaces) !== JSON.stringify(spaces)) {
           setData(next);
         }
       } catch {
@@ -247,7 +247,7 @@ function App() {
       controller.abort();
       clearTimeout(timer);
     };
-  }, [disabled, panel, gesturing, space?.id, viewTag, spaces]);
+  }, [disabled, panel, gesturing, space?.id, viewTag, spaces, view?.workers]);
 
   async function save(commands: FixtureCommand[]) {
     setBusy(true);
@@ -348,7 +348,7 @@ function App() {
           <div className="board" ref={board} inert={drawerOpen}>
             <AgentBadge entries={entries} />
             {space && <RemovalFade key={space.id} entries={entries} />}
-            {entries.length ? <Canvas prNodes={view?.prNodes} camera={restored.camera} recordCamera={recordCamera} cue={cue} related={related} clearRelated={() => setRelated(undefined)} filter={filter} board={board} key={space!.id + ':' + focusId + ':' + restored.epoch} entries={entries} jump={jump}
+            {entries.length ? <Canvas workers={view?.workers} prNodes={view?.prNodes} camera={restored.camera} recordCamera={recordCamera} cue={cue} related={related} clearRelated={() => setRelated(undefined)} filter={filter} board={board} key={space!.id + ':' + focusId + ':' + restored.epoch} entries={entries} jump={jump}
               setGesturing={setGesturing}
               busy={disabled} open={openTask} save={save} visit={visit}
               editRow={(id, rowId) => setPanel({ type: 'row', id, rowId })} /> :

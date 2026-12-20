@@ -209,6 +209,14 @@ background, pinch to zoom, and respect reduced motion during touch panning.
 No manual node moves or layout controls. Ignore existing positions and
 preserve task reports and prerequisites. Keep live updates active.
 
+Keep paired branches together on narrow screens and center their shared
+prerequisite and follow-up where possible. Distinguish potential parallelism
+from observed activity. Count distinct runs on visible direct children with
+a current claim and a worker claim or progress event under two minutes old.
+Show the model and machine when available. Expire the indicator even offline
+and respect reduced motion. A Working report alone cannot establish activity.
+These signals never change task state, scheduling or the layout.
+
 Show the condition in the
 line tooltip on hover or tap. Keep checks, reviews and freshness visible
 on the compact PR card. Keep tracking and parent-child lines

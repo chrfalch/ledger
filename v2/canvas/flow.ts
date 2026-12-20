@@ -106,22 +106,30 @@ export function flowLayout(cards: CardBox[], prs: PrNode[], available: number) {
 
   function pack(ids: string[], room: number): Block {
     const remaining = new Set(ids.filter(id => !narrow.has(id)));
-    const placed: { node: Block; x: number; y: number }[] = [];
+    const placed: { center: boolean; node: Block; x: number; y: number }[] = [];
     let y = 0, span = 0;
     while (remaining.size) {
       const rank = [...remaining].filter(id => ![...needs.get(id) ?? []].some(dep => remaining.has(dep)));
       // Collapsing independent trees into frames can introduce a cycle
       // even in a valid task DAG. Keep every frame visible in that case.
       if (!rank.length) rank.push(remaining.values().next().value!);
+      const fork = rank.length > 1 && [...needs.get(rank[0]) ?? []].some(dep =>
+        rank.every(id => needs.get(id)?.has(dep)));
+      const join = rank.length > 1 && (after.get(rank[0]) ?? []).some(next =>
+        rank.every(id => needs.get(next)?.has(id)));
+      // Keep a pair of parallel tasks together on phones, even inside a frame.
+      const budget = fork || join ? Math.max(room, width * 2 + gap) : room;
       let x = 0, rowHeight = 0;
       for (const id of rank) {
         remaining.delete(id);
         const node = block(id, room);
-        if (x && x + node.width > room) {
+        if (x && x + node.width > budget) {
           y += rowHeight + gap;
           x = rowHeight = 0;
         }
-        placed.push({ node, x, y });
+        const center = rank.length === 1 && !branches.has(id) &&
+          ((after.get(id)?.length ?? 0) > 1 || (needs.get(id)?.size ?? 0) > 1);
+        placed.push({ node, x, y, center });
         span = Math.max(span, x + node.width);
         x += node.width + gap;
         rowHeight = Math.max(rowHeight, node.height);
@@ -129,7 +137,7 @@ export function flowLayout(cards: CardBox[], prs: PrNode[], available: number) {
       y += rowHeight + gap;
     }
     return { width: span, height: y - gap, place(left, top) {
-      for (const p of placed) p.node.place(left + p.x, top + p.y);
+      for (const p of placed) p.node.place(left + (p.center ? (span - p.node.width) / 2 : p.x), top + p.y);
     } };
   }
   const heights = new Map<string, number>();

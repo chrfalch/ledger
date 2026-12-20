@@ -9,13 +9,13 @@ import { validPreferences } from '../core/preferences.js';
 import { readWorktree } from '../worktrees/report.js';
 import { CanvasError } from '../core/canvas-registry.js';
 import { createHash } from 'node:crypto';
-import { open, readFile, realpath } from 'node:fs/promises';
+import { readFile, realpath } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { resolve } from 'node:path';
 import { PlanningGraphError, type ActivityQuery, type PlanningStore, type SpaceView } from '../core/planning.js';
 import { readUsage } from '../meter/usage-report.js';
-import { constants, lstatSync } from 'node:fs';
-import { project } from '../lab/timeline.js';
+import { lstatSync } from 'node:fs';
+import { executionSnapshot, workerActivity } from './worker-activity.js';
 import { readFleet } from './fleet.js';
 import { applyFixtureCommand, type FixtureCommand } from './commands.js';
 
@@ -232,6 +232,8 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
         const view = canvasView(space[1]);
         if (!view) throw new RequestError(404, 'Unknown space');
         response.setHeader('X-Ledger-View', viewTag(view));
+        // Keep transient run data outside the planning tag used for optimistic edits.
+        if (timelines) view.workers = await workerActivity(timelines, view);
         return json(response, 200, view);
       }
       const activity = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/activity(?:\?(.*))?$/.exec(path);
@@ -273,13 +275,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
         if (!placement || 'removed' in placement) throw new RequestError(404, 'Unknown item');
         if (!timelines) return json(response, 200, null);
         try {
-          const file = await open(resolve(timelines, spaceId, itemId + '.json'),
-            constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-          try {
-            const stat = await file.stat();
-            if (!stat.isFile() || stat.size > 1024 * 1024) throw Error();
-            return json(response, 200, project(JSON.parse(await file.readFile('utf8'))));
-          } finally { await file.close(); }
+          return json(response, 200, await executionSnapshot(timelines, spaceId, itemId));
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code === 'ENOENT') return json(response, 200, null);
           throw new RequestError(503, 'Execution history unavailable');

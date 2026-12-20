@@ -51,7 +51,8 @@ type SpaceEntry = {
 };
 export type AgentSelections = { revision: number; itemIds: string[] };
 export type AgentSelection = { revision: number; itemId: string | null };
-export type SpaceView = { space: Space; entries: SpaceEntry[]; prNodes?: import('./pr-graph.js').PrNode[] };
+export type WorkerActivity = { id: string; run: string; until: number; model?: string; machine?: string };
+export type SpaceView = { workers?: WorkerActivity[]; space: Space; entries: SpaceEntry[]; prNodes?: import('./pr-graph.js').PrNode[] };
 
 export type ActivityEntry = { sequence: number; itemId: string; revision: number } & (
   | { action: 'set-description' }
