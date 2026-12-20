@@ -1594,6 +1594,65 @@ live restrictions on every protected effect. A workflow edit may change
 review instructions for future runs but cannot loosen a running grant.
 Support inspection and rollback before experimenting with variants.
 
+**B.13 · Portable on-call rounds (proposed).**
+
+Resolve an explicit round request against a private, approved definition
+bound to operator, space, stable repository identity, role and context.
+Use a shared skill and offline schema for discovery. A provider shortcut
+may forward the same intent. No dependency on the current directory,
+chat memory or a particular harness. Keep the round separate from the
+per-PR procedure, which allows up to six steps. Store typed filters,
+ordering, destination and a procedure reference. Exclude executable instructions and external content.
+Preview version changes and confirm them separately from running a round.
+Disabling a definition prevents new starts. A changed scope requires a fresh
+decision. A definition grants neither board writes nor GitHub permissions.
+
+One invocation pins the definition and procedure versions, authorised
+scope, source windows and destination. Bind a single writer to the round
+generation. Reading a checkpoint grants no ownership. For a change of
+orchestrator follow the [LLP 0012 transfer procedure](0012-agent-owned-execution.decision.md#conversational-approval-for-changing-the-orchestrator).
+Fence the previous generation before the successor issues a question or
+writes. Reject late answers and reconcile uncertain effects first.
+Reconcile an existing run before creating another. Keep the
+board as the record of work and carry only bounded identifiers, source
+positions and dispositions in the private checkpoint. A successor rechecks
+access, versions, ownership and open effects. Never replay an unanswered
+question or treat a pending decision as approval on recovery.
+
+Maintain separate discovery positions for PRs and issues. Atomically
+record pending identities before advancing a complete source window.
+A partial scan resumes inside the same window. A durable pending item
+survives a failed link, pause or device switch. B.12 unread receipts have
+their own lifetime. They cannot prove complete history since a round.
+Preserve a separate board event cursor if available or label coverage
+as unseen changes only. Only explicit acknowledgement clears a receipt.
+
+Within the approved round scope, checkpoint the last presented reference,
+head and meaningful event version separately from its decision. A refresh,
+another unread copy or a new check timestamp cannot make it new again.
+On a later requested round, list unresolved decisions without reopening
+the widget. Offer a changed item once if new actionable evidence exists.
+An explicit request can reopen one item after revalidation. A prior skip
+never becomes a standing preference. Keep only the latest checkpoint per
+active item and retire it with the round definition.
+
+**C.10 · When to offer an improvement (proposed).**
+
+Separate asking to use a procedure, explicitly teaching a change and
+asking to analyse past outcomes. Only the last invokes matched comparison.
+An explicit correction can be previewed directly. Everyday feedback stays
+in the conversation unless the operator asks to persist it. An ordinary
+PR review, status query, completed task or opening the canvas triggers no
+improvement prompt. Never collect conversations in the background.
+
+For one requested comparison, the owner consolidates duplicate worker
+findings into at most one supported diff. Use only approved outcome summaries.
+If the order matters and the evidence supports only appending, explain the
+gap. Do the same for competing candidates with no clear winner. Require
+a fresh decision before saving. A decline ends that offer. Retain existing
+ticket replay protection without creating a permanent dislike or interaction
+profile. A new explicit request can revisit the evidence.
+
 **C.8 · Operator preferences (experimental).**
 
 An operator can say “always do that” in any project. Turn a clear request

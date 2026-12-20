@@ -154,6 +154,27 @@ still needs attention. Reading this summary leaves badges alone. I can
 ask to acknowledge specific updates. Posting a reply, closing an issue
 or merging a PR always needs my separate instruction.
 
+### One on-call round from a fresh conversation (proposed)
+
+I can say **on-call round** to Claude or Codex from an unrelated project.
+The agent finds my approved round for this space and tells me what changed,
+what it found and where we left off. If I only ask “What changed?”, give me
+the summary and stop. The board carries the handover across machines.
+
+I see the full PR URL, the triage numbers and their sources before I choose
+**Workflow** or **Skip** for that PR. I can ask about one skipped PR again
+without replaying the queue. A workflow never starts CI. Requesting an
+expo-bot review and approving CI are separate decisions for later.
+
+The round organises the queue. The saved SDK duty procedure handles one PR.
+A preference such as how to ask questions applies more broadly. Keep these
+three scopes visible. Show me the proposed round before saving it. I should
+never have to install a project-specific memory on every machine.
+
+When I ask about progress, tell me what is running, what is waiting and why.
+If the evidence only says who last reported, say that. A pause leaves the
+work resumable. I can ask for a workflow improvement review separately.
+
 ### Show me where work is happening
 
 Use one short halo in the card's state colour. Pulse once for a new card or
@@ -318,8 +339,9 @@ reminders until experience shows which procedures are worth keeping.
 “Check whether the backport landed before suggesting we close the PR.”
 The agent shows the one change to my Expo SDK duty procedure and asks
 **Save workflow** or **Cancel**. Next week I start a fresh conversation on
-another machine and ask for on-call triage. The agent offers the saved
-steps with **Use this time** or **Cancel**. Accepting gives me a plan.
+another machine and ask for an on-call round. For each eligible PR,
+**Workflow** accepts the plan for that PR and **Skip** passes it over.
+That replaces the generic plan-use question. I answer only once.
 I still approve any comment or closure separately. A colleague review
 in the same repository gets its own procedure. I can inspect the change,
 disable it or restore a previous version from the canvas.

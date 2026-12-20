@@ -26,6 +26,43 @@ child (`roadmap-D1`). Undotted D1, C1 and other pilot codes below retain
 their original meanings. Keep the experiments as evidence and link to them
 from current tasks instead of reopening a completed rehearsal.
 
+### Next batch · A quiet on-call round (planning only)
+
+**First demonstration.** From an unrelated project, ask for one on-call
+round. Switch agents halfway through. The second agent should know which
+items are left, why a task is waiting and which decision needs an answer.
+Use disposable data first. The proposed IDs below reserve names in this
+plan. They do not enrol a tree or authorise a release.
+
+| Order | Parallel work | Exit evidence |
+| --- | --- | --- |
+| 1 | B.13.1 defines the round. D.17a inventories available task evidence. C.8.5 tests interaction paths. | One shared intent and consent matrix, with real sources and explicit gaps. |
+| 2 | B.13.2 discovery and B.13.3 reconciliation use the same frozen fixture. C.10 reviews approved outcomes independently. D.18 inventories provider signals. | Restartable queue, one writer, bounded reads, no unsolicited suggestions. |
+| 3 | B.13.4–5 combine the queue and handover. D.17b proceeds only with authenticated owner evidence. | Repeat the demonstration in both directions with fresh agents. Record gaps per harness. |
+| 4 | Consolidate the proven slices. | Reproducible release evidence and a tested rollback. Keep unqualified capabilities disabled. |
+
+**Conversation evidence and interruption tests.** The operator asked why
+work stopped inside an agreed mandate, explicitly paused another task
+without parking it, named a machine before launch and rejected a second
+notification inbox. In SDK duty the operator narrowed the decision to two
+choices and later asked to revisit just one PR. Treat these as regression
+cases. They convey no standing authority to start work or save settings.
+
+| Situation | Expected behaviour |
+| --- | --- |
+| Status, space change, refresh, worker completion or ordinary wrap-up | No optional question, badge or automatic wake. Surface current evidence in the existing task and log. Continue eligible work under the active mandate. |
+| One local decision, or a pause | Hold only affected work. Continue independent work if authorised. A tree-wide pause stops admission. Never infer parking, skip, acknowledgement or permission to resume. |
+| One eligible PR, then a retry or another agent | One owner presents Workflow / Skip once. Skip advances this round and leaves the item unread. Dismissal or silence leaves it pending. No CI, reviewer request or repeat prompt. |
+| Explicitly ask again about A after skipping A and B | Revalidate A and its current head. Offer A once. Leave B alone. Head drift invalidates old approval and does not itself prompt. |
+| Long explanation on a phone | Discuss first. Wait for readiness, then ask one self-contained question. Test dismissal and numbered fallback without repeating a choice across devices. |
+| “Improve this workflow” versus “review this PR” | Compare on the first request only. No learning prompt on the second. Never append a save question to Workflow / Skip. |
+
+Count unsolicited questions, duplicate prompts, avoidable restarts and
+missed required decisions separately per invocation. Require zero of each
+in deterministic cases. Record necessary approvals separately. A silent
+agent that skips required decisions fails. Use synthetic traces or approved
+summaries, never copied transcripts.
+
 ### Ledger Everywhere · Deployment milestone
 
 The [Everywhere tree](https://mac-mini-m5-pro-1.tail0e98ab.ts.net:8444/#ledger-v2?task=everywhere)
@@ -254,6 +291,62 @@ Disable new registrations first for rollback, drain or cancel pending
 operations and retain journal data and existing PR links. A real on-call
 migration needs a separate operator request.
 
+#### B.13 · Run one SDK on-call round from any project (proposed)
+
+B.10–12 cover known references and unseen changes. C.7 covers one PR.
+The missing work is discovery, a resumable queue and a portable trigger.
+Use the [round contract](0009-ledger-v2.rfc.md#workflows-resource-limits-and-measurement).
+Keep B.9.3 event streams deferred.
+
+1. **B.13.1 · Resolve intent and scope.** Expose the phrase “on-call round”
+   through shared skill discovery and a proposed portable CLI preview.
+   Distinguish a new round, resume, read-only catch-up and one PR.
+   For a missing or ambiguous definition show the missing choices together.
+   Resolve repository, external-author policy, first cutoff and destination
+   parent before discovery. Never guess from the checkout. Confirm the
+   exact definition before persistence. Use the existing space and links.
+2. **B.13.2 · Discover within a budget.** Page B.12 changes. Independently
+   find new open external non-draft PRs and new issues, excluding PRs from
+   issue results. Include older drafts becoming ready. Freeze an upper
+   bound, overlap boundary timestamps, deduplicate by repository ID, kind,
+   number and event identity. Carry excluded drafts forward for readiness
+   checks. Use B.9 batching, shared budget, cached observations and backoff.
+   On gaps, clock uncertainty or rate limits report partial coverage and
+   preserve the last safe position. No per-item polling or scheduled rounds.
+3. **B.13.3 · Reconcile board additions.** Match existing typed links first.
+   Flag ambiguous or passive matches. Preview additions and skips as one
+   bounded batch. Require authority for the exact destination and edits.
+   Recheck revisions and eligibility before writing. Split by encoded UTF-8
+   request bytes including the signed envelope, within 16 KiB per planning
+   request. Reject an oversized singleton visibly. Keep stable per-item
+   operation IDs and reconcile lost replies before retrying create or link.
+   Resume an unfinished link without creating another task.
+4. **B.13.4 · Work one item at a time.** Draft SDK-specific defaults for
+   operator review include juliusmarminge first, then stable time and number
+   order, full URLs and triage figures with source and observation time.
+   Distinguish expo-bot estimates, diff size and check results. Show unknown
+   when absent. A dismissed review alone proves neither approval nor a
+   screenshot reminder. Only suggest closure for confirmed external PRs.
+   Keep issues separate from PR decisions. Use the two-choice interaction
+   above. Requesting expo-bot, starting or approving CI, posting, closing,
+   merging and marking displayed updates seen each need separate authority.
+5. **B.13.5 · Rehearse handover.** Use 21+ unseen changes, tied timestamps,
+   an older draft becoming ready, internal and unknown authors, a PR in
+   issue results, a shared task, concurrent rounds, a changed head, a
+   rate-limited page and a lost write reply. Switch Claude and Codex across
+   machines after partial work. Test read-only recall before an approved
+   transfer, then reject old-owner writes, prompts and pending answers.
+   Assert identical remaining IDs and order,
+   zero duplicate tasks or questions, no missed eligible arrivals, no badge
+   clears and no GitHub writes. Repeat with a skipped PR still unread.
+   Expect zero new tasks or prompts for unchanged evidence. A later
+   arrival belongs to the next window. Record request counts and budget
+   exhaustion. Verify the same contract from a plain shell.
+
+The sample ordering and filters are proposed for this round only. A live
+pilot requires a separate decision. Disable the trigger to stop new runs,
+retain the checkpoint and leave existing tasks and receipts intact.
+
 ### C · Metering and workflow improvement
 
 - **C.1** collects real worker usage, including delegates and failed
@@ -297,14 +390,13 @@ The canvas and agent integration can proceed together once storage is ready.
 | C.7.6 | Inspect and restore workflows in the canvas | C.7.2 | Show scope, steps, reason, version history and diffs. Confirm disable and rollback. Verify phone and desktop, permission isolation and stale edits from another device. |
 | C.7.7 | Prove everyday use across machines and harnesses | C.7.4, C.7.5, C.7.6 | Rehearse on fixtures, then run an operator-approved SDK duty trial. Teach on one machine, recall in a fresh Claude or Codex session on another, switch harness, cancel, revise and roll back. Record versions and results with zero unauthorised effects. |
 
-**Release evidence.** Record implementation tests, deployed client and
-host versions, and the operator trial separately. Before the trial, keep
-C.7.7 open and describe the feature as experimental. Verify the same
-operator can teach with Codex and recall with Claude or vice versa outside
-the Ledger checkout. Confirm the wrong role receives no suggestion and
-the old version cannot be used after rollback. Use disposable targets
-until the operator chooses a live trial. No scheduled triage or GitHub
-writes are required.
+**C.7.7 evidence, 2026-12-20.** Ledger Everywhere 0.17.0 on the MacBook
+(Codex) and M5 Pro 2 (Claude) independently recalled the same five SDK duty
+steps from live version 1. By operator choice, teaching, cancellation,
+adding re-review as version 2 and restoring version 1 as version 3 ran only
+on a disposable copy. Live version 1 stayed unchanged. This verifies recall
+and a fixture edit cycle. Live cross-machine editing and a full on-call
+round remain separate claims. No scheduled triage or GitHub writes.
 
 #### C.8 · Operator preferences (experimental)
 
@@ -339,9 +431,9 @@ the operator to be ready. Keep the final choice short. A dismiss or an
 unanswered asynchronous request grants nothing. A child without a widget
 returns the decision to its parent.
 
-These are source findings. Actual provider loading, small-screen usability
-and adherence still need live trials. No changes to user configuration
-are implied by the research.
+Provider support in source and observed behaviour are separate evidence.
+The approved global rule was installed for three providers on four machines.
+A matching file alone cannot prove that a new session follows it.
 
 | Task | Deliverable | Depends on | Acceptance check |
 | --- | --- | --- | --- |
@@ -364,6 +456,31 @@ Saving affects the shared store. Installing global instructions on provider
 machines requires separate consent. Workflow changes grant no execution or
 GitHub authority. Test the panel on desktop and phone widths with private
 fixture stores, including a concurrent edit and rollback.
+
+#### C.10 · Review a workflow without interrupting normal work (proposed)
+
+Reuse C.4 and C.7.4 on explicit improvement review. Start with an offline
+fixture before exposing a shared command. Pin the operator, repository,
+role, context, procedure version and matched conditions. Require the same
+missing supported step in at least two distinct matched candidate runs.
+Two agents suggesting re-review from one SDK example count as zero matched
+corrections. Reject duplicates, failed safety or quality checks, incomplete
+effort evidence, disabled or full plans, and stale versions. Unknown
+pricing precludes cost claims.
+
+Return at most one ephemeral proposal with its evidence, before and after
+order and trade-offs. The current comparator appends. It cannot justify
+inserting re-review before the backport check. Show evidence alone if order
+is unresolved or candidates conflict. Test cancellation, duplicate workers,
+restart and explicit re-request. Require a separate, version-bound save
+decision. Teaching a requested edit directly remains available through C.9.
+
+**C.8.5 follow-through.** Fresh Codex and Claude sessions recalled the rule.
+Antigravity recall is quota-blocked. Disposable conflict, cancellation and
+rollback passed. Check actual phone readability and dismissal during a
+genuine decision. Exercise an agent without a widget and verify one numbered
+question. A phone-width browser test or installed file alone cannot pass
+these checks.
 
 ### D · Distributed coordination
 
@@ -396,6 +513,57 @@ Keep the existing task IDs and links to the original experiments.
 See the [production readiness review](../docs/ledger-v2-readiness-2026-12-19.md) for the v2.0 trusted planning decision. D.15 requires explicit tree enrolment
 and updated writers. D.16 qualifies a disposable receiver only. Keep D.2,
 D.5 and D.8 disabled for v2.0 and revisit their evidence in v2.1.
+
+#### D.17 · Explain progress where the operator is looking (proposed)
+
+**D.17a** starts with the current task sheet and space log. Show the last
+reporter and time, explicit review handoff, dependency or PR condition,
+what can happen next and where to inspect the evidence. Distinguish a
+report from a verified owner. Show stale or unknown on missing evidence.
+A draft waits for readiness even when merge is the final requirement.
+Test folded children, stale PR data and unrelated progress while one
+decision waits. Preserve the viewport and selection.
+
+**D.17b** needs a permitted read projection of D.9, D.15 and D.16 for
+enrolled trees. Bind owner, generation, worker receipts, stop reason,
+deadline and admission counts to the same snapshot. Show “7 of 10 starts
+used” separately from completions. Never turn task chips into live worker
+counts. Retain uncertain starts and count retries once. Test a last-slot
+race, restart, transfer, stale owner, expiry and access loss. Omit unsupported
+live controls and counts. No new grant, takeover or dispatch path.
+
+#### D.18 · Explain a machine recommendation (proposed)
+
+Extend D.1 placement advice independently of D.17b. First inventory the
+provider, observation time, tool versions and load available for each
+candidate. Preserve explicit machine, provider and account constraints.
+Explain an unmet pin once where the assignment is made. Rank only eligible
+machines with fresh comparable evidence. Show ties, missing data and clock
+skew. A recent Neon success or Codex allowance says nothing about current
+Neon quota. Never sum shared subscription capacity.
+
+Replay the Xcode 27.3 case with only Mini M4 eligible, then expire its
+reading. Try exhausted Neon with spare Codex quota, two hosts sharing one
+account, a pinned unavailable machine and unknown binding. Assert zero
+dispatches, reservations or silent substitutions. D.2 automatic balancing
+still needs independent worker binding. Keep D.5 and D.8 separately gated.
+
+#### Release consolidation checklist
+
+Record base and candidate SHAs, deployed host and client hashes, and
+scope by verified slice. Repeat type checks, LLP validation, the v2 suite
+and targeted desktop, phone-width and cross-machine trials at that pin.
+List skips, unverified providers and deferred gates alongside passes.
+Test an older client, offline reads, stale decisions and rollback against
+a disposable copy. Restore prior bundles without losing workflow versions,
+receipts or pending items. Recheck the live base before recommending release.
+A change to either base or candidate invalidates sign-off. Retest the
+integrated result. Missing required evidence blocks the affected slice
+unless explicitly excluded and disabled. Present one release summary with
+remaining risks. Merge to main and deployment require explicit
+authority. This plan authorises neither.
+
+#### Coordination acceptance trials
 
 **D.11 acceptance trial.** Name the feature, parent, authorised repositories,
 time or task cap, and stop conditions. Check fresh capacity and account
@@ -495,8 +663,9 @@ experiments separately after evaluating that trial.
 Keep T1–T4 as a trusted T3 example. Retire the R2 browser Start race
 and W1 launch and wake proofs from the active backlog. Keep isolated
 selection and protected delivery checks independent.
-Defer push, unattended wake services, automatic PR discovery and
-personal ranking. Keep workflow suggestions conversational and reversible.
+Defer push, unattended wake services, background PR discovery and
+general personal ranking. B.13 proposes bounded discovery and an
+operator-approved sort order only during a requested round. Keep workflow suggestions conversational and reversible.
 No workstream here authorises migration or a new live execution route.
 
 ### Clean-context trial and measurement
