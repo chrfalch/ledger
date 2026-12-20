@@ -5,7 +5,7 @@ import { chmodSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSyn
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 
-const version = '0.13.0';
+const version = '0.13.1';
 const legacy = ['install.mjs', 'client.mjs', 'skill/SKILL.md'];
 const files = [...legacy, 'spaces.mjs'];
 const root = join(realpathSync(homedir()), '.local/share/ledger-everywhere');

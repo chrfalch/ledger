@@ -560,7 +560,7 @@ const updateShapes = {
 const treeBase = { operation: 'ID', 'spaceId?': 'ID', 'spaceRevision?': 'space revision' };
 const reportShape = {
   itemId: 'ID', revision: 'latest progress revision or 0 for first report', agent: '1-24 letters, digits, spaces, . _ -',
-  stage: 'Working | Waiting | Review | Blocked | Deferred | Verified', note: 'one line, 1-240 UTF-16 units',
+  stage: 'Working | Waiting | Review | Blocked | Deferred | Verified | Archived | Abandoned', note: 'one line, 1-240 UTF-16 units',
   'hideRevisions?': 'distinct positive progress revisions up to revision (array)',
   'review?': { reviewer: 'orchestrator | independent | operator', check: 'one line, 1-240 UTF-16 units',
     evidence: 'one line, 1-240 UTF-16 units' },

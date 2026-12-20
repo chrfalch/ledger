@@ -142,6 +142,12 @@ Use `edit-row` and `delete-row` only for unpromoted inline rows. Supply
 update the child task instead. A Verified child report counts toward
 parent progress. Preview and confirm the intended rows before removal.
 
+Use Archived for historical work with no confirmed outcome and Abandoned
+only for a known decision to stop. Both are hidden by default on the canvas.
+Neither implies verification. Deferred means work is still planned for later.
+To inspect an imported task, use `ledger-v2 --space SPACE v1-history TASK_ID`
+from any project. Read decisions and reports only on demand.
+
 For a requested v1 history migration, use an explicit destination. Run
 `ledger-v2 --space SPACE import-v1 --dry-run` from any project. This reads
 only the host-reviewed selection. If none is staged, request staging of
