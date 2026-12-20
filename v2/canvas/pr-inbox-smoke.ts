@@ -150,12 +150,29 @@ try {
   assert.equal(await badge.textContent(), '2');
   for (const step of ['Zoom out', 'Zoom in']) {
     await page.mouse.move(240, 200); await page.keyboard.down("Control"); await page.mouse.wheel(0, step === "Zoom out" ? 25 : -25); await page.keyboard.up("Control"); await page.waitForTimeout(200);
-    const relativeSize = await badge.evaluate(el => {
-      const title = el.parentElement!.querySelector('strong')!;
-      const scale = new DOMMatrix(getComputedStyle(el.closest(".react-flow__viewport")!).transform).a;
-      return el.getBoundingClientRect().height / (scale * parseFloat(getComputedStyle(title).fontSize));
+    const sizes = await badge.evaluate(el => {
+      const card = el.parentElement!;
+      const style = getComputedStyle(card);
+      const bounds = card.getBoundingClientRect();
+      const scale = new DOMMatrix(getComputedStyle(el.closest('.react-flow__viewport')!).transform).a;
+      const original = el.textContent;
+      try {
+        return ['2', '12', '123'].map(count => {
+          el.textContent = count;
+          const r = el.getBoundingClientRect();
+          return {
+            height: r.height / scale, width: r.width / scale,
+            dx: (r.x + r.width / 2 - bounds.x) / scale - parseFloat(style.borderLeftWidth) / 2,
+            dy: (r.y + r.height / 2 - bounds.y) / scale - parseFloat(style.borderTopWidth) / 2,
+          };
+        });
+      } finally { el.textContent = original; }
     });
-    assert.ok(Math.abs(relativeSize - 1.42) < 0.03, String(relativeSize));
+    for (const { height, dx, dy } of sizes) {
+      // A 1.5px border may be snapped to 1px by the browser.
+      assert.ok(Math.abs(height - 20) < .02 && Math.abs(dx) < .26 && Math.abs(dy) < .26, JSON.stringify(sizes));
+    }
+    assert.ok(Math.abs(sizes[0].width - 20) < .02 && sizes[1].width > 20 && sizes[2].width > sizes[1].width);
   }
   await badge.tap();
   await tip.getByText('ios ready').waitFor();

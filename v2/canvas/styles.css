@@ -122,7 +122,8 @@ h1, .card code, .folded strong { white-space: nowrap; text-overflow: ellipsis; o
   position: relative;
   height: 100%;
   background: var(--wash);
-  border: 1.5px solid color-mix(in srgb, var(--area) 65%, var(--border-strong));
+  --card-border: 1.5px;
+  border: var(--card-border) solid color-mix(in srgb, var(--area) 65%, var(--border-strong));
   border-radius: 12px;
   box-shadow: var(--shadow);
 }

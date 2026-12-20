@@ -24,11 +24,16 @@
 .card > .change-dot {
   position: absolute;
   z-index: 2;
-  left: 0;
-  top: 0;
-  /* Keep the count as legible as the title and clear the first status row. */
-  font-size: var(--card-title-size);
-  transform: translate(-55%, -65%);
+  /* Absolute offsets start inside the card border. Center on its stroke. */
+  left: calc(var(--card-border) / -2);
+  top: calc(var(--card-border) / -2);
+  display: grid;
+  place-items: center;
+  min-width: 20px;
+  height: 20px;
+  font-size: 14px;
+  line-height: 1;
+  transform: translate(-50%, -50%);
   box-shadow: 0 0 0 1.5px var(--surface);
 }
 .changed-children button {
