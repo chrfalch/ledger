@@ -148,11 +148,16 @@ Neither implies verification. Deferred means work is still planned for later.
 To inspect an imported task, use `ledger-v2 --space SPACE v1-history TASK_ID`
 from any project. Read decisions and reports only on demand.
 
-For a requested v1 history migration, use an explicit destination. Run
-`ledger-v2 --space SPACE import-v1 --dry-run` from any project. This reads
-only the host-reviewed selection. If none is staged, request staging of
-the named roots and repositories using `v2/migration/import-tree.md`.
-Never guess missing records or copy raw stores into chat. Review gaps,
+For a requested v1 history migration, use an explicit destination.
+Run `ledger-v2 --space SPACE import-v1 --dry-run` to inspect a prior stage.
+When asked to stage named roots, use `ledger-v2 schema stage-v1` and
+`ledger-v2 --space SPACE stage-v1 '{"roots":[{"repo":"owner/repo","slug":"root-task"}]}'`.
+The host reads only configured snapshots. If a snapshot is missing, ask
+for host setup. No client files are uploaded. A successful stage includes
+a preview. If staged is false, stop and resolve gaps. The previous stage
+may still be present. Only replace a reviewed stage intentionally using its
+result.selection as replace. Never guess missing records or copy raw stores
+into chat. Review gaps,
 external references, task changes, repositories and historical outcomes.
 After explicit approval of this preview only, use
 `ledger-v2 --space SPACE import-v1 --commit DIGEST`. Re-preview after a

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, createHash } from 'node:crypto';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, unlinkSync } from 'node:fs';
+import { statSync, chmodSync, mkdtempSync, mkdirSync, rmSync, writeFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import test, {type TestContext} from 'node:test';
@@ -35,7 +35,7 @@ function setup(t: TestContext) {
   return {dir,store,selection,put};
 }
 
-test('signed multi-repo history preview, import, evidence and repeat from an independent client',async t => {
+async function signed(t: TestContext) {
   const {dir,store,selection}=setup(t);
   const {publicKey,privateKey}=generateKeyPairSync('ed25519');
   const key=createHash('sha256').update(publicKey.export({type:'spki',format:'der'})).digest('hex');
@@ -47,6 +47,50 @@ test('signed multi-repo history preview, import, evidence and repeat from an ind
   const call=(...args:string[])=>dispatch(url,'other',['--space','s',...args],dir,'all-spaces-planning',{});
   const preview=()=>call('import-v1','--dry-run');
   const commit=(digest:string)=>call('import-v1','--commit',digest);
+  return {dir,store,selection,call,preview,commit,grants,url};
+}
+
+test('a signed planner stages named roots without writing the board or overwriting another preview',async t => {
+  const {dir,store,selection,call,preview,commit,grants,url}=await signed(t);
+  const {roots,stores,aliases}=selection;
+  const stage=(input:object)=>call('stage-v1',JSON.stringify(input));
+  const config=grants+'.sources.json';
+  const file=grants+'.history-s.json';
+  await assert.rejects(dispatch(url,'s',['stage-v1','{}'],dir,'all-spaces-planning',{}),/--space/);
+  await assert.rejects(dispatch(url,'s',['--space','s','stage-v1','{}'],dir,'selected-planning',{}),/all-spaces/);
+  await assert.rejects(stage({roots,stores}),/Expected stage-v1/);
+  await assert.rejects(stage({roots,archives:{'a/app:child':'../foo.json'}}),/Expected stage-v1/);
+  await assert.rejects(stage({roots}),/Register each/);
+  store.apply({action:'rename-space',operation:'repos',spaceId:'s',revision:1,title:'Space',repositories:['a/app','b/lib']});
+  await assert.rejects(stage({roots}),/No accessible/);
+  writeFileSync(config,JSON.stringify({stores,aliases}),{mode:0o600});
+  chmodSync(config,0o644);
+  await assert.rejects(stage({roots}),/No accessible/);
+  chmodSync(config,0o600);
+  const before=store.view('s');
+  const first=await stage({roots});
+  assert.equal(first.staged,true);
+  assert.equal(first.result.tasks.length,5);
+  assert.doesNotMatch(JSON.stringify(first),/private/);
+  assert.equal(statSync(file).mode & 0o777,0o600);
+  assert.equal((await stage({roots})).unchanged,true);
+  const missing=await stage({roots:[{repo:'a/app',slug:'absent'}]});
+  assert.equal(missing.staged,false);
+  assert.match(missing.result.gaps[0],/Missing record/);
+  const smaller={roots:roots.slice(0,1)};
+  await assert.rejects(stage(smaller),/Stale selection/);
+  assert.deepEqual((await preview()).result,first.result);
+  const second=await stage({...smaller,replace:first.result.selection});
+  assert.equal(second.result.tasks.length,2);
+  await assert.rejects(commit(first.result.digest),/409/);
+  await assert.rejects(stage({roots,replace:first.result.selection}),/Stale selection/);
+  assert.deepEqual(store.view('s'),before);
+  await commit(second.result.digest);
+  assert.deepEqual((await preview()).result.changes,[]);
+});
+
+test('signed multi-repo history preview, import, evidence and repeat from an independent client',async t => {
+  const {store,selection,call,preview,commit,grants}=await signed(t);
   await assert.rejects(preview(),/No private history/);
   await assert.rejects(call('import-v1','--commit','../foo'),/Expected/);
   const source=stageHistory(selection);
@@ -103,6 +147,7 @@ test('a late cycle rolls back tasks, historical evidence and repository changes'
 test('explicit archive choice, external reference, identical snapshots and empty root preview', t => {
   const {store,selection,dir,put}=setup(t);
   put('a/app','backlog','root',{children:[{slug:'child',suffix:''},{slug:'external',main:'/old/ext',suffix:''}]});
+  assert.match(stageHistory(selection).gaps.join(' '),/2026-09-01-child.json, 2026-10-10-child.json/);
   const selected={...selection,stores:[dir,dir],archives:{'a/app:child':'2026-10-10-child.json'},
     checkouts:{'/old/ext':'c/ext'},external:['c/ext:external']};
   const source=stageHistory(selected);
@@ -135,9 +180,11 @@ test('trusted host CLI uses the same staged selection and evidence with an expli
   const {dir,selection}=setup(t);
   const db=join(dir,'host.sqlite');
   const host=PlanningStore.create(db);
-  host.apply({action:'create-space',operation:'new',title:'Space',spaceId:'s'});
+  host.apply({action:'create-space',operation:'new',title:'Space',spaceId:'s',repositories:['a/app','b/lib']});
   host.close();
-  writeFileSync(join(dir,'planning-grants.json.history-s.json'),JSON.stringify(stageHistory(selection)),{mode:0o600});
+  writeFileSync(join(dir,'planning-grants.json.sources.json'),JSON.stringify({stores:selection.stores,aliases:selection.aliases}),{mode:0o600});
+  const staged=runLocal([db,'s','--space','s','stage-v1','-'],{},()=>JSON.stringify({roots:selection.roots}));
+  assert.ok('data' in staged && (staged.data as {staged:boolean}).staged);
   const call=(...args:string[]) => {
     const result=runLocal([db,'other','--space','s',...args]);
     assert.ok('data' in result);

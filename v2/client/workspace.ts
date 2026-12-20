@@ -1,5 +1,6 @@
 import { observedPrs } from '../server/pr-inbox.js';
 import { applyPrEdit, inspectPrLinks } from './pr-links.js';
+import { stageRequest } from '../migration/stage-request.js';
 import { stagedHistory } from '../migration/history.js';
 import { schema } from '../everywhere/client.mjs';
 import { readFileSync } from 'node:fs';
@@ -83,6 +84,7 @@ Commands (planning only — no task launches or execution):
   schema [VERB [ACTION]]  Show offline planning fields and examples
   pr-links TASK_ID      Inspect PR links, revisions and handoff
   apply JSON|-          Apply one low-level planning command
+  --space SPACE stage-v1 JSON|-    Stage named roots and preview without importing
   --space SPACE import-v1 --dry-run | --commit DIGEST  Preview or apply staged history
   --space SPACE v1-history TASK_ID  Read an imported task's historical evidence
   report-history TASK_ID  Audit all progress revisions including hidden reports
@@ -413,9 +415,17 @@ export function runLocal(
   }
 
   const [action, ...args] = positionals;
-  if (action === 'import-v1' || action === 'v1-history') {
+  if (action === 'stage-v1' || action === 'import-v1' || action === 'v1-history') {
     if (!spaceOverride || canvasRef || revision !== undefined || limit !== undefined || before !== undefined)
       throw Error('Use --space SPACE for v1 history');
+    if (action === 'stage-v1') {
+      if (dryRun || args.length !== 1) throw Error('Expected stage-v1 JSON|-');
+      const input = args[0] === '-' ? readStdin() : args[0];
+      const store = PlanningStore.open(file);
+      try {
+        return { data: stageRequest(store, join(dirname(file),'planning-grants.json'), resolveSpace(store,spaceOverride).id, input) };
+      } finally { store.close(); }
+    }
     const read = action === 'v1-history';
     if (read ? dryRun || args.length !== 1 : dryRun ? args.length !== 0 :
         args.length !== 2 || args[0] !== '--commit' || !/^[a-f0-9]{64}$/.test(args[1]))

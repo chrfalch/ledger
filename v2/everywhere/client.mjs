@@ -14,6 +14,12 @@ const validId = value => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.t
 // diagnostics or fixed vocabulary, even for authenticated JSON responses.
 const requirementRule = 'One per category, e.g. repo.owner.name, runtime.node22, tool.xcode, tool.xcode=27.3 (exact) or tool.xcode>=27.3 (minimum). Use 1–3 numeric version components with 1–3 digits each and no leading zeros.';
 const knownErrors = new Set([
+  'Expected stage-v1 roots with repo and slug. See schema stage-v1.',
+  'Stale selection. Preview the existing stage before replacing it.',
+  'No accessible private v1 snapshots configured on the host',
+  'Register each root repository on the destination space before staging',
+  'Cannot collect v1 history. Check snapshot records and repository mappings.',
+  'History exceeds 16 MiB. Select fewer roots.',
   'No private history staged for this space', 'Resolve history gaps before importing', 'Stale history preview', 'Invalid staged history',
   'Stale progress revision', 'Stale revision', 'Operation reused with different inputs',
   'Invalid action', 'Invalid ID', 'Invalid title', 'Invalid position', 'Invalid kind',
@@ -185,9 +191,16 @@ export async function dispatch(origin, defaultSpace, args, root, profile, env = 
   }
   const spaceOverride = args[0] === '--space';
   args = resolved.args;
-  if (args[0] === 'import-v1' || args[0] === 'v1-history') {
+  if (args[0] === 'stage-v1' || args[0] === 'import-v1' || args[0] === 'v1-history') {
     if (profile !== 'all-spaces-planning') throw Error('Requires all-spaces planning');
     if (!spaceOverride || explicit) throw Error('Specify --space SPACE explicitly for v1 history');
+    if (args[0] === 'stage-v1') {
+      if (args.length !== 2 || args[1].startsWith('--')) throw Error('Expected stage-v1 JSON|-');
+      const input = args[1] === '-' ? readFileSync(0, 'utf8') : args[1];
+      const response = await signedWorkspace(origin, resolved.space, args[0], input, root, false);
+      check(typeof response?.staged === 'boolean' && typeof response.result?.digest === 'string');
+      return response;
+    }
     if (args[0] === 'v1-history') {
       if (args.length !== 2 || !validId(args[1])) throw Error('Expected v1-history TASK_ID');
       return signedWorkspace(origin, resolved.space, args[0], args[1], root, false);
@@ -573,11 +586,19 @@ const knownFields = new Set(['action', 'repo', ...Object.keys(prKey), 'operation
 export function schema(args = []) {
   args = args.flatMap(arg => arg.trim().split(/\s+/));
   const [command, name] = args;
-  const usage = 'schema [apply|update-tree [ACTION] | create-tree | report | pr-links | import-v1 | v1-history]';
-  const commands = ['apply', 'update-tree', 'create-tree', 'report', 'pr-links', 'import-v1', 'v1-history'];
+  const usage = 'schema [apply|update-tree [ACTION] | create-tree | report | pr-links | stage-v1 | import-v1 | v1-history]';
+  const commands = ['apply', 'update-tree', 'create-tree', 'report', 'pr-links', 'stage-v1', 'import-v1', 'v1-history'];
+  if (args.length === 1 && command === 'stage-v1') return {
+    usage:'--space SPACE stage-v1 JSON|-',
+    example:{roots:[{repo:'owner/repo',slug:'root-task'}]},
+    roots:'1–64 roots in repositories registered on this space. Requires all-spaces planning and host-configured snapshots.',
+    'archives?':{'owner/repo:slug':'YYYY-MM-DD-slug.json'},
+    'external?':['owner/repo:slug'],
+    'replace?':'Only after reviewing the previous stage, pass its result.selection from import-v1 --dry-run.',
+    result:'Gaps leave the previous stage intact. If staged, review result and obtain explicit approval before import-v1 --commit DIGEST.' };
   if (args.length === 1 && command === 'import-v1') return {
     usage:'--space SPACE import-v1 --dry-run | --commit DIGEST',
-    source:'Host-reviewed selection for this space only. Review gaps and changes before committing. Requires all-spaces planning.' };
+    source:'Preview a selection for this space only. Use stage-v1 if missing. Review gaps and changes before committing. Requires all-spaces planning.' };
   if (args.length === 1 && command === 'v1-history') return {usage:'--space SPACE v1-history TASK_ID'};
   if (!args.length) return { usage, commands, apply: Object.keys(applyShapes), 'update-tree': Object.keys(updateShapes),
     preview: '[--space SPACE] COMMAND --dry-run JSON|- (all-spaces-planning)' };

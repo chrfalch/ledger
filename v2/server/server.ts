@@ -1,3 +1,4 @@
+import { stageRequest } from '../migration/stage-request.js';
 import { stagedHistory } from '../migration/history.js';
 import { workspace } from '../client/workspace.js';
 import { applySignedTree } from './signed-tree.js';
@@ -378,6 +379,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
         if (proposal.action === 'workspace') {
           if (!store.listSpaces().some(space => space.id === proposal.spaceId)) throw new RequestError(404, 'Unknown space');
           if (proposal.verb === 'check') return { access: 'all-spaces', spaceId: proposal.spaceId };
+          if (proposal.verb === 'stage-v1') return stageRequest(store, grantFile!, proposal.spaceId, proposal.argument);
           if (proposal.verb === 'import-v1') {
             if (proposal.dryRun ? proposal.argument !== undefined : !/^[a-f0-9]{64}$/.test(proposal.argument ?? ''))
               throw new RequestError(400, 'Expected history preview or commit digest');
@@ -401,7 +403,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       if (error instanceof PlanningGraphError) throw new RequestError(400, 'This change would create a cycle');
       const message = error.message;
       const status = message.startsWith('Unknown ') ? 404 :
-        /^(Stale history preview|Stale (?:(?:progress|space) )?revision|Operation reused|.* already exists)/.test(message) ? 409 : 400;
+        /^(Stale selection|Stale history preview|Stale (?:(?:progress|space) )?revision|Operation reused|.* already exists)/.test(message) ? 409 : 400;
       throw new RequestError(status, message);
     }
     json(response, 200, result);

@@ -10,9 +10,10 @@ import { checkedAliases } from '../../tools/ledger/store.js';
 import { FLEET_FILE } from '../../tools/ledger/fleet.js';
 import type { Dependency } from '../../tools/ledger/format.js';
 import { parseArchiveName } from '../../tools/ledger/paths.js';
-import { ownNotes, parseRecord, type TaskRecord } from '../../tools/ledger/record.js';
+import { parseRecord } from '../../tools/ledger/record.js';
 
-export type ArchivedOutcome = 'completed' | 'abandoned' | 'unknown';
+import { classifyArchivedOutcome, type ArchivedOutcome } from './archive-outcome.js';
+export { classifyArchivedOutcome, type ArchivedOutcome } from './archive-outcome.js';
 export type DependencyFlag = 'missing' | 'ambiguous' | 'archived-abandoned' | 'archived-unknown';
 export type ReplicaFlag = 'unavailable' | 'exclusion-unproven' | 'unpushed-commits' | 'behind-remote' | 'dirty-worktree' | 'merge-conflict' | 'unique-aliases' | 'unique-evidence';
 export type Place = 'active' | 'backlog' | 'archive';
@@ -23,7 +24,7 @@ export type DependencyResolution = { consumerId: string; originalRef: Dependency
 export type ReplicaInventory = { id: string; confirmed: boolean; reasons: ReplicaFlag[]; head?: string; localOnlyCommits: number; dirtyPaths: string[]; uniqueAliases: Record<string, string>; uniqueEvidence: Record<string, string> };
 export type MigrationInventory = { tasks: InventoryTask[]; aliases: Record<string, string>; evidenceDigests: Record<string, string>; dependencies: DependencyResolution[]; unresolvedDependencies: DependencyResolution[]; cycles: string[][]; replicas: ReplicaInventory[]; unconfirmedReplicas: ReplicaInventory[]; unreadable: string[]; hiddenMarkdown: string[]; activationBlocked: boolean };
 
-const ABANDON_NOTE = /^\d{4}-\d{2}-\d{2} abandoned: /, PLACES: readonly Place[] = ['active', 'backlog', 'archive'];
+const PLACES: readonly Place[] = ['active', 'backlog', 'archive'];
 
 function resolveSafe(target: string): string {
   let cur = path.resolve(target);
@@ -41,13 +42,6 @@ export function assertDisposable(fixtureRoot: string, target: string, label: str
   if (root === tmp || !root.startsWith(`${tmp}${path.sep}`)) throw new Error(`fixtureRoot must be disposable under ${tmp}`);
   if (resolved !== root && !resolved.startsWith(`${root}${path.sep}`)) throw new Error(`${label} escapes disposable fixtureRoot`);
   return resolved;
-}
-
-export function classifyArchivedOutcome(record: TaskRecord): { outcome: ArchivedOutcome; reason: string } {
-  const abandoned = ownNotes(record).some((line) => ABANDON_NOTE.test(line)), done = record.status?.value === 'done' && record.lost === undefined;
-  if (abandoned && done) return { outcome: 'unknown', reason: 'conflicting-done-and-abandon' };
-  if (abandoned) return { outcome: 'abandoned', reason: 'abandon-note' };
-  return done ? { outcome: 'completed', reason: 'status-done' } : { outcome: 'unknown', reason: record.lost ? 'lost-task' : 'unproven-legacy-archive' };
 }
 
 function strictAliases(file: string, required: boolean) {

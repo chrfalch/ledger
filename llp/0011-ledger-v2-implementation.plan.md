@@ -542,7 +542,9 @@ An archive entry alone never proves completion. Use Archived when the
 outcome is uncertain, Abandoned for confirmed abandonment and Verified for
 confirmed completion. Hide Archived and Abandoned by default with explicit
 state filters to reveal them. Deferred work remains in the backlog. An all-spaces planner
-may preview a host-staged selection remotely in an existing space, then
+may stage named roots from explicitly configured host snapshots in an
+existing space with registered repositories. Preserve the previous stage
+on gaps and require its selection hash for replacement. Preview remotely, then
 apply the reviewed digest atomically after approval. Require a repeat
 preview with zero changes. Never expose a remote filesystem selector.
 

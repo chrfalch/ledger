@@ -64,7 +64,7 @@ export function importHistory(store: PlanningStore, spaceId: string, source: His
         if (!edge || 'removed' in edge) gaps.push('Changed prerequisite: ' + task.key);
       }
     }
-    const result = { digest, tasks, changes, gaps, repositories:[...repositories] };
+    const result = { digest, selection:hash(source), tasks, changes, gaps, repositories:[...repositories] };
     if (gaps.length) {
       if (commit !== undefined) throw Error('Resolve history gaps before importing');
       return result;
@@ -97,16 +97,20 @@ export function importHistory(store: PlanningStore, spaceId: string, source: His
   return commit === undefined ? store.preview(execute) : { dryRun:false, result:store.writeBatch(execute) };
 }
 
-// Only a host-reviewed file next to the grants. The client cannot choose a path.
+export function privateJSON(file: string, limit = 16 * 1024 * 1024): unknown {
+  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.uid !== process.getuid?.() || stat.size > limit || (stat.mode & 0o077)) throw Error();
+    return JSON.parse(readFileSync(fd,'utf8'));
+  } finally { closeSync(fd); }
+}
+
+export const historyFile = (grantFile: string, space: string) => grantFile + '.history-' + space + '.json';
+
 export function stagedHistory(store: PlanningStore, grantFile: string, space: string, digest?: string) {
   let source: History;
-  try {
-    const fd = openSync(grantFile + '.history-' + space + '.json', constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    try {
-      const stat = fstatSync(fd);
-      if (!stat.isFile() || stat.uid !== process.getuid?.() || stat.size > 16 * 1024 * 1024 || (stat.mode & 0o077)) throw Error();
-      source = JSON.parse(readFileSync(fd,'utf8'));
-    } finally { closeSync(fd); }
-  } catch { throw Error('No private history staged for this space'); }
+  try { source = privateJSON(historyFile(grantFile,space)) as History; }
+  catch { throw Error('No private history staged for this space'); }
   return importHistory(store,space,source,digest);
 }

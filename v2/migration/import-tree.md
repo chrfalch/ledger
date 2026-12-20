@@ -34,7 +34,41 @@ Waiting, Verified, Deferred and Blocked. These are historical observations.
 No PR refresh, launch, approval, or archive
 classification occurs. Keep the original data for anything outside this scope.
 
-## Full history across repositories
+## Stage from an enrolled machine (0.14+)
+
+One-time host setup grants **every all-spaces planner** access to select
+trees from the configured snapshots. Only include snapshots appropriate
+for those planners. Keep the destination backed up. Next to the host grant
+file, create `planning-grants.json.sources.json` owned by the service user
+with mode 0600. Use absolute paths to frozen snapshot directories containing
+active, backlog or archive. Include all required replicas. Optional
+`aliases` and `checkouts` use the selection format below.
+
+```json
+{"stores":["/private/snapshots/first","/private/snapshots/second"]}
+```
+
+Register the repositories on the destination space. From any enrolled
+all-spaces planner, name the roots explicitly. The client sends identifiers
+only. The host cannot see snapshots available only on the client.
+
+```sh
+ledger-v2 schema stage-v1
+ledger-v2 --space demo stage-v1 '{"roots":[{"repo":"owner/app","slug":"release"}]}'
+ledger-v2 --space demo import-v1 --dry-run
+```
+
+Staging writes a private selection and previews against the destination
+without changing tasks. Missing or conflicting records return `staged:false`
+and leave any previous stage intact. Never commit a previous stage as a
+fallback. Review the existing preview before intentionally replacing it
+with `"replace":"<result.selection>"` in the next request. Approval applies
+only to the exact `result.digest` for the selected history and destination.
+After approval use `import-v1 --commit DIGEST` with the same space and
+repeat the preview to verify zero changes. Withdraw staged files separately
+when finished. Removing the sources file stops new remote collections.
+
+## Manual host staging across repositories
 
 Use Ledger Everywhere 0.13 or later. The canvas host stages an explicit
 selection once. A signed all-spaces planner can then preview and apply it
