@@ -146,6 +146,8 @@ function workMark({ kind, label }: Detail): Mark {
   switch (kind ?? label) {
     case 'question': return ['question', 'Question', 'amber'];
     case 'instruction': return ['checklist', 'Instruction', 'blue'];
+    case 'decision': return ['code-review', 'Decision needed', 'amber'];
+    case 'blocked': return ['alert', 'Blocked', 'red'];
     case 'ready': return ['play', 'Ready', 'teal'];
     default: return ['bell', label, 'neutral'];
   }

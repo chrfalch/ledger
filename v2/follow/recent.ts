@@ -1,3 +1,4 @@
+import { quietDelivery } from './quiet.js';
 import { routePulls } from './routing.js';
 import { closeSync, lstatSync, openSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
@@ -83,7 +84,9 @@ function candidates(s: HistorySources, space: string, task: string, limit: numbe
         ${before ? 'AND c.cursor < ?' : ''} ${pr ? 'AND c.cursor IN (SELECT value FROM json_each(?))' : ''}
       ORDER BY c.cursor DESC LIMIT ?`;
     for (const n of db.prepare(sql).iterate('task:' + task, task, ...(before ? [before] : []), ...(pr ? [JSON.stringify(pr)] : []), limit)) {
-      rows.push({ ...pullDetail(n, links), seen: !!n.seen });
+      const event = pullDetail(n, links);
+      if (quietDelivery({ ...n, task }, links)) event.detail.quiet = true;
+      rows.push({ ...event, seen: !!n.seen });
     }
   });
   return rows;
@@ -111,6 +114,11 @@ export function replayWait(s: Sources, space: string, task: string, cursor: numb
     seen: !!notice.seen, wait: waitState(row.detail) };
 }
 
+export function currentAttention(store: PlanningStore, space: string, task: string) {
+  return store.attention(space).filter(row => row.task === task)
+    .map(({ kind, text, at }) => ({ kind, text, observedAt: at }));
+}
+
 // Page one journal at a time. Filter before limiting so an old open question
 // remains discoverable even after many newer notices. Keep private IDs internal.
 export function historyPage(s: HistorySources, space: string, task: string, journal: Journal, before?: number) {
@@ -121,6 +129,7 @@ export function historyPage(s: HistorySources, space: string, task: string, jour
   if (more) rows.pop();
   if (s.handledFile) applyHandled(s.handledFile, task, rows);
   return {
+    ...(journal === 'work' && !before && { attention: currentAttention(s.store, space, task) }),
     items: rows.map(({ cursor, detail, seen, times }) => ({ cursor, seen, ...detail, ...times,
       ...(detail.kind === 'question' && { wait: waitState(detail) }) })),
     before: more ? rows.at(-1)!.cursor : null,

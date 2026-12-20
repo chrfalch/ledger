@@ -7,8 +7,14 @@ import { access } from '../follow/work.js';
 import { pullDetail, pullReference, workDetail, type Projected, type PullReference } from '../follow/detail.js';
 import { applyHandled } from '../follow/recent.js';
 import { FollowStore } from '../follow/store.js';
+import { quietDelivery } from '../follow/quiet.js';
 
-export type Receipt = { task: string; work: number; pr: number };
+export type Receipt = { task: string; work: number; pr: number; attention?: number[] };
+
+export function attentionDetail(row: ReturnType<PlanningStore['attention']>[number]) {
+  const label = { ready: 'Ready', blocked: 'Blocked', decision: 'Decision' }[row.kind];
+  return { kind: row.kind, label, text: row.text, observedAt: row.at };
+}
 export type { Detail } from '../follow/detail.js';
 export type Sources = { store: PlanningStore; inboxFile?: string; workFile?: string; handledFile?: string };
 const id = (key: unknown): key is string => typeof key === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(key);
@@ -78,6 +84,7 @@ export function changes({ store, inboxFile, workFile, handledFile }: Sources, ta
     for (const n of db.prepare(unseen + ' ORDER BY c.cursor').iterate()) {
       const task = String(n.task);
       if (target && target !== task) continue;
+      if (quietDelivery(n, links)) continue;
       add(task, 'pr', Number(n.cursor));
       if (target) rows.push(pullDetail(n, links));
     }
@@ -88,16 +95,27 @@ export function changes({ store, inboxFile, workFile, handledFile }: Sources, ta
     }
   });
   if (target && handledFile) applyHandled(handledFile, target, rows);
-  const spaces = placements.map(s => ({
-    space: s.id, items: [...tasks.values()].filter(t => placed(store, s.id, t.task)),
-  })).filter(s => s.items.length);
-  return { spaces, details: rows.map(r => r.detail), ...(references.length && { references }) };
+  // Progress is local to a space even when the same task has multiple placements.
+  const details = rows.map(r => r.detail);
+  const attention = store.attention(space);
+  const spaces = placements.map(s => {
+    const local = new Map([...tasks].filter(([task]) => placed(store, s.id, task)));
+    for (const row of attention) {
+      if (row.space !== s.id || (target && target !== row.task) || !placed(store, s.id, row.task)) continue;
+      const item = local.get(row.task) ?? { task: row.task, work: 0, pr: 0 };
+      local.set(row.task, { ...item, attention: [...(item.attention ?? []), row.id] });
+      if (target) details.push(attentionDetail(row));
+    }
+    return { space: s.id, items: [...local.values()] };
+  }).filter(s => s.items.length);
+  return { spaces, details, ...(references.length && { references }) };
 }
 
 export function clearChanges({ store, inboxFile, workFile }: Sources, input: unknown) {
   const { space, items } = input as { space: string; items: Receipt[] };
   if (!id(space) || !Array.isArray(items) || Object.keys(input as object).length !== 2 ||
-      !items.every(r => r && id(r.task) && Object.keys(r).length === 3 &&
+      !items.every(r => r && id(r.task) && Object.keys(r).every(k => ['task', 'work', 'pr', 'attention'].includes(k)) &&
+        (r.attention === undefined || (Array.isArray(r.attention) && r.attention.every(n => Number.isSafeInteger(n) && n > 0))) &&
         [r.work, r.pr].every(c => Number.isSafeInteger(c) && c >= 0) && placed(store, space, r.task))) {
     throw Error('Invalid receipt');
   }
@@ -117,14 +135,16 @@ export function clearChanges({ store, inboxFile, workFile }: Sources, input: unk
   if (items.some(r => r.pr)) {
     if (!inboxFile || !lstatSync(inboxFile).isFile()) throw Error('Missing PR updates');
     pulls(inboxFile, true, db => {
-      routeChanges(db, store.readPrRequirements(space).links);
+      const { links } = store.readPrRequirements(space);
+      routeChanges(db, links);
       const mark = db.prepare('INSERT OR IGNORE INTO github_reads(reader,cursor) VALUES (?,?)');
       for (const n of db.prepare(unseen + ' ORDER BY c.cursor').all()) {
         const r = limits.get(String(n.task));
-        if (r && Number(n.cursor) <= r.pr) mark.run('task:' + r.task, n.cursor);
+        if (r && Number(n.cursor) <= r.pr && !quietDelivery(n, links)) mark.run('task:' + r.task, n.cursor);
       }
     });
   }
+  for (const r of items) if (r.attention?.length) store.acknowledgeAttention(r.task, r.attention, space);
   return { seen: true };
 }
 

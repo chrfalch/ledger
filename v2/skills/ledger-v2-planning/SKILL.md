@@ -549,6 +549,12 @@ with evidence after checking, Working for active fixes, Deferred for queued
 follow-up or Blocked with the missing prerequisite. Omit `review` on those
 reports. Neither a report nor a passing test approves a protected action.
 
+Use `changes` for current attention. In `selected-changes`, check each
+task's `attention` alongside the recorded work and PR history. An expected
+success marked `quiet` remains historical even if unseen. A Ready signal
+means the task prerequisites cleared. Check the task's remaining constraints
+and permissions before acting. Acknowledgement never starts or verifies work.
+
 At handoff, check the delivery task and its parent in the shared space.
 Report Blocked with a resume check when quota or access stops work.
 For delivery PRs, confirm the actual requirement with `pr-links` after

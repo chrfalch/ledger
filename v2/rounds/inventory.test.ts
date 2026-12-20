@@ -196,3 +196,33 @@ test('folded children prevent duplicates, unrelated spaces stay private and no u
   assert.throws(() => inventory(sources, 'missing', repo, repoId), /Unknown/);
   assert.match(inventory({ store }, spaceId, repo, repoId).gaps[0], /journal/);
 });
+
+test('a delivery merge stays in inventory and only its verified task unlocks the next step', (t) => {
+  const { store, follow, read, sources } = fixture(t);
+  const next = 'shared-layout';
+  store.apply({ action: 'add-dependency', taskId: next, dependsOn: taskId, revision: 0, operation: 'edge' });
+  const report = { spaceId, agent: 'Codex', itemId: taskId, note: 'test' };
+  store.report({ ...report, stage: 'Waiting', revision: 0 });
+  const open = { at: Date.now() - 100, state: 'open' as const, base: 'main', head: 'a'.repeat(40),
+    checks: 'SUCCESS', comments: 'none', reviews: 'none', draft: false, merged: false };
+  follow.follow(ref);
+  follow.observe(ref, open);
+  store.applyPrRequirement({
+    action: 'link-pr', spaceId, taskId, kind: 'delivery', base: 'main',
+    revision: 0, pr: { ...ref, forge: 'github.com' }, operation: 'link',
+  }, () => follow.cursor());
+  follow.observe(ref, { ...open, at: Date.now(), state: 'merged', merged: true });
+  assert.equal(read().links.length, 1);
+  assert.deepEqual(read().unread, []);
+  store.report({ ...report, stage: 'Verified', revision: 1 });
+  const [ready] = read().unread;
+  assert.equal(ready.task, next);
+  assert.deepEqual(ready.attention, [store.attention(spaceId)[0].id]);
+  assert.match(ready.summaries[0], /^Ready/);
+  assert.deepEqual(inventory(sources, 'release', repo, repoId).unread, []);
+  postNotice(sources.workFile, { space: spaceId, task: next, message: 'private', kind: 'instruction', id: 'n' });
+  assert.equal(read().unread[0].count, 2);
+  store.report({ ...report, itemId: next, stage: 'Working', revision: 0 });
+  assert.equal(read().unread[0].count, 1);
+  assert.deepEqual(read().unread[0].summaries, ['Work · instruction']);
+});

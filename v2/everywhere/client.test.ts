@@ -234,10 +234,14 @@ test('selected changes preserve unread state, include seen updates and reject se
   assert.deepEqual((await read()).tasks, []);
   store.canvases.sync('a'.repeat(32), 's', { revision: 0, itemIds: ids });
   for (let i = 0; i < 4; i++) postNotice(work, { id: 'n' + i, task: 'a', space: 's', kind: 'ready', message: 'Message ' + i });
+  store.report({ spaceId: 's', itemId: 'a', revision: 0, stage: 'Blocked', note: 'Access needed', agent: 'Agent' });
   see(work, 4, () => true);
   const before = pending(work);
   const result = await read();
   assert.deepEqual(result.remaining, ['f']);
+  assert.equal(result.tasks[0].attention[0].kind, 'blocked');
+  assert.deepEqual(result.tasks[1].attention, []);
+  assert.equal(store.attention().length, 1);
   assert.equal(result.tasks.length, 5);
   assert.equal(result.tasks[0].work.events.length, 3);
   assert.equal(result.tasks[0].work.more, true);

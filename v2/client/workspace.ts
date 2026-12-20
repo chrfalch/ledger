@@ -8,7 +8,7 @@ import { preference } from '../preferences/store.js';
 import { githubArgs, workflowArgs, schema, preferenceArgs, publishPreferences } from '../everywhere/client.mjs';
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
-import { recent, handle } from '../follow/recent.js';
+import { currentAttention, recent, handle } from '../follow/recent.js';
 import { PlanningStore } from '../core/planning.js';
 import { canvasTarget, reference } from './canvas.js';
 import type { CanvasSnapshot } from '../core/canvas-registry.js';
@@ -564,7 +564,7 @@ export function runLocal(
       const tasks = itemIds.map(task => {
         const title = store.get(task)!.title;
         return { task, title, link: formatTaskLink(space.id, task, title, canvasUrl),
-          events: recent(sources, space.id, task) };
+          attention: currentAttention(store, space.id, task), events: recent(sources, space.id, task) };
       });
       if (revision !== currentSelection(store, canvas, space.id).revision) throw Error('Selection changed, read selected-changes again');
       return { data: { space: space.id, canvasIdentity: canvas!.identity, revision, tasks } };
