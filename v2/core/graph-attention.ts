@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { readNpmObservation } from '../follow/npm-observer.js';
 import { displayStage } from './parent-progress.js';
 import type { SpaceView } from './planning.js';
 import type { Report, Update } from './progress.js';
@@ -28,20 +29,30 @@ export function acknowledgeAttention(db: DatabaseSync, task: string, ids: number
 }
 
 function resolve(db: DatabaseSync, space: string, task: string) {
-  if (exists(db)) db.prepare('UPDATE graph_attention SET resolved=1 WHERE space=? AND task=? AND resolved=0')
+  if (!exists(db)) return;
+  const filter = supportsIncidents(db) ? 'AND source IS NULL' : '';
+  db.prepare(`UPDATE graph_attention SET resolved=1 WHERE space=? AND task=? AND resolved=0 ${filter}`)
     .run(space, task);
 }
 
 type Cause = { id: string; reason: 'blocked' | 'regressed' };
 
-function raise(db: DatabaseSync, space: string, task: string, kind: Attention['kind'], text: string, causes?: Cause[]) {
-  resolve(db, space, task);
+function supportsIncidents(db: DatabaseSync) {
+  return !!db.prepare("SELECT 1 FROM pragma_table_info('graph_attention') WHERE name='source'").get();
+}
+
+function ensureAttention(db: DatabaseSync) {
   db.exec(`CREATE TABLE IF NOT EXISTS graph_attention (
     id INTEGER PRIMARY KEY AUTOINCREMENT, space TEXT NOT NULL, task TEXT NOT NULL,
     kind TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL, causes TEXT,
     seen INTEGER NOT NULL DEFAULT 0, resolved INTEGER NOT NULL DEFAULT 0
   ) STRICT;
   CREATE UNIQUE INDEX IF NOT EXISTS graph_attention_current ON graph_attention(space,task) WHERE resolved=0`);
+}
+
+function raise(db: DatabaseSync, space: string, task: string, kind: Attention['kind'], text: string, causes?: Cause[]) {
+  resolve(db, space, task);
+  ensureAttention(db);
   db.prepare('INSERT INTO graph_attention(space,task,kind,text,at,causes) VALUES (?,?,?,?,?,?)')
     .run(space, task, kind, text, Date.now(), causes ? JSON.stringify(causes) : null);
 }
@@ -106,7 +117,7 @@ export function reported(db: DatabaseSync, input: Report,
       if (!causes.length) continue;
       // Carry forward unresolved regressions when a second prerequisite fails.
       const old = exists(db) && db.prepare(`SELECT causes FROM graph_attention
-        WHERE space=? AND task=? AND resolved=0 AND seen=0`).get(space, task);
+        WHERE space=? AND task=? AND resolved=0 AND seen=0 AND causes IS NOT NULL`).get(space, task);
       if (old && old.causes) for (const cause of JSON.parse(String(old.causes)) as Cause[]) {
         if (activeCause(gate, cause) && !causes.some(c => c.id === cause.id)) causes.push(cause);
       }
@@ -141,9 +152,62 @@ export function reconcileEdits(db: DatabaseSync, affected: string | null, read: 
   if (!exists(db)) return;
   db.exec(`UPDATE graph_attention SET resolved=1 WHERE resolved=0 AND NOT EXISTS
     (SELECT 1 FROM placements WHERE spaceId=space AND itemId=task AND removed=0)`);
+  if (supportsIncidents(db)) db.exec(`UPDATE graph_attention SET resolved=1 WHERE resolved=0
+    AND source IS NOT NULL AND NOT EXISTS (
+      SELECT 1 FROM npm_links n WHERE n.taskId=task AND n.removed=0 AND n.kind='delivery'
+        AND source='npm:' || n.name || '@' || n.version)`);
   for (const row of db.prepare(`SELECT DISTINCT space FROM graph_attention
     WHERE causes IS NOT NULL AND resolved=0 AND (? IS NULL OR space=?)`).all(affected, affected)) {
     const space = String(row.space);
     retire(db, space, read(space));
+  }
+}
+
+// Keep one independent receipt per required release and placement. Migrate
+// only on the first incident, preserving every existing receipt ID and ack.
+function ensureIncidents(db: DatabaseSync) {
+  ensureAttention(db);
+  db.exec(`ALTER TABLE graph_attention ADD COLUMN source TEXT;
+    DROP INDEX graph_attention_current;
+    CREATE UNIQUE INDEX graph_attention_current ON graph_attention(space,task) WHERE resolved=0 AND source IS NULL;
+    CREATE UNIQUE INDEX graph_attention_incident ON graph_attention(space,task,source) WHERE resolved=0 AND source IS NOT NULL`);
+}
+
+// Replay the last fresh evidence on a host tick as well as new fetches, so a
+// restart between caching and raising an incident cannot lose the signal.
+export function reconcileNpmIncidents(db: DatabaseSync, now: number) {
+  if (!db.isTransaction) throw Error('Expected an npm attention transaction');
+  const removed = db.prepare("SELECT 1 FROM sqlite_schema WHERE name='removed_spaces'").get();
+  let initialized = supportsIncidents(db);
+  // Avoid reading each package's metadata on idle ticks. Only a changed
+  // version or an outstanding receipt can need a transition.
+  const links = db.prepare(`SELECT n.name,n.version,n.taskId,p.spaceId FROM npm_links n
+    JOIN placements p ON p.itemId=n.taskId AND p.removed=0
+    JOIN npm_versions v ON v.name=n.name AND v.version=n.version
+    WHERE n.kind='delivery' AND n.removed=0
+    ${removed ? 'AND NOT EXISTS (SELECT 1 FROM removed_spaces WHERE id=p.spaceId)' : ''}
+    AND (v.present=0 OR v.integrity IS NOT v.original ${initialized ? `OR EXISTS (
+      SELECT 1 FROM graph_attention a WHERE a.space=p.spaceId AND a.task=n.taskId
+        AND a.source='npm:' || n.name || '@' || n.version AND a.resolved=0)` : ''})`).all();
+  const statuses = new Map<string,string>();
+  for (const row of links) {
+    const { name, version, taskId, spaceId } = row as Record<string,string>;
+    const source = 'npm:' + name + '@' + version;
+    const status = statuses.get(source) ?? readNpmObservation(db, name, version, now).status;
+    statuses.set(source, status);
+    if (status !== 'published' && status !== 'withdrawn' && status !== 'changed') continue;
+    if (!initialized) {
+      if (status === 'published') continue;
+      ensureIncidents(db);
+      initialized = true;
+    }
+    const current = db.prepare(`SELECT id,text FROM graph_attention
+      WHERE space=? AND task=? AND source=? AND resolved=0`).get(spaceId, taskId, source);
+    const text = status === 'published' ? null :
+      'npm ' + name + '@' + version + (status === 'withdrawn' ? ' withdrawn' : ' integrity changed');
+    if (current?.text === text) continue;
+    if (current) db.prepare('UPDATE graph_attention SET resolved=1 WHERE id=?').run(current.id);
+    if (text) db.prepare(`INSERT INTO graph_attention(space,task,source,kind,text,at)
+      VALUES (?,?,?,'blocked',?,?)`).run(spaceId, taskId, source, text, now);
   }
 }

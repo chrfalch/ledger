@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { startNpmObserver } from '../follow/npm-tick.js';
 import { openFixture } from './fixture.js';
 import { startFixtureServer } from './server.js';
 
@@ -29,7 +30,9 @@ try {
     join(directory, 'worktrees'), join(directory, 'meter-hub.sqlite'), join(directory, 'pr-inbox.sqlite'), join(directory, 'work-inbox.sqlite'), join(directory, 'handled.sqlite'),
     join(directory, 'planning-grants.json'));
   console.log(`Fixture server listening at ${url}\nFixture directory: ${directory}`);
-  const stop = () => { server.close(() => store.close()); };
+  const stopNpm = host && login && values['fixture-dir'] !== undefined
+    ? startNpmObserver(join(directory, 'planning.sqlite')) : undefined;
+  const stop = () => { stopNpm?.(); server.close(() => store.close()); };
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);
 } catch (error) {

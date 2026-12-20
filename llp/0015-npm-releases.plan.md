@@ -1,6 +1,11 @@
-# LLP 0015 · npm releases as delivery requirements
+# LLP 0015: npm releases as delivery requirements
 
-**Status** — Implementation in progress, B.17 · Follow-up and waiting
+**Type:** Plan
+**Status:** Draft
+**Date:** 2026-12-20
+**Related:** LLP 0011, LLP 0014
+
+## B.17 · Follow-up and waiting
 
 A merged change and an installable package answer different questions. Link
 a public package and an exact stable or prerelease version before publication.
