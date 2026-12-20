@@ -901,6 +901,18 @@ export class PlanningStore {
     return row && itemFromRow(row);
   }
 
+  // Immutable historical evidence is separate from live reports and execution authority.
+  importedHistory(space: string, id: string, insert?: unknown): unknown {
+    return this.#transaction(() => {
+      if (insert !== undefined) {
+        this.#db.exec('CREATE TABLE IF NOT EXISTS imported_history (space TEXT, item TEXT, source TEXT NOT NULL, PRIMARY KEY(space,item)) STRICT');
+        this.#db.prepare('INSERT INTO imported_history VALUES(?,?,?)').run(space,id,JSON.stringify(insert));
+      } else if (!this.#db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='imported_history'").get()) return null;
+      const row = this.#db.prepare('SELECT source FROM imported_history WHERE space=? AND item=?').get(space,id);
+      return row ? JSON.parse(String(row.source)) : null;
+    }, insert === undefined ? 'read' : 'write');
+  }
+
   history(id: string): Item[] {
     // The final event for a promoted row is also the child's creation event,
     // even if the task was later moved under another parent.

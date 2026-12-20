@@ -1,0 +1,129 @@
+import assert from 'node:assert/strict';
+import { generateKeyPairSync, createHash } from 'node:crypto';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, unlinkSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import test, {type TestContext} from 'node:test';
+import { PlanningStore } from '../core/planning.js';
+import { startFixtureServer } from '../server/server.js';
+import { stageHistory } from './stage-history.js';
+import { importHistory } from './history.js';
+const {dispatch} = await import(new URL('../everywhere/client.mjs', import.meta.url).href);
+
+function setup(t: TestContext) {
+  const dir = mkdtempSync(join(tmpdir(),'history-'));
+  const store = PlanningStore.memory();
+  t.after(() => {store.close(); rmSync(dir,{recursive:true,force:true});});
+  store.apply({action:'create-space',operation:'new',title:'Space',spaceId:'s'});
+  store.createAndPlace({action:'create',operation:'other',id:'other',kind:'task',title:'Keep'},'s','place');
+  const selection = {space:'s', stores:[dir], roots:[{repo:'a/app',slug:'root'},{repo:'b/lib',slug:'root'}],
+    aliases:{'old/lib':'b/lib'}};
+  const put = (repo:string, place:string, name:string, extra:object) => {
+    const folder = join(dir,place,encodeURIComponent('github.com/' + repo));
+    mkdirSync(folder,{recursive:true});
+    writeFileSync(join(folder,name+'.json'),JSON.stringify({version:1,slug:'root',goal:'Ship',
+      decisions:[{text:'Choose the library'}],children:[],notes:['private'],plan:{steps:[],exampleRow:false},
+      stepReports:[],constraints:[],questions:[],report:[],next:'',...extra}));
+  };
+  put('a/app','backlog','root',{children:[{slug:'child',suffix:'(retired 2026-10-10)',mark:{kind:'retired',date:'2026-10-10'}}]});
+  put('a/app','archive','2026-10-10-child',{slug:'',status:{value:'done'},pr:'https://github.com/a/app/pull/42'});
+  put('a/app','archive','2026-09-01-child',{slug:'child'});
+  put('old/lib','backlog','root',{dependencies:[{slug:'child',repo:'github.com/a/app'}]});
+  put('b/lib','archive','2026-10-20-unknown',{parent:{slug:'root'},slug:'unknown'});
+  put('b/lib','archive','2026-10-21-stopped',{parent:{slug:'root'},slug:'stopped',notes:['2026-10-21 abandoned: deprecated']});
+  return {dir,store,selection,put};
+}
+
+test('signed multi-repo history preview, import, evidence and repeat from an independent client',async t => {
+  const {dir,store,selection}=setup(t);
+  const {publicKey,privateKey}=generateKeyPairSync('ed25519');
+  const key=createHash('sha256').update(publicKey.export({type:'spki',format:'der'})).digest('hex');
+  writeFileSync(join(dir,'planning-key.pem'),privateKey.export({type:'pkcs8',format:'pem'}),{mode:0o600});
+  const grants=join(dir,'grants.json');
+  writeFileSync(grants,JSON.stringify({[key]:{access:'all-spaces',expiresAt:Date.now()+60000,publicKey:publicKey.export({type:'spki',format:'pem'})}}));
+  const {server,url}=await startFixtureServer(store,'.',0,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,grants);
+  t.after(()=>{server.close();});
+  const call=(...args:string[])=>dispatch(url,'other',['--space','s',...args],dir,'all-spaces-planning',{});
+  const preview=()=>call('import-v1','--dry-run');
+  const commit=(digest:string)=>call('import-v1','--commit',digest);
+  await assert.rejects(preview(),/No private history/);
+  await assert.rejects(call('import-v1','--commit','../foo'),/Expected/);
+  const source=stageHistory(selection);
+  assert.deepEqual(source.gaps,[]);
+  assert.equal(source.tasks.length,5);
+  assert.doesNotMatch(JSON.stringify(source),/private/);
+  const file=grants+'.history-s.json';
+  writeFileSync(file,JSON.stringify(source),{mode:0o600});
+  const {result}=await preview();
+  assert.equal(store.view('s')!.entries.length,1);
+  const [root, child, lib, unknown, stopped]=result.tasks;
+  assert.equal(store.importedHistory('s',child.id),null);
+  assert.notEqual(lib.id,root.id);
+  assert.equal(child.stage,'Verified');
+  assert.equal(unknown.stage,'Deferred');
+  assert.match(stopped.provenance,/abandoned/);
+  store.apply({action:'rename-space',operation:'rename',spaceId:'s',revision:1,title:'New'});
+  await assert.rejects(commit(result.digest),/409/);
+  const fresh=await preview();
+  await commit(fresh.result.digest);
+  assert.equal(store.get(child.id)?.parentId,root.id);
+  assert.equal(store.get(child.id)?.description?.pullRequest,'https://github.com/a/app/pull/42');
+  assert.equal(store.getDependency(lib.id,child.id)?.revision,1);
+  assert.deepEqual((await preview()).result.changes,[]);
+  unlinkSync(file);
+  assert.equal((await call('v1-history',child.id)).record.history.decisions[0].text,'Choose the library');
+  assert.equal(store.get('other')?.title,'Keep');
+});
+
+test('missing or competing records and changed source cannot be committed', t => {
+  const {store,selection,put}=setup(t);
+  const source=stageHistory(selection);
+  const {digest}=importHistory(store,'s',source).result;
+  source.tasks[0].title='Changed';
+  assert.throws(()=>importHistory(store,'s',source,digest),/Stale/);
+  put('b/lib','active','root',{goal:'Different replica'});
+  selection.roots.push({repo:'a/app',slug:'absent'});
+  const gaps=stageHistory(selection);
+  assert.equal(gaps.gaps.length,2);
+  assert.throws(()=>importHistory(store,'s',gaps,importHistory(store,'s',gaps).result.digest),/Resolve/);
+  assert.equal(store.view('s')!.entries.length,1);
+});
+
+test('a late cycle rolls back tasks, historical evidence and repository changes', t => {
+  const {store,selection}=setup(t);
+  const source=stageHistory(selection);
+  const before=store.view('s');
+  source.tasks[1].dependencies.push('b/lib:root');
+  assert.throws(()=>importHistory(store,'s',source),/cycle/i);
+  assert.deepEqual(store.view('s'),before);
+});
+
+test('explicit archive choice, external reference, identical snapshots and empty root preview', t => {
+  const {store,selection,dir,put}=setup(t);
+  put('a/app','backlog','root',{children:[{slug:'child',suffix:''},{slug:'external',main:'/old/ext',suffix:''}]});
+  const selected={...selection,stores:[dir,dir],archives:{'a/app:child':'2026-10-10-child.json'},
+    checkouts:{'/old/ext':'c/ext'},external:['c/ext:external']};
+  const source=stageHistory(selected);
+  assert.deepEqual(source.gaps,[]);
+  assert.deepEqual(source.tasks[0].history.external,['c/ext:external']);
+  assert.equal(source.tasks[1].stage,'Verified');
+  const missing=stageHistory({...selection,roots:[{repo:'a/app',slug:'none'}]});
+  assert.deepEqual(importHistory(store,'s',missing).result.gaps,['Missing record: a/app:none']);
+});
+
+test('legacy markers block duplicate creation, and subsequent edits survive retries', t => {
+  const {store,selection}=setup(t);
+  const source=stageHistory(selection);
+  const run=(digest?:string)=>importHistory(store,'s',source,digest).result;
+  const first=run();
+  store.apply({action:'set-description',operation:'existing',id:'other',revision:1,description:source.tasks[0].description});
+  assert.match(run().gaps[0],/Existing v1 marker/);
+  assert.throws(()=>run(first.digest),/Stale/);
+  store.apply({action:'set-description',operation:'clear',id:'other',revision:2,description:{...source.tasks[0].description,context:''}});
+  const {tasks}=run(run().digest);
+  const id=tasks[0].id;
+  store.apply({action:'set-description',operation:'edited',id,revision:store.get(id)!.revision,
+    description:{...source.tasks[0].description,goal:'New work'}});
+  assert.deepEqual(run().changes,[]);
+  assert.equal(store.get(id)?.description?.goal,'New work');
+});

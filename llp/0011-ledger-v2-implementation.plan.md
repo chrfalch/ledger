@@ -534,6 +534,15 @@ everyday canvas and trusted agent workflows on the separate v2 store.
 Keep the disposable rehearsals and the outcome comparison available.
 A successful fixture run alone never authorises a live move.
 
+For a project spanning repositories, select named roots from private v1
+snapshots and follow both sides of parent relationships. Reconcile aliases
+and archived incarnations explicitly. Record out-of-scope children as
+references. Preserve historical evidence independently of editable tasks.
+An archive entry alone never proves completion. An all-spaces planner
+may preview a host-staged selection remotely in an existing space, then
+apply the reviewed digest atomically after approval. Require a repeat
+preview with zero changes. Never expose a remote filesystem selector.
+
 For one selected tree, use the [scoped import rehearsal](../v2/migration/import-tree.md).
 Preview the selected JSON files against a backup, verify identities and
 historical statuses, then apply only the reviewed digest to the same
