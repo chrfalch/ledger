@@ -14,6 +14,13 @@ assert.deepEqual(layout([child, folded]).map(c => c.entry.item.id), ['parent']);
 
 import { flowLayout, pullSize } from './flow';
 
+const named = box('named');
+named.entry.item.description = { repository: 'org/repo', goal: '', context: '', acceptanceCriteria: '', links: [] };
+const cardHeight = (card: CardBox) => flowLayout([card], [], 536).cards[0].height;
+assert.equal(cardHeight(named), cardHeight(box('other')) + 22);
+named.height = 52;
+assert.equal(cardHeight(named), 76);
+
 // A terminal spike sits beside its prerequisite, with the delivery path
 // continuing straight down. A shared PR must not become a child of one tree.
 const spike = box('spike', 'siri', ['research']);

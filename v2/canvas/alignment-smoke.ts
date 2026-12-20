@@ -12,9 +12,10 @@ for (const [id, title] of Object.entries({ short: 'Prebuild packages', long: 'Re
   store.report({ spaceId, itemId: id, revision: 0, stage: 'Working', agent: 'Ledger',
     note: 'Check native dependency resolution for both debug and release builds on two devices.' });
 }
+const repo = 'example/long-repository-name-for-phone-layout-checks';
 store.apply({ action:'set-description', operation:'goal', id:'short', revision:1,
   description:{ goal:'When a JavaScript background task behind an app intent fails, Siri needs readable text. '.repeat(3),
-    context:'', acceptanceCriteria:'', links:[] } });
+    repository:repo, context:'', acceptanceCriteria:'', links:[] } });
 store.report({ spaceId, itemId:'short', revision:1, stage:'Waiting', agent:'Claude',
   note:'#55700 · Waiting to be marked ready for review' });
 const { server, url } = await startFixtureServer(store, process.argv[2] ?? 'v2/canvas/dist', 0);
@@ -41,7 +42,12 @@ try {
         summary.clientHeight <= 3 * 16 && reason.getClientRects().length === 2;
     });
     assert.ok(fits, 'the waiting reason and description should fit inside the card padding');
+    const repository = page.locator('#card-short strong + .card-repository');
+    assert.equal(await repository.getAttribute('title'), repo);
+    assert.ok(await repository.locator('span').evaluate(el => el.scrollWidth > el.clientWidth));
+    assert.equal(await card.locator('.card-repository').count(), 0);
     const before = await metrics('long');
+    assert.equal((await metrics('short'))[3] - before[3], 22);
     await card.hover();
     assert.deepEqual(await metrics('long'), before, 'pointer entry must not move text');
     assert.deepEqual((await metrics('short')).slice(0, 2), before.slice(0, 2), 'align short and wrapped titles');

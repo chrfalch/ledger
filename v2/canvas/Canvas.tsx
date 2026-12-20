@@ -16,7 +16,7 @@ import type { SpaceView, WorkerActivity } from '../core/planning.js';
 import type { FixtureCommand } from '../server/commands.js';
 import { update, uuid } from './api';
 import { expandedHeight, layout, width } from './layout';
-import { externalNodes, flowLayout, flowSummary, pullSize } from './flow';
+import { cardRepository, externalNodes, flowLayout, flowSummary, pullSize } from './flow';
 import { installTouchNavigation } from './touch-navigation';
 import { boundary } from './groups';
 import { useAttention } from './attention';
@@ -86,6 +86,7 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
   const { item, placement, open, save, busy, rows = [] } = data;
   const { bookmarked } = placement;
   const folded = !data.focused && (placement.folded || !!data.autoFolded);
+  const repository = !folded && !data.group && cardRepository(data);
   const summary = !folded && !data.group && flowSummary(data);
   const reason = data.reason;
   const progress = data.childrenProgress;
@@ -115,6 +116,7 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
     item.title,
     latest ? `${label} (${latest.agent})` : item.kind === 'idea' ? 'Idea' : 'Task',
   ];
+  if (repository) summaryParts.push(repository);
   if (reason) summaryParts.push(reason.text);
   if (count) summaryParts.push(count);
   if (data.hiddenChildren) summaryParts.push(data.hiddenChildren.tooltip);
@@ -149,6 +151,9 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
         onClick={event => (multiple || event.shiftKey) && item.kind === 'task' ? toggle() : open(item.id)}
         title={latest ? `${item.title}\n${label} · ${latest.agent}: ${latest.note}` : item.title}>
         <strong>{item.title}</strong>
+        {repository && <span className="card-repository" title={repository}>
+          <Icon name="repository" /><span>{repository}</span>
+        </span>}
         {actor && <span className="worker-label" title={actor + ' · Worker activity within two minutes'}>{actor}</span>}
         {summary ? <span className="flow-summary" title={summary}>
           {reason && <span className="card-reason" title={reason.text}>{reason.short}</span>}

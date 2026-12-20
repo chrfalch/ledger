@@ -761,10 +761,17 @@ main { --flow-line: light-dark(#46749d, #85b8e5); }
 .card[data-flow].nest .card-actions { top: 23px; }
 .card[data-flow].task:not(.nest) { background: color-mix(in srgb, var(--area) 6%, var(--surface)); }
 .card[data-flow].task:not(.nest) .content {
-  height: 90px; flex-direction: column; align-items: flex-start; justify-content: flex-start;
+  height: calc(90px + var(--repo-height, 0px)); flex-direction: column; align-items: flex-start; justify-content: flex-start;
   padding: 7px 10px; gap: 6px;
 }
-.card[data-flow].task:not(.nest) .content:has(.flow-summary) { height: 144px; }
+.card[data-flow].task:not(.nest) .content:has(.flow-summary) { height: calc(144px + var(--repo-height, 0px)); }
+.card[data-flow] .content:has(.card-repository) { --repo-height: 22px; }
+.card-repository {
+  display: flex; align-items: center; gap: 5px; flex: none; max-width: 100%;
+  color: var(--muted); font: 500 12px/16px system-ui;
+}
+.card-repository svg { flex: none; width: 14px; height: 14px; }
+.card-repository span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .flow-summary {
   max-width: 100%;
   display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical;
