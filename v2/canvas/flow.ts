@@ -1,16 +1,33 @@
 import type { Position, SpaceView } from '../core/planning.js';
+import type { NpmEvidence } from '../core/npm-requirements.js';
 import type { PrNode } from '../core/pr-graph.js';
 import { checklistHeight, width } from './layout.js';
 import { boundary, structure, type CardBox, type Frame } from './groups.js';
 
 type IssueNode = NonNullable<SpaceView['issueNodes']>[number];
-export type ExternalNode = PrNode & { issue?: IssueNode };
-export function externalNodes(prs: PrNode[] = [], issues: IssueNode[] = []): ExternalNode[] {
+type ReleaseNode = {
+  npm: Pick<NpmEvidence, 'name' | 'version' | 'status' | 'checkedAt'>;
+  links: { taskId: string; condition: 'publication' | null }[];
+};
+export type ExternalNode = (PrNode & { issue?: IssueNode }) | ReleaseNode;
+export function externalNodes(prs: PrNode[] = [], issues: IssueNode[] = [], entries: SpaceView['entries'] = []): ExternalNode[] {
+  // Share evidence by package version. The requirement belongs to each edge.
+  const releases = new Map<string, ReleaseNode>();
+  for (const entry of entries) for (const link of entry.npmLinks ?? []) {
+    if (link.removed) continue;
+    const { name, version, status, checkedAt, taskId, kind } = link;
+    const key = name + '@' + version;
+    const node = releases.get(key) ?? { npm: { name, version, status, checkedAt }, links: [] };
+    node.links.push({ taskId, condition: kind === 'delivery' ? 'publication' : null });
+    releases.set(key, node);
+  }
   return [...prs, ...issues.filter(issue => !issue.removed).map(issue => ({
     ...issue, issue, links: issue.taskIds.map(taskId => ({ taskId, condition: null })),
-  }))];
+  })), ...releases.values()];
 }
-export const externalId = (node: ExternalNode) => (node.issue ? 'issue:' : 'pr:') + node.repoId + ':' + node.number;
+export const externalId = (node: ExternalNode) => 'npm' in node
+  ? 'npm:' + node.npm.name + '@' + node.npm.version
+  : (node.issue ? 'issue:' : 'pr:') + node.repoId + ':' + node.number;
 
 export const pullSize = { width: 188, height: 130 };
 export function flowSummary({ item, updates }: CardBox['entry']) {

@@ -246,7 +246,7 @@ function App() {
             if (signal.aborted || !current.view || current.view.space.id !== observed.space.id) return current;
             const entries = current.view.entries.map(entry => {
               const recent = live.get(entry.item.id);
-              return { ...entry, delivery: recent?.delivery, foldedDelivery: recent?.foldedDelivery,
+              return { ...entry, npmLinks: recent?.npmLinks, delivery: recent?.delivery, foldedDelivery: recent?.foldedDelivery,
                 childrenProgress: recent?.childrenProgress,
                 updates: recent?.updates };
             });

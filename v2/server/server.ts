@@ -219,6 +219,13 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       return !!placement && !('removed' in placement) && store.get(task)?.kind === 'task';
     }
     const prLinks = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/items\/([a-zA-Z0-9_-]{1,128})\/pr-links$/.exec(path);
+    const npmLinks = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/items\/([a-zA-Z0-9_-]{1,128})\/npm-links$/.exec(path);
+    if (npmLinks) {
+      const [, space, task] = npmLinks;
+      if (!visible({ space, task }) || !store.listSpaces().some(s => s.id === space))
+        throw new RequestError(404, 'Unknown task');
+      if (request.method === 'GET') return json(response, 200, store.readNpmRequirements(space, task));
+    }
     const operatorRoute = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/operator-preferences$/.exec(path);
     const workflowRoute = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/workflows$/.exec(path);
     const hostEdit = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/items\/([a-zA-Z0-9_-]{1,128})\/github$/.exec(path);
@@ -409,7 +416,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       }
       return serveStatic(path, staticRoot, response);
     }
-    if (request.method !== 'POST' || (path !== '/api/removed-spaces' && path !== '/api/changes/seen' && path !== '/api/commands' && path !== '/api/arrange' && path !== '/api/work-inbox/read' && path !== '/api/pr-inbox/read' && !canvas && !preferences && !proposals && !prLinks && !refresh && !hostEdit && !workflowRoute && !operatorRoute)) throw new RequestError(404, 'Not found');
+    if (request.method !== 'POST' || (path !== '/api/removed-spaces' && path !== '/api/changes/seen' && path !== '/api/commands' && path !== '/api/arrange' && path !== '/api/work-inbox/read' && path !== '/api/pr-inbox/read' && !canvas && !preferences && !proposals && !prLinks && !npmLinks && !refresh && !hostEdit && !workflowRoute && !operatorRoute)) throw new RequestError(404, 'Not found');
     if (!proposals && (request.headersDistinct['x-ledger-key'] || request.headersDistinct['x-ledger-signature'])) {
       throw new RequestError(403, 'Expected signed proposal route');
     }
@@ -514,6 +521,11 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
     if (!prLinks && arrangement !== (command.action === 'arrange')) throw new RequestError(400, 'Wrong command route');
     let result;
     try {
+      if (npmLinks) {
+        const data = command as unknown as Record<string, unknown>;
+        if ('spaceId' in data || data.taskId !== npmLinks[2]) throw new RequestError(400, 'Invalid npm task scope');
+        return json(response, 200, store.applyNpmRequirement({ ...data, spaceId: npmLinks[1] } as import('../core/npm-requirements.js').NpmCommand));
+      }
       if (proposals && (command as {command?:{verb?:string}})?.command?.verb === 'round') {
         if (!previewRound || !grantFile) throw new RequestError(503, 'Round service unavailable');
         const authorize = () => {

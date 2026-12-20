@@ -242,6 +242,28 @@ try {
     await touch('touchEnd', []);
   }
   assert.deepEqual(moves, []);
+  // One exact release can be required and tracked by separate tasks.
+  const release = { action: 'link-npm', spaceId: 's', revision: 0,
+    name: '@expo/example', version: '1.0.0-beta.2' } as const;
+  store.applyNpmRequirement({ ...release, operation: 'npm-compile', taskId: 'compile', kind: 'delivery' });
+  store.applyNpmRequirement({ ...release, operation: 'npm-docs', taskId: 'docs', kind: 'tracking' });
+  store.applyNpmRequirement({ ...release, version: '1.0.0', operation: 'npm-stable', taskId: 'docs', kind: 'tracking' });
+  await page.reload();
+  const npm = page.getByRole('article', { name: 'npm release @expo/example@1.0.0-beta.2', exact: true });
+  await npm.waitFor();
+  assert.equal(await page.locator('.npm-node').count(), 2);
+  assert.match(await npm.innerText(), /Not checked/);
+  assert.equal(await npm.getByRole('link').getAttribute('href'), 'https://www.npmjs.com/package/@expo/example/v/1.0.0-beta.2');
+  const required = edges.and(page.locator('[aria-label*="requires publication of @expo/example@1.0.0-beta.2"]'));
+  await required.waitFor({ state: 'attached' });
+  assert.equal(await required.locator('.react-flow__edge-path[marker-end]').count(), 1);
+  assert.equal(await page.locator('.tracking[aria-label*="tracks @expo/example"]').count(), 2);
+  await required.press('Enter');
+  await tip.getByText('npm release', { exact: true }).waitFor();
+  await page.keyboard.press('Escape');
+  await parent.getByTitle('Fold', { exact: true }).click();
+  await npm.waitFor({ state: 'hidden' });
+  assert.equal(await page.locator('.npm-node').count(), 0);
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();
