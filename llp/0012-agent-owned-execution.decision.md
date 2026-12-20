@@ -85,6 +85,24 @@ This exception covers only the choice of orchestrator. It grants no new
 execution, worktree, answer, cleanup, publication or merge authority.
 Separate evidence and approval requirements for protected actions still apply.
 
+## Test once and keep the evidence
+
+The orchestrator sets the verification scope for each assignment. Start with
+the tests closest to the change, then run required integration and release
+checks. Workers with a fixed test command stay within that approval.
+
+Keep the full output of each run from the first attempt, including stderr
+and the original exit status, in a private log outside the patch. Summarise
+from that log. Share only redacted evidence. Use the saved failure details
+to rerun individual failing cases before repeating a suite. Repeat the suite
+when a fix needs broader coverage or a required check demands it.
+
+Before calling a failure pre-existing, reproduce the same failure on the
+unchanged base revision with equivalent dependencies and environment, or
+cite matching baseline evidence. Without that comparison, record the failure
+as unresolved and say which check remains. An untouched file alone proves
+nothing about the cause.
+
 ## Review is a request for a decision
 
 Use Review when a result can be checked now. Name the reviewer role, the

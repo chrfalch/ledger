@@ -1,3 +1,4 @@
+import { TaskNpm } from './TaskNpm';
 import { nextCheck, reviewerNames } from './progress';
 import { TaskReason, taskReason } from './TaskReason';
 import { Relations } from './Relations';
@@ -200,6 +201,7 @@ export function Sheet({ docked, leaveGuard, refresh, spaces, panel, view, entry,
   // The details sheet names itself after its item; the smaller form panels keep a generic heading.
   const details = panel.type === 'details' && !!item;
   const visible = details && view && (item.kind === 'idea' || visibleTaskIds(view.entries).has(item.id));
+  const [npmRequest, setNpmRequest] = useState(0);
   const [issueRequest, setIssueRequest] = useState(0);
   const [addRequest, setAddRequest] = useState(0);
   const trail = panel.type === 'details' ? panel.trail ?? [] : [];
@@ -227,7 +229,7 @@ export function Sheet({ docked, leaveGuard, refresh, spaces, panel, view, entry,
   }
   function canLeaveTask() {
     const unsaved = details && ((draftTitle !== undefined && title.trim() !== initialTitle) ||
-      dialog.current?.querySelector('[data-unsaved-description="true"], [data-unsaved-relation="true"], [data-unsaved-pr="true"], [data-unsaved-requirements="true"], [data-unsaved-proposal="true"]'));
+      dialog.current?.querySelector('[data-unsaved-description="true"], [data-unsaved-relation="true"], [data-unsaved-pr="true"], [data-unsaved-npm="true"], [data-unsaved-requirements="true"], [data-unsaved-proposal="true"]'));
     return !unsaved || window.confirm('Discard unsaved changes and leave this task? Cancel to keep editing or save.');
   }
   useImperativeHandle(leaveGuard, () => canLeaveTask);
@@ -469,9 +471,10 @@ export function Sheet({ docked, leaveGuard, refresh, spaces, panel, view, entry,
           {visible && <section className="task-section task-links" aria-label="Relationships">
             {item.kind === 'task' && <TaskIssues key={item.id} task={item.id} view={view} disabled={disabled}
               refresh={refresh} addRequest={issueRequest} />}
+            {item.kind === 'task' && <TaskNpm entry={entry} space={space.id} disabled={disabled} refresh={refresh} addRequest={npmRequest} />}
             <TaskPulls entry={entry} view={view} disabled={disabled} save={save} refresh={refresh} addRequest={addRequest} />
             {item.kind === 'task' && <Relations entry={entry} entries={view.entries} disabled={disabled}
-              save={save} visit={navigate} addIssue={() => setIssueRequest(n => n + 1)} addPull={() => setAddRequest(n => n + 1)} />}
+              save={save} visit={navigate} addNpm={() => setNpmRequest(n => n + 1)} addIssue={() => setIssueRequest(n => n + 1)} addPull={() => setAddRequest(n => n + 1)} />}
           </section>}
           <TaskDetails entry={entry} space={space} entries={view.entries} parent={parentEntry?.item} disabled={disabled} save={save} visit={navigate}
             history={<History spaceId={space.id} itemId={item.id} revision={item.revision} />}

@@ -73,7 +73,10 @@ claimed by another thread.
    (`data: {"thread", "reason"}`) and stop.
 
 5. **Run the exact approved tests.**
-   Run `plan.test` verbatim from `plan.root` and record the observed outcome.
+   Run `plan.test` verbatim from `plan.root`. Capture full output and exit
+   status privately from the first run. Inspect that log before a retry.
+   Report unresolved failures to the parent for focused checks and baseline
+   comparison. Never substitute an unapproved command or include logs in the patch.
    If tests fail and cannot be fixed within `plan.paths` and remaining budget,
    send `blocked` with the failure summary and stop.
 

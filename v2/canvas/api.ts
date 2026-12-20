@@ -13,7 +13,7 @@ export const removedSpaces = async (signal: AbortSignal) =>
   (await request<Space[]>('/api/removed-spaces', { signal })).data;
 
 async function request<T>(path: string, options: {
-  command?: OperatorCommand | WorkflowCommand | GithubEdit | FixtureCommand | SpaceChange | PrEdit | { repoId: string; number: number }; signal?: AbortSignal; viewTag?: string;
+  command?: OperatorCommand | WorkflowCommand | GithubEdit | FixtureCommand | SpaceChange | NpmEdit | PrEdit | { repoId: string; number: number }; signal?: AbortSignal; viewTag?: string;
 } = {}) {
   const { command, signal, viewTag } = options;
   const timeout = AbortSignal.timeout(15000);
@@ -169,3 +169,9 @@ type OperatorCommand = { guidance?: true; role?: string; context?: string; actio
 export async function operatorPreferencesRequest<T>(space: string, command: OperatorCommand, signal: AbortSignal) {
   return (await request<T>(`/api/spaces/${encodeURIComponent(space)}/operator-preferences`, { command, signal })).data;
 }
+
+export type NpmEdit = Omit<import('../core/npm-requirements.js').NpmCommand, 'spaceId'> & { kind?: 'tracking' | 'delivery' };
+export const loadNpm = async (space: string, task: string) =>
+  (await request<import('../core/npm-requirements.js').NpmEvidence[]>(prPath(space, task, 'npm-links'))).data;
+export const sendNpm = (space: string, command: NpmEdit) =>
+  request(prPath(space, command.taskId, 'npm-links'), { command });

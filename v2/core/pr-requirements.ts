@@ -89,7 +89,7 @@ function exists(db: DatabaseSync, table: string) {
   return !!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(table);
 }
 
-function authorize(db: DatabaseSync, spaceId: string, taskId?: string) {
+export function authorizeDelivery(db: DatabaseSync, spaceId: string, taskId?: string) {
   if (
     !db.prepare('SELECT 1 FROM spaces WHERE id=?').get(id(spaceId, 'spaceId')) ||
     (exists(db, 'removed_spaces') && db.prepare('SELECT 1 FROM removed_spaces WHERE id=?').get(spaceId))
@@ -114,7 +114,7 @@ export function applyPrRequirement(db: DatabaseSync, input: PrCommand, verify?: 
   if (!db.isTransaction) throw Error('Expected a planning transaction');
   const command = canonical(input);
   const { taskId, revision, operation } = command;
-  authorize(db, command.spaceId, taskId);
+  authorizeDelivery(db, command.spaceId, taskId);
   db.exec(`CREATE TABLE IF NOT EXISTS pr_events (
     sequence INTEGER PRIMARY KEY, operation TEXT NOT NULL UNIQUE,
     taskId TEXT NOT NULL REFERENCES items(id), edge TEXT NOT NULL,
@@ -167,7 +167,7 @@ export function applyPrRequirement(db: DatabaseSync, input: PrCommand, verify?: 
 // Tombstones supply the revision for reattachment. Consumers must omit
 // removed links from graph nodes and readiness. Never expose request scopes.
 export function readPrRequirements(db: DatabaseSync, spaceId: string, taskId?: string): PrRequirements {
-  authorize(db, spaceId, taskId);
+  authorizeDelivery(db, spaceId, taskId);
   const result: PrRequirements = { links: [], handoffs: [] };
   if (!exists(db, 'pr_events')) return result;
   const rows = db

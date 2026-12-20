@@ -7,7 +7,7 @@ type Entry = SpaceView['entries'][number];
 type Reason = {
   text: string;
   short: string;
-  target?: 'task-pulls' | 'task-dependencies';
+  target?: 'task-npm' | 'task-pulls' | 'task-dependencies';
   report?: true;
   delivery?: { label: string; reason: string };
 };
@@ -34,6 +34,15 @@ export function taskReason(entry: Entry, byId: ReadonlyMap<string, Entry>): Reas
       short: '#' + pr.number + ' · ' + pr.reason + more,
     };
   }
+  const release = entry.npmLinks?.find(link => link.kind === 'delivery' && link.status !== 'published' &&
+    (stage === 'Blocked' ? ['changed', 'withdrawn'].includes(link.status) : entry.delivery?.localWorkComplete));
+  if (release) {
+    const label = release.name + '@' + release.version;
+    const reason = release.status === 'missing' ? 'Waiting for publication' :
+      release.status === 'changed' ? 'Package integrity changed' : 'Publication ' + release.status;
+    const text = label + ' · ' + reason;
+    return { target: 'task-npm', delivery: { label, reason }, text, short: text };
+  }
   if (inherited) {
     const child = entry.rows?.find(row => {
       const e = row.childId && byId.get(row.childId);
@@ -48,7 +57,7 @@ export function taskReason(entry: Entry, byId: ReadonlyMap<string, Entry>): Reas
 
 export function TaskReason({ entry, reason }: { entry: Entry; reason: Reason }) {
   const { text, target } = reason;
-  const jumpLabel = target === 'task-pulls' ? 'View PRs' : reason.report ? 'Prerequisites' : 'View subtasks';
+  const jumpLabel = target === 'task-npm' ? 'View releases' : target === 'task-pulls' ? 'View PRs' : reason.report ? 'Prerequisites' : 'View subtasks';
   function jump() {
     const section = target && document.getElementById(target);
     if (!section) return;

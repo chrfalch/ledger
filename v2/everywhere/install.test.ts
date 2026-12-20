@@ -94,9 +94,9 @@ test('all-space planning is explicit and rollback restores the prior profile', t
   assert.equal(run(cli, 'doctor').profile, 'selected-planning');
 });
 
-test('0.22.0 ships the complete planning reference offline on read-only installations', t => {
+test('0.23.0 ships the complete planning reference offline on read-only installations', t => {
   const { cli, run, install } = fixture(t);
-  assert.equal(install().version, '0.22.0');
+  assert.equal(install().version, '0.23.0');
   assert.equal(run(cli, 'schema', 'stage-v1').example.roots[0].slug, 'root-task');
   assert.match(run(cli, 'schema', 'import-v1').usage, /--dry-run/);
   assert.match(run(cli, 'schema', 'v1-history').usage, /TASK_ID/);
@@ -107,12 +107,19 @@ test('0.22.0 ships the complete planning reference offline on read-only installa
   assert.match(run(cli, 'schema', 'prefs').rules.questions.widget, /self-contained/);
   const index = run(cli, 'schema');
   assert.deepEqual(run(cli, '--help').planning, index);
-  assert.equal(index.apply.length, 22);
+  assert.equal(index.apply.length, 25);
   assert.equal(index['update-tree'].length, 17);
   const apply = run(cli, 'schema', 'apply');
   assert.deepEqual(Object.keys(apply.actions), index.apply);
   assert.equal(apply.actions['create-row'].revision, 0);
   assert.equal(run(cli, 'schema', 'pr-links').usage, 'pr-links TASK_ID');
+  assert.equal(run(cli, 'schema', 'npm-links').usage, 'npm-links TASK_ID');
+  for (const action of ['link-npm', 'unlink-npm', 'refresh-npm']) {
+    const shape = run(cli, 'schema', 'apply', action);
+    assert.match(shape.rules, /registry\.npmjs\.org/);
+    assert.match(shape.actions[action].version, /exact version/);
+    assert.equal('kind' in shape.actions[action], action === 'link-npm');
+  }
   const link = run(cli, 'schema', 'apply link-pr');
   assert.match(link.actions['link-pr']['base?'], /required for delivery/);
   assert.match(link.actions['link-pr']['condition?'], /merge/);

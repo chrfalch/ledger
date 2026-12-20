@@ -54,6 +54,20 @@ deadline. New cards never expand scope automatically.
 Include direct task links in progress updates. After reporting, return
 to the decision loop while the mandate remains active.
 
+## Verify changes and diagnose failures
+
+Include this test plan in worker briefs and use it for your own changes.
+
+- Start with focused tests, then run required broader checks. Respect fixed
+  command approvals.
+- Capture complete stdout, stderr and exit status privately from the first
+  run. Summarise from the log and share only redacted evidence.
+- Inspect the log and rerun failing cases individually before repeating the
+  suite. Keep any required full run.
+- Confirm the same failure on the unchanged base under equivalent conditions
+  before calling it pre-existing. Cite matching baseline evidence when
+  available. Otherwise report it as unresolved.
+
 ## Reconcile the board before handoff or stopping
 
 - Use Working only for active work. If quota, access or another prerequisite

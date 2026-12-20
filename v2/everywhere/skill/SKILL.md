@@ -167,6 +167,24 @@ the top level. Omitting the parent preserves it on rename. Recheck the
 preview before applying an authorised change. Move active children out
 before removing a space and restore removed ancestors first.
 
+**Public npm releases.** Use `--space SPACE npm-links TASK_ID` for status,
+removed links, revisions and shared handoff. Only link explicitly requested
+public packages. The host sends package names to registry.npmjs.org.
+Never infer a package from a repository, lockfile or private registry.
+Inspect `schema apply link-npm`, `unlink-npm` or `refresh-npm` and preview
+with `apply --dry-run`. Use an exact version, including any prerelease.
+Choose `tracking` for information or `delivery` to wait for publication.
+Use `set-pr-handoff` only when local work for the whole task is complete.
+After handoff, the host records Verified automatically once all required
+versions are published and other gates clear. Do not send a second report.
+A link never authorises publishing. Remote use requires all-spaces planning.
+For example, preview a first link with `--space SPACE apply --dry-run -`
+and this input, replacing the operation and task ID.
+
+```json
+{"action":"link-npm","operation":"FRESH-UUID","taskId":"TASK_ID","name":"@scope/example","version":"1.2.3","kind":"delivery","revision":0}
+```
+
 PR links require the all-spaces planning profile. Use an explicit `--space SPACE` and the placed task ID. Inspect
 `pr-links TASK` or `issue-links TASK` first. Confirm the repository is
 registered on that space. Use `schema COMMAND` offline for exact flags.
@@ -315,6 +333,12 @@ task's `attention` alongside the recorded work and PR history. An expected
 success marked `quiet` remains historical even if unseen. A Ready signal
 means the task prerequisites cleared. Check the task's remaining constraints
 and permissions before acting. Acknowledgement never starts or verifies work.
+
+For authorised implementation work, start with focused tests and keep
+required broader checks. Capture full output and exit status privately from
+the first run. Inspect the log and retry individual failures before repeating
+a suite. Only call a failure pre-existing with matching evidence from the
+unchanged base under equivalent conditions. Otherwise report it as unresolved.
 
 At handoff, check the delivery task and its parent in the shared space.
 Report Blocked with a resume check when quota or access stops work.

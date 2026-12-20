@@ -409,6 +409,12 @@ Follow LLP 0014. Keep task state independent of attention.
 - **B.16.4 · Explain readiness, blockers and decisions on the canvas.**
 - **B.16.5 · Qualify mixed events, recovery and handoff.**
 
+#### B.17 · Wait for npm releases on the graph
+
+Follow [LLP 0015](0015-npm-releases.plan.md). Define exact release identity,
+then build registry observation, task readiness and agent commands in parallel.
+Add canvas controls and qualify the complete handoff before rollout.
+
 ### C · Metering and workflow improvement
 
 - **C.1** collects real worker usage, including delegates and failed

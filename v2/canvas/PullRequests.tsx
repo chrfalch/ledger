@@ -11,11 +11,45 @@ const { width, height } = pullSize;
 type Toggle = (id: string, x: number, y: number) => void;
 export type PullNode = Node<{ pr: ExternalNode; handles: string[]; side: boolean }, 'pull'>;
 
+const reference = (node: ExternalNode) => 'npm' in node
+  ? node.npm.name + '@' + node.npm.version : node.repo + '#' + node.number;
+
+function content(pr: ExternalNode) {
+  if ('npm' in pr) {
+    const { name, version, status, checkedAt } = pr.npm;
+    const state = {
+      unknown: 'Publication unknown', missing: 'Not published', published: 'Published',
+      withdrawn: 'Withdrawn', changed: 'Integrity changed', unavailable: 'Unavailable', stale: 'Stale',
+    }[status];
+    return {
+      kind: 'npm', label: 'npm release ' + reference(pr), title: name,
+      header: <a className="npm-release-link" href={`https://www.npmjs.com/package/${name}/v/${version}`}
+        target="_blank" rel="noopener noreferrer" aria-label={'Open ' + reference(pr) + ' on npm'}>npm ↗</a>,
+      signals: <><span>v{version}</span><span data-release={status}>{state}</span></>,
+      date: checkedAt, fresh: status !== 'stale' && status !== 'unavailable',
+    };
+  }
+  const issue = pr.issue;
+  const status = pr.fresh ? pr : pr.lastKnown;
+  const state = status?.state ?? 'unknown';
+  return {
+    kind: issue ? 'issue' : 'pr', label: (issue ? 'Issue ' : '') + reference(pr), title: pr.title || 'Title unavailable',
+    header: issue ? <IssueReference issue={issue} compact /> : <PrReference label={'#' + pr.number} url={'https://github.com/' + pr.repo + '/pull/' + pr.number}
+      openLabel="Ready for review"
+      state={state === 'draft' ? 'open' : state === 'unknown' ? undefined : state} draft={state === 'draft'} />,
+    signals: issue ? <><span>{issueState(issue)}</span><span>Tracking only</span></> : <>
+      <CiStatus value={status?.checks} stale={!!status && !pr.fresh} />
+      <span><Icon name="code-review" />Reviews · {status?.reviews ?? 'Unknown'}</span>
+    </>,
+    fresh: pr.fresh, date: pr.observedAt,
+  };
+}
+
 export function PullRequest({ id, data: { pr, handles, side } }: NodeProps<PullNode>) {
   const update = useUpdateNodeInternals();
   const layout = handles.join('/');
   useLayoutEffect(() => update(id), [id, layout, side, update]);
-  const label = pr.repo + '#' + pr.number;
+  const { label, kind, title, header, signals, fresh, date: observedAt } = content(pr);
   const card = useRef<HTMLElement>(null);
   const tipId = useId();
   const touch = useRef(false);
@@ -37,29 +71,20 @@ export function PullRequest({ id, data: { pr, handles, side } }: NodeProps<PullN
       window.removeEventListener('wheel', close);
     };
   }, [tip]);
-  const issue = pr.issue;
-  const status = pr.fresh ? pr : pr.lastKnown;
-  const state = status?.state ?? 'unknown';
-  const ci = <CiStatus value={status?.checks} stale={!!status && !pr.fresh} />;
-  const date = pr.observedAt == null ? undefined : new Date(pr.observedAt);
-  const freshness = date ? (pr.fresh ? 'Checked' : 'Stale') : 'Not checked';
+  const date = observedAt == null ? undefined : new Date(observedAt);
+  const freshness = date ? (fresh ? 'Checked' : kind === 'npm' ? 'Last check' : 'Stale') : 'Not checked';
   const checked = date ? freshness + ' · ' + date.toLocaleString() : freshness;
-  return <article data-stale={!pr.fresh || undefined} ref={card} className={'pull-node nodrag nopan' + (issue ? ' issue-node' : '')} aria-label={issue ? 'Issue ' + label : label}>
-    {issue ? <IssueReference issue={issue} compact /> : <PrReference label={'#' + pr.number} url={'https://github.com/' + pr.repo + '/pull/' + pr.number}
-      openLabel="Ready for review"
-      state={state === 'draft' ? 'open' : state === 'unknown' ? undefined : state} draft={state === 'draft'} />}
+  return <article data-stale={!fresh || undefined} ref={card} className={`pull-node nodrag nopan ${kind}-node`} aria-label={label}>
+    {header}
     <button type="button" className="pull-summary" aria-label={'Details for ' + label} aria-describedby={tip ? tipId : undefined}
       onPointerEnter={e => { if (e.pointerType === 'mouse') show(); }}
       onPointerLeave={e => { if (e.pointerType === 'mouse') setTip(undefined); }}
       onBlur={() => setTip(undefined)} onFocus={e => { if (e.currentTarget.matches(':focus-visible')) show(); }}
       onPointerDown={e => { touch.current = e.pointerType === 'touch'; }}
       onClick={e => { if (tip && (touch.current || !e.detail)) setTip(undefined); else show(); }}>
-      <strong>{pr.title || 'Title unavailable'}</strong>
+      <strong>{title}</strong>
       <span className="pull-signals">
-        {issue ? <><span>{issueState(issue)}</span><span>Tracking only</span></> : <>
-          {ci}
-          <span><Icon name="code-review" />Reviews · {status?.reviews ?? 'Unknown'}</span>
-        </>}
+        {signals}
         <span>{date ? freshness + ' · ' + date.toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' }) : freshness}</span>
       </span>
     </button>
@@ -67,8 +92,8 @@ export function PullRequest({ id, data: { pr, handles, side } }: NodeProps<PullN
       left: Math.max(8, Math.min(tip.left, window.innerWidth - 288)),
       ...(tip.top > window.innerHeight / 2 ? { bottom: window.innerHeight - tip.top + 8 } : { top: tip.bottom + 8 }),
     }}>
-      <strong>{label}</strong>{pr.title || 'Title unavailable'}
-      <small>{issue ? issueState(issue) : <>{ci}<br />Reviews · {status?.reviews ?? 'Unknown'}</>}<br />{checked}</small>
+      <strong>{label}</strong>{kind !== 'npm' && title}
+      <small className="pull-tip-signals">{signals}<span>{checked}</span></small>
     </div>, document.body)}
     {handles.map((handle, i) => <Handle key={handle} id={handle} type="target" position={side ? Position.Left : Position.Top}
       isConnectable={false} style={{ [side ? 'top' : 'left']: (i + 1) * 100 / (handles.length + 1) + '%' }} />)}
@@ -93,7 +118,9 @@ export function pullGraph(prs: ExternalNode[], tasks: Node[], titles: Map<string
     const links = pr.links.filter(link => visible.has(link.taskId));
     const x = links.reduce((sum, link) => sum + visible.get(link.taskId)!.position.x, 0) / Math.max(1, links.length);
     return { pr, links, x };
-  }).filter(p => p.links.length).sort((a, b) => a.x - b.x || a.pr.repoId.localeCompare(b.pr.repoId) || a.pr.number - b.pr.number);
+  }).filter(p => p.links.length).sort((a, b) => a.x - b.x || (
+    'npm' in a.pr || 'npm' in b.pr ? externalId(a.pr).localeCompare(externalId(b.pr))
+      : a.pr.repoId.localeCompare(b.pr.repoId) || a.pr.number - b.pr.number));
   for (const { pr, links, x } of sorted) {
     const pullId = externalId(pr);
     const point = inline?.get(pullId);
@@ -101,8 +128,9 @@ export function pullGraph(prs: ExternalNode[], tasks: Node[], titles: Map<string
     const handles = links.map(({ taskId, condition }) => {
       const title = titles.get(taskId)!;
       const id = pullId + ':' + taskId;
-      const ref = pr.repo + '#' + pr.number;
-      const explanation = condition ? title + ' requires ' + condition + ' on ' + ref : title + ' tracks ' + ref + ' without a requirement';
+      const ref = reference(pr);
+      const explanation = condition === 'publication' ? title + ' requires publication of ' + ref
+        : condition ? title + ' requires ' + condition + ' on ' + ref : title + ' tracks ' + ref + ' without a requirement';
       edges.push({ id, source: taskId, target: pullId, sourceHandle: side ? 'prerequisite' : 'children', targetHandle: id,
         focusable: true, ariaRole: 'button',
         domAttributes: { 'aria-pressed': selected === id, onKeyDown: event => {

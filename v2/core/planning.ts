@@ -1,3 +1,4 @@
+import { applyNpmRequirement, readNpmRequirements, hasNpmLinks, type NpmCommand, type NpmEvidence } from './npm-requirements.js';
 import { coordinatorSnapshot, guardReport, reportRoot } from './report-owner.js';
 import { CanvasRegistry } from './canvas-registry.js';
 import { validateProposal, validateScope, type TreeProposal, type Proposal } from './proposal.js';
@@ -8,7 +9,7 @@ import { projectPrNodes } from './pr-graph.js';
 import type { Followed } from '../follow/store.js';
 import type { PrLink } from './pr-requirements.js';
 import * as graph from './graph-attention.js';
-import { parentProgress } from './parent-progress.js';
+import { displayStage, parentProgress } from './parent-progress.js';
 import { audit, report, recent, type Update } from './progress.js';
 import { requirements } from './requirements.js';
 import { createHash } from 'node:crypto';
@@ -42,6 +43,7 @@ export type RemovedDependency = DependencyEdge & { revision: number; removed: tr
 type SpaceEntry = {
   updates?: Update[];
   delivery?: Delivery;
+  npmLinks?: NpmEvidence[];
   foldedDelivery?: { stage?: Update['stage']; ready?: boolean };
   childrenProgress?: { ready?: boolean; verified: number; total: number; incomplete?: boolean; inherited?: Update['stage'] };
   item: Item;
@@ -482,6 +484,18 @@ export class PlanningStore {
     if (!this.#db.prepare("SELECT 1 FROM sqlite_schema WHERE name='pr_events'").get()) return;
     const row=this.#db.prepare("SELECT result FROM pr_events WHERE operation=? AND taskId=? AND json_extract(request,'$.spaceId')=? AND edge!='handoff'").get(operation,taskId,spaceId);
     if(row) return JSON.parse(String(row.result)) as import('./pr-requirements.js').PrLink;
+  }
+
+  applyNpmRequirement(command: NpmCommand) {
+    return this.#transaction(() => {
+      const result = applyNpmRequirement(this.#db, command);
+      graph.reconcileEdits(this.#db, null, id => this.#gates(id));
+      return result;
+    });
+  }
+
+  readNpmRequirements(spaceId: string, taskId: string) {
+    return this.#transaction(() => readNpmRequirements(this.#db, spaceId, taskId), 'read');
   }
 
   applyPrRequirement(command: PrCommand, verify?: Parameters<typeof applyPrRequirement>[2]) {
@@ -1123,11 +1137,50 @@ export class PlanningStore {
     this.#transaction(() => graph.acknowledgeAttention(this.#db, task, ids, space));
   }
 
+  // Host tick only. Re-read all gates under the same writer lock as the
+  // journal entry. A stale fetch, replay or a concurrent edit cannot release work.
+  settleNpm(spaceId: string, observe: (links: PrLink[]) => Followed[]) {
+    return this.#transaction(() => {
+      const view = this.#view(spaceId, false, observe, true);
+      if (!view) return 0;
+      const stages = new Map(view.entries.map(e => [e.item.id, displayStage(e)]));
+      const prerequisites = this.#db.prepare('SELECT dependsOn FROM dependencies WHERE taskId=? AND removed=0');
+      let count = 0;
+      for (const entry of view.entries) {
+        const required = entry.npmLinks?.filter(link => link.kind === 'delivery');
+        if (!required?.length || !required.every(link => link.status === 'published')) continue;
+        if (!entry.delivery?.localWorkComplete || entry.delivery.requirements.some(r => r.outcome !== 'satisfied')) continue;
+        const last = entry.updates?.[0];
+        if (last && last.stage !== 'Working' && last.stage !== 'Waiting') continue;
+        const children = entry.childrenProgress;
+        if (children && (children.incomplete || children.verified !== children.total)) continue;
+        const itemId = entry.item.id;
+        if (prerequisites.all(itemId).some(row => stages.get(String(row.dependsOn)) !== 'Verified')) continue;
+        // Coordinator-bound tasks still require their owner's signature.
+        if (reportRoot(this.#db, itemId)) continue;
+        const names = required.map(link => link.name + '@' + link.version).join(', ');
+        this.report({ spaceId, itemId, revision: last?.revision ?? 0, stage: 'Verified',
+          agent: 'Ledger', note: names.length <= 220 ? 'Published on npm · ' + names
+            : 'Confirmed publication of all ' + required.length + ' required npm releases' });
+        count++;
+      }
+      return count;
+    });
+  }
+
   report(input: Parameters<typeof guardReport>[2]) {
     return this.#transaction(() => {
       if (this.#archived(input.spaceId)) throw Error('Space removed');
       guardReport(this.#db, this.#reportLocks, input);
       const previous = recent(this.#db, input.spaceId, new Set([input.itemId])).get(input.itemId)?.[0];
+      if (input.stage === 'Verified' && previous?.stage !== 'Verified' && hasNpmLinks(this.#db)) {
+        const required = readNpmRequirements(this.#db, input.spaceId, input.itemId)
+          .filter(link => !link.removed && link.kind === 'delivery');
+        if (required.length && !readPrRequirements(this.#db, input.spaceId, input.itemId).handoffs[0]?.localWorkComplete)
+          throw Error('Mark local work complete before verifying an npm release');
+        const missing = required.find(link => link.status !== 'published');
+        if (missing) throw Error('Expected fresh publication evidence for ' + missing.name + '@' + missing.version);
+      }
       const changed = input.stage !== previous?.stage ||
         (input.stage === 'Review' && (input.review?.check !== previous.review?.check ||
           input.review?.reviewer !== previous.review?.reviewer)) ||
@@ -1221,16 +1274,25 @@ export class PlanningStore {
       if (item.kind === 'task' && !visible.has(item.id)) delete item.description;
     }
     const reports = recent(this.#db, spaceId, new Set(entries.keys()));
-    if (observe) {
+    const npm = hasNpmLinks(this.#db) ? readNpmRequirements(this.#db, spaceId).filter(link => !link.removed) : [];
+    if (observe || npm.length) {
       const requirements = readPrRequirements(this.#db, spaceId);
-      const records = observe(requirements.links);
+      const records = observe?.(requirements.links) ?? [];
       const now = Date.now();
       const nodes = projectPrNodes(requirements.links.filter(link => visible.has(link.taskId)), records, now);
       if (nodes.length) view.prNodes = nodes;
       for (const [id, delivery] of deliveries(requirements, records, now)) entries.get(id)!.delivery = delivery;
+      const handoffs = new Map(requirements.handoffs.map(h => [h.taskId, h.localWorkComplete]));
+      for (const link of npm) {
+        const entry = entries.get(link.taskId)!;
+        (entry.npmLinks ??= []).push(link);
+        if (link.kind === 'delivery') entry.delivery ??= {
+          localWorkComplete: handoffs.get(link.taskId) === true, requirements: [],
+        };
+      }
     }
     parentProgress(view.entries, reports, visible, dependencies);
-    for (const entry of view.entries) if (!visible.has(entry.item.id)) delete entry.delivery;
+    for (const entry of view.entries) if (!visible.has(entry.item.id)) { delete entry.delivery; delete entry.npmLinks; }
     for (const [id, updates] of reports) {
       if (visible.has(id)) entries.get(id)!.updates = updates;
       else if (pending && updates[0]?.stage === 'Review') entries.get(id)!.updates = [updates[0]];

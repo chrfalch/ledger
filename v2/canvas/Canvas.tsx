@@ -463,7 +463,7 @@ export function Canvas({ dockedTask, workers, prNodes, issueNodes, camera, recor
   // Pick a lane budget on entry. Panning, zooming and opening a sheet
   // must never change the dependency ranks or wrap the active graph.
   const [flowWidth] = useState(() => Math.max(536, Math.min(1200, board.current?.clientWidth || window.innerWidth)));
-  const external = useMemo(() => externalNodes(prNodes, issueNodes), [prNodes, issueNodes]);
+  const external = useMemo(() => externalNodes(prNodes, issueNodes, entries), [prNodes, issueNodes, entries]);
   const vertical = useMemo(() => flowLayout(subset, external, flowWidth), [subset, external, flowWidth]);
   const { cards, boxes, owner } = vertical;
   const [tick, setTick] = useState(0);
@@ -559,7 +559,7 @@ export function Canvas({ dockedTask, workers, prNodes, issueNodes, camera, recor
           ...(tip.y < window.innerHeight / 2
             ? { top: tip.y + 14 } : { bottom: window.innerHeight - tip.y + 14 }),
         }}>
-          <strong>{activeEdge.target.startsWith('issue:') ? 'Issue' : activeEdge.type === 'pull' ? 'Pull request' : 'Prerequisite'}</strong>
+          <strong>{activeEdge.target.startsWith('npm:') ? 'npm release' : activeEdge.target.startsWith('issue:') ? 'Issue' : activeEdge.type === 'pull' ? 'Pull request' : 'Prerequisite'}</strong>
           {activeEdge.ariaLabel}
         </div>
       )}

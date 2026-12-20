@@ -13,10 +13,12 @@ function decision(report?: Stage) {
 // reversible projection, never a new report or a reason to release dependents.
 function ownPath(entry: Entry, report?: Stage): Path {
   const delivery = entry.delivery;
-  if (!delivery?.requirements.length || decision(report)) return { stage: report };
+  const releases = entry.npmLinks?.filter(link => link.kind === 'delivery') ?? [];
+  if (!delivery || !(delivery.requirements.length || releases.length) || decision(report)) return { stage: report };
+  if (releases.some(link => link.status === 'withdrawn' || link.status === 'changed')) return { stage: 'Blocked' };
   if (delivery.requirements.some(r => r.outcome === 'blocked')) return { stage: 'Blocked' };
   if (!delivery.localWorkComplete) return { stage: report };
-  return { stage: 'Waiting', ready: delivery.requirements.every(r => r.outcome === 'satisfied') };
+  return { stage: 'Waiting', ready: releases.every(link => link.status === 'published') && delivery.requirements.every(r => r.outcome === 'satisfied') };
 }
 
 function derives(entry: Entry, report?: Stage) {
@@ -92,7 +94,7 @@ export function parentProgress(entries: Entry[], reports: Map<string, Update[]>,
       // A parent's own delivery is a separate gate, never an extra child.
       // A ready child can be verified even while a sibling waits, but a
       // parent's own delivery cannot be ready before all children finish.
-      const gates = entry.delivery?.requirements.length ? [...paths, own] : paths;
+      const gates = entry.delivery?.requirements.length || entry.npmLinks?.some(link => link.kind === 'delivery') ? [...paths, own] : paths;
       const inherited = inherit ? aggregate(gates) : undefined;
       const ready = inherited === 'Waiting' &&
         (paths.some(path => path.ready) || (verified === total && !!own.ready));
