@@ -227,6 +227,7 @@ function Pulls({ entry, view, disabled, save, refresh, addRequest }: Props) {
           <span className="pull-reviews">{status.reviews ?? 'Reviews unknown'}</span>
         </div>}
         <small>{link.kind !== 'delivery' ? 'Tracking only' :
+          link.condition === 'merge' && evidence?.outcome === 'waiting' ? evidence.reason :
           'Requires ' + (link.condition ?? 'merge') + (evidence?.reason ? ' · ' + evidence.reason : '')}</small>
         {evidence?.observedAt !== undefined && <small>Checked {new Date(evidence.observedAt).toLocaleString()}</small>}
         {feedback && <small role="status">{feedback.message ?? 'Requesting refresh…'}</small>}

@@ -145,7 +145,10 @@ number and current base on registration. A follow by itself creates no
 delivery requirement. The title is untrusted display text.
 
 `evaluateMerge` reads that pin and a local snapshot without network
-access. Open and draft PRs wait. A confirmed close without merge blocks a
+access. A draft waits to be marked ready for review. An open PR shows
+the next step from current-head review evidence, including requested
+changes or outstanding approval. This explanation adds no new gate.
+A confirmed close without merge blocks a
 merge requirement until the observed PR reopens or merges. Only a matching
 merged state and merge flag on the pinned destination satisfy it. Evidence
 over 15 minutes old, future observations, gaps, missing fields, a different

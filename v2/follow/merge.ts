@@ -56,5 +56,17 @@ export function evaluateMerge(record: Followed | undefined, expected: Key & { ba
     return { ...snapshot, outcome: 'blocked', reason: 'PR closed without merging' };
   if (snapshot.state === 'merged')
     return { ...snapshot, outcome: 'satisfied', reason: 'PR merged into the required branch' };
-  return { ...snapshot, outcome: 'waiting', reason: 'Waiting for merge into ' + expected.base };
+  // Describe the next visible step. Only a confirmed merge satisfies this link.
+  const waiting = (reason: string): MergeEvaluation => ({ ...snapshot, outcome: 'waiting', reason });
+  if (snapshot.state === 'draft') return waiting('Waiting to be marked ready for review');
+  const review = record.observation?.reviewEvidence;
+  if (review && review.head === snapshot.head && review.base === snapshot.base &&
+      (review.submittedAt === null || review.submittedAt <= snapshot.observedAt!)) {
+    if (review.decision === 'CHANGES_REQUESTED') return waiting('Changes requested by a reviewer');
+    if (review.submittedAt === null) return waiting('Waiting for review');
+    if (review.decision === 'REVIEW_REQUIRED') return waiting('Waiting for approval');
+  } else if (review || record.observation?.reviewStates?.every(s => s === 'PENDING' || s === 'DISMISSED')) {
+    return waiting('Waiting for review');
+  }
+  return waiting('Waiting for merge into ' + expected.base);
 }

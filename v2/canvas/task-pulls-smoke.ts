@@ -110,7 +110,7 @@ try {
   await button('Add pull request').click();
   await button('Use team/project#9').click();
   await submit.click();
-  await row(9).getByText('Requires merge · Waiting for merge into main').waitFor();
+  await row(9).getByText('Waiting for review').waitFor();
   await row(9).getByText('CI · passed').waitFor();
   await row(9).getByText('Ready for review').waitFor();
   await row(9).getByText('Improve release notes').waitFor();
@@ -173,7 +173,7 @@ try {
   await button('Add pull request').click();
   await button('Use team/project#9').click();
   await submit.click();
-  await row(9).getByText(/^Requires merge · /).waitFor();
+  await row(9).getByText('Waiting for review').waitFor();
   assert.deepEqual([stored(9)?.condition, stored(9)?.removed, stored(9)?.revision], ['merge', false, 4]);
 
   // An empty task can receive an add request before the initial link read completes.

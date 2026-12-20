@@ -104,3 +104,22 @@ test('a check returning a renamed repository updates lookup without moving the p
   assert.deepEqual(resolvePr(store, 'test/new#42', 12), { ...expected, repo: 'test/new' });
   assert.equal(evaluateMerge(store.get(ref), expected, 12).outcome, 'waiting');
 });
+
+test('the immediate wait follows the current PR revision while the requirement stays merge', () => {
+  const open = { ...observation, draft:false };
+  const reason = (o: Observation) => {
+    const result = evaluateMerge({ ...ref, observation:o, tasks:[], standalone:true, active:true, gapAt:null }, expected, 30);
+    assert.equal(result.outcome, 'waiting');
+    return result.reason;
+  };
+  const review = { head:open.head, base:'main', decision:null, submittedAt:7, approvedAt:null };
+  assert.equal(reason(observation), 'Waiting to be marked ready for review');
+  assert.equal(reason({ ...open, reviewStates:[] }), 'Waiting for review');
+  assert.equal(reason({ ...open, reviewEvidence:{ ...review, submittedAt:null } }), 'Waiting for review');
+  assert.equal(reason({ ...open, reviewEvidence:{ ...review, decision:'CHANGES_REQUESTED' } }), 'Changes requested by a reviewer');
+  assert.equal(reason({ ...open, reviewEvidence:{ ...review, decision:'REVIEW_REQUIRED' } }), 'Waiting for approval');
+  const approved = { ...open, reviewEvidence:{ ...review, decision:'APPROVED' as const, approvedAt:7 } };
+  assert.equal(reason(approved), 'Waiting for merge into main');
+  assert.equal(reason({ ...approved, head:'b'.repeat(40) }), 'Waiting for review');
+  assert.equal(reason({ ...approved, draft:true }), 'Waiting to be marked ready for review');
+});

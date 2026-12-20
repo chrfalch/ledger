@@ -10,7 +10,7 @@ store.apply({ operation:'create-space', action:'create-space', spaceId, title:'S
 store.createAndPlace({ operation:'create', action:'create', id:taskId, kind:'task', title:'Release' }, spaceId, 'place');
 store.applyPrRequirement({ operation:'link', action:'link-pr', taskId, spaceId, revision:0, pr, kind:'delivery', base:'main' });
 store.applyPrRequirement({ operation:'done', action:'set-pr-handoff', taskId, spaceId, revision:0, localWorkComplete:true });
-let snapshot = { at: Date.now(), state:'open' as 'open'|'closed', merged:false, draft:true, title:'Preview',
+let snapshot: import('../follow/store.js').Observation = { at: Date.now(), state:'open' as 'open'|'closed', merged:false, draft:true, title:'Preview',
   checks:'PENDING', head:'a'.repeat(40), base:'main', reviews:'one', comments:'none' };
 function view() {
   return store.canvasSnapshot(spaceId, () => [{ ...pr, active:true, tasks:[], standalone:true, observation:snapshot, gapAt:null }])!;
@@ -33,7 +33,7 @@ try {
       const data = view();
       const { links, handoffs } = store.readPrRequirements(spaceId, taskId);
       return route.fulfill({ json:{ taskId, handoffs, links:links.map(link => ({
-        ...link, evidence:{ ...data.prNodes![0], reason:data.entries[0].delivery!.requirements[0].reason },
+        ...link, evidence:{ ...data.prNodes![0], ...data.entries[0].delivery!.requirements[0] },
       })) } });
     }
     if (path.endsWith('/pr-refresh')) return route.fulfill({ json:{ queued:true } });
@@ -48,6 +48,7 @@ try {
   await page.goto('https://fixture.invalid/#s?task=sample');
   const pulls = page.locator('.task-pulls');
   await pulls.getByText('Draft',{exact:true}).waitFor();
+  await pulls.getByText('Waiting to be marked ready for review', { exact:true }).waitFor();
   await pulls.getByText('CI · pending').waitFor();
   await page.getByLabel('Add field').selectOption('goal');
   const goal = page.getByRole('textbox',{name:'Goal'});
@@ -56,6 +57,11 @@ try {
   await pulls.getByText('Refresh queued').waitFor();
   store.apply({ action:'set-description', operation:'concurrent', id:taskId, revision:1,
     description:{goal:'Other editor',context:'',acceptanceCriteria:'',links:[]} });
+  snapshot = { ...snapshot, at:Date.now(), draft:false, reviewStates:[] };
+  await pulls.getByText('Waiting for review', { exact:true }).waitFor();
+  snapshot = { ...snapshot, at:Date.now(), reviewStates:['APPROVED'], reviewEvidence:{
+    head:snapshot.head, base:'main', decision:'APPROVED', submittedAt:snapshot.at, approvedAt:snapshot.at } };
+  await pulls.getByText('Waiting for merge into main', { exact:true }).waitFor();
   snapshot = { ...snapshot, at:Date.now(), state:'closed', draft:false, title:'Updated', checks:'SUCCESS' };
   await page.locator('.task-reason').getByText(/closed without merging/).waitFor();
   await pulls.getByText('Closed',{exact:true}).waitFor();
