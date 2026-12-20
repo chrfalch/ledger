@@ -23,15 +23,19 @@ function content(pr: ExternalNode) {
     }[status];
     return {
       kind: 'npm', label: 'npm release ' + reference(pr), title: name,
-      header: <a className="npm-release-link" href={`https://www.npmjs.com/package/${name}/v/${version}`}
-        target="_blank" rel="noopener noreferrer" aria-label={'Open ' + reference(pr) + ' on npm'}>
-        <svg aria-hidden="true" viewBox="0 0 16 5" width="36" height="11.25" fill="currentColor">
-          <path d="M0 0h4v4H3V1H2v3H0Z" />
-          <path fillRule="evenodd" d="M5 0h4v4H7v1H5ZM7 1v2h1V1Z" />
-          <path d="M10 0h6v4h-1V1h-1v3h-1V1h-1v3h-2Z" />
-        </svg>
-      </a>,
-      signals: <><span>v{version}</span><span data-release={status}>{state}</span></>,
+      header: <div className="npm-release-header">
+        <a className="npm-release-link" href={`https://www.npmjs.com/package/${name}/v/${version}`}
+          target="_blank" rel="noopener noreferrer" aria-label={'Open ' + reference(pr) + ' on npm'}>
+          <svg aria-hidden="true" viewBox="0 0 16 5" width="36" height="11.25" fill="currentColor">
+            <path d="M0 0h4v4H3V1H2v3H0Z" />
+            <path fillRule="evenodd" d="M5 0h4v4H7v1H5ZM7 1v2h1V1Z" />
+            <path d="M10 0h6v4h-1V1h-1v3h-1V1h-1v3h-2Z" />
+          </svg>
+        </a>
+        <span className="pr-state" data-release={status}>{status === 'unknown' ? 'Unknown' : state}</span>
+      </div>,
+      signals: <span>v{version}</span>,
+      releaseStatus: state,
       date: checkedAt, fresh: status !== 'stale' && status !== 'unavailable',
     };
   }
@@ -57,7 +61,7 @@ export function PullRequest({ id, data: { pr, handles, side } }: NodeProps<PullN
   const update = useUpdateNodeInternals();
   const layout = handles.join('/');
   useLayoutEffect(() => update(id), [id, layout, side, update]);
-  const { label, kind, title, header, signals, fresh, cachedMerge, date: observedAt } = content(pr);
+  const { label, kind, title, header, signals, releaseStatus, fresh, cachedMerge, date: observedAt } = content(pr);
   const card = useRef<HTMLElement>(null);
   const tipId = useId();
   const touch = useRef(false);
@@ -101,7 +105,7 @@ export function PullRequest({ id, data: { pr, handles, side } }: NodeProps<PullN
       ...(tip.top > window.innerHeight / 2 ? { bottom: window.innerHeight - tip.top + 8 } : { top: tip.bottom + 8 }),
     }}>
       <strong>{label}</strong>{kind !== 'npm' && title}
-      <small className="pull-tip-signals">{signals}<span>{checked}</span></small>
+      <small className="pull-tip-signals">{signals}{releaseStatus && <span>{releaseStatus}</span>}<span>{checked}</span></small>
     </div>, document.body)}
     {handles.map((handle, i) => <Handle key={handle} id={handle} type="target" position={side ? Position.Left : Position.Top}
       isConnectable={false} style={{ [side ? 'top' : 'left']: (i + 1) * 100 / (handles.length + 1) + '%' }} />)}

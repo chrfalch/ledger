@@ -270,6 +270,13 @@ try {
   assert.equal(await wordmark.evaluate(el => getComputedStyle(el).fill), await npm.evaluate(el => getComputedStyle(el).color));
   assert.equal(await wordmark.evaluate(el => getComputedStyle(el).width), '36px');
   assert.equal(await npm.getByRole('link').evaluate(el => el.clientWidth), 48);
+  assert.equal(await npm.locator('[data-release]').count(), 1);
+  assert.ok(await npm.locator('.npm-release-header').evaluate(header => {
+    const logo = header.querySelector('svg')!.getBoundingClientRect();
+    const badge = header.querySelector('.pr-state')!.getBoundingClientRect();
+    return Math.abs(badge.right - header.getBoundingClientRect().right) < 1 &&
+      badge.left > logo.right && Math.abs(badge.top + badge.height / 2 - logo.top - logo.height / 2) < 1;
+  }));
   const required = edges.and(page.locator('[aria-label*="requires publication of @expo/example@1.0.0-beta.2"]'));
   await required.waitFor({ state: 'attached' });
   assert.equal(await required.locator('.react-flow__edge-path[marker-end]').count(), 1);
