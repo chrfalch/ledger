@@ -18,7 +18,7 @@ import { Icon } from './icons';
 import { Machines } from './Machines';
 import { ShareItem } from './ShareItem';
 import { Sheet, type Panel } from './Sheet';
-import { TopBar } from './TopBar';
+import { TopBar, useMediaQuery } from './TopBar';
 import '@xyflow/react/dist/style.css';
 import './styles.css';
 
@@ -38,7 +38,11 @@ function App() {
   const [live, setLive] = useState(false);
   const activityOpen = panel?.type === 'activity';
   const drawerOpen = activityOpen || machinesOpen;
-  const modalOpen = !!panel && !drawerOpen;
+  const desktop = useMediaQuery('(min-width: 1100px)');
+  const docked = desktop && panel?.type === 'details';
+  const modalOpen = !!panel && !drawerOpen && !docked;
+  const leaveGuard = useRef<(() => boolean) | null>(null);
+  const canSwitch = () => !docked || (leaveGuard.current?.() ?? true);
   const board = useRef<HTMLDivElement>(null);
   const jump = useRef<(id: string) => void>(null);
   const [filter, setFilter] = useState<StateFilter>(defaultStates);
@@ -66,9 +70,18 @@ function App() {
     open(id, true, trail);
   }
 
+  function selectCard(id: string) {
+    if (panel?.type === 'details' && panel.id === id) return;
+    if (canSwitch()) openTask(id);
+  }
+
   function visit(id: string, trail: string[] = []) {
     jump.current?.(id);
     openTask(id, trail);
+  }
+
+  function visitFromBoard(id: string) {
+    if (canSwitch()) visit(id);
   }
 
   const [restored, setRestored] = useState<{ epoch: number; camera?: Viewport }>({ epoch: 0 });
@@ -271,7 +284,7 @@ function App() {
       const keepDetails = panel?.type === 'details' && ('taskId' in first ||
         first.action === 'set-requirements' || first.action === 'set-description' ||
         first.action === 'add-placement' || first.action === 'rename' || first.action === 'create-row' ||
-        first.action === 'edit-row' || first.action === 'delete-row' || first.action === 'promote-and-place') ? panel.id : undefined;
+        first.action === 'update-placement' || first.action === 'edit-row' || first.action === 'delete-row' || first.action === 'promote-and-place') ? panel.id : undefined;
       if (!keepDetails) setPanel(undefined);
       await refresh(id, first.action === 'create-and-place' ? first.id : !keepDetails && 'childId' in first ? first.childId : undefined, keepDetails);
       return true;
@@ -310,7 +323,7 @@ function App() {
   </div> : hidden && <p role="status">{hidden}</p>;
 
   return (
-    <div onInputCapture={event => { if ((event.target as Element).closest('dialog:not(.topbar-sheet)')) dirty.current = true; }} className="app" aria-busy={busy}>
+    <div onInputCapture={event => { if ((event.target as Element).closest('dialog:not(.topbar-sheet)')) dirty.current = true; }} className="app" data-docked={docked || undefined} aria-busy={busy}>
       {removal && <SpaceRemoval spaces={spaces} view={removal === 'remove' ? view : undefined} tag={viewTag}
         close={() => setRemoval(undefined)} done={id => {
           setRemoval(undefined);
@@ -330,7 +343,7 @@ function App() {
           busy={busy}
           disabled={disabled}
           gesturing={gesturing}
-          panelOpen={!!panel}
+          panelOpen={!!panel && !docked}
           modalOpen={modalOpen}
           drawerOpen={drawerOpen}
           machinesOpen={machinesOpen}
@@ -338,16 +351,16 @@ function App() {
           machinesButton={machinesButton}
           activityButton={activityButton}
           overflowButton={overflowButton}
-          onSelectSpace={id => refresh(id)}
-          onCreateSpace={parentSpaceId => setPanel({ type: 'create-space', parentSpaceId })}
-          onManageSpaces={setRemoval}
-          onRenameSpace={() => setPanel({ type: 'rename-space' })}
-          onVisit={visit}
+          onSelectSpace={id => { if (canSwitch()) void refresh(id); }}
+          onCreateSpace={parentSpaceId => canSwitch() && setPanel({ type: 'create-space', parentSpaceId })}
+          onManageSpaces={action => { if (canSwitch()) { setPanel(undefined); setRemoval(action); } }}
+          onRenameSpace={() => canSwitch() && setPanel({ type: 'rename-space' })}
+          onVisit={visitFromBoard}
           onFilterChange={next => { setRestored({ epoch: restored.epoch }); setRelated(undefined); setFilter(next); }}
-          onRefresh={() => refresh(space?.id)}
-          onToggleMachines={() => setPanel(machinesOpen ? undefined : { type: 'machines' })}
-          onToggleActivity={() => { setPanel(undefined); setLive(!live && !activityOpen); }}
-          onAddItem={kind => setPanel({ type: 'add', kind })}
+          onRefresh={() => refresh(space?.id, undefined, detailId)}
+          onToggleMachines={() => canSwitch() && setPanel(machinesOpen ? undefined : { type: 'machines' })}
+          onToggleActivity={() => { if (!canSwitch()) return; setPanel(undefined); setLive(!live && !activityOpen); }}
+          onAddItem={kind => canSwitch() && setPanel({ type: 'add', kind })}
         />
         {(!panel || drawerOpen) && notice}
         <div className="surface" onClick={event => {
@@ -359,7 +372,7 @@ function App() {
             {space && <RemovalFade key={space.id} entries={entries} />}
             {entries.length ? <Canvas workers={view?.workers} prNodes={view?.prNodes} issueNodes={view?.issueNodes} camera={restored.camera} recordCamera={recordCamera} cue={cue} related={related} clearRelated={() => setRelated(undefined)} filter={filter} board={board} key={space!.id + ':' + focusId + ':' + restored.epoch} entries={entries} jump={jump}
               setGesturing={setGesturing}
-              busy={disabled} open={openTask} save={save} visit={visit} /> :
+              busy={disabled} dockedTask={docked ? detailId : undefined} open={selectCard} save={save} visit={visitFromBoard} /> :
               <div className="empty">
                 <Icon name="space" />
                 <h2>{busy ? 'Loading canvas…' : space ? 'This space is empty' : 'No space open'}</h2>
@@ -379,15 +392,15 @@ function App() {
           }} />}
         {live && space && <Diagnostics key={space.id} space={space.id} entries={entries}
           close={() => { setLive(false); (activityButton.current ?? overflowButton.current)?.focus(); }}
-          history={() => { setLive(false); setPanel({ type: 'activity' }); }}
+          history={() => { if (!canSwitch()) return; setLive(false); setPanel({ type: 'activity' }); }}
           inspect={id => {
-            if (!entries.some(e => e.item.id === id)) return false;
+            if (!entries.some(e => e.item.id === id) || !canSwitch()) return false;
             open(id, false);
             return true;
           }}
           covered={!!panel} />}
       </main>
-      {panel && !drawerOpen && <Sheet spaces={spaces} key={selected?.item.id} panel={panel} view={view} entry={selected} disabled={disabled}
+      {panel && !drawerOpen && <Sheet docked={docked} leaveGuard={leaveGuard} spaces={spaces} key={selected?.item.id} panel={panel} view={view} entry={selected} disabled={disabled}
         notice={notice} explicit={explicit} refresh={() => refresh(space?.id, undefined, selected?.item.id)}
         share={panel.type === 'details' && space ? <ShareItem spaces={spaces} source={space.id}
           itemId={panel.id} disabled={disabled} save={save} /> : undefined} visit={visit} showRelated={id => {

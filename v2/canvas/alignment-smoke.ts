@@ -48,6 +48,62 @@ try {
     await card.click();
     await page.locator('[data-agent-selected] #card-long').waitFor();
     assert.deepEqual(await metrics('long'), before, 'opening the details sheet must preserve alignment');
+    const pane = page.locator('dialog.details-sheet');
+    await pane.waitFor();
+    const board = page.locator('.board');
+    if (width === 390) {
+      assert.ok(await pane.evaluate(el => el.matches(':modal')));
+      assert.equal((await pane.boundingBox())!.width, width);
+    } else {
+      const edge = (await board.boundingBox())!.width;
+      const box = (await pane.boundingBox())!;
+      assert.ok(!await pane.evaluate(el => el.matches(':modal')));
+      assert.ok(Math.abs(edge - box.x) < 1 && edge > width / 2);
+      assert.ok(Math.abs(box.x + box.width - width) < 1 && box.y === 48);
+      assert.ok(await pane.locator('.sheet-body').evaluate(el => el.scrollWidth <= el.clientWidth));
+      await page.keyboard.press('Control+k');
+      await page.locator('dialog.task-search:modal').waitFor();
+      await page.keyboard.press('Escape');
+      await page.locator('dialog.task-search').waitFor({ state: 'detached' });
+      await pane.waitFor();
+      const short = page.locator('#card-short');
+      await short.click();
+      await pane.getByRole('heading', { name: 'Prebuild packages' }).waitFor();
+      await pane.getByRole('button', { name: 'Edit title' }).click();
+      const input = pane.locator('.inline-title-form input');
+      await input.fill('Draft title');
+      let prompted = false;
+      page.once('dialog', async dialog => { prompted = true; await dialog.dismiss(); });
+      await card.click();
+      assert.ok(prompted);
+      assert.equal(await input.inputValue(), 'Draft title');
+      await page.setViewportSize({width: 900, height: 850});
+      await page.locator('dialog.details-sheet:modal').waitFor();
+      assert.equal(await input.inputValue(), 'Draft title');
+      await page.setViewportSize({width, height: 850});
+      await page.locator('dialog.details-sheet:not(:modal)').waitFor();
+      await input.press('Escape');
+      await pane.getByRole('heading', { name: 'Prebuild packages' }).waitFor();
+      await card.click();
+      await pane.getByRole('heading', { name: 'Resolve duplicate package manager warnings' }).waitFor();
+    }
+    await page.keyboard.press('Escape');
+    await pane.waitFor({ state: 'detached' });
+    assert.equal((await board.boundingBox())!.width, width);
+    if (width === 1280) {
+      // Move the task under the future pane and verify opening it reveals the card.
+      const rect = (await card.boundingBox())!;
+      await page.mouse.move(30, 150);
+      await page.mouse.wheel(rect.x - 850, 0);
+      await page.waitForFunction(() => document.querySelector('#card-long')!.getBoundingClientRect().left > 840);
+      await card.click();
+      await pane.waitFor();
+      await page.waitForFunction(() => document.querySelector('#card-long')!.getBoundingClientRect().right
+        <= document.querySelector('.board')!.getBoundingClientRect().right);
+      await page.keyboard.press('Escape');
+      await pane.waitFor({ state: 'detached' });
+      await page.waitForFunction(() => document.querySelector('#card-long')!.getBoundingClientRect().left > 840);
+    }
     await page.close();
   }
 } finally {

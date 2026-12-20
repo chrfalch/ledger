@@ -20,7 +20,7 @@ export function Search({ entries, onPick, disabled }: SearchProps) {
     }
     function shortcut(event: KeyboardEvent) {
       if (event.defaultPrevented || event.isComposing || !(event.metaKey || event.ctrlKey)
-        || event.key.toLowerCase() !== 'k' || document.querySelector('dialog[open]')) return;
+        || event.key.toLowerCase() !== 'k' || document.querySelector('dialog:modal')) return;
       const target = event.target;
       if (target instanceof HTMLElement && (target.isContentEditable || target.matches('input, textarea, select'))) return;
       event.preventDefault();
