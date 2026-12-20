@@ -821,7 +821,8 @@ try {
   const frame = node('st-waiting').locator('.card.nest.state-waiting');
   await frame.waitFor();
   // The visible waiting children carry the badge. The parent only counts them.
-  await frame.getByText('0 of 2 verified · 2 waiting').waitFor();
+  assert.equal(await frame.locator('.child-progress').innerText(), '0 of 2 verified');
+  assert.equal(await frame.locator('.parallel-summary').innerText(), '2 waiting');
   assert.equal(await frame.locator('.chip.report').count(), 0);
   for (const theme of ['light', 'dark'] as const) {
     await page.evaluate(t => { document.documentElement.dataset.theme = t; }, theme);

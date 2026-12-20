@@ -91,10 +91,12 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
   const progress = data.childrenProgress;
   // A visible child carries the badge. The parent only counts it.
   const rollup = data.group ? data.rollup : undefined;
-  const count = progress && (data.group
-    ? `${progress.verified} of ${progress.total} verified${rollup ? ' · ' + rollup : ''}`
-    : `${progress.verified}/${progress.total} verified`);
   const stage = displayStage(data);
+  // The activity line already separates active runs, working and waiting children.
+  const suffix = stage === 'Waiting' || stage === 'Working' ? undefined : rollup;
+  const count = progress && (data.group
+    ? `${progress.verified} of ${progress.total} verified${suffix ? ' · ' + suffix : ''}`
+    : `${progress.verified}/${progress.total} verified`);
   const label = stateLabel(data);
   const report = data.updates?.[0];
   const derived = usesChildProgress(data) || stage !== report?.stage || label !== stage;

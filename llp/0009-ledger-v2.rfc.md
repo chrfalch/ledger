@@ -373,8 +373,10 @@ its own. Its frame keeps the state colour, and its progress line counts
 the carriers, for example *10 of 11 verified · 1 blocked*. A folded
 container, or one whose carriers are all hidden, keeps the badge and
 reason because no child is there to show them. A state reported on the
-parent itself always keeps its badge. Accessible labels still name the
-state.
+parent itself, a parent's own pending delivery and readiness for
+verification keep their badge. Working and waiting counts appear once
+in the activity line alongside active runs. Ready children do not count
+as waiting. Accessible labels still name the state.
 
 On external waits, checkpoint and release idle compute and capacity
 once safe. By default remove reproducible outputs, dependencies and

@@ -1,3 +1,5 @@
+import { parentProgress } from '../core/parent-progress.js';
+import { parallelActivity } from './parallel.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { SpaceView } from '../core/planning.js';
@@ -61,4 +63,29 @@ test('verified and planned parents never roll up', () => {
   );
   assert.equal(rolledUp(byId.get('v')!, byId, new Set(['v', 'v1'])), undefined);
   assert.equal(rolledUp(byId.get('p')!, byId, new Set(['p', 'p1'])), undefined);
+});
+
+function project(parent: Entry, child: Entry) {
+  const byId = space(parent, child);
+  const shown = new Set(byId.keys());
+  parentProgress([parent, child], new Map([[child.item.id, child.updates ?? []]]), shown);
+  return rolledUp(parent, byId, shown);
+}
+
+test('a matching child never hides an independent parent delivery reason', () => {
+  for (const stage of ['Blocked', 'Waiting']) {
+    const parent = entry('p', { children: ['c'] });
+    parent.delivery = { localWorkComplete: true, requirements: [{ outcome: stage.toLowerCase() }] } as Entry['delivery'];
+    assert.equal(project(parent, entry('c', { parentId: 'p', stage })), undefined);
+    assert.equal(parent.childrenProgress?.inherited, stage);
+  }
+});
+
+test('a child ready for verification does not count as waiting', () => {
+  const parent = entry('p', { children: ['c'] });
+  const child = entry('c', { parentId: 'p' });
+  child.delivery = { localWorkComplete: true, requirements: [{ outcome: 'satisfied' }] } as Entry['delivery'];
+  assert.equal(project(parent, child), undefined);
+  assert.ok(parent.childrenProgress?.ready);
+  assert.equal(parallelActivity([parent, child]).summaries.get('p'), undefined);
 });

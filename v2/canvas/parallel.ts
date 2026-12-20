@@ -1,5 +1,5 @@
 import type { SpaceView, WorkerActivity } from '../core/planning.js';
-import { displayStage } from '../core/parent-progress.js';
+import { displayStage, readyForVerification } from '../core/parent-progress.js';
 
 export function parallelActivity(entries: SpaceView['entries'], workers: WorkerActivity[] = [], now = Date.now()) {
   const active = new Map(workers.filter(w => w.until > now).map(w => [w.id, w]));
@@ -13,7 +13,7 @@ export function parallelActivity(entries: SpaceView['entries'], workers: WorkerA
     const worker = active.get(id);
     if (worker) group.runs.add(worker.run);
     else if (stage === 'Working') group.working++;
-    else if (stage === 'Waiting') group.waiting++;
+    else if (stage === 'Waiting' && !readyForVerification(entry)) group.waiting++;
     groups.set(parentId, group);
   }
   const summaries = new Map<string, string>();
