@@ -3,6 +3,8 @@ import { pathToFileURL } from 'node:url';
 import { readChecksEvidence } from './checks-gate.js';
 import { gh, readGitHub } from './github.js';
 import { parseReference } from './reference.js';
+import { withObserverState } from './observer-state.js';
+import { limitedRunner } from './budget.js';
 import { FollowStore } from './store.js';
 
 const usage = 'Expected FILE list | unread READER | inbox READER [CURSOR] | item READER CURSOR [SPACE] | mark-read READER CURSOR | changes [CURSOR] | follow REF [TASK] | check REF | check-required REF | unfollow REF [TASK]';
@@ -65,9 +67,18 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     process.umask(0o077);
     db = new DatabaseSync(file);
     db.exec('PRAGMA busy_timeout=2000');
-    if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name NOT IN ('github_follows','github_changes','github_reads','sqlite_sequence')").get())
+    if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name NOT IN ('github_follows','github_changes','github_reads','github_refreshes','sqlite_sequence')").get())
       throw Error('Use a separate PR tracking database');
-    console.log(JSON.stringify(await run(new FollowStore(db), args)));
+    const store = new FollowStore(db);
+    const result = ['follow','check','check-required'].includes(args[0])
+      ? await withObserverState(file, async (state,persist) => {
+          const runner = limitedRunner(state.budget,persist);
+          if (!runner.available() || state.budget.calls.filter(c=>c.detail).length >= 30)
+            throw Error('PR read budget paused. Retry later.');
+          return run(store,args,ref=>readGitHub(ref,runner.run),runner.run);
+        })
+      : await run(store,args);
+    console.log(JSON.stringify(result));
   } catch (error) {
     console.error(error instanceof Error ? error.message : 'Follow operation failed');
     process.exitCode = 1;

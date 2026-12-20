@@ -224,13 +224,20 @@ function App() {
           return;
         }
         if (panel?.type === 'details') {
-          // Refresh only coordinator notes. Drafts and their revision guards
-          // must stay attached to the version that the operator opened.
-          const updates = next.view?.entries.find(e => e.item.id === panel.id)?.updates;
+          // Keep the original item, row and dependency revisions for open editors.
+          // Observations can change independently while the sheet is open.
+          const observed = next.view;
+          if (!observed) return;
+          const live = new Map(observed.entries.map(e => [e.item.id, e]));
           setData(current => {
-            if (!current.view || current.view.space.id !== space?.id) return current;
-            const entries = current.view.entries.map(e => e.item.id === panel.id ? { ...e, updates } : e);
-            return { ...current, view: { ...current.view, entries, workers: next.view?.workers } };
+            if (signal.aborted || !current.view || current.view.space.id !== observed.space.id) return current;
+            const entries = current.view.entries.map(entry => {
+              const recent = live.get(entry.item.id);
+              return { ...entry, delivery: recent?.delivery, foldedDelivery: recent?.foldedDelivery,
+                childrenProgress: recent?.childrenProgress,
+                updates: entry.item.id === panel.id ? recent?.updates : entry.updates };
+            });
+            return { ...current, view: { ...current.view, entries, workers: observed.workers, prNodes: observed.prNodes } };
           });
           return;
         }

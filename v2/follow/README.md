@@ -1,8 +1,9 @@
-# On-demand GitHub PR follow-up
+# GitHub PR follow-up
 
 Use a separate SQLite file in a private directory. Run from the Ledger checkout.
-Only follow, check and check-required read GitHub, using the authenticated gh CLI. No background
-process, model wake, review submission or merge is involved.
+The standalone CLI reads GitHub only for follow, check and check-required.
+The optional host observer uses the same authenticated gh CLI. Neither wakes
+an agent, submits a review or merges code.
 
 ```sh
 node --import tsx v2/follow/cli.ts ./follow.sqlite follow 'owner/repo#123' task-1
@@ -190,4 +191,51 @@ Marking a change seen leaves the delivery gate intact.
 The reason describes the evidence at the time of the event. Read
 `pr-links TASK` for current evidence. Unlinking stops routing via that link,
 including past events in the task view. The underlying journal and any
-independent follows remain intact. Linking does not start a background poll.
+independent follows remain intact. Linking makes an active task eligible for the shared observer.
+
+
+## Host observer (B.9)
+
+A launchd tick checks local deadlines once a minute. Only explicitly
+followed identities qualify. A placed nonterminal task or a standalone
+follow keeps observation active. Archived, abandoned, deferred and verified
+placements release capacity. Standalone merged PRs retire, closed standalone
+PRs slow to six hours. Open pending CI targets three minutes, other active
+PRs ten. Capacity and outages can extend these intervals. The canvas uses
+the local journal even with multiple tabs open. Its refresh button queues
+one request per linked identity with a minute cooldown.
+
+One host owns the inbox. Two serial batches of up to 25 PRs each can run per
+tick. Each includes the head, state, CI rollup, review metadata and up to
+ten top-level comment fingerprints. Larger conversations and inline threads
+use a separate read on change or daily when idle. At most one supplemental
+read runs per tick, shared with required-check evidence. A deferred detail
+read can delay a comment notification. Required checks stay unknown without
+current evidence. Intermediate states between samples can be missed.
+
+The observer, queued refreshes and direct follow CLI for this inbox share
+one rolling cap of 150 requests/hour, including up to 30 supplemental or
+direct reads. Each call reserves five points against a 200-point target
+before dispatch and settles at reported cost. A more expensive query can
+exceed the estimate. Stop at 1,000 remaining points, respect Retry-After
+and reset headers, and exponentially delay failed reads. Other GitHub
+clients have independent traffic. See [GitHub rate limits](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api).
+
+On the provisioned Mac host, verify the gh account first. Install the
+bundle and run as the same login as the canvas. Keep the data directory
+private. The .observer.sqlite, .observer.lock and .observer.json siblings
+hold scheduling and budget state, exclusion, and health respectively.
+
+```sh
+d="$HOME/Library/Application Support/Ledger-v2-canvas"
+plist="$HOME/Library/LaunchAgents/local.ledger-v2.observer.plist"
+umask 077
+node_modules/.bin/esbuild v2/follow/observer.ts --bundle --platform=node --format=esm --packages=external --outfile="$d/server/observer.mjs"
+python3 v2/follow/observer-plist.py "$d" "$(node -p process.execPath)" > "$plist"
+plutil -lint "$plist" && launchctl bootstrap "gui/$(id -u)" "$plist"
+```
+
+Check the space activity log for heartbeat and usage. Stop with
+`launchctl bootout "gui/$(id -u)/local.ledger-v2.observer"` and move the
+plist out of LaunchAgents to disable future logins. Keep the inbox and
+sidecars in place. History and direct CLI checks remain available.

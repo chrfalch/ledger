@@ -116,7 +116,8 @@ in **What's new**. When the final condition clears, show me
 what is ready to verify. I decide when to ask an agent to act.
 
 With automatic PR monitoring (B.9), I can close every canvas and leave
-agents idle. When I return, a tracked PR shows what changed and when
+agents idle. Ledger checks groups of PRs within a shared budget, so changes
+can take several minutes to appear. When I return, a tracked PR shows what changed and when
 Ledger last checked it. An open task sheet updates without losing my draft.
 I can refresh a PR or inspect monitoring health in the space log. If
 GitHub is unreachable, I can see the gap. I still decide when to involve

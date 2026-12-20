@@ -7,7 +7,7 @@ import { FollowStore } from '../follow/store.js';
 // contact GitHub or provision a database.
 const reader = 'operator';
 
-export function access<T>(file: string | undefined, write: boolean, work: (store: FollowStore) => T) {
+export function access<T>(file: string | undefined, write: boolean, work: (store: FollowStore, db: DatabaseSync) => T) {
   const stat = file && lstatSync(file, { throwIfNoEntry: false });
   if (!file || !stat) return null;
   if (!stat.isFile()) throw Error('Invalid PR database');
@@ -16,7 +16,7 @@ export function access<T>(file: string | undefined, write: boolean, work: (store
     db.exec('PRAGMA busy_timeout=500');
     db.exec(write ? 'BEGIN IMMEDIATE' : 'BEGIN');
     const store = new FollowStore(db, false);
-    const result = work(store);
+    const result = work(store, db);
     db.exec('COMMIT');
     return result;
   } finally { db.close(); }

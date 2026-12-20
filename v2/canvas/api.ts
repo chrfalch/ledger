@@ -13,7 +13,7 @@ export const removedSpaces = async (signal: AbortSignal) =>
   (await request<Space[]>('/api/removed-spaces', { signal })).data;
 
 async function request<T>(path: string, options: {
-  command?: FixtureCommand | SpaceChange | PrEdit; signal?: AbortSignal; viewTag?: string;
+  command?: FixtureCommand | SpaceChange | PrEdit | { repoId: string; number: number }; signal?: AbortSignal; viewTag?: string;
 } = {}) {
   const { command, signal, viewTag } = options;
   const timeout = AbortSignal.timeout(15000);
@@ -135,3 +135,7 @@ export async function resolvePr(space: string, task: string, reference: string) 
 }
 
 export const sendPr = (space: string, command: PrEdit) => request<unknown>(prPath(space, command.taskId, 'pr-links'), { command });
+
+export async function requestPrRefresh(space: string, task: string, repoId: string, number: number) {
+  return (await request<{ queued: boolean }>(prPath(space, task, 'pr-refresh'), { command: { repoId, number } })).data;
+}

@@ -3,7 +3,7 @@ import type { SpaceView } from '../core/planning.js';
 import type { PrCondition } from '../core/pr-requirements.js';
 import { parseReference } from '../follow/reference.js';
 import type { FixtureCommand } from '../server/commands.js';
-import { loadPrLinks, Rejected, resolvePr, sendPr, uuid, type PrEdit, type TaskPrLink, type TaskPrLinks } from './api';
+import { loadPrLinks, requestPrRefresh, Rejected, resolvePr, sendPr, uuid, type PrEdit, type TaskPrLink, type TaskPrLinks } from './api';
 import { CiStatus, PrReference } from './ChangeVisual';
 import { PullLink } from './Changes';
 import { DescriptionEditor } from './Description';
@@ -55,6 +55,18 @@ function Pulls({ entry, view, disabled, save, refresh, addRequest }: Props) {
   const [attempt, setAttempt] = useState(0);
   const [draft, setDraft] = useState<Draft>();
   const [busy, setBusy] = useState(false);
+  const [requested, setRequested] = useState<{ key: string; at?: number; message?: string }>();
+  async function requestCheck(link: TaskPrLink) {
+    const key = keyOf(link.pr);
+    const at = link.evidence?.observedAt;
+    setRequested({ key, at });
+    try {
+      const result = await requestPrRefresh(spaceId, item.id, link.pr.repoId, link.pr.number);
+      setRequested({ key, at, message: result.queued ? 'Refresh queued' : 'Recently checked or already queued' });
+    } catch (error) {
+      setRequested({ key, at, message: 'Refresh unavailable. ' + describe(error) });
+    }
+  }
   const [error, setError] = useState<string>();
   const handoffOperation = useRef(uuid());
   const trigger = useRef<HTMLButtonElement | null>(null);
@@ -63,7 +75,7 @@ function Pulls({ entry, view, disabled, save, refresh, addRequest }: Props) {
   const nodes = (view.prNodes ?? []).filter(node => node.links.some(link => link.taskId === item.id));
   // The space view carries the same evidence. Reload when it moves.
   const signature = JSON.stringify([entry.delivery, nodes.map(node => [node.repoId, node.number, node.state,
-    node.checks, node.reviews, node.fresh, node.links.find(link => link.taskId === item.id)?.condition])]);
+    node.checks, node.reviews, node.fresh, node.title, node.observedAt, node.lastKnown, node.links.find(link => link.taskId === item.id)?.condition])]);
   useEffect(() => {
     if (!task) return;
     const controller = new AbortController();
@@ -182,6 +194,7 @@ function Pulls({ entry, view, disabled, save, refresh, addRequest }: Props) {
     const evidence = link.evidence;
     const status = evidence?.fresh ? evidence : node?.lastKnown;
     const state = status?.state;
+    const feedback = requested?.key === key && requested.at === evidence?.observedAt ? requested : undefined;
     const mark = <PrReference label={label} url={urlOf(link.pr)} openLabel="Ready for review"
       state={state === 'draft' ? 'open' : state === 'unknown' ? undefined : state} draft={state === 'draft'} />;
     if (draft && draft.type !== 'add' && draft.key === key) {
@@ -215,7 +228,11 @@ function Pulls({ entry, view, disabled, save, refresh, addRequest }: Props) {
         </div>}
         <small>{link.kind !== 'delivery' ? 'Tracking only' :
           'Requires ' + (link.condition ?? 'merge') + (evidence?.reason ? ' · ' + evidence.reason : '')}</small>
+        {evidence?.observedAt !== undefined && <small>Checked {new Date(evidence.observedAt).toLocaleString()}</small>}
+        {feedback && <small role="status">{feedback.message ?? 'Requesting refresh…'}</small>}
       </div>
+      <button type="button" title="Refresh pull request" aria-label={'Refresh ' + label}
+        disabled={!!requested && !requested.message} onClick={() => void requestCheck(link)}><Icon name="refresh" /></button>
       <button type="button" title="Edit requirement" aria-label={'Edit requirement for ' + label} disabled={!!draft}
         onClick={open('edit')}><Icon name="edit" /></button>
       <button type="button" title="Remove pull request" aria-label={'Remove ' + label} disabled={!!draft}

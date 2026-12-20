@@ -54,6 +54,20 @@ function digest(value: unknown) {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex');
 }
 
+export function commentSummary(connection: unknown) {
+  return digest([comments(connection), []]);
+}
+
+export function reviewSummary(connection: unknown) {
+  const reviews = rows(connection, n => {
+    const state = token(n.state) as ReviewState;
+    requireData(reviewStates.includes(state));
+    return [state, token(n.updatedAt)];
+  });
+  return { reviews:digest(reviews), reviewStates:reviews.map(row => JSON.parse(row)[1] as ReviewState),
+    reviewFingerprints:reviews.map(digest) };
+}
+
 export async function readGitHub(ref: ReturnType<typeof parseReference>, run: Runner = gh):
   Promise<{ ref: Ref; observation: Observation; databaseId?: number }> {
   const target = parseReference(ref.url);
@@ -72,7 +86,11 @@ export async function readGitHub(ref: ReturnType<typeof parseReference>, run: Ru
   const pr = repo?.pullRequest;
   requireData((result?.errors === undefined || (Array.isArray(result.errors) && !result.errors.length)) &&
     pr?.number === target.number && ['OPEN', 'CLOSED', 'MERGED'].includes(pr.state));
-  const repoId = token(repo.id);
+  // Legacy GraphQL node IDs may carry base64 padding outside the store's
+  // identity alphabet. Use GitHub's numeric repository ID in that case.
+  const nodeId = token(repo.id);
+  const repoId = /^[A-Za-z0-9+/]+={1,2}$/.test(nodeId) && Number.isSafeInteger(repo.databaseId) &&
+    repo.databaseId > 0 ? String(repo.databaseId) : nodeId;
   requireData(/^[A-Za-z0-9_-]{1,128}$/.test(repoId));
   const slug = parseReference(token(repo.nameWithOwner) + '#' + target.number).repo;
   const head = token(pr.headRefOid);
@@ -87,11 +105,6 @@ export async function readGitHub(ref: ReturnType<typeof parseReference>, run: Ru
   requireData(pr.baseRefName === undefined || (typeof pr.baseRefName === 'string' &&
     pr.baseRefName.length > 0 && !/[\x00-\x20\x7f]/.test(pr.baseRefName)));
   const reviewEvidence = parseReviewEvidence(pr, head);
-  const reviews = rows(pr.reviews, n => {
-    const state = token(n.state) as ReviewState;
-    requireData(reviewStates.includes(state));
-    return [state, token(n.updatedAt)];
-  });
   const threads = rows(pr.reviewThreads, n => {
     requireData(typeof n.isResolved === 'boolean');
     return [n.isResolved, comments(n.comments)];
@@ -106,9 +119,7 @@ export async function readGitHub(ref: ReturnType<typeof parseReference>, run: Ru
       ...(pr.title !== undefined && { title: pr.title }),
       ...(pr.baseRefName !== undefined && { base: pr.baseRefName }),
       ...(reviewEvidence && { reviewEvidence }),
-      reviewStates: reviews.map(row => JSON.parse(row)[1] as ReviewState),
-      reviewFingerprints: reviews.map(digest),
-      reviews: digest(reviews), comments: digest([comments(pr.comments), threads]),
+      ...reviewSummary(pr.reviews), comments: digest([comments(pr.comments), threads]),
     },
   };
 }

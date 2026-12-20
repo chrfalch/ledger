@@ -7,7 +7,20 @@ import './diagnostics.css';
 const lineHeight = 26;
 const overscan = 6;
 
-type Feed = { lines: LogLine[]; unavailable: string[] };
+type Health = { status: 'healthy' | 'limited' | 'error' | 'stale'; at: number;
+  nextAt: number; requestsHour: number; budgetHour: number };
+type Feed = { lines: LogLine[]; unavailable: string[]; observer?: Health | null };
+
+function ObserverLine({ health }: { health: Health | null }) {
+  const state = health?.status ?? 'offline';
+  const summary = 'PR observer · ' + state + (health
+    ? ' · ' + health.requestsHour + '/' + health.budgetHour + ' host requests this hour' +
+      (state === 'stale' ? ' · last report ' + new Date(health.at).toLocaleString()
+        : ' · next pass ' + new Date(health.nextAt).toLocaleTimeString())
+    : '');
+  return <div title={summary} style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+    paddingInline: 12, color: state === 'healthy' ? '#79e2bf' : '#ffd08b' }}>{summary}</div>;
+}
 
 function message(row: LogLine) {
   if (row.source !== 'Plan' && row.source !== 'Space') return row.text;
@@ -103,6 +116,7 @@ export function Diagnostics({ space, history, close, covered, inspect }: {
       <button aria-pressed={following} onClick={() => follow(!following)}>{following ? 'Pause scroll' : 'Latest'}</button>
       <button autoFocus aria-label="Close activity" onClick={close}><Icon name="close" /></button>
     </div>
+    {!failed && feed?.observer !== undefined && <ObserverLine health={feed.observer} />}
     {failed && <div role="status">Activity unavailable · retrying…</div>}
     {!!feed?.unavailable.length && <div role="status">{feed.unavailable.join(', ')} unavailable · retrying…</div>}
     <div ref={list} className="log-lines" tabIndex={0} onScroll={e => {

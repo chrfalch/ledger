@@ -184,7 +184,7 @@ state to agents and the visualiser. Reading changes leaves decisions open.
 A closed PR alone cannot satisfy a merge condition. Monitoring grants
 no publishing authority.
 
-### Automatic observation of tracked PRs (B.9, planned)
+### Automatic observation of tracked PRs (B.9)
 
 Run one observer on the Ledger host, independent of the canvas, T3 and
 agent sessions. Start observation for explicitly registered delivery links
@@ -195,7 +195,12 @@ Release live capacity when no active consumer remains. Preserve final
 snapshots, detect reopens for unresolved closed requirements through
 reconciliation and allow explicit refresh.
 
-Prefer outbound [GitHub Event Streams](https://docs.github.com/en/integrations/how-tos/using-github-event-streams).
+The first release uses batched reads only. Share a persistent budget
+across spaces and manual refreshes. Keep the host idle without due work.
+Queue overflow by age and pause on provider limits. The initial cap is
+150 requests per rolling hour, including at most 30 detail reads.
+
+Defer outbound [GitHub Event Streams](https://docs.github.com/en/integrations/how-tos/using-github-event-streams).
 Treat events as hints. Open the stream before taking a baseline, coalesce
 bursts by PR and read authoritative state on change and reconnect. Renew
 expired subscriptions. Persist observations and gaps, tolerate duplicates

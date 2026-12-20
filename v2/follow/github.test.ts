@@ -139,3 +139,11 @@ test('review policy is bound to the observed head and persisted without review I
     submittedAt: Date.parse(updatedAt), approvedAt: Date.parse(updatedAt) });
   assert.doesNotMatch(JSON.stringify(observation), /private-review/);
 });
+
+test('padded legacy node IDs use the stable numeric repository identity', async () => {
+  const read = (databaseId?:number) => readGitHub(ref,async()=>JSON.stringify({
+    data:{repository:{id:'UmVwbw==',databaseId,nameWithOwner:'team/demo',pullRequest:fixture()}}
+  }));
+  assert.equal((await read(123)).ref.repoId,'123');
+  await assert.rejects(read());
+});

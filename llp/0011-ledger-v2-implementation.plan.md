@@ -161,7 +161,7 @@ work. Verify keyboard and touch access, GitHub iconography, both themes,
 unchanged manual layout and no extra agent turns. Require an explicit
 conversion preview for existing links. Leave unrelated follows alone.
 
-#### B.9 · Keep tracked pull requests current (planned)
+#### B.9 · Keep tracked pull requests current (batched reads live, streams deferred)
 
 Build on B.8 and E9. Ship a single host observer with a pull-based operator
 experience under LLP 0009. Keep the manual check path available throughout.
@@ -170,9 +170,9 @@ experience under LLP 0009. Keep the manual check path available throughout.
 | --- | --- | --- |
 | B.9.1 | Scope active PRs and probe observer access | Ready |
 | B.9.2 | Record authoritative PR snapshots and gaps | B.9.1 |
-| B.9.3 | Subscribe to GitHub Event Streams | B.9.1 |
+| B.9.3 | Subscribe to GitHub Event Streams (deferred) | B.9.1 |
 | B.9.4 | Batch reconciliation and handle overflow | B.9.1 |
-| B.9.5 | Run one recoverable observer on the Ledger host | B.9.2, B.9.3, B.9.4 |
+| B.9.5 | Run one recoverable observer on the Ledger host | B.9.2, B.9.4 |
 | B.9.6 | Keep PR cards and open sheets current | B.9.2 |
 | B.9.7 | Verify scale, recovery and a staged rollout | B.9.5, B.9.6 |
 
@@ -184,7 +184,13 @@ partial capacity, renewal, loss of access and reconnect without replay.
 Use simulated streams until eligible. A fallback pass leaves live SSE
 unverified. Never depend on T3 credentials or its watch lifecycle.
 
-Rehearse 500 tracked PRs, plus passive history, with clients closed.
+On 2026-12-20 the disk-backed simulation refreshed 500 quiet PRs six times
+each in 120 requests over one hour. The burst hour reached 150 including
+30 failed detail reads and still covered every PR. The host refreshed
+four Siri-AI drafts with CI and comment metadata for one GraphQL point.
+See the [observer runbook](../v2/follow/README.md#host-observer-b9).
+
+For future streams, rehearse 500 tracked PRs plus passive history with clients closed.
 Measure idle and burst requests, rate budget, update delay, coverage and
 recovery after missed events. Simulate conversation comments, legacy
 statuses, multiple suites, force pushes, merge, close and reopen. Assert
