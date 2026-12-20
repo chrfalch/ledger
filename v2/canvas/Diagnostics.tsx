@@ -1,4 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { reviewContext } from './progress';
+import type { SpaceView } from '../core/planning.js';
 import type { LogLine } from '../server/changes.js';
 import { PrReference } from './ChangeVisual';
 import { Icon } from './icons';
@@ -35,8 +37,8 @@ function describeOverflow(row: HTMLDivElement) {
   } else row.removeAttribute('title');
 }
 
-export function Diagnostics({ space, history, close, covered, inspect }: {
-  space: string; inspect: (task: string) => boolean; history: () => void; close: () => void; covered: boolean;
+export function Diagnostics({ space, entries, history, close, covered, inspect }: {
+  entries: SpaceView['entries']; space: string; inspect: (task: string) => boolean; history: () => void; close: () => void; covered: boolean;
 }) {
   const [feed, setFeed] = useState<Feed>();
   const [failed, setFailed] = useState(false);
@@ -76,9 +78,17 @@ export function Diagnostics({ space, history, close, covered, inspect }: {
     return () => { controller.abort(); clearTimeout(timer); };
   }, [space]);
   const filter = query.trim().toLowerCase();
-  const rows = useMemo(() => !filter ? feed?.lines : feed?.lines.filter(row =>
+  const lines = useMemo(() => {
+    if (!feed) return;
+    const review = reviewContext(entries);
+    return feed.lines.map(row => {
+      const detail = review(row);
+      return detail ? { ...row, text: row.text + ' · ' + detail } : row;
+    });
+  }, [feed, entries]);
+  const rows = useMemo(() => !filter ? lines : lines?.filter(row =>
     [row.source, row.text, row.pull?.label, ...row.tasks.flatMap(t => [t.title, t.id])]
-      .join(' ').toLowerCase().includes(filter)), [feed, filter]);
+      .join(' ').toLowerCase().includes(filter)), [lines, filter]);
   const [height, setHeight] = useState(0);
   const [first, setFirst] = useState(0);
   const previous = useRef({ rows, filter });
@@ -136,7 +146,7 @@ export function Diagnostics({ space, history, close, covered, inspect }: {
               row.sequence ? '#' + row.sequence : '—'}
           </span>
           <div className="log-message">
-            {row.source === 'Agent' ? <span className="log-agent" role="img" aria-label="Agent"><Icon name="agent" /></span>
+            {row.source === 'Agent' ? <span className="log-agent" role="img" aria-label="Reported by"><Icon name="agent" /></span>
               : row.pull ? <PrReference {...row.pull} /> : row.source === 'Work' && <b>Work</b>}
             {' '}{message(row)}
             {row.tasks.map(task => <a key={task.id} title={task.id}

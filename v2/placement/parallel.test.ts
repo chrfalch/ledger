@@ -85,6 +85,12 @@ test('CLI never prints private fields and returns partial advice when subscripti
   input.tasks.length = 2;
   writeFileSync(file, JSON.stringify(input));
   assert.equal(run().status, 0);
+  input.tasks[0].account = 'unavailable';
+  writeFileSync(file, JSON.stringify(input));
+  const pinned = run();
+  assert.equal(pinned.status, 2);
+  assert.deepEqual(JSON.parse(pinned.stdout).decisions[0].picks, []);
+  assert.match(JSON.parse(pinned.stdout).decisions[0].reason, /requested account/);
   writeFileSync(file, JSON.stringify({ ...input, verified: [], extra: 'PRIVATE' }));
   const blocked = run();
   assert.equal(blocked.status, 2);
@@ -138,4 +144,83 @@ test('parallel placement checks Xcode version before reserving capacity', () => 
   assert.equal(parallelAdvice(input, now).decisions[0].assignment?.machine, 'b');
   input.tasks[0].required = ['tool.xcode=27.3'];
   assert.equal(parallelAdvice(input, now).decisions[0].assignment, undefined);
+});
+
+test('D.18 pins an enrolled account even when a higher-quota alternative is available', () => {
+  const input = fixture();
+  const extra = { machine: 'b', instance: 'other', provider: 'codex', subscription: 'alternate' };
+  input.pool.bindings = [...input.pool.bindings, extra];
+  input.pool.subscriptions = [...input.pool.subscriptions, { id: 'alternate', provider: 'codex', slots: 4 }];
+  input.pool.reports = [...input.pool.reports, { subscription: 'alternate', at: now, remaining: 100 }];
+  input.verified.push({ ...extra, at: now });
+  input.tasks[0].account = 'shared';
+  input.tasks[0].machine = 'b';
+  const decide = () => parallelAdvice(input, now).decisions[0];
+  assert.equal(decide().assignment?.subscription, 'shared');
+  input.verified[1].at = now - 60_001;
+  assert.deepEqual(decide().picks, []);
+  assert.match(decide().reason!, /account binding/);
+  input.tasks[0].machine = 'unknown';
+  assert.equal(decide().reason, 'Requested machine absent');
+  input.tasks[0].account = '';
+  assert.throws(decide, /Invalid planning label/);
+});
+
+test('D.18 reports clock skew and expired tools rather than moving to an incompatible machine', () => {
+  const input = fixture();
+  const task = input.tasks[0];
+  task.required.push('tool.xcode>=27.3');
+  const [m5, mini] = input.machines;
+  m5.capabilities.push('tool.xcode.27.2');
+  mini.capabilities.push('tool.xcode.27.3');
+  mini.runningTasks = 2;
+  const decide = () => parallelAdvice(input, now).decisions[0];
+  assert.deepEqual(decide().picks, ['b']);
+  const match = decide().candidates.find(c => c.machine === 'b')!;
+  assert.deepEqual(match.evidence, { lastSeen: now, xcode: '27.3', runningTasks: 2 });
+  assert.equal(match.bindingAt, now);
+  assert.equal(match.quotaAt, now);
+  mini.lastSeen -= 60_001;
+  assert.deepEqual(decide().picks, []);
+  task.machine = 'b';
+  assert.match(decide().reason!, /stale/);
+  mini.lastSeen = now + 2000;
+  assert.match(decide().reason!, /clock ahead/);
+});
+
+test('D.18 never borrows Codex quota or uses past Neon success to infer current capacity', () => {
+  const input = fixture();
+  const task = input.tasks[0];
+  task.provider = 'antigravity';
+  task.machine = 'a';
+  const decide = () => parallelAdvice(input, now).decisions[0];
+  input.machines[0].capabilities.push('neon.completed.24h');
+  assert.match(decide().reason!, /binding/);
+  const neon = { machine: 'a', instance: 'neon', provider: 'antigravity', subscription: 'neon-plan' };
+  input.pool.bindings = [...input.pool.bindings, neon];
+  input.verified.push({ ...neon, at: now });
+  input.pool.subscriptions = [...input.pool.subscriptions, { provider: neon.provider, id: neon.subscription, slots: 1 }];
+  assert.match(decide().reason!, /quota missing/);
+  const report = { subscription: neon.subscription, at: now, remaining: 0 };
+  input.pool.reports = [...input.pool.reports, report];
+  assert.match(decide().reason!, /quota exhausted/);
+  report.remaining = 30;
+  report.at = now + 1;
+  assert.match(decide().reason!, /clock ahead/);
+  report.at = now - 60_001;
+  assert.match(decide().reason!, /quota stale/);
+  report.at = now;
+  assert.equal(decide().assignment?.provider, 'antigravity');
+  task.account = 'shared';
+  assert.deepEqual(decide().picks, []);
+});
+
+test('D.18 exposes tied alternatives without crediting the same slot twice', () => {
+  const input = fixture();
+  input.pool.subscriptions[0].slots = 1;
+  const before = structuredClone(input);
+  const result = parallelAdvice(input, now);
+  assert.equal(result.advisoryOnly, true);
+  assert.deepEqual(result.decisions.map(d => d.picks), [['a', 'b'], [], []]);
+  assert.deepEqual(input, before);
 });

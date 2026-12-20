@@ -1,3 +1,4 @@
+import { nextCheck, reviewerNames } from './progress';
 import { TaskReason, taskReason } from './TaskReason';
 import { Relations } from './Relations';
 import { TaskDetails } from './TaskDetails';
@@ -24,15 +25,37 @@ export type Panel = { type: 'add'; kind?: Item['kind'] }
   | { type: 'row'; id: string; rowId?: string };
 type Entry = SpaceView['entries'][number];
 
+function Coordinator({ space, root }: { space: string; root: string }) {
+  const [state, setState] = useState<import('../core/report-owner.js').CoordinatorSnapshot>();
+  useEffect(() => {
+    const controller = new AbortController();
+    const path = '/api/spaces/' + encodeURIComponent(space) + '/items/' + encodeURIComponent(root) + '/coordinator';
+    fetch(path, { cache: 'no-store', signal: controller.signal })
+      .then(response => response.ok ? response.json() : null)
+      .then(snapshot => { if (!controller.signal.aborted && snapshot) setState(snapshot); })
+      .catch(() => {}); // Optional evidence. A reporter is never the fallback owner.
+    return () => controller.abort();
+  }, [space, root]);
+  if (!state) return null;
+  const { owner, generation, observedAt, mandate, workers, deadline, hold, lastStop } = state;
+  return <section aria-label="Coordinator snapshot">
+    <p>Coordinator · <b>{owner}</b> · generation {generation} · as of {new Date(observedAt).toLocaleString()}</p>
+    {mandate && <p>{mandate.used}{mandate.limit !== null && ' of ' + mandate.limit} starts used
+      {deadline !== null && ' · deadline ' + new Date(deadline).toLocaleString()}</p>}
+    <p>Last assessed running · {workers.running} · uncertain · {workers.uncertain} · awaiting verification · {workers.reported}</p>
+    {hold && <p>On hold · {hold}</p>}
+    {lastStop && <p>Last stop · {lastStop}</p>}
+  </section>;
+}
+
 function ReviewHandoff({ entry }: { entry: Entry }) {
   const latest = entry.updates?.[0];
   if (latest?.stage !== 'Review') return null;
   const { review } = latest;
   const date = new Date(review?.since ?? latest.at);
-  const roles = { orchestrator: 'Orchestrator', independent: 'Independent agent', operator: 'Operator' };
   return <section className="review-handoff" aria-label="Review details">
     <dl>
-      <dt>Reviewer</dt><dd>{review ? roles[review.reviewer] : 'Not recorded'}</dd>
+      <dt>Reviewer</dt><dd>{review ? reviewerNames[review.reviewer] : 'Not recorded'}</dd>
       <dt>{review ? 'In review since' : 'Last report'}</dt>
       <dd><time dateTime={date.toISOString()}>{date.toLocaleString()}</time></dd>
       {review ? <>
@@ -169,6 +192,12 @@ export function Sheet({ refresh, panel, view, entry, close, disabled, save, noti
   const trail = panel.type === 'details' ? panel.trail ?? [] : [];
   const previous = view?.entries.find(e => e.item.id === trail.at(-1));
   const reason = details && entry && view ? taskReason(entry, new Map(view.entries.map(e => [e.item.id, e]))) : undefined;
+  const latest = entry?.updates?.[0];
+  const handoff = latest?.stage === 'Review';
+  const showReportedAt = !handoff || (latest.review && latest.review.since !== latest.at);
+  const showNote = latest && !reason?.report && (!handoff || (latest.review &&
+    latest.note !== latest.review.check && latest.note !== latest.review.evidence));
+  const next = details && entry && item.kind === 'task' && view && nextCheck(entry, view.entries, !!visible);
   function navigate(id: string) {
     if (item && id !== item.id && canLeaveTask()) visit(id, [...trail, item.id]);
   }
@@ -345,7 +374,15 @@ export function Sheet({ refresh, panel, view, entry, close, disabled, save, noti
         {details && entry && <ReviewHandoff entry={entry} />}
         {details && entry && <div className="task-now">
           {usesChildProgress(entry) && (!reason || entry.childrenProgress?.incomplete) && <p>From children · {label}{entry.childrenProgress?.incomplete && ' · Some paths are unavailable in this space'}</p>}
-          {!reason?.report && entry.updates?.[0] && <p><b>{entry.updates[0].agent}</b> · {entry.updates[0].note}</p>}
+          {item.kind === 'task' && visible && (latest ? <>
+            <p>Reported by <b>{latest.agent}</b>{showReportedAt
+              ? <> · <time dateTime={new Date(latest.at).toISOString()}>{new Date(latest.at).toLocaleString()}</time></>
+              : null}</p>
+            {showNote && <p>Latest note · {latest.note}</p>}
+          </> : !usesChildProgress(entry) && <p>No progress report yet</p>)}
+          {visible && view && item.kind === 'task' && !item.parentId &&
+            <Coordinator key={view.space.id + '/' + item.id} space={view.space.id} root={item.id} />}
+          {next && <p><b>Next</b> · {next}</p>}
           {item?.completed && <p>Completed</p>}
         </div>}
         {item && !details && <div className={item.kind}>

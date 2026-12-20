@@ -170,3 +170,18 @@ test('offline workflow CLI rejects extra fields without echoing rejected data', 
   assert.equal(bad.stdout, '');
   assert.doesNotMatch(bad.stderr, /private input/);
 });
+
+test('one requested review yields evidence only for competing or out-of-order corrections', () => {
+  const i = approved();
+  for (const p of i.pairs) p.candidate.corrections = ['rereview', 'check-backport'];
+  const ambiguous = propose(i);
+  assert.equal(ambiguous.blocked, 'competing-corrections');
+  assert.deepEqual(ambiguous.proposals, []);
+  assert.equal(ambiguous.evidence.length, 2);
+  i.current.steps = ['triage', 'review', 'check-backport'];
+  const order = propose(i);
+  assert.equal(order.blocked, 'order-needs-review');
+  assert.deepEqual(order.proposals, []);
+  assert.deepEqual(order.evidence, [{ add: 'rereview', candidatePairs: [1, 2] }]);
+  assert.doesNotMatch(JSON.stringify(order), /"args"/);
+});

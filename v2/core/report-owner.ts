@@ -1,7 +1,7 @@
 import { createPublicKey, sign, verify, type KeyObject } from 'node:crypto';
 import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { project, type Event } from '../ownership/tree.js';
+import { nextWork, project, type Event } from '../ownership/tree.js';
 import type { Address } from '../ownership/signed.js';
 import type { Report } from './progress.js';
 
@@ -31,7 +31,7 @@ function current(db: DatabaseSync, binding: Binding) {
   const members = JSON.parse(readFileSync(binding.roster, 'utf8')).members;
   if (typeof enrolled !== 'string' || !Object.hasOwn(members, view.owner) || members[view.owner] !== enrolled)
     throw Error('Inactive session');
-  return { generation: view.generation, key: createPublicKey({ key: Buffer.from(enrolled, 'base64'), format: 'der', type: 'spki' }) };
+  return { view, generation: view.generation, key: createPublicKey({ key: Buffer.from(enrolled, 'base64'), format: 'der', type: 'spki' }) };
 }
 
 // Trusted local enrollment only. Never accept a DB path from a planning command.
@@ -79,4 +79,55 @@ export function guardReport(db: DatabaseSync, locks: Map<string, DatabaseSync>, 
         !Number.isSafeInteger(expires) || expires <= now || expires > now + 120_000 ||
         !verify(null, payload(binding, input, generation, expires), key, Buffer.from(signature, 'base64'))) throw Error();
   } catch { throw Error('Current coordinator signature required'); }
+}
+
+export type CoordinatorSnapshot = {
+  owner: string; generation: number; revision: number; observedAt: number;
+  deadline: number | null;
+  mandate: { revision: number; used: number; limit: number | null; remaining: number | null } | null;
+  hold: string | null; lastStop: string | null;
+  workers: { running: number; uncertain: number; reported: number };
+};
+
+// Caller must authorise the full tree. Never project a root's private status
+// via a child shared into another space. observedAt is read time, not a heartbeat.
+export function coordinatorSnapshot(db: DatabaseSync, root: string, now = Date.now()): CoordinatorSnapshot | undefined {
+  try {
+    if (!Number.isSafeInteger(now) || now < 0 || reportRoot(db, root) !== root) return;
+    const row = db.prepare('SELECT binding FROM report_owners WHERE root=?').get(root);
+    const binding: Binding = JSON.parse(String(row?.binding));
+    if (binding.root !== root || !lstatSync(binding.journal).isFile() || !lstatSync(binding.roster).isFile()) return;
+    const source = new DatabaseSync(binding.journal, { readOnly: true });
+    try {
+      source.exec('BEGIN');
+      const { view, key, generation } = current(source, binding);
+      if (key.asymmetricKeyType !== 'ed25519') return;
+      const work = nextWork(view, now);
+      const deadline = view.deadline?.deadline ?? null;
+      const expired = view.deadline && (now < view.deadline.firstExecutionAt || now >= view.deadline.deadline);
+      const hold = work?.hold ?? (view.paused ? 'paused' : expired ? 'deadline' :
+        work?.remaining === 0 ? 'limit' : null);
+      const workers = { running: 0, uncertain: 0, reported: 0 };
+      for (const h of view.handoffs) {
+        if (h.intent.action === 'self' || h.resolution) continue;
+        const assessment = h.supervision?.at(-1);
+        // Preserve older unresolved work without importing an old owner's
+        // assessment as the successor's. A worker report alone never settles it.
+        if (h.report && h.report.generation === generation && h.report.revision > (assessment?.revision ?? 0))
+          workers.reported++;
+        else if (assessment?.generation === generation && assessment.args[4] === 'running') workers.running++;
+        else workers.uncertain++;
+      }
+      return {
+        owner: view.owner, generation, revision: view.revision, observedAt: now, deadline, hold,
+        mandate: work ? { revision: work.mandate.revision, used: work.mandate.used.length,
+          limit: work.mandate.limit, remaining: work.remaining } : null,
+        lastStop: view.lastStop?.generation === generation ? view.lastStop.args[0] : null,
+        workers,
+      };
+    } finally { source.close(); }
+  } catch {
+    // Ownership is optional. Never return a stale value or a filesystem error.
+    return undefined;
+  }
 }

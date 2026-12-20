@@ -15,7 +15,7 @@
 .sheet-toolbar .task-menu .danger { color: var(--red); border-top: 1px solid var(--border); }
 .sheet-toolbar > .toolbar-status:not(:empty) { position:absolute; right:16px; top:100%; background:var(--surface); z-index:3; }
 .close-share { justify-self: end; }
-.task-now { font-size: 13px; line-height: 1.5; color: var(--muted); }
+.task-now { overflow-wrap: anywhere; font-size: 13px; line-height: 1.5; color: var(--muted); }
 .task-now:empty, .task-links:empty { display: none; }
 .task-now b { color: var(--text); }
 .task-link { overflow-wrap: anywhere; }

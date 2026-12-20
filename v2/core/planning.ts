@@ -1,4 +1,4 @@
-import { guardReport, reportRoot } from './report-owner.js';
+import { coordinatorSnapshot, guardReport, reportRoot } from './report-owner.js';
 import { CanvasRegistry } from './canvas-registry.js';
 import { validateProposal, validateScope, type TreeProposal, type Proposal } from './proposal.js';
 import { description, validateLink, type Description } from './description.js';
@@ -1069,6 +1069,22 @@ export class PlanningStore {
 
   view(spaceId: string): SpaceView | undefined {
     return this.#transaction(() => this.#view(spaceId), 'read');
+  }
+
+  // Trusted operator only. A partial placement must never reveal another
+  // space's worker state. Check the full canonical subtree in one read.
+  coordinatorInSpace(spaceId: string, root: string) {
+    return this.#transaction(() => {
+      if (reportRoot(this.#db, root) !== root) return;
+      const view = this.#view(spaceId);
+      if (!view) return;
+      const visible = visibleTaskIds(view.entries);
+      const nodes = this.#db.prepare(`WITH RECURSIVE tree(id) AS (
+        SELECT ? UNION SELECT childId FROM inline_rows JOIN tree ON parentId=tree.id WHERE childId IS NOT NULL
+      ) SELECT id FROM tree`).all(root);
+      if (nodes.some(node => !visible.has(String(node.id)))) return;
+      return coordinatorSnapshot(this.#db, root);
+    }, 'read');
   }
 
   canvasSnapshot(spaceId: string, observe: (links: PrLink[]) => Followed[]) {

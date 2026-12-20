@@ -155,7 +155,7 @@ export function propose(input: Evidence) {
       : current.steps.length === maxSteps
         ? 'step-limit'
         : null;
-  const proposals = blocked
+  const candidates = blocked
     ? []
     : report.proposals.flatMap(({ correction, evidence }) => {
         if (!step(correction) || current.steps.includes(correction)) return [];
@@ -172,14 +172,24 @@ export function propose(input: Evidence) {
           },
         ];
       });
+  // A recurring step is evidence of a gap, not evidence of where to
+  // insert it. Only emit a single, unambiguous append at the end.
+  const order = ['triage', 'expo-bot', 'wait-review', 'review', 'rereview', 'approvals', 'reply', 'check-backport'];
+  const supportedOrder = role === 'reviewer' && context === 'sdk-duty' &&
+    current.steps.every((s, i) => order.includes(s) && (!i || order.indexOf(current.steps[i - 1]) < order.indexOf(s)));
+  const reason = blocked ?? (candidates.length > 1 ? 'competing-corrections'
+    : candidates.length && (!supportedOrder || !order.includes(candidates[0].add) ||
+      current.steps.some(s => order.indexOf(s) > order.indexOf(candidates[0].add)))
+      ? 'order-needs-review' : null);
   return {
     repo,
     role,
     context,
     base: current.version,
     before: current.steps,
-    blocked,
-    proposals,
+    blocked: reason,
+    evidence: candidates.map(({ add, candidatePairs }) => ({ add, candidatePairs })),
+    proposals: reason ? [] : candidates,
     pairs: report.pairs.map((p) => ({
       baseline: outcome(p.baseline),
       candidate: outcome(p.candidate),

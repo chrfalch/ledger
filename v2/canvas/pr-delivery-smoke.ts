@@ -30,7 +30,7 @@ store.applyPrRequirement({ action: 'set-pr-handoff', operation: 'done', spaceId,
 pulls.follow(ref);
 pulls.observe(ref, { at: Date.now(), head: 'a'.repeat(40), state: 'closed', draft: false, merged: false,
   base: 'main', checks: 'SUCCESS', reviews: 'digest', comments: 'none' });
-const { server, url } = await startFixtureServer(store, resolve('v2/canvas/dist'), 0,
+const { server, url } = await startFixtureServer(store, resolve(process.env.CANVAS_DIST ?? 'v2/canvas/dist'), 0,
   undefined, undefined, undefined, undefined, undefined, undefined, inbox, file);
 const browser = await chromium.launch();
 try {
@@ -64,6 +64,7 @@ try {
   await badge.waitFor({ state: 'detached' });
   await page.getByRole('group', { name: 'Task actions' }).getByText('Blocked', { exact: true }).waitFor();
   assert.equal(await page.getByRole('group', { name: 'Pull requests' }).count(), 0);
+  await page.locator('.task-now').getByText(/Unfold the parent/).waitFor();
   await page.keyboard.press('Escape');
   await filter.click();
   await page.getByRole('button', { name: 'Select all' }).click();

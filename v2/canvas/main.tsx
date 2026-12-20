@@ -235,7 +235,7 @@ function App() {
               const recent = live.get(entry.item.id);
               return { ...entry, delivery: recent?.delivery, foldedDelivery: recent?.foldedDelivery,
                 childrenProgress: recent?.childrenProgress,
-                updates: entry.item.id === panel.id ? recent?.updates : entry.updates };
+                updates: recent?.updates };
             });
             return { ...current, view: { ...current.view, entries, workers: observed.workers, prNodes: observed.prNodes, issueNodes: observed.issueNodes } };
           });
@@ -377,7 +377,7 @@ function App() {
             jump.current?.(id);
             requestAnimationFrame(() => document.getElementById('card-' + id)?.focus({ preventScroll: true }));
           }} />}
-        {live && space && <Diagnostics key={space.id} space={space.id}
+        {live && space && <Diagnostics key={space.id} space={space.id} entries={entries}
           close={() => { setLive(false); (activityButton.current ?? overflowButton.current)?.focus(); }}
           history={() => { setLive(false); setPanel({ type: 'activity' }); }}
           inspect={id => {

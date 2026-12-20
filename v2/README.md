@@ -290,3 +290,5 @@ Expand **Usage** on a task to read `meter-hub.sqlite` in the same directory.
 Tree totals include descendants across spaces. The HTTP view omits attempt
 and descendant identifiers. Missing data is shown explicitly. No transcript
 scanning or automatic upload is enabled.
+
+See the [offline on-call round rehearsal](rounds/README.md) for B.13 and its transfer limits.

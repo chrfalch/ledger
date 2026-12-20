@@ -170,14 +170,19 @@ test('direct planning requires an unambiguous full grant and fresh signed planni
 });
 
 test('shared installation grants cannot report as a previous coordinator after transfer', async t => {
-  const { directory, database, allow, post, store, signature } = await fixture(t);
+  const { directory, database, allow, post, store, signature, url } = await fixture(t);
   const key = () => generateKeyPairSync('ed25519').privateKey;
   const old = key(), next = key(), hub = key();
   const journal = join(directory, 'owner.sqlite'), roster = join(directory, 'roster.json');
   const members = { old: sessionKey(old), next: sessionKey(next), operator: sessionKey(key()) };
   writeFileSync(roster, JSON.stringify({ members }));
   const address = initialise(journal, { root: 't', owner: 'old', members, repositories: ['test/repo'] }, hub);
+  const readOwner = async () => (await fetch(url + '/api/spaces/s/items/t/coordinator')).json();
+  assert.equal(await readOwner(), null);
   PlanningStore.withSnapshot(database, true, db => bindReports(db, address, journal, roster));
+  assert.equal((await readOwner()).owner, 'old');
+  assert.equal(store.coordinatorInSpace('other', 't'), undefined);
+  assert.equal((await fetch(url + '/api/spaces/s/items/t/coordinator', { headers: {'x-ledger-key':'x'} })).status, 403);
   allow({ access: 'all-spaces', spaceId: undefined });
   const send = (data: unknown, verb = 'report') => {
     const command = { action: 'workspace', spaceId: 's', verb, argument: JSON.stringify(data), expiresAt: Date.now() + 60000 };
@@ -204,6 +209,7 @@ test('shared installation grants cannot report as a previous coordinator after t
   const transfer = request(address, 'next', next, { revision: 1, generation: 1, action: 'transfer',
     args: ['old', 'next', 'confirmed-in-conversation'] });
   apply(journal, hub, transfer, { active: () => true, conversationalSuccessor: () => true });
+  assert.equal((await readOwner()).owner, 'next');
   const fresh = { ...report, revision: 1, note: 'After transfer' };
   assert.equal(await send(first), 400);
   assert.equal(await send(signReport(address, fresh, 2, old)), 400);

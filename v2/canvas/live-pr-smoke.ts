@@ -49,6 +49,7 @@ try {
   const pulls = page.locator('.task-pulls');
   await pulls.getByText('Draft',{exact:true}).waitFor();
   await pulls.getByText('Waiting to be marked ready for review', { exact:true }).waitFor();
+  await page.locator('.task-reason').getByText(/Requires merge · Waiting to be marked ready for review/).waitFor();
   await pulls.getByText('CI · pending').waitFor();
   await page.getByLabel('Add field').selectOption('goal');
   const goal = page.getByRole('textbox',{name:'Goal'});
@@ -70,6 +71,7 @@ try {
   await pulls.getByText('Refresh queued').waitFor({state:'hidden'});
   snapshot = { ...snapshot, at:Date.now()-3600000 };
   await pulls.getByText('Last CI · passed').waitFor();
+  await page.locator('.task-reason').getByText(/stale PR evidence/).waitFor();
   assert.equal(await goal.inputValue(), 'Unfinished draft');
   assert.deepEqual(posts, [['/api/spaces/s/items/sample/pr-refresh', {repoId:pr.repoId, number:42}]]);
   await goal.press('Control+Enter');

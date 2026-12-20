@@ -20,7 +20,7 @@ const ref = { repoId: 'R_1', repo: 'demo/release', number: 42 };
 pulls.follow(ref, 'keyboard');
 pulls.observe(ref, { at: 1, head: 'abc12345', state: 'open', draft: true, checks: 'FAILURE',
   reviews: 'digest', reviewStates: ['CHANGES_REQUESTED'], comments: 'none' });
-const { server, url } = await startFixtureServer(store, resolve('v2/canvas/dist'), 0,
+const { server, url } = await startFixtureServer(store, resolve(process.env.CANVAS_DIST ?? 'v2/canvas/dist'), 0,
   undefined, undefined, undefined, undefined, undefined, undefined, inbox, file);
 const browser = await chromium.launch();
 try {
@@ -58,8 +58,33 @@ try {
   assert.equal(await panel.locator('.log-line').count(), 1);
   await panel.getByRole('link').click();
   await page.locator('.sheet').waitFor();
+  await page.locator('.task-now time[datetime]').waitFor();
   assert.equal(new URL(page.url()).hash, '#canvas?task=keyboard');
   assert.equal(pending(file).unread, 2);
+  await page.keyboard.press('Escape');
+  // Only the precise handoff receives review context. A sibling can continue
+  // while the operator considers it, without moving or selecting a task.
+  await panel.getByRole('searchbox').fill('Check alignment');
+  const viewport = page.locator('.react-flow__viewport');
+  const transform = await viewport.evaluate(el => getComputedStyle(el).transform);
+  const before = page.url();
+  store.report({ itemId: 'keyboard', spaceId: 'canvas', revision: 1, stage: 'Review',
+    agent: 'Tester', note: 'Waiting for feedback',
+    review: { reviewer: 'operator', check: 'Check alignment', evidence: 'layout.fixture' } });
+  store.report({ itemId: 'shared-layout', spaceId: 'canvas', revision: 0, stage: 'Working',
+    agent: 'Peer', note: 'Independent work' });
+  await panel.getByText(/Operator review · Check alignment · layout.fixture/).waitFor();
+  assert.equal(await panel.locator('.log-line').count(), 1);
+  await panel.getByRole('searchbox').fill('Independent work');
+  await panel.getByText(/Peer · Working/).waitFor();
+  assert.equal(await viewport.evaluate(el => getComputedStyle(el).transform), transform);
+  assert.equal(page.url(), before);
+  await panel.getByRole('searchbox').fill('Check alignment');
+  await panel.getByRole('link').click();
+  await page.getByRole('region', { name: 'Review details' }).getByText('Check alignment').waitFor();
+  const progress = page.locator('.task-now');
+  assert.match(await progress.innerText(), /Reported by Tester/);
+  assert.doesNotMatch(await progress.innerText(), /Owner|Peer/);
   await page.keyboard.press('Escape');
   await button('Close activity').click();
   const count = requests;

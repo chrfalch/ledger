@@ -20,6 +20,10 @@ try {
   await page.route('**/*', route => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
+    if (path === '/api/spaces/sample/items/plan/coordinator') return route.fulfill({ json: {
+      owner: 'Orchestrator', generation: 2, observedAt: 1, deadline: null, mandate: { used: 7, limit: 10 },
+      workers: { running: 2, uncertain: 1, reported: 0 }, hold: null, lastStop: null,
+    } });
     if (path === '/api/spaces') return route.fulfill({ json: store.listSpaces() });
     if (path === '/api/spaces/sample') return route.fulfill({ json: store.view(spaceId) });
     if (path === '/api/commands') {
@@ -43,6 +47,7 @@ try {
   const rows = () => store.view(spaceId)!.entries.find(e => e.item.id === 'plan')!.rows ?? [];
   await section.getByText('Blocks', { exact: true }).waitFor();
   await section.getByRole('button', { name: /^publish/ }).waitFor();
+  await page.getByText(/7 of 10 starts used/).waitFor();
   await button('Add relationship').click();
   await button('Add prerequisite').click();
   await search.fill('does-not-exist');
@@ -58,7 +63,10 @@ try {
   await search.fill('package');
   await search.press('Enter');
   const remove = button('Remove prerequisite prepare (package)');
+  const progress = page.locator('.task-now');
+  await progress.getByText(/Check prerequisite · prepare · No report/).waitFor();
   await remove.click();
+  await progress.getByText(/Check prerequisite/).waitFor({ state: 'detached' });
   await button('Undo').click();
   await remove.waitFor();
   assert.deepEqual(store.getDependency('plan','package'), { taskId: 'plan', dependsOn: 'package', revision: 3 });

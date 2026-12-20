@@ -221,3 +221,35 @@ host rankings only. Earlier inputs that implicitly requested Codex must now
 specify `"provider":"codex"` to receive a proposal. Count an active parent
 against its own pool using `pool.reservations`. Neither the parent's login
 nor another worker's quota can establish the requested worker's capacity.
+
+## D.18 · Explain a provider-specific choice offline
+
+Use the parallel planner above with one task for a single recommendation.
+The original D.1 fleet CLI still reads only Codex observations. In the
+disposable example, replace the tasks array with this one to pin a worker.
+
+```js
+const tasks = [{
+  id: 'one', provider: 'codex', machine: 'b', account: 'shared',
+  required: [], diskBytes: 1000000000,
+  budget: { dispatchAllowed: true, validUntil: at + 30000 }
+}]
+```
+
+Run `node --import tsx v2/placement/parallel.ts INPUT.json` with the resulting
+snapshot. The optional `account` is an opaque enrolled subscription ID.
+Supply explicit `provider` even with an account pin. Never include login
+details or credentials. A missing or stale binding cannot fall back to
+another account. If no independent binding evidence exists, leave
+`verified` empty. Historical Neon activity and host Codex percentages
+cannot establish Antigravity capacity.
+
+Read `decisions[].picks` for equally ranked eligible machines. A tie still
+consumes only one simulated slot, on the first machine in stable order.
+`rankedHosts` describes machine checks alone. Inspect `candidates` for
+host observation time, projected load and reported active Xcode version,
+then binding and quota timestamps for eligible choices. Use `reason` to
+explain an unmet pin once at assignment time. An empty pick list means
+there is no verified proposal. The planner trusts the supplied observations.
+It never contacts providers, reserves capacity, dispatches work or enables
+automatic subscription balancing.

@@ -81,3 +81,12 @@ const input = {
   the reviewed proposal. Discard a stale preview and compare again. Saving
   requires a fresh explicit operator decision. Using a plan and taking any
   protected action require their own decisions.
+
+### Requested workflow review
+
+Run comparison only when the operator asks for a workflow review using
+approved matched summaries. A normal PR review triggers no comparison or
+preference prompt. Multiple competing corrections or uncertain step order
+produce evidence without edit arguments. The SDK reviewer heuristic only
+offers one append to a compatible sequence. It never moves existing steps
+or saves a workflow. Recheck the version before previewing any suggestion.

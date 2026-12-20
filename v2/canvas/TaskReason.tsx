@@ -32,7 +32,7 @@ export function taskReason(entry: Entry, byId: ReadonlyMap<string, Entry>): Reas
     return {
       target: 'task-pulls',
       delivery: { label: pr.repo + '#' + pr.number, reason: pr.condition + ' · ' + pr.reason },
-      text: pr.repo + '#' + pr.number + ' · ' + pr.reason + more,
+      text: pr.repo + '#' + pr.number + ' · Requires ' + pr.condition + ' · ' + pr.reason + more,
       short: '#' + pr.number + ' · ' + pr.reason + more,
     };
   }

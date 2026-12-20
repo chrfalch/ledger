@@ -232,6 +232,13 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       throw new RequestError(400, 'Invalid viewer');
     }
     if (request.method === 'GET') {
+      const coordinator = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/items\/([a-zA-Z0-9_-]{1,128})\/coordinator$/.exec(path);
+      if (coordinator) {
+        // Only the verified operator or the local fixture can inspect this.
+        if (request.headersDistinct['x-ledger-key'] || request.headersDistinct['x-ledger-signature'])
+          throw new RequestError(403, 'Operator view only');
+        return json(response, 200, store.coordinatorInSpace(coordinator[1], coordinator[2]) ?? null);
+      }
       if (canvas?.[1]) return json(response, 200, store.canvases.read(Number(canvas[1])));
       const log = /^\/api\/spaces\/([A-Za-z0-9_-]{1,128})\/diagnostics$/.exec(path);
       if (log) {
