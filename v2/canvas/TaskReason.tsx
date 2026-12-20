@@ -1,3 +1,4 @@
+import { pendingDelivery } from './delivery.js';
 import { displayStage, readyForVerification, usesChildProgress } from '../core/parent-progress.js';
 import type { SpaceView } from '../core/planning.js';
 import './task-reason.css';
@@ -22,10 +23,7 @@ export function taskReason(entry: Entry, byId: ReadonlyMap<string, Entry>): Reas
     target: entry.dependencyIds?.some(id => byId.has(id)) ? 'task-dependencies' : undefined,
   } : undefined;
   if (manual && stage === 'Blocked') return manual;
-  const delivery = entry.delivery;
-  const pending = delivery?.requirements.filter(r => stage === 'Blocked'
-    ? r.outcome === 'blocked'
-    : delivery.localWorkComplete && (r.outcome === 'waiting' || r.outcome === 'unknown'));
+  const pending = pendingDelivery(entry, stage);
   if (pending?.length) {
     const pr = pending[0];
     const more = pending.length > 1 ? ' +' + (pending.length - 1) : '';

@@ -66,6 +66,7 @@ try {
   const positions = await pose();
   signal('docs', 'blocked');
   await page.getByText('1 active · 1 working · 1 waiting').waitFor();
+  assert.equal(await card('root').locator('.child-progress').innerText(), '1 of 4 verified');
   assert.equal(await page.locator('[data-running]').count(), 1);
   assert.deepEqual(await pose(), positions);
   assert.deepEqual(store.view(spaceId), before);

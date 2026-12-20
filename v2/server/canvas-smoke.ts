@@ -809,6 +809,37 @@ try {
       await button('Clear task state filter').click();
       await page.locator('#card-left').waitFor();
       assert.equal(await parent.locator('.hidden-count').count(), 0);
+      // The parent's own report keeps its badge even when a child is blocked.
+      store.report({ itemId: 'left', spaceId, revision: 3, agent: 'Test', stage: 'Blocked', note: 'Reopened again' });
+      await page.locator('[data-id="left"] .chip.report.Blocked').waitFor();
+      await parent.locator('.chip.report.Review').waitFor();
+    });
+    await run(async store => {
+      const spaceId = 'handoff';
+      store.apply({ action: 'create-space', operation: 'handoff-space', spaceId, title: 'Badge handoff' });
+      store.createAndPlace({ action: 'create', id: 'outer', title: 'Outer', kind: 'task', operation: 'outer' }, spaceId, 'place-outer');
+      for (const [id, stage] of [['stuck', 'Blocked'], ['done', 'Verified']] as const) {
+        store.apply({ action: 'create-row', parentId: 'outer', title: id, rowId: id, revision: 0, operation: 'row-' + id });
+        store.promoteAndPlace({ action: 'promote-row', parentId: 'outer', rowId: id,
+          childId: id, revision: 1, operation: 'child-' + id }, spaceId, 'place-' + id);
+        store.report({ itemId: id, spaceId, revision: 0, agent: 'Test', stage, note: stage === 'Blocked' ? 'Quota exhausted' : 'Checked' });
+      }
+      await button('Refresh').click();
+      await spaces.click();
+      await button('Badge handoff').click();
+      const outer = page.locator('[data-id="outer"] .card');
+      // Expanded: the blocked child carries the badge and the reason; the parent counts it.
+      await outer.getByText('1 of 2 verified · 1 blocked').waitFor();
+      assert.equal(await outer.getAttribute('data-state'), 'blocked');
+      assert.equal(await outer.locator('.chip.report').count(), 0);
+      assert.equal(await outer.locator('.card-reason').count(), 0);
+      await page.locator('[data-id="stuck"] .chip.report.Blocked').waitFor();
+      assert.match((await outer.getAttribute('aria-label'))!, /Blocked/);
+      await page.screenshot({ path: process.env.HANDOFF_SHOT ?? join(directory, 'handoff.png') });
+      // Folded: the parent is the only place left for the signal.
+      await outer.getByTitle('Fold', { exact: true }).click();
+      await outer.locator('.chip.report.Blocked').waitFor();
+      await outer.getByText('1/2 verified').waitFor();
     });
     await run(async store => {
       await page.setViewportSize({ width: 1280, height: 800 });
