@@ -3,6 +3,7 @@
 .description-line { display: flex; align-items: flex-start; gap: 6px; padding-block: 4px; }
 .description-line > div { flex: 1; min-width: 0; overflow-wrap: anywhere; align-self: center; }
 .description-line p { margin: 2px 0; white-space: pre-wrap; font-size: 14px; line-height: 1.45; }
+.description-definition .description-line p { margin-top: 6px; padding: 9px 10px; border: 1px solid var(--border); border-radius: 7px; }
 .description-line small { margin-left: 8px; color: var(--muted); }
 .description-label { display: block; font-size: 12px; font-weight: 600; color: var(--muted); }
 .description-line button { flex: none; padding: 0; width: 34px; height: 34px; color: var(--muted); }
