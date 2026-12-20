@@ -55,3 +55,21 @@ dialog.learning[open] {
     font-size: 16px;
   }
 }
+.learning .guidance-text,
+.learning .rule-change,
+.learning details p {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.learning .guidance-editor textarea {
+  width: 100%;
+  resize: vertical;
+  min-height: 120px;
+  font: inherit;
+  font-size: 16px;
+}
+.learning .kinds button {
+  min-width: 0;
+  padding-inline: 4px;
+  font-size: 13px;
+}

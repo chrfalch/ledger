@@ -165,7 +165,7 @@ export async function workflowRequest<T>(space: string, command: WorkflowCommand
   return (await request<T>(`/api/spaces/${encodeURIComponent(space)}/workflows`, { command, signal })).data;
 }
 
-type OperatorCommand = { action: string; repo?: string; key?: string; value?: string; version?: number; ticket?: string; answer?: string };
+type OperatorCommand = { guidance?: true; role?: string; context?: string; action: string; repo?: string; key?: string; value?: string; version?: number; ticket?: string; answer?: string };
 export async function operatorPreferencesRequest<T>(space: string, command: OperatorCommand, signal: AbortSignal) {
   return (await request<T>(`/api/spaces/${encodeURIComponent(space)}/operator-preferences`, { command, signal })).data;
 }

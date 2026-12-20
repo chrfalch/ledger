@@ -524,6 +524,36 @@ genuine decision. Exercise an agent without a widget and verify one numbered
 question. A phone-width browser test or installed file alone cannot pass
 these checks.
 
+#### C.11 · Learned operator and workflow preferences
+
+During an Expo SDK round the operator asked twice for enough triage
+evidence to decide from the question alone. The fixed choices in C.8
+cannot express that. Keep the example as a test case until the operator
+approves the exact rule. A suggestion grants no permission to save it.
+
+| Task | Acceptance |
+| --- | --- |
+| C.11.1 · Store named guidance | Isolate operators. Resolve global, registered repository, then repository + role + context by key. Show exact before, after and inherited text. Version every confirmed edit, removal or restore. Refuse stale decisions. |
+| C.11.2 · Teach from any planner | Share a schema and command syntax across local and signed clients. Read effective guidance on explicit use. Keep free text out of provider startup files. |
+| C.11.3 · Recall during SDK duty | Include current guidance when opening, resuming and offering a PR. Use the actual workflow order. Show unknown evidence honestly. Guidance cannot trigger CI, GitHub writes, acknowledgement or additional permissions. |
+| C.11.4 · Suggest quietly | After two separate matching operator corrections in the active conversation, offer one narrowly scoped draft at a natural pause. Never mine transcripts, count agent repetition or interrupt a pending choice. Suppress dismissed suggestions for the session. |
+| C.11.5 · Inspect and edit in the canvas | Expose guidance alongside existing preferences. Show inheritance, preview exact changes, preserve cancel and restore, and test phone widths. |
+| C.11.6 · Qualify end to end | Use disposable data for cross-client recall, scope isolation, stale approvals, overrides, rollback and confirmation. Keep the live Expo workflow and provider instructions intact. |
+
+An explicit teaching request can go directly to preview. For a suggested
+change, first establish interest. Show scope and exact wording before a
+separate confirmation. Keep conversation-only feedback ephemeral. Treat
+free text as advisory presentation guidance, never as a tool command or
+a substitute for a workflow step. Do not record secrets or raw transcripts.
+
+**Qualification on 2026-12-20.** A fresh Codex agent given only the portable
+skill and a fictional two-correction exchange applied feedback locally,
+deferred its offer until after the pending choice and respected dismissal.
+This tests the written guidance. It does not establish discovery or compliance
+by every provider. The signed and local planner trials used temporary stores.
+The canvas test used a 360px viewport. Actual phone and cross-provider recall
+remain rollout checks. No SDK-duty rule was saved by this trial.
+
 ### D · Distributed coordination
 
 Test E8 ownership first, then D.1–D.3 together with two independent

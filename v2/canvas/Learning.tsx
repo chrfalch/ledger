@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { rules } from '../preferences/rules';
-import { operatorPreferencesRequest } from './api';
+import { Guidance } from './Guidance';
+import { operatorPreferencesRequest, workflowRequest, type WorkflowScope } from './api';
 import { Icon } from './icons';
 import { Workflows } from './Workflows';
 import './learning.css';
@@ -77,9 +78,26 @@ function Rule({
   );
 }
 
-function Preferences({ spaceId, repositories }: Omit<Props, 'close'>) {
+function Preferences({ spaceId, repositories, guidance }: Omit<Props, 'close'> & { guidance: boolean }) {
   const [editing, setEditing] = useState('');
-  const [repo, setRepo] = useState('');
+  const [scope, setScope] = useState('');
+  const [targets, setTargets] = useState<WorkflowScope[]>([]);
+  const [targetError, setTargetError] = useState(false);
+  useEffect(() => {
+    if (!guidance || !repositories.length) return;
+    const controller = new AbortController();
+    workflowRequest<{ items: WorkflowScope[] }>(spaceId, { action: 'list' }, controller.signal)
+      .then(({ items }) => {
+        if (!controller.signal.aborted) setTargets(items);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setTargetError(true);
+      });
+    return () => controller.abort();
+  }, [guidance, spaceId, repositories.length]);
+  const [repo, role, context] = scope.split(':');
+  const label = scope ? scope.split(':').join(' · ') : 'Global';
+  const fallback = guidance ? 'Inherited' : 'Global';
   const [history, setHistory] = useState<History>();
   const [preview, setPreview] = useState<Preview>();
   const [restore, setRestore] = useState<number>();
@@ -99,7 +117,16 @@ function Preferences({ spaceId, repositories }: Omit<Props, 'close'>) {
     request.current = controller;
     const { signal } = controller;
     const send = <T,>(params: Parameters<typeof operatorPreferencesRequest>[1]) =>
-      operatorPreferencesRequest<T>(spaceId, repo ? { repo, ...params } : params, signal);
+      operatorPreferencesRequest<T>(
+        spaceId,
+        {
+          ...params,
+          ...(repo ? { repo } : {}),
+          ...(guidance ? { guidance: true as const } : {}),
+          ...(role ? { role, context } : {}),
+        },
+        signal,
+      );
     setEditing('');
     setBusy(true);
     setError('');
@@ -127,7 +154,7 @@ function Preferences({ spaceId, repositories }: Omit<Props, 'close'>) {
   useEffect(() => {
     void load();
     return () => request.current?.abort();
-  }, [repo, spaceId]);
+  }, [scope, spaceId]);
   useEffect(() => {
     if (!busy && body.current) {
       body.current.scrollTop = 0;
@@ -139,9 +166,9 @@ function Preferences({ spaceId, repositories }: Omit<Props, 'close'>) {
       <label>
         Scope
         <select
-          value={repo}
+          value={scope}
           disabled={busy || !!preview || !!editing}
-          onChange={(e) => setRepo(e.target.value)}
+          onChange={(e) => setScope(e.target.value)}
         >
           <option value="">Global</option>
           {repositories.map((id) => (
@@ -149,12 +176,20 @@ function Preferences({ spaceId, repositories }: Omit<Props, 'close'>) {
               {id}
             </option>
           ))}
+          {targets.map(({ repo, role, context }) => (
+            <option key={repo + ':' + role + ':' + context} value={repo + ':' + role + ':' + context}>
+              {repo} · {role} · {context}
+            </option>
+          ))}
         </select>
       </label>
+      {targetError && <p role="alert">Could not list saved workflows. Reopen Guidance to retry.</p>}
       <p>
-        {repo
-          ? 'Repository preferences override global choices when an agent consults Ledger for this project.'
-          : 'Saving updates Ledger only. Ask your agent to install global changes on your machines separately.'}
+        {guidance
+          ? 'Agents read these rules when using Ledger. A workflow can override a repository rule with the same name. Guidance grants no permissions.'
+          : repo
+            ? 'Repository preferences override global choices when an agent consults Ledger for this project.'
+            : 'Saving updates Ledger only. Ask your agent to install global changes on your machines separately.'}
       </p>
       {busy ? (
         <p role="status">Loading…</p>
@@ -168,14 +203,14 @@ function Preferences({ spaceId, repositories }: Omit<Props, 'close'>) {
       ) : preview ? (
         <section>
           <h3>
-            {restore === undefined ? 'Save changes' : 'Restore v' + restore} · {repo || 'Global'}?
+            {restore === undefined ? 'Save changes' : 'Restore v' + restore} · {label}?
           </h3>
           <p>Creates v{preview.proposed.version}. Earlier versions stay available.</p>
           {preview.changes.map(({ key, before, after, inherited }) => (
             <div key={key} className="rule-change">
-              <b>{labels[key]}</b>
-              <p>Before · {before || (inherited ? 'Global · ' + inherited : 'No preference')}</p>
-              <div>After · {after || (inherited ? 'Use global · ' + inherited : 'No preference')}</div>
+              <b>{guidance ? key : labels[key]}</b>
+              <p>Before · {before || (inherited ? fallback + ' · ' + inherited : 'No preference')}</p>
+              <div>After · {after || (inherited ? fallback + ' · ' + inherited : 'No preference')}</div>
             </div>
           ))}
           <footer>
@@ -197,18 +232,29 @@ function Preferences({ spaceId, repositories }: Omit<Props, 'close'>) {
         history && (
           <>
             <h3>Current · v{history.current.version}</h3>
-            {Object.keys(rules).map((key) => (
-              <Rule
-                key={key}
-                name={key}
-                editing={editing}
-                setEditing={setEditing}
-                history={history}
-                preview={(value) =>
-                  load(value ? { action: 'propose', key, value } : { action: 'remove', key })
+            {guidance ? (
+              <Guidance
+                values={history.current.values}
+                inherited={history.inherited.values}
+                onEditing={setEditing}
+                preview={(key, value) =>
+                  load(value === undefined ? { action: 'remove', key } : { action: 'propose', key, value })
                 }
               />
-            ))}
+            ) : (
+              Object.keys(rules).map((key) => (
+                <Rule
+                  key={key}
+                  name={key}
+                  editing={editing}
+                  setEditing={setEditing}
+                  history={history}
+                  preview={(value) =>
+                    load(value ? { action: 'propose', key, value } : { action: 'remove', key })
+                  }
+                />
+              ))
+            )}
             {!!history.current.version && (
               <details>
                 <summary>Version history</summary>
@@ -220,20 +266,24 @@ function Preferences({ spaceId, repositories }: Omit<Props, 'close'>) {
                       {!Object.keys(values).length && <p>No saved preferences in this scope</p>}
                       {Object.entries(values).map(([key, id]) => (
                         <p key={key}>
-                          {labels[key]} · {rules[key][id]}
+                          {guidance ? key : labels[key]} · {guidance ? id : rules[key][id]}
                         </p>
                       ))}
-                      {Object.keys(rules).every(key => values[key] === history.current.values[key])
-                        ? <p>Matches current preferences</p>
-                        : <footer>
-                        <button
-                          className="secondary"
-                          disabled={!!editing}
-                          onClick={() => load({ action: 'rollback', version })}
-                        >
-                          Restore v{version}
-                        </button>
-                      </footer>}
+                      {Object.keys({ ...values, ...history.current.values }).every(
+                        (key) => values[key] === history.current.values[key],
+                      ) ? (
+                        <p>Matches current preferences</p>
+                      ) : (
+                        <footer>
+                          <button
+                            className="secondary"
+                            disabled={!!editing}
+                            onClick={() => load({ action: 'rollback', version })}
+                          >
+                            Restore v{version}
+                          </button>
+                        </footer>
+                      )}
                     </section>
                   ))}
               </details>
@@ -247,7 +297,7 @@ function Preferences({ spaceId, repositories }: Omit<Props, 'close'>) {
 
 export function Learning({ spaceId, repositories, close }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const [workflows, setWorkflows] = useState(false);
+  const [view, setView] = useState('Preferences');
   useEffect(() => {
     dialog.current?.showModal();
   }, []);
@@ -260,17 +310,21 @@ export function Learning({ spaceId, repositories, close }: Props) {
         </button>
       </header>
       <div className="kinds" role="group" aria-label="Learning views">
-        <button aria-pressed={!workflows} onClick={() => setWorkflows(false)}>
-          Preferences
-        </button>
-        <button aria-pressed={workflows} onClick={() => setWorkflows(true)}>
-          Workflows
-        </button>
+        {['Preferences', 'Guidance', 'Workflows'].map((name) => (
+          <button key={name} aria-pressed={view === name} onClick={() => setView(name)}>
+            {name}
+          </button>
+        ))}
       </div>
-      {workflows ? (
+      {view === 'Workflows' ? (
         <Workflows key={spaceId} spaceId={spaceId} repositories={repositories} />
       ) : (
-        <Preferences key={spaceId} spaceId={spaceId} repositories={repositories} />
+        <Preferences
+          guidance={view === 'Guidance'}
+          key={spaceId + ':' + view}
+          spaceId={spaceId}
+          repositories={repositories}
+        />
       )}
     </dialog>,
     document.body,

@@ -1,4 +1,4 @@
-# Ledger Everywhere 0.19.0
+# Ledger Everywhere 0.20.0
 
 All-spaces planners can run `reviews [PARENT_ID]` for pending requests, including folded tasks. New Review reports require a reviewer, check and evidence as shown in the skill.
 
@@ -45,7 +45,7 @@ planners share an operator-private library through the authenticated host.
 For global commands the configured space supplies the signed transport.
 For repository-specific changes, supply the space and registered repository.
 Project history includes inherited defaults. Apply a project override on
-explicit lookup. Only global rules are distributed to provider files.
+explicit lookup. Only approved global presets can be distributed to provider files.
 
 For example, `ledger-v2 prefs global propose questions widget` previews
 the wording. Show the exact diff and obtain an explicit decision. Then
@@ -64,6 +64,26 @@ Restore with a confirmed `rollback VERSION` followed by a fresh, approved
 distribution. Version 0 removes managed rules. The client installer and
 its rollback never change global provider files by themselves.
 
+## Named guidance
+
+Give a presentation preference a name and the narrowest relevant scope.
+For example, preview a rule for SDK duty from any project.
+
+```sh
+ledger-v2 --space sdk-on-call prefs expo/expo guidance workflow reviewer sdk-duty propose triage-details "Include the full PR URL and label unknown checks."
+```
+
+Show the exact scope, wording and inherited fallback. After an explicit
+decision, use the same prefix with `decide TICKET OK` or `decide TICKET Cancel`.
+Use `effective` for current rules and `history` for earlier versions.
+An override applies by name. Removing it reveals the inherited value.
+Every removal and restore needs its own preview and approval.
+
+Shared rounds include current guidance on resume. Other Ledger tasks can
+read guidance on demand. Suggestions rely on the active agent noticing
+repeated corrections in the current conversation. Ledger has no background
+transcript reader. Guidance cannot change permissions or grant GitHub access.
+
 ## Manage saved choices in the canvas
 
 Open **More options → Preferences & workflows**. Choose Global or a repository
@@ -71,6 +91,9 @@ in the current space. Preview one change, then confirm or cancel. Clear a
 repository override to inherit the global choice. Version history lets you
 restore an earlier set of choices. Saving does not install rules on machines.
 That requires a separate preview and confirmation.
+
+In **Guidance**, choose Global, a registered repository or a saved workflow.
+Add a named rule, edit or override it, preview its wording and confirm.
 
 In **Workflows**, choose an existing procedure or create one for a repository,
 role and context. Reorder the steps, preview and confirm. Restore a previous
@@ -93,8 +116,8 @@ Use Node 22+ on a trusted operator account with Tailscale access to the
 canvas. From this directory, package the release with
 
 ```sh
-COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.19.0.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs skill/SKILL.md README.md PILOT.md
-shasum -a 256 ledger-everywhere-0.19.0.tgz
+COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.20.0.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs skill/SKILL.md README.md PILOT.md
+shasum -a 256 ledger-everywhere-0.20.0.tgz
 ```
 
 Transfer the archive privately. Compare its SHA-256 with the approved

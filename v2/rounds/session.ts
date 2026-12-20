@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { dirname, join } from 'node:path';
+import { preference } from '../preferences/store.js';
 import type { Sources } from '../server/changes.js';
 import { github } from '../server/github.js';
 import { prSnapshot } from '../follow/merge.js';
@@ -40,18 +42,6 @@ const current = (round: Round) =>
   round.queue.find((item) => item.kind === 'pr' && (!item.decision || item.decision === 'workflow'));
 const pending = (round: Round) => round.queue.filter((i) => i.pending);
 const proposed = (round: Round) => round.queue.filter((i) => i.reconciliation === 'new');
-function summary(round: Round, prompt = false) {
-  const item = current(round);
-  return {
-    ...round,
-    additions: round.phase === 'additions' ? proposed(round).map((i) => i.url) : [],
-    pendingLinks: pending(round).map((i) => i.url),
-    current: item,
-    ...(prompt ? { choices: ['Workflow', 'Skip'] } : {}),
-    ...(round.phase === 'working' ? { instructions: round.plan.steps.map((s) => steps[s]) } : {}),
-    authority: 'none',
-  };
-}
 
 // Every writer rechecks the exact pending transition under the planning lock.
 // Network discovery always happens outside this transaction.
@@ -75,6 +65,29 @@ export async function session(
   const { repo, action, token } = input;
   valid(parseReference(repo + '#1').repo === repo);
   const scope = JSON.stringify([operator, space, repo]);
+  const reviewer = { repo, role: 'reviewer', context: 'sdk-duty' };
+  function summary(round: Round, prompt = false) {
+    // Resolve guidance for this response only. A resumed round keeps its
+    // approved plan and queue, but never retains removed preference text.
+    const result = preference(join(dirname(file), 'operator-preferences.sqlite'), operator, [repo], {
+      ...reviewer,
+      guidance: true,
+      action: 'effective',
+    });
+    valid('effective' in result && result.effective, 'Missing round guidance');
+    const item = current(round);
+    return {
+      ...round,
+      guidance: result.effective,
+      additions: round.phase === 'additions' ? proposed(round).map((i) => i.url) : [],
+      pendingLinks: pending(round).map((i) => i.url),
+      current: item,
+      ...(prompt ? { choices: ['Workflow', 'Skip'] } : {}),
+      ...(round.phase === 'working' ? { instructions: round.plan.steps.map((s) => steps[s]) } : {}),
+      authority: 'none',
+    };
+  }
+
   function read(): Journal {
     authorize();
     valid(
@@ -125,12 +138,7 @@ export async function session(
         const priority = (i: Item) => Number(i.author.toLowerCase() === 'juliusmarminge');
         queue.sort((a, b) => priority(b) - priority(a));
       }
-      const result = workflow(file, operator, [repo], {
-        repo,
-        action: 'history',
-        role: 'reviewer',
-        context: 'sdk-duty',
-      });
+      const result = workflow(file, operator, [repo], { ...reviewer, action: 'history' });
       const plan = result.current!;
       const round: Round = { ...snapshot, queue, plan, token: randomUUID(), phase: 'additions' };
       if (!proposed(round).length) round.phase = current(round) ? 'next' : 'finish';
@@ -226,12 +234,7 @@ export async function session(
     } else if (item && round.phase === 'offered' && (action === 'skip' || action === 'workflow')) {
       if (action === 'workflow') {
         valid(round.plan.steps.length, 'No saved SDK reviewer workflow');
-        const latest = workflow(file, operator, [repo], {
-          repo,
-          action: 'history',
-          role: 'reviewer',
-          context: 'sdk-duty',
-        });
+        const latest = workflow(file, operator, [repo], { ...reviewer, action: 'history' });
         valid(latest.current?.version === round.plan.version, 'Workflow changed. Cancel and reopen.');
         const record = access(sources.inboxFile, false, (inbox) =>
           inbox.get({ repoId: round.repoId!, number: item.number }),

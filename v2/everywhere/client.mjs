@@ -113,7 +113,8 @@ async function refusal(response, fallback, planning) {
     if (planning?.verb === 'prefs') {
       const safe = ['Preferences changed. Request a fresh preview.', 'Decision already recorded',
         'Unknown or altered preference ticket', 'No preference change', 'Unsupported preference',
-        'Expected a registered repository', 'Expected an earlier preference version'];
+        'Expected a registered repository', 'Expected an earlier preference version',
+        'Invalid guidance key', 'Invalid guidance text', 'Guidance scope exceeds 5500 bytes', 'Expected workflow role and context'];
       return Error(fallback + ' ' + (safe.includes(data?.error) ? data.error : 'Invalid preference request. See schema prefs.'));
     }
     if (planning?.verb === 'workflow') {
@@ -682,7 +683,20 @@ const knownFields = new Set(['action', 'repo', ...Object.keys(prKey), 'operation
     .flatMap(shape => Object.keys(shape).map(key => key.replace(/\?$/, '')))]);
 
 const preferenceSchema = {
-  usage: 'prefs global ACTION | --space SPACE prefs OWNER/REPO ACTION',
+  usage: 'prefs global [guidance] ACTION | --space SPACE prefs OWNER/REPO [guidance [workflow ROLE CONTEXT]] ACTION',
+  guidance: {
+    actions: ['effective', 'history', 'propose KEY "TEXT"', 'remove KEY', 'rollback VERSION', 'decide TICKET OK|Cancel'],
+    key: '1–48 lowercase ASCII letters, digits or hyphens. Start with a letter. Exclude constructor and prototype.',
+    text: '1–1200 UTF-8 bytes, trimmed. Internal newlines allowed. No other controls, bidi controls or Unicode line or paragraph separators. Maximum 5500 bytes of JSON per scope.',
+    scope: 'History includes effective guidance by key. Workflow overrides registered repository, which overrides global. ROLE and CONTEXT use 1–64 ASCII letters, digits, underscores or hyphens.',
+    safety: 'Shared advice only. Never install free text into provider files or use it to grant authority, bypass approvals or execute commands.',
+    examples: [
+      'prefs global guidance history',
+      '--space sdk-on-call prefs expo/expo guidance history',
+      '--space sdk-on-call prefs expo/expo guidance workflow reviewer sdk-duty propose triage-details "Include severity, complexity and the full URL in each question."',
+      '--space sdk-on-call prefs expo/expo guidance workflow reviewer sdk-duty decide TICKET OK',
+    ],
+  },
   actions: ['history', 'propose KEY VALUE', 'remove KEY', 'rollback VERSION', 'decide TICKET OK|Cancel',
     'preview-install (global only)', 'install DIGEST (global only, this machine)'],
   rules: ruleText,
@@ -692,15 +706,40 @@ const preferenceSchema = {
 export function preferenceArgs([scope, action, ...args], explicitSpace) {
   const fail = () => { throw Error('Expected ' + preferenceSchema.usage + '. See schema prefs.'); };
   if (!scope || (scope !== 'global' && !explicitSpace)) fail();
-  const input = scope === 'global' ? { action } : { action, repo: scope };
-  if (action === 'history' && !args.length) return { input };
+  const guidance = action === 'guidance';
+  const input = scope === 'global' ? {} : { repo: scope };
+  if (guidance) {
+    input.guidance = true;
+    if (args[0] === 'workflow') {
+      if (scope === 'global' || !args[1] || !args[2] ||
+          !args.slice(1, 3).every(s => /^[a-zA-Z0-9_-]{1,64}$/.test(s))) fail();
+      [, input.role, input.context] = args.splice(0, 3);
+    }
+    action = args.shift();
+    if (action === 'propose' || action === 'remove') {
+      const key = args[0];
+      if (!key || !/^[a-z][a-z0-9-]{0,47}$/.test(key) || ['constructor', 'prototype'].includes(key))
+        throw Error('Invalid guidance key. ' + preferenceSchema.guidance.key);
+    }
+    if (action === 'propose' && args.length === 2) {
+      const value = args[1];
+      if (!value || value !== value.trim() || Buffer.byteLength(value) > 1200 ||
+          /[\x00-\x09\x0b-\x1f\x7f-\x9f\u2028\u2029\p{Bidi_Control}\p{Cs}]/u.test(value))
+        throw Error('Invalid guidance text. ' + preferenceSchema.guidance.text);
+    }
+  }
+  if (!guidance && action === 'propose' && args.length === 2 &&
+      (!Object.hasOwn(ruleText, args[0]) || !Object.hasOwn(ruleText[args[0]], args[1])))
+    throw Error('Unsupported preference preset. For free text use guidance propose KEY "TEXT". See schema prefs.');
+  input.action = action;
+  if ((action === 'history' || (guidance && action === 'effective')) && !args.length) return { input };
   if (action === 'propose' && args.length === 2) return { input: { ...input, key: args[0], value: args[1] } };
   if (action === 'remove' && args.length === 1) return { input: { ...input, key: args[0] } };
   if (action === 'rollback' && args.length === 1 && /^(0|[1-9][0-9]*)$/.test(args[0]) && Number.isSafeInteger(Number(args[0])))
     return { input: { ...input, version: Number(args[0]) } };
   if (action === 'decide' && args.length === 2 && ['OK','Cancel'].includes(args[1]))
     return { input: { ...input, ticket: args[0], answer: args[1] } };
-  if (scope === 'global' && ((action === 'preview-install' && !args.length) ||
+  if (!guidance && scope === 'global' && ((action === 'preview-install' && !args.length) ||
       (action === 'install' && args.length === 1 && /^[a-f0-9]{64}$/.test(args[0]))))
     return { input: { action: 'history' }, publish: args[0] ?? '' };
   fail();

@@ -32,23 +32,37 @@ function instruction(key: string, value: unknown) {
   return rules[key][value];
 }
 
-function diff(current: Snapshot, proposed: Snapshot, inherited: Snapshot) {
+function guidanceText(_key: string, value: unknown) {
+  check(
+    typeof value === 'string' &&
+      value.length &&
+      value.trim() === value &&
+      Buffer.byteLength(value) <= 1200 &&
+      !/[\x00-\x09\x0b-\x1f\x7f-\x9f\u2028\u2029\p{Bidi_Control}\p{Cs}]/u.test(value),
+    'Invalid guidance text',
+  );
+  return value;
+}
+
+function diff(current: Snapshot, proposed: Snapshot, inherited: Snapshot, render: typeof instruction) {
   const keys = new Set([...Object.keys(current.values), ...Object.keys(proposed.values)]);
   return [...keys]
     .sort()
     .filter((k) => current.values[k] !== proposed.values[k])
     .map((key) => ({
       key,
-      before: Object.hasOwn(current.values, key) ? instruction(key, current.values[key]) : null,
-      after: Object.hasOwn(proposed.values, key) ? instruction(key, proposed.values[key]) : null,
-      inherited: Object.hasOwn(inherited.values, key) ? instruction(key, inherited.values[key]) : null,
+      before: Object.hasOwn(current.values, key) ? render(key, current.values[key]) : null,
+      after: Object.hasOwn(proposed.values, key) ? render(key, proposed.values[key]) : null,
+      inherited: Object.hasOwn(inherited.values, key) ? render(key, inherited.values[key]) : null,
     }));
 }
 
 function request(db: DatabaseSync, operator: string, repositories: string[], input: Input) {
   const { action, repo, key, value, version, answer, ticket } = input;
+  const guidance = input.guidance === true;
+  const scopeFields = guidance ? ['guidance', 'role', 'context'] : [];
   const only = (...fields: string[]) =>
-    check(Object.keys(input).every((k) => ['action', 'repo', ...fields].includes(k)));
+    check(Object.keys(input).every((k) => ['action', 'repo', ...scopeFields, ...fields].includes(k)));
   let scope = 'global';
   if (Object.hasOwn(input, 'repo')) {
     check(typeof repo === 'string');
@@ -60,18 +74,57 @@ function request(db: DatabaseSync, operator: string, repositories: string[], inp
   }
   const latest = (name: string): Snapshot => {
     const row = db
-      .prepare('SELECT body FROM preference_versions WHERE operator=? AND scope=? ORDER BY version DESC LIMIT 1')
+      .prepare(
+        'SELECT body FROM preference_versions WHERE operator=? AND scope=? ORDER BY version DESC LIMIT 1',
+      )
       .get(operator, name);
     return row ? JSON.parse(String(row.body)) : empty();
   };
+  // Keep guidance out of the closed provider-install vocabulary, including
+  // its history, tickets and rollback targets. Every ancestor pins a version.
+  const globalScope = guidance ? 'guidance:global' : 'global';
+  if (guidance) scope = 'guidance:' + scope;
+  const inherited = scope === globalScope ? empty() : latest(globalScope);
+  let repoVersion: number | undefined;
+  if (guidance && (Object.hasOwn(input, 'role') || Object.hasOwn(input, 'context'))) {
+    const { role, context } = input;
+    const name = /^[a-zA-Z0-9_-]{1,64}$/;
+    check(
+      scope !== globalScope &&
+        typeof role === 'string' &&
+        name.test(role) &&
+        typeof context === 'string' &&
+        name.test(context),
+      'Expected workflow role and context',
+    );
+    const parent = latest(scope);
+    repoVersion = parent.version;
+    inherited.values = { ...inherited.values, ...parent.values };
+    scope += ':' + role + ':' + context;
+  }
   const current = latest(scope);
-  const inherited = scope === 'global' ? empty() : latest('global');
+  const render = guidance ? guidanceText : instruction;
+  const effective = () => ({ ...inherited.values, ...current.values });
+  if (guidance && action === 'effective') {
+    only();
+    return { scope, current, effective: effective(), authority: 'none' as const };
+  }
   if (action === 'history') {
     only();
     const history = db
       .prepare('SELECT body FROM preference_versions WHERE operator=? AND scope=? ORDER BY version')
       .all(operator, scope)
       .map((row) => JSON.parse(String(row.body)) as Snapshot);
+    if (guidance)
+      return {
+        scope,
+        current,
+        history,
+        inherited,
+        repoVersion,
+        effective: effective(),
+        authority: 'none' as const,
+      };
     return { scope, current, history, inherited };
   }
 
@@ -94,15 +147,22 @@ function request(db: DatabaseSync, operator: string, repositories: string[], inp
     if (previous) check(previous.answer === answer, 'Decision already recorded');
     else {
       if (answer === 'OK') {
-        const { proposed, globalVersion, changes } = JSON.parse(Buffer.from(body, 'base64url').toString()) as {
+        const {
+          proposed,
+          globalVersion,
+          repoVersion: pinnedRepo,
+          changes,
+        } = JSON.parse(Buffer.from(body, 'base64url').toString()) as {
           proposed: Snapshot;
           globalVersion: number;
+          repoVersion?: number;
           changes: string;
         };
         check(
           proposed.version === current.version + 1 &&
             globalVersion === inherited.version &&
-            changes === digest(JSON.stringify(diff(current, proposed, inherited))),
+            pinnedRepo === repoVersion &&
+            changes === digest(JSON.stringify(diff(current, proposed, inherited, render))),
           'Preferences changed. Request a fresh preview.',
         );
         db.prepare('INSERT INTO preference_versions VALUES(?,?,?,?)').run(
@@ -121,7 +181,10 @@ function request(db: DatabaseSync, operator: string, repositories: string[], inp
   if (action === 'rollback') {
     only('version');
     check(
-      typeof version === 'number' && Number.isSafeInteger(version) && version >= 0 && version < current.version,
+      typeof version === 'number' &&
+        Number.isSafeInteger(version) &&
+        version >= 0 &&
+        version < current.version,
       'Expected an earlier preference version',
     );
     values =
@@ -135,11 +198,19 @@ function request(db: DatabaseSync, operator: string, repositories: string[], inp
             ),
           ).values;
   } else {
-    check(typeof key === 'string' && Object.hasOwn(rules, key), 'Unsupported preference');
+    if (guidance) {
+      check(
+        typeof key === 'string' &&
+          /^[a-z][a-z0-9-]{0,47}$/.test(key) &&
+          key !== 'constructor' &&
+          key !== 'prototype',
+        'Invalid guidance key',
+      );
+    } else check(typeof key === 'string' && Object.hasOwn(rules, key), 'Unsupported preference');
     if (action === 'propose') {
       only('key', 'value');
       check(typeof value === 'string');
-      instruction(key, value);
+      render(key, value);
       values[key] = value;
     } else {
       check(action === 'remove');
@@ -147,8 +218,11 @@ function request(db: DatabaseSync, operator: string, repositories: string[], inp
       delete values[key];
     }
   }
+  // Leave space for the preview metadata and base64 expansion within the
+  // existing 8192-character ticket body and the 16 KiB signed request.
+  if (guidance) check(Buffer.byteLength(JSON.stringify(values)) <= 5500, 'Guidance scope exceeds 5500 bytes');
   const proposed = { version: current.version + 1, values };
-  const changes = diff(current, proposed, inherited);
+  const changes = diff(current, proposed, inherited, render);
   check(changes.length, 'No preference change');
   const body = Buffer.from(
     JSON.stringify({
@@ -157,16 +231,21 @@ function request(db: DatabaseSync, operator: string, repositories: string[], inp
       version,
       proposed,
       globalVersion: inherited.version,
+      repoVersion,
       changes: digest(JSON.stringify(changes)),
     }),
   ).toString('base64url');
+  check(body.length <= 8192);
   return { scope, current, proposed, changes, ticket: body + '.' + sign(body), choices: ['OK', 'Cancel'] };
 }
 
 // Only the trusted host supplies operator identity and registered repositories.
 export function preference(file: string, operator: string, repositories: string[], input: unknown) {
   check(
-    typeof operator === 'string' && operator.trim() && operator.length <= 256 && !/[\x00-\x1f]/.test(operator),
+    typeof operator === 'string' &&
+      operator.trim() &&
+      operator.length <= 256 &&
+      !/[\x00-\x1f]/.test(operator),
   );
   check(input && typeof input === 'object' && !Array.isArray(input));
   const db = open(file);
