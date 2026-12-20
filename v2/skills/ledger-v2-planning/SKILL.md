@@ -598,13 +598,18 @@ Check advisories and `completion.reasons`. The effective `stage` can differ
 from `reportedStage` (null without a report). Use `reportRevision` for edits.
 A grouping parent or checklist can finish automatically. Do not report
 Verified again. A cleared prerequisite alone only unlocks the next task.
-Model required runtime checks as checklist rows before handoff. If
-`completion.needsLocalWork` is true, check independent work even on a parent.
+Keep expected consequences in context. For a version bump, the required
+merge can finish the task without waiting for the next bot run. Do not
+add a gate or follow-up for an expected effect. Put explicitly required
+runtime checks on the original checklist before handoff. Create a downstream
+task only for separately requested work. Preserve agreed criteria and clarify
+ambiguity that would change completion.
+If `completion.needsLocalWork` is true, check independent work even on a parent.
 Respect explicit holds and coordinator verification. Record the
 evidenced stage within scope. Use Working only during work, Blocked with
 a resume check for quota or access, and Waiting for external conditions.
 Confirm the intended PR, base and condition with `pr-links`. Only record
-`set-pr-handoff` when all local criteria are met, including any runtime
+`set-pr-handoff` when all local criteria are met, including required runtime
 checks. Keep a release separate from downstream adoption. Never change
 acceptance to claim Verified. Correct premature reports by revision.
 Reconcile again after corrections. Report remaining gaps. Tracking never

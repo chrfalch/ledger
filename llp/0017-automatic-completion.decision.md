@@ -13,9 +13,22 @@ A pure grouping parent needs no local handoff. A checklist can also represent
 the entire task. An ordinary leaf does not finish merely because its prerequisites
 clear. Tracking links are informational. Independent work includes an active
 task's own work and delivery handoff. Show the remaining requirements, including
-local work. Do not infer acceptance from prose. Model a required runtime
-check as a checklist row before handing off. Do not start agents, grant
+local work. Do not infer acceptance from prose. Do not start agents, grant
 permissions or add external polling.
+
+## Expected outcomes and required checks
+
+At planning time, identify the event that completes the requested work.
+Keep predicted effects in the description's context. Do not turn them into
+a checklist row, dependency, waiting state or follow-up task by default.
+
+For example, merging a PR that pins a CLI version completes a version bump.
+The next bot run is expected to use that version. Ledger can verify the bump
+and roll up its parent without waiting for the bot. If the operator explicitly
+requires proof from a run before completion, add that check to the original
+task before handoff. Create a downstream task only for separately requested
+work. Preserve existing agreed criteria. If their meaning is unclear and
+would change completion, clarify before changing scope.
 
 Preserve explicit review, blocked, deferred, archived and abandoned decisions,
 manual verification and coordinator signature boundaries. Distinguish an

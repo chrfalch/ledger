@@ -211,13 +211,13 @@ the observer tick while still authorised, read back the active requirement
 and report any unresolved operation with its next check. Never silently
 change the base or downgrade a requirement.
 
-Follow [LLP 0017](0017-automatic-completion.decision.md). Turn independent
-acceptance checks into explicit requirements before handoff. Record local
-completion only after all local acceptance work is done. Use
-Waiting for remaining external conditions. Verify the resulting stage and
-each separate acceptance criterion. A published package can finish a release
-while adoption and runtime checks remain on a separate task. Never rewrite
-acceptance to make a task pass. Reconciliation itself is read-only and gives
+Follow [LLP 0017](0017-automatic-completion.decision.md#expected-outcomes-and-required-checks).
+Agree on the completion event and record required checks before handoff.
+Keep expected consequences in context. Publication can complete a release
+without waiting for adoption. Do not create follow-up work unless it is
+separately in scope. Record local completion after all local acceptance
+work is done. Use Waiting for outstanding required conditions. Read back
+the resulting stage. Never rewrite acceptance to make a task pass. Reconciliation itself is read-only and gives
 no new authority to write, merge, publish or poll.
 
 ## One handoff

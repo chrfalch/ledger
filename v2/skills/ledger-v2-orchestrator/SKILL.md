@@ -78,7 +78,13 @@ Include this test plan in worker briefs and use it for your own changes.
   requirements and local completion with the evidence. Under LLP 0017,
   `stage` is effective and `reportedStage` is the latest report or null.
   Check `completion.reasons` and `needsLocalWork` before handing off.
-  Model runtime checks as checklist rows. Respect explicit holds and
+  Identify the agreed completion event. Keep expected consequences in
+  context. A merged version bump does not require observing the next bot
+  run. Do not add a wait, dependency or follow-up for that expected effect.
+  If runtime proof is explicitly required for completion, put the check
+  on the original task before handoff. Create a downstream task only for
+  separately requested work. Clarify ambiguous criteria before changing
+  what counts as done. Respect explicit holds and
   coordinator verification. Avoid duplicate Verified reports on groups
   and checklists that finish automatically. Recheck edits by revision.
 - Use Working only for active work. If quota, access or another prerequisite
