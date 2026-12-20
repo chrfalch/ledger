@@ -549,6 +549,14 @@ with evidence after checking, Working for active fixes, Deferred for queued
 follow-up or Blocked with the missing prerequisite. Omit `review` on those
 reports. Neither a report nor a passing test approves a protected action.
 
+At handoff, check the delivery task and its parent in the shared space.
+Report Blocked with a resume check when quota or access stops work.
+For delivery PRs, confirm the actual requirement with `pr-links` after
+registration. A note alone is insufficient. Record local completion with
+`set-pr-handoff` and use Waiting while the external condition is pending.
+Verify the condition and acceptance evidence before Verified. Correct
+premature reports with a new revision. Tracking never grants merge authority.
+
 ## Teach and recall review workflows
 
 Only during requested Ledger PR work or explicit workflow teaching, use

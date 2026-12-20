@@ -144,7 +144,7 @@ Follow [LLP 0013](0013-space-hierarchy.decision.md). Start with the storage cont
 - **A.9.2 · Navigate branches on desktop and phone.** Expand independently, search and reveal active paths, retain unread indicators and keyboard access.
 - **A.9.3 · Create and move subspaces.** Select a parent on creation or edit, exclude descendants and support moving back to the root. Show paths when sharing.
 - **A.9.4 · Expose hierarchy to local and signed agents.** Include parent IDs in directory and space views. Document mutation and lookup with dry-run coverage.
-- **A.9.5 · Qualify the tree and open a PR.** Run core and canvas checks on disposable data, preserve existing boards and submit a pull request against main.
+- **A.9.5 · Qualify the tree and open a PR.** Run core and canvas checks on disposable data, preserve existing boards and submit a pull request against main. Track its merge on A.9.5 under LLP 0012. Keep delivery Waiting until the merge is confirmed and checked. Merge and deployment require separate approval.
 
 ### B · Follow-up and waiting
 

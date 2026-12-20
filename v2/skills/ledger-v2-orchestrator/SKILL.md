@@ -34,7 +34,7 @@ deadline. New cards never expand scope automatically.
    each request. Resolve actionable reviews oldest first. Triage legacy
    requests yourself. Arrange an independent check within the mandate when
    requested. Surface operator decisions once and continue unrelated work.
-   Verify results against acceptance criteria. Record
+   Reconcile the board as described below. Verify results against acceptance criteria. Record
    evidence, reconcile stopped workers and release idle resources safely.
    Preserve local changes. Honour separate approval gates for protected
    actions including cleanup, publishing and merging.
@@ -53,6 +53,23 @@ deadline. New cards never expand scope automatically.
 
 Include direct task links in progress updates. After reporting, return
 to the decision loop while the mandate remains active.
+
+## Reconcile the board before handoff or stopping
+
+- Use Working only for active work. If quota, access or another prerequisite
+  prevents progress, report Blocked with the cause and a concrete resume check.
+- On the delivery task, inspect `pr-links TASK` and register the actual PR
+  using `link-pr TASK REF --delivery --base BASE` unless a different condition
+  was chosen. Keep informational PRs tracking-only. A note or T3 watch is
+  insufficient. Resolve pending operations with `link-status OPERATION` and
+  confirm the requirement with `pr-links`. Report unresolved blockers.
+- When local work is complete, use `schema apply set-pr-handoff` to record it.
+  Report Waiting for outstanding external delivery. Check the task and parent
+  rollup. Preserve completed siblings. Correct premature verification with a
+  new report. A required merge that closed unmerged is Blocked.
+- Verify the actual condition and acceptance evidence before Verified.
+  Stop at the agreed boundary even if the PR remains open. Never infer
+  merge, deployment or background monitoring permission from this rule.
 
 ## Recognise a real stop
 
