@@ -80,7 +80,7 @@ constraints for sensitive information before sharing. Free text may include
 private content. Raw notes, credentials files, session fields and worktree
 claims are excluded. Source fingerprints identify the original snapshots.
 Retain those separately. Completed archives become Verified. Abandoned
-and uncertain archives become Deferred with distinct provenance.
+archives become Abandoned. Uncertain archives become Archived.
 Historical PRs remain metadata until explicitly registered for monitoring.
 
 Publish the reviewed JSON under the canvas service account, mode 0600,

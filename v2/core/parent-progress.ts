@@ -6,7 +6,7 @@ type Stage = Update['stage'];
 type Path = { stage?: Stage; incomplete?: boolean; ready?: boolean };
 
 function decision(report?: Stage) {
-  return report === 'Blocked' || report === 'Review' || report === 'Deferred' || report === 'Verified';
+  return report === 'Archived' || report === 'Abandoned' || report === 'Blocked' || report === 'Review' || report === 'Deferred' || report === 'Verified';
 }
 
 // A report belongs to the planning journal. External observations are a

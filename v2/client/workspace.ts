@@ -1,5 +1,6 @@
 import { observedPrs } from '../server/pr-inbox.js';
 import { applyPrEdit, inspectPrLinks } from './pr-links.js';
+import { stagedHistory } from '../migration/history.js';
 import { schema } from '../everywhere/client.mjs';
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -82,6 +83,8 @@ Commands (planning only — no task launches or execution):
   schema [VERB [ACTION]]  Show offline planning fields and examples
   pr-links TASK_ID      Inspect PR links, revisions and handoff
   apply JSON|-          Apply one low-level planning command
+  --space SPACE import-v1 --dry-run | --commit DIGEST  Preview or apply staged history
+  --space SPACE v1-history TASK_ID  Read an imported task's historical evidence
   report-history TASK_ID  Audit all progress revisions including hidden reports
   report JSON|-         Record a space-scoped coordinator observation
   open [SPACE]          Switch the addressed canvas to a space (explicit request only)
@@ -399,6 +402,10 @@ export function runLocal(
       revision = value === '0' ? 0 : parsePositiveInt(value, '--revision');
       continue;
     }
+    if (!stopFlags && token === '--commit' && positionals[0] === 'import-v1') {
+      positionals.push(token);
+      continue;
+    }
     if (!stopFlags && token.startsWith('--')) {
       throw Error(`Unknown option: ${token}`);
     }
@@ -406,6 +413,22 @@ export function runLocal(
   }
 
   const [action, ...args] = positionals;
+  if (action === 'import-v1' || action === 'v1-history') {
+    if (!spaceOverride || canvasRef || revision !== undefined || limit !== undefined || before !== undefined)
+      throw Error('Use --space SPACE for v1 history');
+    const read = action === 'v1-history';
+    if (read ? dryRun || args.length !== 1 : dryRun ? args.length !== 0 :
+        args.length !== 2 || args[0] !== '--commit' || !/^[a-f0-9]{64}$/.test(args[1]))
+      throw Error('Expected import-v1 --dry-run, import-v1 --commit DIGEST or v1-history TASK_ID');
+    const store = read ? PlanningStore.openReadOnly(file) : PlanningStore.open(file);
+    try {
+      const space = resolveSpace(store,spaceOverride).id;
+      if (!read) return { data: stagedHistory(store,join(dirname(file),'planning-grants.json'),space,args[1]) };
+      const placement = store.getPlacement(space,args[0]);
+      if (!placement || 'removed' in placement) throw Error('Unknown task');
+      return { data: { id:args[0], record:store.importedHistory(space,args[0]) } };
+    } finally { store.close(); }
+  }
   if (dryRun && !['apply', 'report', 'create-tree', 'update-tree'].includes(action)) throw Error('Unsupported --dry-run action');
   if (action === 'schema') return { data: schema(args) };
   if (!action) throw Error('Expected DATABASE SPACE ACTION [ARG]');

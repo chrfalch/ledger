@@ -12,6 +12,7 @@ import { RemovalFade } from './RemovalFade';
 import { Diagnostics } from './Diagnostics';
 import { Activity } from './Activity';
 import { visibleTaskIds } from '../core/visibility.js';
+import { defaultStates } from '../core/preferences.js';
 import { Canvas, cardState, cardStates, type StateFilter } from './Canvas';
 import { Icon } from './icons';
 import { Machines } from './Machines';
@@ -40,7 +41,7 @@ function App() {
   const modalOpen = !!panel && !drawerOpen;
   const board = useRef<HTMLDivElement>(null);
   const jump = useRef<(id: string) => void>(null);
-  const [filter, setFilter] = useState<StateFilter>(cardStates);
+  const [filter, setFilter] = useState<StateFilter>(defaultStates);
   const [related, setRelated] = useState<string>();
   const [focusId, setFocusId] = useState<string>();
   const [removal, setRemoval] = useState<'remove' | 'restore'>();
@@ -127,11 +128,11 @@ function App() {
       if (!keepDetails || !snapshot.view?.entries.some(e => e.item.id === keepDetails)) setPanel(undefined);
       if (switching) {
         setLive(false);
-        const value = saved ?? { collapsed: false, states: [...cardStates] };
+        const value = saved ?? { collapsed: false, states: [...defaultStates] };
         preferences.current = saved === undefined || !nextSpace ? null : { space: nextSpace, value };
         // Legacy unfiltered views included every state available before Waiting.
-        setFilter(saved && !saved.stateVersion && saved.states.length === cardStates.length - 1 && !saved.states.includes('waiting')
-          ? cardStates : cardStates.filter(s => value.states.includes(s)));
+        setFilter(saved && !saved.stateVersion && saved.states.length === defaultStates.length - 1 && !saved.states.includes('waiting')
+          ? defaultStates : cardStates.filter(s => value.states.includes(s)));
         setRelated(snapshot.view?.entries.find(e => e.item.id === value.related)?.item.id);
         // Only resume on entry. Following history back to the bare current
         // space dismisses the sheet. A specific link always wins, even if stale.
@@ -145,7 +146,7 @@ function App() {
         setRestored(prev => ({ epoch: prev.epoch + 1, camera: value.flowCamera }));
       } else if (focus && !route) {
         setRelated(undefined);
-        setFilter(cardStates);
+        setFilter(defaultStates);
         setFocusId(focus);
         setRestored(prev => ({ epoch: prev.epoch }));
       }

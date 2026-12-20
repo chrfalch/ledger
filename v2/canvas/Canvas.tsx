@@ -47,6 +47,8 @@ const stageState: Record<NonNullable<Entry['updates']>[number]['stage'], CardSta
   Blocked: 'blocked',
   Deferred: 'deferred',
   Verified: 'verified',
+  Archived: 'archived',
+  Abandoned: 'abandoned',
 };
 
 const autoFit = { padding: { x: 16, top: 38, bottom: 24 }, maxZoom: 1 };
@@ -512,7 +514,7 @@ export function Canvas({ workers, prNodes, camera, recordCamera, cue, related, c
       )}
       <Background gap={20} size={1} color="var(--dots)" />
       {!nodes.length && <div className="empty filter-empty" role="status">
-        {filter.length ? 'No visible cards match the selected states.' : 'No states selected.'} Clear the filter to see all cards.
+        {filter.length ? 'No visible cards match the selected states.' : 'No states selected.'} Select all states to see all cards.
       </div>}
       <Camera recordCamera={recordCamera} restored={!!camera} readFromTop={!camera && !focus}
         setGesturing={setGesturing} related={focus?.item.id} clearRelated={clearRelated} hidden={!nodes.length} />

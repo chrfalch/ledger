@@ -800,6 +800,25 @@ try {
   }
   await page.evaluate(() => { delete document.documentElement.dataset.theme; });
 
+  await clearFilter.click();
+  for (const stage of ['Archived', 'Abandoned'] as const) {
+    const id = 'old-' + stage;
+    store.createAndPlace({action:'create',operation:id,id,kind:'task',title:id},'states',id+'-place');
+    store.report({itemId:id, spaceId:'states', revision:0, agent:'Ledger', stage, note:'Historical record'});
+  }
+  await button('Refresh').click();
+  await ready();
+  await filter.click();
+  for (const stage of ['Archived', 'Abandoned']) {
+    assert.equal(await stateToggle(stage).isChecked(),false);
+    assert.equal(await node('old-' + stage).count(),0);
+    await stateToggle(stage).check();
+    await node('old-' + stage).locator('.chip.report.'+stage).waitFor();
+  }
+  await clearFilter.click();
+  await node('old-Archived').waitFor({state:'detached'});
+  await node('old-Abandoned').waitFor({state:'detached'});
+  await node('st-deferred').waitFor();
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

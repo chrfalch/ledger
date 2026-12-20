@@ -100,7 +100,7 @@ test('independent work and explicit decisions retain their own stage', () => {
   assert.equal(project(), 'Working');
   assert.equal(usesChildProgress(root), false);
   root.item.containerOnly = true;
-  for (const stage of ['Blocked', 'Review', 'Deferred'] as const) {
+  for (const stage of ['Blocked', 'Review', 'Deferred', 'Archived', 'Abandoned'] as const) {
     root.updates![0].stage = stage;
     assert.equal(project(), stage);
     assert.equal(usesChildProgress(root), false);
@@ -205,7 +205,7 @@ test('a closed merge blocks until reopen, without overriding explicit decisions'
   assert.equal(displayStage(item), 'Waiting');
   item.delivery.localWorkComplete = false;
   assert.equal(displayStage(item), 'Working');
-  for (const stage of ['Blocked', 'Review', 'Deferred', 'Verified'] as const) {
+  for (const stage of ['Blocked', 'Review', 'Deferred', 'Verified', 'Archived', 'Abandoned'] as const) {
     item.updates![0].stage = stage;
     for (const outcome of ['blocked', 'satisfied', 'waiting'] as const) {
       item.delivery = delivery(outcome);
@@ -289,4 +289,18 @@ test('folded child evidence updates a container without revealing reports, title
   assert.equal(readyForVerification(project('merged')), true);
   assert.equal(readyForVerification(project('merged', Date.now())), false);
   assert.equal(displayStage(store.view(spaceId)!.entries.find(e => e.item.id === 'p')!), 'Working');
+});
+
+test('historical children cannot verify a container or its prerequisites', () => {
+  const {root, research, pr, docs, guide, project} = release();
+  pr.updates![0].stage = 'Verified';
+  docs.updates = structuredClone(pr.updates);
+  guide.updates = structuredClone(pr.updates);
+  assert.equal(project(), 'Verified');
+  for (const stage of ['Archived','Abandoned'] as const) {
+    research.updates![0].stage = stage;
+    assert.equal(project(), undefined);
+    assert.equal(root.childrenProgress?.verified, 3);
+    assert.equal(root.childrenProgress?.total, 4);
+  }
 });

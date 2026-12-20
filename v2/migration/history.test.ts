@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import test, {type TestContext} from 'node:test';
 import { PlanningStore } from '../core/planning.js';
 import { startFixtureServer } from '../server/server.js';
+import { runLocal } from '../client/workspace.js';
 import { stageHistory } from './stage-history.js';
 import { importHistory } from './history.js';
 const {dispatch} = await import(new URL('../everywhere/client.mjs', import.meta.url).href);
@@ -60,7 +61,8 @@ test('signed multi-repo history preview, import, evidence and repeat from an ind
   assert.equal(store.importedHistory('s',child.id),null);
   assert.notEqual(lib.id,root.id);
   assert.equal(child.stage,'Verified');
-  assert.equal(unknown.stage,'Deferred');
+  assert.equal(unknown.stage,'Archived');
+  assert.equal(stopped.stage,'Abandoned');
   assert.match(stopped.provenance,/abandoned/);
   store.apply({action:'rename-space',operation:'rename',spaceId:'s',revision:1,title:'New'});
   await assert.rejects(commit(result.digest),/409/);
@@ -126,4 +128,25 @@ test('legacy markers block duplicate creation, and subsequent edits survive retr
     description:{...source.tasks[0].description,goal:'New work'}});
   assert.deepEqual(run().changes,[]);
   assert.equal(store.get(id)?.description?.goal,'New work');
+});
+
+
+test('trusted host CLI uses the same staged selection and evidence with an explicit space', t => {
+  const {dir,selection}=setup(t);
+  const db=join(dir,'host.sqlite');
+  const host=PlanningStore.create(db);
+  host.apply({action:'create-space',operation:'new',title:'Space',spaceId:'s'});
+  host.close();
+  writeFileSync(join(dir,'planning-grants.json.history-s.json'),JSON.stringify(stageHistory(selection)),{mode:0o600});
+  const call=(...args:string[]) => {
+    const result=runLocal([db,'other','--space','s',...args]);
+    assert.ok('data' in result);
+    return result.data as { result:{digest:string; tasks:{id:string}[]; changes:string[]}; record:{key:string} };
+  };
+  assert.throws(()=>runLocal([db,'s','import-v1','--dry-run']),/--space/);
+  assert.throws(()=>call('import-v1'),/digest/i);
+  const preview=call('import-v1','--dry-run').result;
+  call('import-v1','--commit',preview.digest);
+  assert.deepEqual(call('import-v1','--dry-run').result.changes,[]);
+  assert.equal(call('v1-history',preview.tasks[0].id).record.key,'a/app:root');
 });

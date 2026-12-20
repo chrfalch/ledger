@@ -98,7 +98,7 @@ export function stageHistory(input: Selection): History {
     const slug = ref.slice(repo.length + 1);
     if (r.parent && refFor(repo,r.parent) !== parent) gaps.add('Parent mismatch: ' + ref);
     const outcome = place === 'archive' ? classifyArchivedOutcome(r) : undefined;
-    const stage = outcome ? (outcome.outcome === 'completed' ? 'Verified' : 'Deferred')
+    const stage = outcome ? (outcome.outcome === 'completed' ? 'Verified' : outcome.outcome === 'abandoned' ? 'Abandoned' : 'Archived')
       : r.lost ? 'Deferred' : r.status ? stages[r.status.value] : undefined;
     const provenance = 'Ledger v1 · ' + place + ' · ' + (outcome?.outcome ?? (r.lost ? 'lost' : r.status?.value ?? 'unreported')) +
       (r.status?.date ? ' · ' + r.status.date : '');

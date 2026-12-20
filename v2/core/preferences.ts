@@ -1,7 +1,8 @@
 // View settings belong to one browser and space. Shared task placements stay
 // in the planning log and are never accepted through this channel.
 export type FilterLayout = [id: string, x: number, y: number][];
-export const cardStates = ['idea', 'planned', 'working', 'review', 'waiting', 'blocked', 'deferred', 'verified'] as const;
+export const cardStates = ['idea', 'planned', 'working', 'review', 'waiting', 'blocked', 'deferred', 'verified', 'archived', 'abandoned'] as const;
+export const defaultStates = cardStates.filter(state => state !== 'archived' && state !== 'abandoned');
 export type Preferences = {
   stateVersion?: 2;
   flow?: boolean;

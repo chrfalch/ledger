@@ -169,6 +169,10 @@ distinct active runs on direct children and lists other Working and Waiting
 tasks separately. The outline expires after two minutes without a fresh
 signal. A steady outline replaces the pulse when reduced motion is enabled.
 
+Archived records have no confirmed outcome. Abandoned records have evidence
+that work stopped. Both are hidden by default. Choose either in Task state
+to explore history, or Reset to return to the default view. Unread updates
+still override filters. Deferred work stays visible for later planning.
 The verification count covers direct children even when folded or filtered.
 A parent with only promoted rows, no requirements and no report of its own
 inherits its children's display state. All children must be placed in the

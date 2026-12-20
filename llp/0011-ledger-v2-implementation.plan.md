@@ -538,7 +538,10 @@ For a project spanning repositories, select named roots from private v1
 snapshots and follow both sides of parent relationships. Reconcile aliases
 and archived incarnations explicitly. Record out-of-scope children as
 references. Preserve historical evidence independently of editable tasks.
-An archive entry alone never proves completion. An all-spaces planner
+An archive entry alone never proves completion. Use Archived when the
+outcome is uncertain, Abandoned for confirmed abandonment and Verified for
+confirmed completion. Hide Archived and Abandoned by default with explicit
+state filters to reveal them. Deferred work remains in the backlog. An all-spaces planner
 may preview a host-staged selection remotely in an existing space, then
 apply the reviewed digest atomically after approval. Require a repeat
 preview with zero changes. Never expose a remote filesystem selector.

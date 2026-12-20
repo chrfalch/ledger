@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 
-const stages = ['Working', 'Review', 'Waiting', 'Blocked', 'Deferred', 'Verified'] as const;
+const stages = ['Working', 'Review', 'Waiting', 'Blocked', 'Deferred', 'Verified', 'Archived', 'Abandoned'] as const;
 const reviewers = ['orchestrator', 'independent', 'operator'] as const;
 type Review = { reviewer: typeof reviewers[number]; check: string; evidence: string };
 export type Report = {

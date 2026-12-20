@@ -151,6 +151,14 @@ Report progress on that child. Editing or deleting its source row is refused.
 A minimum Xcode version uses `tool.xcode>=27.3`, an exact version uses
 `tool.xcode=27.3`. An unversioned machine report proves neither.
 
+For a requested multi-repository history import, preview the host-reviewed
+selection with `"$plan" --space SPACE import-v1 --dry-run`. Only after
+operator approval of that exact preview, use
+`"$plan" --space SPACE import-v1 --commit DIGEST`. Re-preview to confirm
+zero changes. Use `"$plan" --space SPACE v1-history TASK_ID` on demand.
+Archived means the historical outcome is unconfirmed. Abandoned requires
+evidence the work was stopped. Neither verifies work or grants authority.
+
 For a requested one-time v1 tree import, see `v2/migration/import-tree.md`
 on the trusted host. Run `node --import tsx v2/migration/import-tree.ts
 --db FILE --space ID --repo owner/name --source DIR --dry-run` on a backup

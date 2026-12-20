@@ -250,6 +250,14 @@ h1, .card code, .folded strong { white-space: nowrap; text-overflow: ellipsis; o
 .card.folded { --card-title-size: 13px; }
 .card strong { font-size: var(--card-title-size); line-height: 1.35; font-weight: 650; letter-spacing: -0.01em; }
 .card.state-verified strong { color: var(--grey); }
+:is(.card, .parent-action):is(.state-archived, .state-abandoned) {
+  --area: var(--deferred);
+  --wash: var(--surface-muted);
+  box-shadow: none;
+}
+.chip.report:is(.Archived, .Abandoned) { --pill-bg: var(--surface); --pill-fg: var(--muted); border: 1px solid var(--border-strong); }
+.chip.report.Archived::before { border-radius: 1px; background: linear-gradient(currentColor 0 0) 50% 25% / 5px 1px no-repeat; }
+.chip.report.Abandoned::before { background: linear-gradient(135deg, transparent 43%, currentColor 43% 57%, transparent 57%); }
 .card.state-deferred strong { color: var(--muted); }
 .card:not(.folded) strong {
   display: -webkit-box;

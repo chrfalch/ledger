@@ -3,7 +3,8 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties
 import { nextChoice, type ThemeChoice } from '../../web/src/theme.ts';
 import { useTheme } from '../../web/src/theme.tsx';
 import type { Item, Space, SpaceView } from '../core/planning.js';
-import { cardStates, type StateFilter } from './Canvas';
+import { defaultStates } from '../core/preferences.js';
+import { cardState, cardStates, type StateFilter } from './Canvas';
 import { Icon } from './icons';
 import { Search } from './Search';
 import { SpaceUpdates, useChanges } from './Changes';
@@ -353,7 +354,10 @@ export function TopBar({
   const bookmarksTrigger = useRef<HTMLButtonElement>(null);
   const stateTrigger = useRef<HTMLButtonElement>(null);
 
-  const hidden = cardStates.filter(state => !filter.includes(state));
+  const present = new Set(entries.map(cardState));
+  const hidden = cardStates.filter(state => !filter.includes(state) &&
+    (state !== 'archived' && state !== 'abandoned' || present.has(state)));
+  const isDefault = filter.length === defaultStates.length && defaultStates.every(s => filter.includes(s));
   const filtered = hidden.length > 0;
   const summary = !filtered
     ? 'All states'
@@ -686,14 +690,14 @@ export function TopBar({
               <button type="button" onClick={() => onFilterChange([])}>Select none</button>
               <button
                 type="button"
-                disabled={!filtered || stateDisabled}
+                disabled={isDefault || stateDisabled}
                 aria-label="Clear task state filter"
                 onClick={() => {
-                  onFilterChange(cardStates);
+                  onFilterChange(defaultStates);
                   closeMenu('state', true);
                 }}
               >
-                Clear
+                Reset
               </button>
             </div>
             <div className="state-options">
