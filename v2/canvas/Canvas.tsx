@@ -194,8 +194,13 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
 
 const nodeTypes = { card: Card, pull: PullRequest };
 
-function Curve({ sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition, markerEnd, interactionWidth }: EdgeProps) {
-  const [path] = getBezierPath({ sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition });
+function Curve({ type, sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition, markerEnd, interactionWidth }: EdgeProps) {
+  // A steep curve can cross the side of its own arrowhead on stacked releases.
+  // Keep the last stretch straight through the centre of the marker.
+  const lead = type === 'pull' && markerEnd && targetPosition === Side.Left
+    ? Math.min(14, Math.max(0, (targetX - sourceX) / 2)) : 0;
+  const [curve] = getBezierPath({ sourceX, sourceY, sourcePosition, targetX: targetX - lead, targetY, targetPosition });
+  const path = lead ? curve + ' H' + targetX : curve;
   return <BaseEdge path={path} markerEnd={markerEnd} interactionWidth={interactionWidth} />;
 }
 

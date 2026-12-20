@@ -254,10 +254,25 @@ try {
   assert.equal(await page.locator('.npm-node').count(), 2);
   assert.match(await npm.innerText(), /Not checked/);
   assert.equal(await npm.getByRole('link').getAttribute('href'), 'https://www.npmjs.com/package/@expo/example/v/1.0.0-beta.2');
+  const wordmark = npm.getByRole('link', { name: 'Open @expo/example@1.0.0-beta.2 on npm' }).locator('svg');
+  assert.equal(await wordmark.evaluate(el => getComputedStyle(el).fill), await npm.evaluate(el => getComputedStyle(el).color));
   const required = edges.and(page.locator('[aria-label*="requires publication of @expo/example@1.0.0-beta.2"]'));
   await required.waitFor({ state: 'attached' });
   assert.equal(await required.locator('.react-flow__edge-path[marker-end]').count(), 1);
   assert.equal(await page.locator('.tracking[aria-label*="tracks @expo/example"]').count(), 2);
+  // Stacked PR and npm requirements approach their left handles horizontally.
+  const approaches = await edges.locator('.react-flow__edge-path[marker-end]').evaluateAll(paths =>
+    paths.map(element => {
+      const path = element as SVGPathElement;
+      const length = path.getTotalLength();
+      const end = path.getPointAtLength(length);
+      const before = path.getPointAtLength(length - 10);
+      return { x: end.x - before.x, y: end.y - before.y, rise: end.y - path.getPointAtLength(0).y };
+    }));
+  assert.ok(approaches.some(p => p.rise > 40) && approaches.some(p => p.rise < -40));
+  for (const p of approaches.filter(p => Math.abs(p.rise) > 40)) {
+    assert.ok(Math.abs(p.x - 10) < 0.1 && Math.abs(p.y) < 0.1, JSON.stringify(p));
+  }
   await required.press('Enter');
   await tip.getByText('npm release', { exact: true }).waitFor();
   await page.keyboard.press('Escape');

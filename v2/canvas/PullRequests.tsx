@@ -24,7 +24,13 @@ function content(pr: ExternalNode) {
     return {
       kind: 'npm', label: 'npm release ' + reference(pr), title: name,
       header: <a className="npm-release-link" href={`https://www.npmjs.com/package/${name}/v/${version}`}
-        target="_blank" rel="noopener noreferrer" aria-label={'Open ' + reference(pr) + ' on npm'}>npm ↗</a>,
+        target="_blank" rel="noopener noreferrer" aria-label={'Open ' + reference(pr) + ' on npm'}>
+        <svg aria-hidden="true" viewBox="0 0 16 5" width="48" height="15" fill="currentColor">
+          <path d="M0 0h4v4H3V1H2v3H0Z" />
+          <path fillRule="evenodd" d="M5 0h4v4H7v1H5ZM7 1v2h1V1Z" />
+          <path d="M10 0h6v4h-1V1h-1v3h-1V1h-1v3h-2Z" />
+        </svg>
+      </a>,
       signals: <><span>v{version}</span><span data-release={status}>{state}</span></>,
       date: checkedAt, fresh: status !== 'stale' && status !== 'unavailable',
     };
@@ -141,7 +147,7 @@ export function pullGraph(prs: ExternalNode[], tasks: Node[], titles: Map<string
         } },
         type: 'pull', className: condition ? 'dependency' : 'tracking', ariaLabel: explanation,
         zIndex: visible.get(taskId)!.zIndex, markerEnd: condition ? { type: MarkerType.ArrowClosed,
-          color: 'var(--dependency)', width: 16, height: 16 } : undefined });
+          color: 'var(--dependency)', markerUnits: 'userSpaceOnUse', width: 28, height: 28 } : undefined });
       return id;
     });
     const col = next.reduce((best, y, i) => y < next[best] || (y === next[best] &&

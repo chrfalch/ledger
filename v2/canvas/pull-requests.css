@@ -41,6 +41,7 @@
   overflow: hidden;
 }
 .pull-signals svg { width: 13px; height: 13px; vertical-align: -2px; margin-right: 4px; }
+.react-flow__edge-pull.dependency .react-flow__edge-path { stroke-width: 1.75; }
 .tracking .react-flow__edge-path { stroke-dasharray: 2 5; }
 
 .pull-node .pr-reference { gap: 3px; font-size: 12px; white-space: nowrap; }
@@ -55,12 +56,9 @@
   display: inline-flex;
   align-items: center;
   height: 22px;
-  padding: 0 6px;
-  border-radius: 4px;
-  font: bold 13px monospace;
-  background: #b82525;
-  color: white;
+  color: inherit;
 }
+.npm-release-link:hover { color: var(--accent); }
 .npm-node [data-release] { font-weight: 600; }
 .npm-node [data-release="published"] { color: var(--green); }
 .npm-node :is([data-release="withdrawn"], [data-release="changed"]) { color: var(--danger); }
