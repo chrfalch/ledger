@@ -26,13 +26,16 @@ child (`roadmap-D1`). Undotted D1, C1 and other pilot codes below retain
 their original meanings. Keep the experiments as evidence and link to them
 from current tasks instead of reopening a completed rehearsal.
 
-### Next batch · A quiet on-call round (planning only)
+### A quiet on-call round · Disposable trial
+
+[Trial results and release gaps](../docs/ledger-v2-quiet-batch-2026-12-20.md)
+cover the fixture implementation and development board tasks. Live activation
+requires separate approval.
 
 **First demonstration.** From an unrelated project, ask for one on-call
 round. Switch agents halfway through. The second agent should know which
 items are left, why a task is waiting and which decision needs an answer.
-Use disposable data first. The proposed IDs below reserve names in this
-plan. They do not enrol a tree or authorise a release.
+Use disposable data first. The tasks below do not enrol a tree or authorise a release.
 
 | Order | Parallel work | Exit evidence |
 | --- | --- | --- |
