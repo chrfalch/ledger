@@ -1,3 +1,6 @@
+import { homedir } from 'node:os';
+import { instructions, ruleText } from './rules.mjs';
+import { preview as previewRules, apply as applyRules } from './distribute.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -100,6 +103,12 @@ async function refusal(response, fallback, planning) {
   if ([400, 409].includes(response.status) && /^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type') ?? '')) {
     const data = await response.json().catch(() => null);
     const detail = diagnostic(data?.error);
+    if (planning?.verb === 'prefs') {
+      const safe = ['Preferences changed. Request a fresh preview.', 'Decision already recorded',
+        'Unknown or altered preference ticket', 'No preference change', 'Unsupported preference',
+        'Expected a registered repository', 'Expected an earlier preference version'];
+      return Error(fallback + ' ' + (safe.includes(data?.error) ? data.error : 'Invalid preference request. See schema prefs.'));
+    }
     if (planning?.verb === 'workflow') {
       const safe = ['Workflow changed. Request a fresh suggestion.', 'PR changed. Request a fresh suggestion.',
         'Workflow wording changed. Request a fresh suggestion.', 'Unknown or altered workflow ticket',
@@ -223,6 +232,12 @@ export async function dispatch(origin, defaultSpace, args, root, profile, env = 
     if (!preview && !(args.length === 3 && args[1] === '--commit' && /^[a-f0-9]{64}$/.test(args[2])))
       throw Error('Expected import-v1 --dry-run or import-v1 --commit DIGEST');
     return signedWorkspace(origin, resolved.space, args[0], args[2], root, preview);
+  }
+  if (args[0] === 'prefs') {
+    if (profile !== 'all-spaces-planning' || explicit) throw Error('Requires all-spaces planning without a canvas');
+    const { input, publish } = preferenceArgs(args.slice(1), spaceOverride);
+    const result = await signedWorkspace(origin, resolved.space, 'prefs', JSON.stringify(input), root, false);
+    return publish === undefined ? result : publishPreferences(result, publish, env);
   }
   if (args[0] === 'workflow') {
     if (profile !== 'all-spaces-planning') throw Error('Requires all-spaces planning');
@@ -614,6 +629,40 @@ const knownFields = new Set(['action', 'repo', ...Object.keys(prKey), 'operation
   ...[...Object.values(applyShapes), ...Object.values(updateShapes), treeBase, node, description, reportShape]
     .flatMap(shape => Object.keys(shape).map(key => key.replace(/\?$/, '')))]);
 
+const preferenceSchema = {
+  usage: 'prefs global ACTION | --space SPACE prefs OWNER/REPO ACTION',
+  actions: ['history', 'propose KEY VALUE', 'remove KEY', 'rollback VERSION', 'decide TICKET OK|Cancel',
+    'preview-install (global only)', 'install DIGEST (global only, this machine)'],
+  rules: ruleText,
+  consent: 'Show scope and exact changes. Only submit decide after explicit approval. Use conversation only for temporary feedback. Preview installation separately and obtain approval for these paths and rules. Global files affect sessions outside T3.',
+};
+
+export function preferenceArgs([scope, action, ...args], explicitSpace) {
+  const fail = () => { throw Error('Expected ' + preferenceSchema.usage + '. See schema prefs.'); };
+  if (!scope || (scope !== 'global' && !explicitSpace)) fail();
+  const input = scope === 'global' ? { action } : { action, repo: scope };
+  if (action === 'history' && !args.length) return { input };
+  if (action === 'propose' && args.length === 2) return { input: { ...input, key: args[0], value: args[1] } };
+  if (action === 'remove' && args.length === 1) return { input: { ...input, key: args[0] } };
+  if (action === 'rollback' && args.length === 1 && /^(0|[1-9][0-9]*)$/.test(args[0]) && Number.isSafeInteger(Number(args[0])))
+    return { input: { ...input, version: Number(args[0]) } };
+  if (action === 'decide' && args.length === 2 && ['OK','Cancel'].includes(args[1]))
+    return { input: { ...input, ticket: args[0], answer: args[1] } };
+  if (scope === 'global' && ((action === 'preview-install' && !args.length) ||
+      (action === 'install' && args.length === 1 && /^[a-f0-9]{64}$/.test(args[0]))))
+    return { input: { action: 'history' }, publish: args[0] ?? '' };
+  fail();
+}
+
+// Installation is strictly local. Only the closed vocabulary in this release can reach a provider file.
+export function publishPreferences(result, digest, env, local = false) {
+  if (result?.scope !== 'global') throw Error('Expected global preferences');
+  const block = instructions(result.current, local ? '"$HOME/Library/Application Support/Ledger-v2-canvas/plan"' : undefined);
+  const home = env.HOME || homedir();
+  const receipt = digest ? applyRules(home, env, block, digest) : previewRules(home, env, block);
+  return { version: result.current.version, block, ...receipt };
+}
+
 const workflowSchema = {
   usage: '--space SPACE workflow ACTION ...',
   scope: 'REPO ROLE CONTEXT, e.g. expo/expo reviewer sdk-duty. Use a registered repository. Operator comes from the host.',
@@ -703,9 +752,10 @@ export function githubArgs(args) {
 export function schema(args = []) {
   args = args.flatMap(arg => arg.trim().split(/\s+/));
   const [command, name] = args;
-  const usage = 'schema [workflow | apply|update-tree [ACTION] | create-tree | report | pr-links | stage-v1 | import-v1 | v1-history]';
+  const usage = 'schema [prefs | workflow | apply|update-tree [ACTION] | create-tree | report | pr-links | stage-v1 | import-v1 | v1-history]';
+  if (args.length === 1 && command === 'prefs') return preferenceSchema;
   if (args.length === 1 && command === 'workflow') return workflowSchema;
-  const commands = ['workflow', ...Object.keys(githubCommands),'apply', 'update-tree', 'create-tree', 'report', 'pr-links', 'stage-v1', 'import-v1', 'v1-history'];
+  const commands = ['prefs', 'workflow', ...Object.keys(githubCommands),'apply', 'update-tree', 'create-tree', 'report', 'pr-links', 'stage-v1', 'import-v1', 'v1-history'];
   if(args.length===1 && Object.hasOwn(githubCommands,command)){
     const edit=['link-pr','link-issue','unlink-pr','unlink-issue','refresh-issue'].includes(command);
     return {usage:'--space SPACE '+command+' '+githubCommands[command]+(edit?' [--operation ID] [--dry-run]':''),

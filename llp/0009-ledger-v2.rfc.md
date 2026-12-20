@@ -1594,7 +1594,7 @@ live restrictions on every protected effect. A workflow edit may change
 review instructions for future runs but cannot loosen a running grant.
 Support inspection and rollback before experimenting with variants.
 
-**C.8 · Operator preferences (proposal).**
+**C.8 · Operator preferences (experimental).**
 
 An operator can say “always do that” in any project. Turn a clear request
 into one concise, editable rule. Show the current and proposed wording,

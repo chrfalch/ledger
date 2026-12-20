@@ -4,7 +4,8 @@ import { stageRequest } from '../migration/stage-request.js';
 import { stagedHistory } from '../migration/history.js';
 import { github } from '../server/github.js';
 import { workflow } from '../procedures/shared.js';
-import { githubArgs, workflowArgs, schema } from '../everywhere/client.mjs';
+import { preference } from '../preferences/store.js';
+import { githubArgs, workflowArgs, schema, preferenceArgs, publishPreferences } from '../everywhere/client.mjs';
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { recent, handle } from '../follow/recent.js';
@@ -85,6 +86,7 @@ Commands (planning only — no task launches or execution):
   --dry-run             Validate apply, create-tree, update-tree or report and roll back
   schema [VERB [ACTION]]  Show offline planning fields and examples
   --space SPACE changes [--task ID | --cursor TOKEN]   Read unseen updates
+  prefs global ACTION | --space SPACE prefs REPO ACTION   See schema prefs
   --space SPACE workflow ACTION ...                  Run schema workflow for scope and consent
   --space SPACE link-pr|link-issue TASK REF ...       Run schema COMMAND for options
   pr-links TASK_ID      Inspect PR links, revisions and handoff
@@ -424,6 +426,17 @@ export function runLocal(
   }
 
   const [action, ...args] = positionals;
+  if (action === 'prefs') {
+    if (canvasRef || limit || before || revision !== undefined || dryRun) throw Error('Expected prefs SCOPE ACTION');
+    const { input, publish } = preferenceArgs(args, !!spaceOverride);
+    const store = PlanningStore.openReadOnly(file);
+    try {
+      const repositories = spaceOverride ? resolveSpace(store, spaceOverride).repositories ?? [] : [];
+      const result = preference(join(dirname(file), 'operator-preferences.sqlite'),
+        env.LEDGER_V2_WORKFLOW_OPERATOR ?? 'operator', repositories, input);
+      return { data: publish === undefined ? result : publishPreferences(result, publish, env, true) };
+    } finally { store.close(); }
+  }
   if (action === 'workflow') {
     if (!spaceOverride || canvasRef || limit || before || revision !== undefined || dryRun)
       throw Error('Expected --space SPACE workflow ACTION');

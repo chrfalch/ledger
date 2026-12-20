@@ -324,7 +324,7 @@ I still approve any comment or closure separately. A colleague review
 in the same repository gets its own procedure. I can inspect the change,
 disable it or restore a previous version from the canvas.
 
-**How I want to teach an interaction preference (C.8, proposed).**
+**How I want to teach an interaction preference (C.8, experimental).**
 I say “Always use the buttons for small decisions. I’m on my phone.”
 The agent asks “Save globally? Use a short question with the recommended
 choice first for simple decisions.” I can save, limit it to this project,

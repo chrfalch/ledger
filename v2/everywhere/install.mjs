@@ -5,9 +5,10 @@ import { chmodSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSyn
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 
-const version = '0.16.0';
+const version = '0.17.0';
 const legacy = ['install.mjs', 'client.mjs', 'skill/SKILL.md'];
-const files = [...legacy, 'spaces.mjs'];
+const previousFiles = [...legacy, 'spaces.mjs'];
+const files = [...previousFiles, 'rules.mjs', 'distribute.mjs'];
 const root = join(realpathSync(homedir()), '.local/share/ledger-everywhere');
 const current = join(root, 'current');
 const links = [
@@ -27,7 +28,7 @@ function readRelease(path) {
       !stat(path)?.isDirectory()) throw Error('Unmanaged release');
   const data = JSON.parse(readFileSync(join(path, 'release.json'), 'utf8'));
   config(data.origin, data.space);
-  for (const name of (/^0\.[1-5]\.0$/.test(data.version) ? legacy : files)) {
+  for (const name of (/^0\.[1-5]\.0$/.test(data.version) ? legacy : /^0\.(?:[6-9]|1[0-6])\./.test(data.version) ? previousFiles : files)) {
     const file = join(path, name);
     if (!stat(file)?.isFile() || hash(file) !== data.hashes[name]) throw Error('Release mismatch in ' + name);
   }

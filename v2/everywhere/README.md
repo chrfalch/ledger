@@ -1,4 +1,4 @@
-# Ledger Everywhere 0.16.0
+# Ledger Everywhere 0.17.0
 
 All-spaces planners can run `reviews [PARENT_ID]` for pending requests, including folded tasks. New Review reports require a reviewer, check and evidence as shown in the skill.
 
@@ -25,6 +25,33 @@ repository. Run `ledger-v2 schema link-pr`, `schema link-issue` and
 retry to finish. The existing low-level `apply` commands still require
 fresh evidence and an explicit repository ID.
 
+## Operator preferences (experimental)
+
+Use `ledger-v2 schema prefs` for supported choices and the
+[confirmation protocol](skill/SKILL.md#operator-preferences). All-spaces
+planners share an operator-private library through the authenticated host.
+For global commands the configured space supplies the signed transport.
+For repository-specific changes, supply the space and registered repository.
+Project history includes inherited defaults. Apply a project override on
+explicit lookup. Only global rules are distributed to provider files.
+
+For example, `ledger-v2 prefs global propose questions widget` previews
+the wording. Show the exact diff and obtain an explicit decision. Then
+use `ledger-v2 prefs global decide TICKET OK` or substitute `Cancel`.
+A saved version does not modify local files. Run
+`ledger-v2 prefs global preview-install` on each intended machine. Review
+the exact block and target paths before authorising
+`ledger-v2 prefs global install DIGEST`. Recheck for three unchanged
+targets and test a fresh conversation. No separate agent service runs.
+
+These account-level rules also affect tools outside T3. Check alternate
+provider homes first. The command refuses ambiguous Gemini rules, symlinks,
+unrecognised managed edits and stale previews. A failed write attempts
+local rollback. After interruption, inspect each target before retrying.
+Restore with a confirmed `rollback VERSION` followed by a fresh, approved
+distribution. Version 0 removes managed rules. The client installer and
+its rollback never change global provider files by themselves.
+
 ## Review workflows (experimental)
 
 Use `ledger-v2 schema workflow` for the offline contract. On a matching task,
@@ -42,8 +69,8 @@ Use Node 22+ on a trusted operator account with Tailscale access to the
 canvas. From this directory, package the release with
 
 ```sh
-COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.16.0.tgz install.mjs client.mjs spaces.mjs skill/SKILL.md README.md PILOT.md
-shasum -a 256 ledger-everywhere-0.16.0.tgz
+COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.17.0.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs skill/SKILL.md README.md PILOT.md
+shasum -a 256 ledger-everywhere-0.17.0.tgz
 ```
 
 Transfer the archive privately. Compare its SHA-256 with the approved

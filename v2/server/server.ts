@@ -19,6 +19,7 @@ import { createHash } from 'node:crypto';
 import { readFile, realpath } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { resolve, dirname, join } from 'node:path';
+import { preference } from '../preferences/store.js';
 import { workflow } from '../procedures/shared.js';
 import { PlanningGraphError, type ActivityQuery, type PlanningStore, type SpaceView } from '../core/planning.js';
 import { readUsage } from '../meter/usage-report.js';
@@ -502,6 +503,14 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
         if (!proposal) throw new RequestError(403, 'Invalid planning grant or signature');
         if (proposal.action === 'workspace') {
           if (!store.listSpaces().some(space => space.id === proposal.spaceId)) throw new RequestError(404, 'Unknown space');
+          if (proposal.verb === 'prefs') {
+            let input;
+            try { input = JSON.parse(proposal.argument ?? ''); }
+            catch { throw new RequestError(400, 'Invalid preference arguments'); }
+            const space = store.listSpaces().find(s => s.id === proposal.spaceId)!;
+            return preference(join(dirname(grantFile!), 'operator-preferences.sqlite'), operator,
+              space.repositories ?? [], input);
+          }
           if (proposal.verb === 'workflow') {
             let input;
             try { input = JSON.parse(proposal.argument ?? ''); }
@@ -539,7 +548,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       if (error instanceof PlanningGraphError) throw new RequestError(400, 'This change would create a cycle');
       const message = error.message;
       const status = message.startsWith('Unknown ') ? 404 :
-        /^(Workflow changed|PR changed|Decision already recorded|Stale selection|Stale history preview|Stale (?:(?:progress|space) )?revision|Operation reused|.* already exists)/.test(message) ? 409 : 400;
+        /^(Preferences changed|Workflow changed|PR changed|Decision already recorded|Stale selection|Stale history preview|Stale (?:(?:progress|space) )?revision|Operation reused|.* already exists)/.test(message) ? 409 : 400;
       throw new RequestError(status, message);
     }
     json(response, 200, result);

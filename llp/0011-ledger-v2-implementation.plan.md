@@ -306,7 +306,7 @@ the old version cannot be used after rollback. Use disposable targets
 until the operator chooses a live trial. No scheduled triage or GitHub
 writes are required.
 
-#### C.8 · Operator preferences (research and proposal)
+#### C.8 · Operator preferences (experimental)
 
 **T3 findings, 2026-12-20.** The M5 Pro 1 service reports v0.1.16.
 The installed v0.1.17 sources agree on the capability flags. The
@@ -322,6 +322,14 @@ while T3 controls its placement and visibility.
 | Claude | Use the effective [user CLAUDE.md](https://code.claude.com/docs/en/memory) or [append a private file](https://github.com/pingdotgg/t3code/blob/v0.1.16/docs/user/providers-claude.md#L27) via T3 launch arguments for T3-only scope. | [AskUserQuestion](https://github.com/pingdotgg/t3code/blob/v0.1.16/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts#L14465) |
 | Antigravity | Check [linked global rule files](https://github.com/pingdotgg/t3code/blob/v0.1.16/apps/server/src/provider/antigravityAuthSupport.ts#L307) and [rule precedence](https://antigravity.google/docs/rules/). | [ask_question mapping](https://github.com/pingdotgg/t3code/blob/v0.1.16/apps/server/src/provider/acp/AntigravityProtocol.ts#L198) |
 | Other providers | Require a tested instruction source. Global files can affect sessions outside T3. Disclose that scope before installation. | Inspect the actual session capability. [Cursor declares no structured questions](https://github.com/pingdotgg/t3code/blob/v0.1.16/packages/provider-cursor/src/server/adapter.ts#L149). Use numbered text when unavailable. |
+
+**0.17.0 pilot.** The host stores versioned global and registered repository
+choices. Initial keys cover question format and answer length. Clients
+generate instructions from their own closed vocabulary. Saving and
+installation require separate consent. A digest binds a local preview
+to the exact files and rendered revision. Recheck the managed block on each
+machine to reconcile partial rollout. Project choices load on demand.
+See the [pilot guide](../v2/everywhere/README.md#operator-preferences-experimental).
 
 **First rule to pilot.** For a simple decision, ask one self-contained
 question with two to four short choices. Put the recommendation first and

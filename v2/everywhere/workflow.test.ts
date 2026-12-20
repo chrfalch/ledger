@@ -76,6 +76,31 @@ test('two signed installations and canvas share the operator, with separate save
   });
   writeFileSync(grant, JSON.stringify(grants));
   const [one, two] = clients;
+  const prefs = (account: string, ...args: string[]) =>
+    dispatch(url, 'sdk', args, join(dir, account), 'all-spaces-planning', { HOME: join(dir, account) });
+  const draftPref = await prefs('one', 'prefs', 'global', 'propose', 'questions', 'widget');
+  assert.equal((await prefs('two', 'prefs', 'global', 'history')).current.version, 0);
+  await prefs('one', 'prefs', 'global', 'decide', draftPref.ticket, 'OK');
+  assert.equal((await prefs('two', 'prefs', 'global', 'history')).current.values.questions, 'widget');
+  const project = await prefs('one', '--space', 'sdk', 'prefs', 'team/project', 'propose', 'questions', 'text');
+  assert.equal(project.changes[0].inherited, schema(['prefs']).rules.questions.widget);
+  await prefs('one', '--space', 'sdk', 'prefs', 'team/project', 'decide', project.ticket, 'Cancel');
+  const plan = await prefs('two', 'prefs', 'global', 'preview-install');
+  assert.equal(plan.targets.length, 3);
+  assert.equal(
+    plan.targets.every((t: { action: string }) => t.action === 'create'),
+    true,
+  );
+  await assert.rejects(prefs('one', 'prefs', 'global', 'install', plan.digest), /Stale/);
+  await prefs('two', 'prefs', 'global', 'install', plan.digest);
+  assert.equal(
+    (await prefs('two', 'prefs', 'global', 'preview-install')).targets.every(
+      (t: { action: string }) => t.action === 'unchanged',
+    ),
+    true,
+  );
+  await assert.rejects(prefs('one', '--space', 'sdk', 'prefs', 'team/project', 'preview-install'), /Expected/);
+  await assert.rejects(prefs('one', 'prefs', 'global', 'propose', 'questions', 'widget'), /No preference change/);
   const scope = ['team/project', 'reviewer', 'sdk-duty'];
   const pr = ['team/project#4', 'a'.repeat(40)];
   const list = async (space: string) =>
@@ -110,4 +135,5 @@ test('two signed installations and canvas share the operator, with separate save
   assert.equal((await one('suggest', ...scope, ...pr)).suggestion, null);
   writeFileSync(grant, '{}');
   await assert.rejects(two('list'), /403/);
+  await assert.rejects(prefs('two', 'prefs', 'global', 'history'), /403/);
 });
