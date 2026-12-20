@@ -14,6 +14,8 @@ for (const id of ['release', 'check']) {
 const scope = {spaceId, taskId:'release', revision:0, kind:'delivery'} as const;
 store.applyPrRequirement({...scope, action:'link-pr', operation:'pr', base:'main',
   pr:{forge:'github.com', repoId:'1', repo:'sample/cli', number:124}});
+store.applyPrRequirement({...scope, taskId:'check', action:'link-pr', operation:'shared-pr', base:'main',
+  pr:{forge:'github.com', repoId:'1', repo:'sample/cli', number:124}});
 store.applyNpmRequirement({...scope, action:'link-npm', operation:'npm', name:'@sample/cli', version:'0.27.1'});
 
 const {server, url} = await startFixtureServer(store, resolve(process.env.CANVAS_DIST ?? 'v2/canvas/dist'), 0);
@@ -26,6 +28,9 @@ try {
   await page.goto(url + '/#canvas?task=release');
   const order = page.locator('.delivery-order');
   const button = (name:string) => order.getByRole('button', { name, exact:true });
+  const direct = page.locator('.react-flow__edge[aria-label="release requires merge on sample/cli#124"]');
+  const publication = page.locator('.react-flow__edge[aria-label="release requires publication of @sample/cli@0.27.1"]');
+  await direct.waitFor({state:'attached'});
   await button('+ Set prerequisites or owner').click();
   const select = order.getByLabel('Waits for');
   await select.selectOption({label:'sample/cli#124 · merge'});
@@ -38,6 +43,10 @@ try {
   assert.equal(await edges.locator('path[marker-end]').count(), 2);
   assert.ok((await edges.evaluateAll(els => els.map(e => e.getAttribute('aria-label'))))
     .includes('@sample/cli@0.27.1 waits for sample/cli#124'));
+  assert.equal(await direct.count(), 0);
+  assert.equal(await publication.count(), 1);
+  assert.equal(await page.locator('.react-flow__edge[aria-label="check requires merge on sample/cli#124"]').count(), 1);
+  assert.equal(store.readPrRequirements(spaceId, 'release').links[0].condition, 'merge');
   await page.setViewportSize({width:390,height:840});
   await page.reload();
   await button('Edit order for @sample/cli@0.27.1').click();
@@ -48,6 +57,7 @@ try {
   await button('Save delivery order').click();
   await button('+ Set prerequisites or owner').waitFor();
   await edges.first().waitFor({state:'detached'});
+  await direct.waitFor({state:'attached'});
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

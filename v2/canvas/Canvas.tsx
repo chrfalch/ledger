@@ -542,7 +542,7 @@ export function Canvas({ dockedTask, workers, prNodes, issueNodes, camera, recor
   }
 
   const pulls = pullGraph(external, nodes, titles, toggleEdge, selectedEdge?.id, vertical.pulls, measureRelease);
-  edges.push(...pulls.edges);
+  const indirect = new Set<string>();
   const deliveries = new Map(pulls.nodes.map(node => [node.id, node]));
   const drawn = new Set<string>();
   for (const { data } of nodes) for (const step of data.deliverySteps ?? []) {
@@ -552,6 +552,11 @@ export function Canvas({ dockedTask, workers, prNodes, issueNodes, camera, recor
       if (!shown.has(requirement.taskId)) continue;
       const to = requirement.type === 'task' ? visible.get(requirement.taskId) : deliveries.get(nodeId(requirement));
       if (!to || from === to) continue;
+      // Only suppress a shortcut when the visible chain uses the very same
+      // task's delivery link. A shared PR can have different gates per task.
+      if (requirement.type !== 'task' && requirement.taskId === step.source.taskId) {
+        indirect.add(to.id + ':' + requirement.taskId);
+      }
       // Shared deliveries have one glyph. Show each visible pair only once.
       const id = 'order:' + JSON.stringify([from.id, to.id]);
       if (drawn.has(id)) continue;
@@ -575,6 +580,7 @@ export function Canvas({ dockedTask, workers, prNodes, issueNodes, camera, recor
       });
     }
   }
+  edges.push(...pulls.edges.filter(edge => !indirect.has(edge.id)));
   const tip = selectedEdge ?? hoverEdge;
   const activeEdge = tip && edges.find(edge => edge.id === tip.id);
   useEffect(() => {
