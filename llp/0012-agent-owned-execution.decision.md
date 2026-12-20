@@ -107,6 +107,33 @@ decision can coexist with independent work. Time alone never verifies work.
 This is an agent instruction at a decision point, with no startup read,
 automatic wake or new scheduling authority.
 
+## Keep unfinished delivery visible
+
+At each handoff and before stopping, check the current report, delivery
+requirements and parent progress in the shared space. Working means someone
+is actively doing the work. If quota, access or a missing prerequisite stops
+progress, report Blocked on the affected task with the reason and the next
+check that would let work resume. Keep successful partial evidence. Resume
+Working when work actually restarts.
+
+For a delivery PR, register a requirement on the task responsible for
+delivery. Use merge into the intended base by default, or the explicitly
+chosen review, approval or checks condition. Keep informational links
+tracking-only. A URL in a note or a T3 watch alone cannot drive Ledger.
+Reconcile a pending registration with its original operation and read back
+the link. Surface registration failures as blockers.
+
+When local work is complete, record the handoff and report Waiting for the
+outstanding external condition. A parent can inherit that wait from the
+delivery child while independently completed siblings remain Verified.
+Check the visible parent state. A PR closed without its required merge is
+Blocked. A satisfied requirement is ready for verification. Check current
+evidence and acceptance criteria before reporting Verified. Correct a
+premature report with a new revision so the history stays intact.
+
+A mandate ending at PR creation still ends there. Tracking delivery gives
+no permission to merge, deploy, run a scheduler or extend that mandate.
+
 ## Continue within an explicit mandate
 
 A mandate is the operator's direction to keep working across assignments.

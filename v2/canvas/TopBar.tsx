@@ -6,6 +6,7 @@ import type { Item, Space, SpaceView } from '../core/planning.js';
 import { defaultStates } from '../core/preferences.js';
 import { cardState, cardStates, type StateFilter } from './Canvas';
 import { Icon } from './icons';
+import { spaceChoices } from './spaceTree';
 import { Learning } from './Learning';
 import { Search } from './Search';
 import { SpaceUpdates, useChanges } from './Changes';
@@ -33,7 +34,7 @@ type TopBarProps = {
   activityButton: RefObject<HTMLButtonElement | null>;
   overflowButton: RefObject<HTMLButtonElement | null>;
   onSelectSpace: (id: string) => void;
-  onCreateSpace: () => void;
+  onCreateSpace: (parentSpaceId?: string) => void;
   onManageSpaces: (action: 'remove' | 'restore') => void;
   onRenameSpace: () => void;
   onVisit: (id: string) => void;
@@ -145,12 +146,24 @@ function useMediaQuery(query: string) {
 
 const FOCUSABLE = 'button:not(:disabled), input:not(:disabled), [href], select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
 
+function focusFirst(body: HTMLElement | null, fallback: HTMLElement | null) {
+  const option = body?.querySelector<HTMLElement>('.space-branches .space-option[aria-current="true"]')
+    ?? body?.querySelector<HTMLElement>('.space-option');
+  const first = option ?? body?.querySelector<HTMLElement>(FOCUSABLE) ?? fallback;
+  first?.focus({ preventScroll: true });
+  if (option) option.scrollIntoView({ block: 'nearest' });
+}
+
 function handleArrowNavigation(event: ReactKeyboardEvent, container: HTMLElement | null) {
   if (!container) return;
   if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
-  const items = Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE));
+  if (event.target instanceof HTMLInputElement && event.target.type === 'search' &&
+      (event.key === 'Home' || event.key === 'End')) return;
+  const items = Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE))
+    .filter(el => !el.matches('.space-toggle') && (event.key !== 'Home' || !el.matches('.space-search')));
   if (!items.length) return;
-  const current = items.indexOf(document.activeElement as HTMLElement);
+  const focused = document.activeElement;
+  const current = items.indexOf((focused?.matches('.space-toggle') ? focused.nextElementSibling : focused) as HTMLElement);
   event.preventDefault();
   if (event.key === 'Home') {
     items[0].focus();
@@ -196,8 +209,7 @@ function TopBarOverlay({
     const dialog = dialogRef.current;
     if (!dialog) return;
     if (!dialog.open) dialog.showModal();
-    const first = bodyRef.current?.querySelector<HTMLElement>(FOCUSABLE) ?? closeRef.current;
-    first?.focus({ preventScroll: true });
+    focusFirst(bodyRef.current, closeRef.current);
     return () => {
       if (dialog.open) dialog.close();
     };
@@ -228,8 +240,7 @@ function TopBarOverlay({
 
   useEffect(() => {
     if (phone) return;
-    const first = bodyRef.current?.querySelector<HTMLElement>(FOCUSABLE);
-    (first ?? popoverRef.current)?.focus({ preventScroll: true });
+    focusFirst(bodyRef.current, popoverRef.current);
 
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node;
@@ -314,6 +325,84 @@ function TopBarOverlay({
   );
 }
 
+function SpaceChooser({ spaces, space, changed, disabled, choose }: {
+  spaces: Space[];
+  space?: Space;
+  changed: Map<string, number>;
+  disabled: boolean;
+  choose: (id: string) => void;
+}) {
+  const rows = spaceChoices(spaces);
+  const current = rows.find(row => row.space.id === space?.id);
+  const nested = rows.some(row => row.hasChildren);
+  const [expanded, setExpanded] = useState(() => new Set(current ? [...current.ancestors, current.space.id] : []));
+  const [query, setQuery] = useState('');
+  const filter = query.trim().toLowerCase();
+  const terms = filter.split(/\s+/);
+  const unreadBranches = new Set(rows.flatMap(row => changed.has(row.space.id) ? row.ancestors : []));
+  const visible = rows.filter(row => filter
+    ? terms.every(term => row.label.toLowerCase().includes(term) || row.space.id.toLowerCase().includes(term))
+    : row.ancestors.every(id => expanded.has(id)));
+  function toggle(id: string) {
+    setExpanded(previous => {
+      const next = new Set(previous);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  if (!spaces.length) return <p className="overlay-empty">No spaces yet.</p>;
+  return <>
+    {(nested || spaces.length >= 8) && (
+      <input type="search" className="space-search" value={query} placeholder="Search spaces"
+        aria-label="Search spaces" onChange={event => setQuery(event.target.value)} />
+    )}
+    <div className={nested ? 'overlay-list space-branches' : 'overlay-list'} role="group" aria-label="Spaces">
+      {!visible.length && <p className="overlay-empty" role="status">No matching spaces.</p>}
+      {visible.map(({space: item, depth, path, label, hasChildren, ancestors}, index) => {
+        const id = item.id;
+        const title = label === path ? item.title : item.title + ' (' + id + ')';
+        const count = changed.get(id);
+        const open = expanded.has(id);
+        const hint = !open && unreadBranches.has(id);
+        const parent = ancestors.at(-1);
+        return (
+          <div className="space-row" key={id} style={{paddingInlineStart: filter ? 0 : Math.min(depth, 5) * 14}}
+            onKeyDown={event => {
+              if (filter || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return;
+              event.preventDefault();
+              const right = event.key === 'ArrowRight';
+              if (hasChildren && right !== open) toggle(id);
+              else {
+                const target = right ? (hasChildren ? index + 1 : -1) : visible.findIndex(row => row.space.id === parent);
+                event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('.space-option')[target]?.focus();
+              }
+            }}>
+            {nested && !filter && (hasChildren ? (
+              <button type="button" className="space-toggle" aria-expanded={open} disabled={disabled}
+                aria-label={(open ? 'Collapse ' : 'Expand ') + title}
+                aria-description={hint ? 'Unread changes in subspaces' : undefined} onClick={() => toggle(id)}>
+                <Icon name={open ? 'fold' : 'unfold'} />
+                {hint && <span className="change-dot" aria-hidden="true" />}
+              </button>
+            ) : <span className="space-indent" />)}
+            <button type="button" className="overlay-item space-option" disabled={disabled}
+              aria-current={space?.id === id ? 'true' : undefined}
+              aria-description={[depth && !filter ? label : '', count ? count + (count === 1 ? ' unread task' : ' unread tasks') : ''].filter(Boolean).join(' · ') || undefined}
+              title={label} onClick={() => choose(id)}>
+              {(!nested || filter) && <Icon name="space" />}
+              <span className="overlay-item-label">{filter ? label : title}</span>
+              {count && <span className="change-dot" aria-hidden="true">{count}</span>}
+              <CheckIcon className="overlay-check" />
+            </button>
+          </div>
+        );
+      })}
+    </div>
+  </>;
+}
+
 export function TopBar({
   spaces,
   space,
@@ -345,6 +434,7 @@ export function TopBar({
   onAddItem,
 }: TopBarProps) {
   const theme = useTheme();
+  const activePath = space?.parentSpaceId ? spaceChoices(spaces).find(row => row.space.id === space.id)?.label : undefined;
   const [learningSpace, setLearningSpace] = useState<string>();
   const phone = useMediaQuery('(max-width: 680px)');
   const compact = useMediaQuery('(max-width: 820px)');
@@ -423,7 +513,7 @@ export function TopBar({
             aria-expanded={openMenu === 'spaces'}
             aria-label={space ? `Space: ${space.title}` : 'Space: None'}
             aria-description={changedSpaces.size ? 'Unseen changes in one or more spaces' : undefined}
-            title={space?.title ?? 'Planning canvas'}
+            title={activePath ?? space?.title ?? 'Planning canvas'}
             onClick={() => toggle('spaces')}
           >
             <span className="space-title">{space?.title ?? 'Planning canvas'}</span>
@@ -566,43 +656,18 @@ export function TopBar({
       {openMenu === 'spaces' && (
         <TopBarOverlay
           title="Spaces"
-          subtitle={space ? `${ideas} ${ideas === 1 ? 'idea' : 'ideas'} · ${tasks} ${tasks === 1 ? 'task' : 'tasks'}` : undefined}
+          subtitle={space ? `${activePath ? activePath + ' · ' : ''}${ideas} ${ideas === 1 ? 'idea' : 'ideas'} · ${tasks} ${tasks === 1 ? 'task' : 'tasks'}` : undefined}
           className="spaces-overlay"
           align="start"
           phone={phone}
           triggerRef={spaceTrigger}
           onClose={restore => closeMenu('spaces', restore)}
         >
-          {spaces.length > 0 ? (
-            <div className="overlay-list" role="group" aria-label="Spaces">
-              {spaces.map(item => {
-                const current = space?.id === item.id;
-                const count = changedSpaces.get(item.id);
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    className="overlay-item space-option"
-                    disabled={disabled}
-                    aria-current={current ? 'true' : undefined}
-                    aria-description={count ? count + (count === 1 ? ' unread task' : ' unread tasks') : undefined}
-                    title={item.title}
-                    onClick={() => {
-                      closeMenu('spaces', current);
-                      if (!current) onSelectSpace(item.id);
-                    }}
-                  >
-                    <Icon name="space" />
-                    <span className="overlay-item-label">{item.title}</span>
-                    {count && <span className="change-dot" aria-hidden="true">{count}</span>}
-                    <CheckIcon className="overlay-check" />
-                  </button>
-                );
-              })}
-            </div>
-          ) : (
-            <p className="overlay-empty">No spaces yet.</p>
-          )}
+          <SpaceChooser spaces={spaces} space={space} changed={changedSpaces} disabled={disabled}
+            choose={id => {
+              closeMenu('spaces', id === space?.id);
+              if (id !== space?.id) onSelectSpace(id);
+            }} />
           <div className="overlay-divider" role="separator" />
           <div className="overlay-actions">
             <button
@@ -618,6 +683,12 @@ export function TopBar({
               <span className="overlay-item-label">New space</span>
             </button>
             {space && (
+              <button type="button" className="overlay-item" disabled={disabled}
+                onClick={() => { closeMenu('spaces', false); onCreateSpace(space.id); }}>
+                <Icon name="branch" /><span className="overlay-item-label">New subspace</span>
+              </button>
+            )}
+            {space && (
               <button
                 type="button"
                 className="overlay-item"
@@ -628,7 +699,7 @@ export function TopBar({
                 }}
               >
                 <Icon name="edit" />
-                <span className="overlay-item-label">Rename space</span>
+                <span className="overlay-item-label">Rename or move space</span>
               </button>
             )}
             {space && <button className="overlay-item" disabled={disabled || !viewTag}

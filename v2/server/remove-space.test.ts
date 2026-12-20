@@ -49,3 +49,32 @@ test('space removal checks the snapshot, preserves shared placements and survive
   assert.deepEqual(store.view('canvas')!.entries, before.entries);
   assert.deepEqual(store.removedSpaces(), []);
 });
+
+test('space removal protects a newly added branch and enforces parent-first restore', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'remove-branch-'));
+  const store = openFixture(dir);
+  const { server, url } = await startFixtureServer(store, dir);
+  t.after(async () => {
+    server.close();
+    store.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  const change = (id: string, action: string, revision: number, tag?: string | null) =>
+    fetch(url + '/api/removed-spaces', {
+      method: 'POST', headers: { 'X-Ledger-Fixture': '1', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id, action, revision, tag }),
+    });
+  const tag = (await fetch(url + '/api/spaces/canvas')).headers.get('X-Ledger-View');
+  store.apply({ action: 'create-space', operation: 'add-child', spaceId: 'child', title: 'Child', parentSpaceId: 'canvas' });
+  const refusal = await change('canvas', 'remove', 1, tag);
+  assert.equal(refusal.status, 409);
+  assert.match(await refusal.text(), /child spaces/);
+  store.setSpaceRemoved('child', 1, true);
+  store.setSpaceRemoved('canvas', 1, true);
+  const restore = await change('child', 'restore', 2);
+  assert.equal(restore.status, 409);
+  assert.match(await restore.text(), /parent space/);
+  assert.equal((await change('canvas', 'restore', 2)).status, 200);
+  assert.equal((await change('child', 'restore', 2)).status, 200);
+  assert.equal(store.view('child')?.space.parentSpaceId, 'canvas');
+});

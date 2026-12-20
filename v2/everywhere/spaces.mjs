@@ -13,17 +13,36 @@ async function directory(origin) {
   const rows = await response.json().catch(() => null);
   if (!Array.isArray(rows)) throw Error('Invalid canvas space list');
   const seen = new Set();
-  return rows.map(row => {
-    const { id, title, revision, repositories } = row ?? {};
+  const parents = new Map();
+  const spaces = rows.map(row => {
+    const { id, title, revision, repositories, parentSpaceId } = row ?? {};
     if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(id) || seen.has(id) ||
         typeof title !== 'string' || !title.trim() || !Number.isSafeInteger(revision) || revision < 1)
       throw Error('Invalid canvas space list');
     if (repositories !== undefined && (!Array.isArray(repositories) || repositories.length > 64 ||
         repositories.some(repo => typeof repo !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9._-]*\/[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(repo))))
       throw Error('Invalid canvas space repositories');
+    if (parentSpaceId !== undefined) {
+      if (typeof parentSpaceId !== 'string') throw Error('Invalid parent space ID');
+      parents.set(id, parentSpaceId);
+    }
     seen.add(id);
-    return { id, title, revision, ...(repositories && { repositories }), url: origin + '/#' + id };
+    return { id, title, revision, ...(repositories && { repositories }), ...(parentSpaceId && { parentSpaceId }), url: origin + '/#' + id };
   });
+  // Parents can occur after children in the flat, ID-ordered directory.
+  const checked = new Set();
+  for (const id of parents.keys()) {
+    const path = new Set();
+    let cursor = id;
+    while (parents.has(cursor) && !checked.has(cursor)) {
+      if (path.has(cursor)) throw Error('Invalid space hierarchy');
+      path.add(cursor);
+      cursor = parents.get(cursor);
+    }
+    if (!seen.has(cursor)) throw Error('Invalid parent space ID');
+    for (const child of path) checked.add(child);
+  }
+  return spaces;
 }
 
 export async function resolveArgs(origin, defaultSpace, args) {

@@ -476,6 +476,18 @@ test('bundled plan.mjs stays compatible with existing plan wrapper across arbitr
   const directSpaces = runLocal([dbPath, 'spaces']);
   assert.ok('data' in directSpaces && Array.isArray(directSpaces.data));
   assert.equal(directSpaces.data.length, 5);
+  for (const action of ['create-space', 'rename-space']) {
+    const shape = await runWrapper(['schema', 'apply', action]);
+    assert.match(JSON.stringify(shape), /parentSpaceId/);
+  }
+  const move = JSON.stringify({ action: 'rename-space', spaceId: 'ops-east', title: 'Shared Ops',
+    parentSpaceId: 'alpha-space', operation: 'move-ops', revision: 1 });
+  const readEast = async () => (await runWrapper(['spaces'])).find((s: {id:string}) => s.id === 'ops-east');
+  assert.equal((await runWrapper(['--space', 'ops-east', 'apply', '--dry-run', move])).result.parentSpaceId, 'alpha-space');
+  assert.equal((await readEast()).parentSpaceId, undefined);
+  await runWrapper(['--space', 'ops-east', 'apply', move]);
+  assert.equal((await readEast()).parentSpaceId, 'alpha-space');
+  await assert.rejects(runWrapper(['--space', 'Shared Ops', 'list']), /Ambiguous/);
 });
 
 test('tree failures roll back earlier commands and receipts, then retry and replay cleanly', async t => {

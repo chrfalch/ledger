@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { Space } from '../core/planning.js';
 import type { FixtureCommand } from '../server/commands.js';
 import { loadPlacements, shareItem, type SpacePlacement } from './api';
+import { spaceChoices } from './spaceTree';
 import './share.css';
 
 // Mounted while the sheet toolbar's Share action is open. Placements load on mount.
@@ -31,7 +32,7 @@ export function ShareItem({ spaces, source, itemId, disabled, save }: {
     return () => controller.abort();
   }, [source, itemId, spaces, attempt]);
 
-  const destinations = spaces.filter(space => space.id !== source);
+  const destinations = spaceChoices(spaces).filter(row => row.space.id !== source);
   return <section className="share-item" aria-labelledby="share-heading">
     <h4 id="share-heading">Share across spaces</h4>
     <p>Edits appear in every space. Each space keeps its own layout and bookmarks.</p>
@@ -39,10 +40,8 @@ export function ShareItem({ spaces, source, itemId, disabled, save }: {
       failed ? <p role="alert">Could not load placements.
         <button disabled={disabled} onClick={() => setAttempt(value => value + 1)}>Retry</button>
       </p> : !targets ? <p role="status">Loading spaces…</p> :
-      <ul aria-live="polite">{destinations.map(space => {
+      <ul aria-live="polite">{destinations.map(({ space, label: name }) => {
         const target = targets.get(space.id);
-        const name = spaces.some(other => other.id !== space.id && other.title === space.title)
-          ? `${space.title} (${space.id})` : space.title;
         return <li key={space.id}>
           <span>{name}</span>
           {!target ? 'Unavailable' : target.placed ? <span>Shared</span> :

@@ -150,6 +150,23 @@ fresh operation IDs and observed revisions.
 - `report` accepts `{"itemId":"task","revision":0,"agent":"Codex","stage":"Working","note":"Starting checks"}`.
   Use the latest report revision, zero only for the first report.
 
+Use `spaces` to follow `parentSpaceId` links. A missing parent means top
+level. Use stable IDs for repeated names. Paths are display text. Never
+infer a parent from a repository, prefix or checkout. Nesting does not
+share tasks, settings, repositories or permissions. To create a child, add
+`parentSpaceId` to `create-space`. To move a branch, target the moving
+space with `--space ID apply --dry-run` and the following shape.
+
+```json
+{"action":"rename-space","operation":"move-sdk","spaceId":"sdk","revision":2,"title":"SDK duty","parentSpaceId":"expo"}
+```
+
+Preserve the observed title unless renaming. Use the latest space revision,
+a fresh operation ID and the requested parent's ID. Use null to return to
+the top level. Omitting the parent preserves it on rename. Recheck the
+preview before applying an authorised change. Move active children out
+before removing a space and restore removed ancestors first.
+
 PR links require the all-spaces planning profile. Use an explicit `--space SPACE` and the placed task ID. Inspect
 `pr-links TASK` or `issue-links TASK` first. Confirm the repository is
 registered on that space. Use `schema COMMAND` offline for exact flags.
@@ -292,6 +309,14 @@ Only Review takes this object. Keep check and evidence to one line each
 with evidence after checking, Working for active fixes, Deferred for queued
 follow-up or Blocked with the missing prerequisite. Omit `review` on those
 reports. Neither a report nor a passing test approves a protected action.
+
+At handoff, check the delivery task and its parent in the shared space.
+Report Blocked with a resume check when quota or access stops work.
+For delivery PRs, confirm the actual requirement with `pr-links` after
+registration. A note alone is insufficient. Record local completion with
+`set-pr-handoff` and use Waiting while the external condition is pending.
+Verify the condition and acceptance evidence before Verified. Correct
+premature reports with a new revision. Tracking never grants merge authority.
 
 ## Teach and recall review workflows
 

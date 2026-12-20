@@ -12,7 +12,8 @@ import { SelectForAgent } from './AgentSelection';
 import { DescriptionEditor } from './Description';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { FixtureCommand } from '../server/commands.js';
-import type { Item, SpaceView } from '../core/planning.js';
+import { spaceChoices } from './spaceTree';
+import type { Item, Space, SpaceView } from '../core/planning.js';
 import { visibleTaskIds } from '../core/visibility.js';
 import { loadHistory, newItem, uuid, type ItemHistoryEntry } from './api';
 import { Icon } from './icons';
@@ -20,7 +21,8 @@ import { cardState } from './Canvas';
 import { displayStage, usesChildProgress } from '../core/parent-progress.js';
 
 export type Panel = { type: 'add'; kind?: Item['kind'] }
-  | { type: 'create-space' | 'rename-space' }
+  | { type: 'create-space'; parentSpaceId?: string }
+  | { type: 'rename-space' }
   | { type: 'details'; id: string; trail?: string[] }
   | { type: 'row'; id: string; rowId?: string };
 type Entry = SpaceView['entries'][number];
@@ -152,12 +154,13 @@ function History({ spaceId, itemId, revision }: { spaceId: string; itemId: strin
   );
 }
 
-export function Sheet({ refresh, panel, view, entry, close, disabled, save, notice, share, visit, showRelated, explicit }: {
+export function Sheet({ refresh, spaces, panel, view, entry, close, disabled, save, notice, share, visit, showRelated, explicit }: {
   refresh: () => Promise<void>;
   explicit: boolean;
   share?: ReactNode;
   showRelated: (id: string) => void;
   panel: Panel;
+  spaces: Space[];
   view?: SpaceView;
   entry?: Entry;
   close: () => void;
@@ -176,7 +179,15 @@ export function Sheet({ refresh, panel, view, entry, close, disabled, save, noti
   // On conflict, keep edited fields and pick up fresh values for untouched ones.
   const [note, setNote] = useState('');
   const initialRepos = panel.type === 'rename-space' ? space!.repositories?.join(', ') ?? '' : '';
-  const [repoText, setRepoText] = useState(initialRepos);
+  const [draftRepos, setRepoText] = useState<string>();
+  const repoText = draftRepos ?? initialRepos;
+  const editingSpace = panel.type === 'rename-space';
+  const initialParent = editingSpace ? space!.parentSpaceId ?? '' : '';
+  const [draftParent, setParent] = useState(panel.type === 'create-space' ? panel.parentSpaceId : undefined);
+  const parentId = draftParent ?? initialParent;
+  const parents = editingSpace || panel.type === 'create-space' ? spaceChoices(spaces).filter(row =>
+    !editingSpace || (row.space.id !== space!.id && !row.ancestors.includes(space!.id))) : [];
+  const missingParent = !!parentId && !parents.some(row => row.space.id === parentId);
   const repositories = repoText.split(',').map(r => r.trim()).filter(Boolean);
   const [draftTitle, setTitle] = useState<string>();
   const [draftLink, setLink] = useState<string>();
@@ -242,7 +253,7 @@ export function Sheet({ refresh, panel, view, entry, close, disabled, save, noti
   const label = details ? stateLabel(entry!) : undefined;
   const heading = {
     row: row ? 'Edit subtask' : 'Add subtask',
-    add: 'Add item', 'create-space': 'New space', 'rename-space': 'Rename space', details: 'Item details',
+    add: 'Add item', 'create-space': panel.type === 'create-space' && panel.parentSpaceId ? 'New subspace' : 'New space', 'rename-space': 'Rename or move space', details: 'Item details',
   }[panel.type];
 
   useEffect(() => {
@@ -261,9 +272,9 @@ export function Sheet({ refresh, panel, view, entry, close, disabled, save, noti
           description: { context: note.trim(), goal: '', acceptanceCriteria: '', links: [] },
         } : {}) }]);
       case 'create-space':
-        return save([{ action: 'create-space', repositories, operation: uuid(), spaceId: uuid(), title: name }]);
+        return save([{ action: 'create-space', repositories, parentSpaceId: parentId || null, operation: uuid(), spaceId: uuid(), title: name }]);
       case 'rename-space':
-        return save([{ action: 'rename-space', repositories, operation: uuid(), spaceId: space!.id, revision: space!.revision, title: name }]);
+        return save([{ action: 'rename-space', repositories, parentSpaceId: parentId || null, operation: uuid(), spaceId: space!.id, revision: space!.revision, title: name }]);
       case 'row': {
         const fields = { operation: uuid(), parentId: panel.id, title: name, link: link.trim() || null };
         if (panel.rowId) {
@@ -405,6 +416,15 @@ export function Sheet({ refresh, panel, view, entry, close, disabled, save, noti
               <textarea rows={3} value={note} onChange={event => setNote(event.target.value)}
                 placeholder="What should you remember?" />
             </label>}
+            {panel.type.endsWith('space') && <label>Parent space
+              <select aria-label="Parent space" value={parentId} onChange={event => setParent(event.target.value)}>
+                <option value="">Top level</option>
+                {missingParent && <option disabled value={parentId}>Unavailable — choose another parent</option>}
+                {parents.map(({space, label}) => <option key={space.id} value={space.id}>{label}</option>)}
+              </select>
+              <small>{editingSpace ? 'Child spaces move with this space. Links and tasks stay the same.' :
+                'Each space has its own tasks and repository settings.'}</small>
+            </label>}
             {panel.type.endsWith('space') && <label>Repositories (optional)
               <input value={repoText} onChange={event => setRepoText(event.target.value)}
                 placeholder="expo/expo, facebook/react-native" />
@@ -414,10 +434,10 @@ export function Sheet({ refresh, panel, view, entry, close, disabled, save, noti
               <input type="url" value={link} placeholder="https:// or t3-thread://" onChange={event => setLink(event.target.value)} />
             </label>}
             {item && <p>{editingRow ? 'Subtask edits apply in every space.' : 'Renaming or promoting this item changes it in every space.'}</p>}
-            <button className="primary" disabled={!title.trim() ||
-              (title.trim() === initialTitle && repoText === initialRepos && link.trim() === (row?.link ?? ''))}>
+            <button className="primary" disabled={!title.trim() || missingParent ||
+              (parentId === initialParent && title.trim() === initialTitle && repoText === initialRepos && link.trim() === (row?.link ?? ''))}>
               {editingRow ? (row ? 'Save subtask' : 'Add subtask') :
-                item || panel.type === 'rename-space' ? 'Save name' : panel.type === 'add' ? `Add ${kind}` : 'Create space'}
+                editingSpace && parentId !== initialParent ? 'Save changes' : item || editingSpace ? 'Save name' : panel.type === 'add' ? `Add ${kind}` : 'Create space'}
             </button>
           </fieldset>
         </form>}

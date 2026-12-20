@@ -282,7 +282,7 @@ function App() {
           const latest = await load(space?.id);
           setData(latest);
           const current = latest.view?.entries.find(e => e.item.id === selected?.item.id);
-          if (selected && !current) setPanel(undefined);
+          if ((selected && !current) || (panel?.type === 'rename-space' && latest.view?.space.id !== space?.id)) setPanel(undefined);
           if (panel?.type === 'row' && panel.rowId &&
               current?.rows?.find(row => row.rowId === panel.rowId)?.promoted) setPanel(undefined);
           setProblem({ message: `${error.message}. Review the latest version before trying again.` });
@@ -311,7 +311,7 @@ function App() {
 
   return (
     <div onInputCapture={event => { if ((event.target as Element).closest('dialog:not(.topbar-sheet)')) dirty.current = true; }} className="app" aria-busy={busy}>
-      {removal && <SpaceRemoval view={removal === 'remove' ? view : undefined} tag={viewTag}
+      {removal && <SpaceRemoval spaces={spaces} view={removal === 'remove' ? view : undefined} tag={viewTag}
         close={() => setRemoval(undefined)} done={id => {
           setRemoval(undefined);
           void refresh(id);
@@ -339,7 +339,7 @@ function App() {
           activityButton={activityButton}
           overflowButton={overflowButton}
           onSelectSpace={id => refresh(id)}
-          onCreateSpace={() => setPanel({ type: 'create-space' })}
+          onCreateSpace={parentSpaceId => setPanel({ type: 'create-space', parentSpaceId })}
           onManageSpaces={setRemoval}
           onRenameSpace={() => setPanel({ type: 'rename-space' })}
           onVisit={visit}
@@ -387,7 +387,7 @@ function App() {
           }}
           covered={!!panel} />}
       </main>
-      {panel && !drawerOpen && <Sheet key={selected?.item.id} panel={panel} view={view} entry={selected} disabled={disabled}
+      {panel && !drawerOpen && <Sheet spaces={spaces} key={selected?.item.id} panel={panel} view={view} entry={selected} disabled={disabled}
         notice={notice} explicit={explicit} refresh={() => refresh(space?.id, undefined, selected?.item.id)}
         share={panel.type === 'details' && space ? <ShareItem spaces={spaces} source={space.id}
           itemId={panel.id} disabled={disabled} save={save} /> : undefined} visit={visit} showRelated={id => {
