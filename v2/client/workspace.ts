@@ -89,6 +89,7 @@ Commands (planning only — no task launches or execution):
   prefs global ACTION | --space SPACE prefs REPO ACTION   See schema prefs
   --space SPACE workflow ACTION ...                  Run schema workflow for scope and consent
   --space SPACE link-pr|link-issue TASK REF ...       Run schema COMMAND for options
+  npm-links TASK_ID     Inspect public npm releases, revisions and handoff
   pr-links TASK_ID      Inspect PR links, revisions and handoff
   apply JSON|-          Apply one low-level planning command
   --space SPACE stage-v1 JSON|-    Stage named roots and preview without importing
@@ -131,6 +132,12 @@ export function workspace(
     return listSpaces(store, canvasUrl);
   }
 
+  if (action === 'npm-links') {
+    if (!arg) throw Error('Expected task ID');
+    const spaceId = resolveSpace(store, spaceRef).id;
+    return { taskId: arg, links: store.readNpmRequirements(spaceId, arg),
+      handoffs: store.readPrRequirements(spaceId, arg).handoffs };
+  }
   if (action === 'pr-links') {
     if (!arg) throw Error('Expected task ID');
     return inspectPrLinks(store, resolveSpace(store, spaceRef).id, arg, options.inboxFile);
@@ -138,6 +145,10 @@ export function workspace(
   if (action === 'apply') {
     if (!arg) throw Error('Expected apply JSON');
     const raw = parseJsonObject(arg, 'apply');
+    if (['link-npm', 'unlink-npm', 'refresh-npm'].includes(raw.action)) {
+      if ('spaceId' in raw) throw Error('Unexpected npm command fields');
+      return store.applyNpmRequirement({ ...raw, spaceId: resolveSpace(store, spaceRef).id });
+    }
     if (raw.action === 'link-pr' || raw.action === 'unlink-pr' || raw.action === 'set-pr-handoff')
       return applyPrEdit(store, resolveSpace(store, spaceRef).id, raw, options.inboxFile);
     const command = raw as FixtureCommand;
@@ -503,7 +514,7 @@ export function runLocal(
 
   const noArgActions = new Set(['status', 'forget-canvas', 'spaces', 'list', 'activity', 'selected', 'selected-changes', 'deselect']);
   const oneArgActions = new Set([
-    'pr-links', 'report-history', 'use-canvas', 'find', 'show', 'link', 'apply', 'create-tree', 'update-tree', 'report', 'highlight', 'focus', 'handled',
+    'pr-links', 'npm-links', 'report-history', 'use-canvas', 'find', 'show', 'link', 'apply', 'create-tree', 'update-tree', 'report', 'highlight', 'focus', 'handled',
   ]);
   const jsonActions = new Set(['handled', 'apply', 'create-tree', 'update-tree', 'report']);
 

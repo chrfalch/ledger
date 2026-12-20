@@ -34,6 +34,9 @@ const knownErrors = new Set([
   'Stale progress revision', 'Stale revision', 'Operation reused with different inputs',
   'Invalid action', 'Invalid ID', 'Invalid title', 'Invalid position', 'Invalid kind',
   'Invalid layout flags', 'Parent space is missing or removed', 'A space cannot have itself or a descendant as parent',
+  'Mark local work complete before verifying an npm release',
+  'Expected a public npm package name', 'Expected an exact npm version', 'Unexpected npm command fields',
+  'Expected an active npm link', 'Invalid npm revision', 'Invalid npm scope or operation', 'Invalid npm action or kind',
   'Expected an active PR link', 'Unexpected PR command fields', 'Invalid PR identity',
   'Invalid PR revision', 'Invalid PR repository', 'Invalid PR base', 'Expected tracking or delivery',
   'Tracking links cannot require an outcome', 'localWorkComplete must be a boolean',
@@ -68,6 +71,7 @@ function diagnostic(message) {
   if (/^Expected a parent task/.test(message)) return 'parentId must identify a task.';
   if (/^Only tasks support /.test(message)) return 'kind must be task to use rows, children, requirements or dependsOn.';
   if (/^Invalid description field /.test(message)) return 'Unknown description field. Check schema apply set-description.';
+  if (message.startsWith('Expected fresh publication evidence for ')) return 'Publication has not been confirmed. Read npm-links TASK_ID for evidence.';
   if (knownErrors.has(message)) return message;
   if (/^Stale (?:space )?revision for /.test(message)) return 'Stale revision. Read plan-tree again.';
   const field = /^(Invalid ID: |Unexpected field: |Invalid )(description\.)?([a-zA-Z]+)\b/.exec(message);
@@ -127,8 +131,9 @@ async function refusal(response, fallback, planning) {
     if (planning) {
       const label = planningLabel(planning, typeof data?.error === 'string' ? data.error : '');
       const pr = ['apply link-pr', 'apply unlink-pr', 'apply set-pr-handoff'].includes(label);
-      const hint = 'Check input fields and revisions with schema ' + label + ' and ' + (pr ? 'pr-links TASK_ID.' : 'plan-tree.');
-      const reason = pr && detail === 'Stale revision' ? 'Stale revision. Read pr-links TASK_ID again.' : detail;
+      const links = pr ? 'pr-links' : ['apply link-npm', 'apply unlink-npm', 'apply refresh-npm'].includes(label) ? 'npm-links' : null;
+      const hint = 'Check input fields and revisions with schema ' + label + ' and ' + (links ? links + ' TASK_ID.' : 'plan-tree.');
+      const reason = links && detail === 'Stale revision' ? 'Stale revision. Read ' + links + ' TASK_ID again.' : detail;
       const prefix = detail?.startsWith(label.split(' ').at(-1) + ':') ? planning.verb : label;
       return Error(fallback + ' ' + prefix + '. ' + (reason || hint));
     }
@@ -335,12 +340,13 @@ export async function dispatch(origin, defaultSpace, args, root, profile, env = 
     return { ...canvas, reference: pin(canvas) };
   }
   const full = profile === 'all-spaces-planning';
-  if (['apply', 'create-tree', 'update-tree', 'report', 'planning-check', 'list', 'link', 'reviews', 'plan-tree', 'pr-links'].includes(action)) {
+  if (['apply', 'create-tree', 'update-tree', 'report', 'planning-check', 'list', 'link', 'reviews', 'plan-tree', 'pr-links', 'npm-links'].includes(action)) {
     if (!full) throw Error('Requires all-spaces planning');
     if (explicit) throw Error('Use --space SPACE for direct planning, or prepare and submit for a selected task');
     const json = ['apply', 'create-tree', 'update-tree', 'report'].includes(action);
-    if (action === 'pr-links' && (args.length !== 2 || !validId(target))) throw Error('Expected pr-links TASK_ID');
-    if (args.length !== ((json || action === 'link' || action === 'pr-links') ? 2 : ['plan-tree', 'reviews'].includes(action) && target ? 2 : 1))
+    const links = action === 'pr-links' || action === 'npm-links';
+    if (links && (args.length !== 2 || !validId(target))) throw Error('Expected ' + action + ' TASK_ID');
+    if (args.length !== ((json || action === 'link' || links) ? 2 : ['plan-tree', 'reviews'].includes(action) && target ? 2 : 1))
       throw Error('Expected a planning command and its exact arguments');
     if (json && target.startsWith('--')) throw Error('Expected JSON or - after the planning command');
     const verb = action === 'planning-check' ? 'check' : action === 'plan-tree' ? 'tree' : action;
@@ -647,12 +653,18 @@ function placements(spaceKey) {
 
 const prKey = { repoId: 'stable GitHub repository ID', number: 'positive PR number' };
 const prEdge = { taskId: 'ID', revision: 'link revision from pr-links, 0 only if never linked' };
+const npmEdge = { taskId: 'ID', name: 'public package or @scope/package', version: 'exact version, e.g. 1.2.3 or 1.2.3-rc.1',
+  revision: 'link revision from npm-links, 0 only if never linked' };
+const npmRules = 'Read npm-links TASK_ID first, including removed links. Only link explicitly requested public packages. The host discloses package names to registry.npmjs.org. No tags, ranges, private registries or publishing. Delivery waits for exact publication. Tracking never gates delivery. Refresh queues a check and advances the link revision. Dry runs never queue checks. Use set-pr-handoff for shared local completion.';
 const applyShapes = {
+  'link-npm': { ...npmEdge, kind: 'tracking | delivery' },
+  'unlink-npm': npmEdge,
+  'refresh-npm': npmEdge,
   'link-pr': { ...prEdge, pr: { ...prKey, repo: 'owner/repo' }, kind: 'tracking | delivery',
     'condition?': 'merge (delivery default) | review | approval | checks. Omit for tracking.',
     'base?': 'Target branch required for delivery. Omit for tracking.' },
   'unlink-pr': { ...prEdge, pr: prKey },
-  'set-pr-handoff': { taskId: 'ID', revision: 'handoff revision from pr-links or 0 for first handoff', localWorkComplete: 'boolean' },
+  'set-pr-handoff': { taskId: 'ID', revision: 'handoff revision from pr-links or npm-links, or 0 for first handoff', localWorkComplete: 'boolean' },
   ...shared, ...placements('spaceId'),
   'create-space': space,
   'rename-space': { ...space, revision: 'space revision' },
@@ -847,11 +859,11 @@ export function githubArgs(args) {
 export function schema(args = []) {
   args = args.flatMap(arg => arg.trim().split(/\s+/));
   const [command, name] = args;
-  const usage = 'schema [prefs | workflow | on-call-round | apply|update-tree [ACTION] | create-tree | report | pr-links | stage-v1 | import-v1 | v1-history]';
+  const usage = 'schema [prefs | workflow | on-call-round | apply|update-tree [ACTION] | create-tree | report | pr-links | npm-links | stage-v1 | import-v1 | v1-history]';
   if (args.length === 1 && command === 'prefs') return preferenceSchema;
   if (args.length === 1 && command === 'workflow') return workflowSchema;
   if (args.length === 1 && command === 'on-call-round') return roundSchema;
-  const commands = ['prefs', 'workflow', 'on-call-round', ...Object.keys(githubCommands),'apply', 'update-tree', 'create-tree', 'report', 'pr-links', 'stage-v1', 'import-v1', 'v1-history'];
+  const commands = ['prefs', 'workflow', 'on-call-round', ...Object.keys(githubCommands),'apply', 'update-tree', 'create-tree', 'report', 'pr-links', 'npm-links', 'stage-v1', 'import-v1', 'v1-history'];
   if(args.length===1 && Object.hasOwn(githubCommands,command)){
     const edit=['link-pr','link-issue','unlink-pr','unlink-issue','refresh-issue'].includes(command);
     return {usage:'--space SPACE '+command+' '+githubCommands[command]+(edit?' [--operation ID] [--dry-run]':''),
@@ -878,6 +890,7 @@ export function schema(args = []) {
   const shapes = command === 'apply' ? applyShapes : command === 'update-tree' ? updateShapes : null;
   if (!commands.includes(command) || args.length > 2 || (args.length === 2 && (!shapes || !Object.hasOwn(shapes, name))))
     throw Error('Expected ' + usage + (shapes ? '. Valid actions: ' + Object.keys(shapes).join(', ') : ''));
+  if (command === 'npm-links') return { command, usage: 'npm-links TASK_ID', rules: npmRules };
   if (command === 'pr-links') return { command, usage: 'pr-links TASK_ID',
     rules: 'Read links, removed links and local handoff revisions for one placed task. Use apply for edits.' };
   const info = { command, usage: command + ' [--dry-run] JSON|-', optional: 'Keys ending in ? are optional. Omit the ? in JSON.',
@@ -899,8 +912,10 @@ export function schema(args = []) {
   const rules = 'edit-row needs at least one of title, link or completed. edit-row and delete-row require an unpromoted inline row and its current revision. For a promoted row, update the child task instead. A Verified child report counts toward parent progress.';
   if (command === 'apply') {
     const prRules = 'Read pr-links TASK_ID first. Use link-pr to attach or change a PR. Use a fresh, explicitly refreshed observation for the repository ID and delivery base. Delivery defaults to merge. Review requires a new submission after registration. Approval and checks require current policy evidence. Tracking imposes no requirement. Description URLs are passive.';
-    const prAction = ['link-pr', 'unlink-pr', 'set-pr-handoff'].includes(name);
-    return { ...info, types, rules: prAction ? prRules : name ? rules : rules + ' ' + prRules, actions };
+    if (['link-npm', 'unlink-npm', 'refresh-npm'].includes(name)) return { ...info, types, rules: npmRules, actions };
+    if (name === 'set-pr-handoff') return { ...info, types, rules: 'Local completion applies to all PR and npm delivery requirements on this task.', actions };
+    const prAction = ['link-pr', 'unlink-pr'].includes(name);
+    return { ...info, types, rules: prAction ? prRules : name ? rules : rules + ' ' + prRules + ' ' + npmRules, actions };
   }
   return { ...info, types, rules: rules + ' rootRevision requires rootId. Supply at least one operation.',
     input: { ...treeBase, 'rootId?': 'ID', 'rootRevision?': 'item revision', operations: 'array of actions below' },

@@ -412,3 +412,40 @@ test('three signed delivery gates require current evidence and a separate local 
   assert.equal(uncertain.updates?.[0].stage, 'Working');
   assert.equal(uncertain.updates?.length, 1);
 });
+
+test('signed npm links share local revisions and handoff, with no writes in preview', async t => {
+  const { allow, signature, responseFor, database } = await fixture(t);
+  const send = (input: object | string, dryRun = false) => {
+    const command = { action: 'workspace', spaceId: 's', expiresAt: Date.now() + 60_000,
+      verb: typeof input === 'string' ? 'npm-links' : 'apply',
+      argument: typeof input === 'string' ? input : JSON.stringify(input), ...(dryRun && { dryRun }) };
+    return responseFor({ command }, { 'x-ledger-signature': signature(command) });
+  };
+  const target = { taskId: 't', name: '@org/example', version: '1.0.0-beta.1' };
+  const link = { ...target, action: 'link-npm', kind: 'delivery', revision: 0, operation: 'release' };
+  allow({ tree: true });
+  assert.equal((await send(link)).status, 403);
+  assert.equal((await send('t')).status, 403);
+  allow({ access: 'all-spaces', spaceId: undefined });
+  for (const patch of [{ spaceId: 'other' }, { version: 'latest' }, { registry: 'https://other.invalid' }])
+    assert.equal((await send({ ...link, ...patch }, true)).status, 400);
+  const local = (...args: string[]) => runLocal([database, 's', ...args]);
+  local('apply', '--dry-run', JSON.stringify(link));
+  assert.equal((await send(link, true)).status, 200);
+  assert.deepEqual((await send('t')).body, { taskId: 't', links: [], handoffs: [] });
+  const first = await send(link);
+  assert.equal(first.status, 200);
+  assert.deepEqual(await send(link), first);
+  assert.equal((await send({ ...link, operation: 'stale' })).status, 409);
+  local('apply', JSON.stringify({ action: 'set-pr-handoff', taskId: 't', operation: 'done', revision: 0, localWorkComplete: true }));
+  const inspected = local('npm-links', 't');
+  assert.deepEqual((await send('t')).body, 'data' in inspected && JSON.parse(JSON.stringify(inspected.data)));
+  const refresh = { ...target, action: 'refresh-npm', operation: 'check', revision: 1 };
+  assert.equal((await send(refresh, true)).status, 200);
+  assert.equal((await send(refresh)).status, 200);
+  local('apply', JSON.stringify({ ...target, action: 'unlink-npm', operation: 'remove', revision: 2 }));
+  const result = (await send('t')).body as { links: { removed: boolean; revision: number }[]; handoffs: { localWorkComplete: boolean }[] };
+  assert.equal(result.links[0].removed, true);
+  assert.equal(result.links[0].revision, 3);
+  assert.equal(result.handoffs[0].localWorkComplete, true);
+});

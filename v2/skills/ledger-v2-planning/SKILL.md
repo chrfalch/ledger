@@ -406,6 +406,22 @@ individual `create-and-place`, `reparent`, `rename`, `promote`, `set-container`,
 Supply `action`, a fresh UUID `operation`, exact IDs, exact observed revisions,
 and the resolved `spaceId` on space operations.
 
+**Public npm releases.** Use `--space SPACE npm-links TASK_ID` for status,
+removed links, revisions and shared handoff. Only link explicitly requested
+public packages. The host sends package names to registry.npmjs.org.
+Never infer a package from a repository, lockfile or private registry.
+Inspect `schema apply link-npm`, `unlink-npm` or `refresh-npm` and preview
+with `apply --dry-run`. Use an exact version, including any prerelease.
+Choose `tracking` for information or `delivery` to wait for publication.
+Use `set-pr-handoff` only when local work for the whole task is complete.
+A link never authorises publishing. Remote use requires all-spaces planning.
+For example, preview a first link with `--space SPACE apply --dry-run -`
+and this input, replacing the operation and task ID.
+
+```json
+{"action":"link-npm","operation":"FRESH-UUID","taskId":"TASK_ID","name":"@scope/example","version":"1.2.3","kind":"delivery","revision":0}
+```
+
 ### PR links and handoff
 
 Use an explicit `--space SPACE` and the placed task ID. Inspect

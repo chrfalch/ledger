@@ -167,6 +167,22 @@ the top level. Omitting the parent preserves it on rename. Recheck the
 preview before applying an authorised change. Move active children out
 before removing a space and restore removed ancestors first.
 
+**Public npm releases.** Use `--space SPACE npm-links TASK_ID` for status,
+removed links, revisions and shared handoff. Only link explicitly requested
+public packages. The host sends package names to registry.npmjs.org.
+Never infer a package from a repository, lockfile or private registry.
+Inspect `schema apply link-npm`, `unlink-npm` or `refresh-npm` and preview
+with `apply --dry-run`. Use an exact version, including any prerelease.
+Choose `tracking` for information or `delivery` to wait for publication.
+Use `set-pr-handoff` only when local work for the whole task is complete.
+A link never authorises publishing. Remote use requires all-spaces planning.
+For example, preview a first link with `--space SPACE apply --dry-run -`
+and this input, replacing the operation and task ID.
+
+```json
+{"action":"link-npm","operation":"FRESH-UUID","taskId":"TASK_ID","name":"@scope/example","version":"1.2.3","kind":"delivery","revision":0}
+```
+
 PR links require the all-spaces planning profile. Use an explicit `--space SPACE` and the placed task ID. Inspect
 `pr-links TASK` or `issue-links TASK` first. Confirm the repository is
 registered on that space. Use `schema COMMAND` offline for exact flags.
