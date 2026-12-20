@@ -655,7 +655,7 @@ const prKey = { repoId: 'stable GitHub repository ID', number: 'positive PR numb
 const prEdge = { taskId: 'ID', revision: 'link revision from pr-links, 0 only if never linked' };
 const npmEdge = { taskId: 'ID', name: 'public package or @scope/package', version: 'exact version, e.g. 1.2.3 or 1.2.3-rc.1',
   revision: 'link revision from npm-links, 0 only if never linked' };
-const npmRules = 'Read npm-links TASK_ID first, including removed links. Only link explicitly requested public packages. The host discloses package names to registry.npmjs.org. No tags, ranges, private registries or publishing. Delivery waits for exact publication. Tracking never gates delivery. Refresh queues a check and advances the link revision. Dry runs never queue checks. Use set-pr-handoff for shared local completion.';
+const npmRules = 'Read npm-links TASK_ID first, including removed links. Only link explicitly requested public packages. The host discloses package names to registry.npmjs.org. No tags, ranges, private registries or publishing. Delivery automatically verifies the task after handoff, exact publication and satisfaction of all other gates. Tracking never gates delivery. Refresh queues a check and advances the link revision. Dry runs never queue checks. Use set-pr-handoff for shared local completion.';
 const applyShapes = {
   'link-npm': { ...npmEdge, kind: 'tracking | delivery' },
   'unlink-npm': npmEdge,

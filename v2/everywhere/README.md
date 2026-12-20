@@ -43,7 +43,7 @@ Inspect `ledger-v2 --space SPACE npm-links TASK_ID` and `ledger-v2 schema apply 
 Use an exact version, including an explicit prerelease when appropriate.
 The host queries registry.npmjs.org for the public package name. Use tracking
 for visibility or delivery to require publication. All delivery requirements
-share local handoff. Verify the task after the gates clear to release dependents.
+share local handoff. The host automatically verifies the task when publication and all other gates clear.
 Refresh requests respect the host budget. No client publishes packages.
 
 ## Space hierarchy

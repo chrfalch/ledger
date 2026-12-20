@@ -87,3 +87,64 @@ test('PR and npm gates compose, and loss of integrity is a blocker', async t => 
   db.exec("UPDATE npm_versions SET integrity='different'");
   assert.equal(displayStage(entry()),'Blocked');
 });
+
+test('host tick automatically verifies once and alerts only consumers, even when handoff comes later', async t => {
+  const {npmTick} = await import('../follow/npm-tick.js');
+  const {store,db,entry,handoff} = setup(t);
+  store.applyNpmRequirement(link);
+  let calls = 0;
+  const tick = () => npmTick(db, {
+    fetch: async () => {
+      calls++;
+      return Response.json({ name:link.name, versions:{ [link.version]: {version:link.version} } });
+    },
+    settle: space => store.settleNpm(space, () => []),
+  });
+  await tick();
+  assert.equal(entry().updates, undefined);
+  handoff();
+  await tick();
+  await tick();
+  assert.equal(calls, 1);
+  assert.equal(entry().updates?.length, 1);
+  assert.equal(entry().updates?.[0].stage, 'Verified');
+  assert.match(entry().updates![0].note, /@team\/p@1\.0\.0/);
+  assert.deepEqual(store.attention().map(a=>a.task).sort(), ['one','two']);
+});
+
+test('auto-completion respects explicit holds, stale evidence and independent PRs', async t => {
+  const {store,db,entry,handoff} = setup(t);
+  store.applyNpmRequirement(link);
+  handoff();
+  const observer = new NpmObserver(db,{fetch:async()=>Response.json({name:link.name,versions:{[link.version]:{version:link.version}}})});
+  await observer.refresh(link.name);
+  const settle = () => store.settleNpm('s', () => []);
+  const report = {spaceId:'s',itemId:'release',agent:'Test',note:'hold'} as const;
+  store.report({...report,stage:'Blocked',revision:0});
+  assert.equal(settle(),0);
+  store.report({...report,stage:'Waiting',revision:1});
+  db.exec('UPDATE npm_cache SET checkedAt=0');
+  assert.equal(settle(),0);
+  db.prepare('UPDATE npm_cache SET checkedAt=?').run(Date.now());
+  const pr = {forge:'github.com',repo:'team/repo',repoId:'1',number:1} as const;
+  store.applyPrRequirement({action:'link-pr',spaceId:'s',taskId:'release',revision:0,operation:'pr',kind:'delivery',pr,base:'main'});
+  assert.equal(settle(),0);
+  assert.equal(entry().updates![0].stage,'Waiting');
+});
+
+test('tracking is passive, and a release blocked on another task waits for it', async t => {
+  const {store,db,handoff} = setup(t);
+  store.applyNpmRequirement({...link,kind:'tracking'});
+  handoff();
+  const observer = new NpmObserver(db,{fetch:async()=>Response.json({name:link.name,versions:{[link.version]:{version:link.version}}})});
+  await observer.refresh(link.name);
+  const settle = () => store.settleNpm('s', () => []);
+  assert.equal(settle(),0);
+  store.applyNpmRequirement({...link,revision:1,operation:'require'});
+  store.createAndPlace({action:'create',id:'before',kind:'task',title:'Before',operation:'before'}, 's','place-before');
+  store.apply({action:'add-dependency',taskId:'release',dependsOn:'before',operation:'need',revision:0});
+  assert.equal(settle(),0);
+  store.report({spaceId:'s',itemId:'before',agent:'Test',note:'done',stage:'Verified',revision:0});
+  assert.equal(settle(),1);
+  assert.equal(settle(),0);
+});

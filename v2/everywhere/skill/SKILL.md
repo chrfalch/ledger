@@ -175,6 +175,8 @@ Inspect `schema apply link-npm`, `unlink-npm` or `refresh-npm` and preview
 with `apply --dry-run`. Use an exact version, including any prerelease.
 Choose `tracking` for information or `delivery` to wait for publication.
 Use `set-pr-handoff` only when local work for the whole task is complete.
+After handoff, the host records Verified automatically once all required
+versions are published and other gates clear. Do not send a second report.
 A link never authorises publishing. Remote use requires all-spaces planning.
 For example, preview a first link with `--space SPACE apply --dry-run -`
 and this input, replacing the operation and task ID.

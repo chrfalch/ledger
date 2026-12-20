@@ -15,11 +15,13 @@ automatic publication are outside the first release.
 
 For example, attach @expo/example@2.0.0 to the release task. Let the consumer
 upgrade depend on that task. Once local work is handed off, show Waiting
-until every PR and package gate is satisfied. Show Ready for verification
-when fresh evidence agrees. As with PRs, the verifier records Verified.
+until every PR and package gate is satisfied. The host then records Verified
+automatically from fresh publication evidence. A separate verification
+step is unnecessary. Keep explicit holds, unfinished children, unmet
+prerequisites and coordinator signature requirements intact.
 That transition makes the consumer actionable once if all its prerequisites
-are verified. A terminal success needs no badge. Registry reads alone never
-write a report, start an agent or grant permission.
+are verified. A terminal success needs no badge. Tracking alone never
+writes a report. Publication never starts an agent or grants permission.
 
 ## Order and acceptance
 

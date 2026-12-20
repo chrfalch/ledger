@@ -9,7 +9,7 @@ import { projectPrNodes } from './pr-graph.js';
 import type { Followed } from '../follow/store.js';
 import type { PrLink } from './pr-requirements.js';
 import * as graph from './graph-attention.js';
-import { parentProgress } from './parent-progress.js';
+import { displayStage, parentProgress } from './parent-progress.js';
 import { audit, report, recent, type Update } from './progress.js';
 import { requirements } from './requirements.js';
 import { createHash } from 'node:crypto';
@@ -1135,6 +1135,37 @@ export class PlanningStore {
 
   acknowledgeAttention(task: string, ids: number[], space?: string) {
     this.#transaction(() => graph.acknowledgeAttention(this.#db, task, ids, space));
+  }
+
+  // Host tick only. Re-read all gates under the same writer lock as the
+  // journal entry. A stale fetch, replay or a concurrent edit cannot release work.
+  settleNpm(spaceId: string, observe: (links: PrLink[]) => Followed[]) {
+    return this.#transaction(() => {
+      const view = this.#view(spaceId, false, observe, true);
+      if (!view) return 0;
+      const stages = new Map(view.entries.map(e => [e.item.id, displayStage(e)]));
+      const prerequisites = this.#db.prepare('SELECT dependsOn FROM dependencies WHERE taskId=? AND removed=0');
+      let count = 0;
+      for (const entry of view.entries) {
+        const required = entry.npmLinks?.filter(link => link.kind === 'delivery');
+        if (!required?.length || !required.every(link => link.status === 'published')) continue;
+        if (!entry.delivery?.localWorkComplete || entry.delivery.requirements.some(r => r.outcome !== 'satisfied')) continue;
+        const last = entry.updates?.[0];
+        if (last && last.stage !== 'Working' && last.stage !== 'Waiting') continue;
+        const children = entry.childrenProgress;
+        if (children && (children.incomplete || children.verified !== children.total)) continue;
+        const itemId = entry.item.id;
+        if (prerequisites.all(itemId).some(row => stages.get(String(row.dependsOn)) !== 'Verified')) continue;
+        // Coordinator-bound tasks still require their owner's signature.
+        if (reportRoot(this.#db, itemId)) continue;
+        const names = required.map(link => link.name + '@' + link.version).join(', ');
+        this.report({ spaceId, itemId, revision: last?.revision ?? 0, stage: 'Verified',
+          agent: 'Ledger', note: names.length <= 220 ? 'Published on npm · ' + names
+            : 'Confirmed publication of all ' + required.length + ' required npm releases' });
+        count++;
+      }
+      return count;
+    });
   }
 
   report(input: Parameters<typeof guardReport>[2]) {

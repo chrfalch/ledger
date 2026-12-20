@@ -1,3 +1,4 @@
+import { observedPrs } from './pr-inbox.js';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -31,7 +32,8 @@ try {
     join(directory, 'planning-grants.json'));
   console.log(`Fixture server listening at ${url}\nFixture directory: ${directory}`);
   const stopNpm = host && login && values['fixture-dir'] !== undefined
-    ? startNpmObserver(join(directory, 'planning.sqlite')) : undefined;
+    ? startNpmObserver(join(directory, 'planning.sqlite'), space =>
+      store.settleNpm(space, links => observedPrs(join(directory, 'pr-inbox.sqlite'), links))) : undefined;
   const stop = () => { stopNpm?.(); server.close(() => store.close()); };
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);

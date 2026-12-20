@@ -3,7 +3,7 @@ import { reconcileNpmIncidents } from '../core/graph-attention.js';
 import { hasNpmLinks } from '../core/npm-requirements.js';
 import { npmCooldown, NpmObserver } from './npm-observer.js';
 
-type Options = { now?: () => number; fetch?: typeof fetch };
+type Options = { settle?: (space: string) => void; now?: () => number; fetch?: typeof fetch };
 
 // Run on a separate connection. Never hold a planning transaction over network I/O.
 export async function npmTick(db: DatabaseSync, options: Options = {}) {
@@ -45,18 +45,31 @@ export async function npmTick(db: DatabaseSync, options: Options = {}) {
     db.exec('ROLLBACK');
     throw error;
   }
+  // Check cached evidence even without a fetch. A PR, handoff or prerequisite
+  // can be the final gate. Avoid scanning completed spaces on every tick.
+  if (options.settle) {
+    const progress = db.prepare("SELECT 1 FROM sqlite_schema WHERE name='progress'").get();
+    const spaces = db.prepare(`SELECT DISTINCT p.spaceId FROM npm_links n
+      JOIN placements p ON p.itemId=n.taskId AND p.removed=0
+      JOIN npm_versions v ON v.name=n.name AND v.version=n.version AND v.present=1
+      WHERE n.kind='delivery' AND n.removed=0
+      ${removed ? 'AND NOT EXISTS (SELECT 1 FROM removed_spaces WHERE id=p.spaceId)' : ''}
+      ${progress ? `AND COALESCE((SELECT stage FROM progress WHERE spaceId=p.spaceId AND itemId=n.taskId
+        ORDER BY revision DESC LIMIT 1),'Waiting') IN ('Working','Waiting')` : ''}`).all();
+    for (const row of spaces) options.settle(String(row.spaceId));
+  }
 }
 
 // Only the configured host starts this loop. A slow request delays the next
 // tick rather than creating overlapping workers. Shutdown lets in-flight I/O finish.
-export function startNpmObserver(path: string) {
+export function startNpmObserver(path: string, settle: (space: string) => void) {
   let stopped = false;
   const run = async () => {
     try {
       const db = new DatabaseSync(path);
       try {
         db.exec('PRAGMA busy_timeout=1000');
-        await npmTick(db);
+        await npmTick(db, { settle: space => { if (!stopped) settle(space); } });
       } finally {
         db.close();
       }
