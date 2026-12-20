@@ -90,7 +90,7 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
   const reason = data.reason;
   const progress = data.childrenProgress;
   // A visible child carries the badge. The parent only counts it.
-  const rollup = data.group ? data.rollup : undefined;
+  const rollup = data.group && !reason?.delivery ? data.rollup : undefined;
   const stage = displayStage(data);
   // The activity line already separates active runs, working and waiting children.
   const suffix = stage === 'Waiting' || stage === 'Working' ? undefined : rollup;
