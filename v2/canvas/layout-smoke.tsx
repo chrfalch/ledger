@@ -39,7 +39,13 @@ for (const budget of [536, 1200]) {
   assert.equal(graph.pulls.has('pr:expo:43'), false);
 }
 assert.deepEqual(siri, beforeFlow);
-const parallel = flowLayout([box('start'), box('a', undefined, ['start']), box('b', undefined, ['start']),
-  box('join', undefined, ['a','b'])], [], 900);
-assert.equal(parallel.cards[1].position.y, parallel.cards[2].position.y);
-assert.ok(parallel.cards[3].position.y > parallel.cards[1].position.y);
+// Prerequisites determine reading order across states and viewport widths.
+const parallel = [box('start'), box('a', undefined, ['start']), box('b', undefined, ['start']),
+  box('join', undefined, ['a','b'])];
+parallel[3].entry.updates = [{ stage: 'Verified', agent: 'test', at: 0, revision: 1, note: 'ok' }];
+for (const budget of [360, 900, 1400]) {
+  const [start, left, right, join] = flowLayout(parallel, [], budget).cards;
+  assert.equal(left.position.y, right.position.y);
+  assert.ok(start.position.y < left.position.y);
+  assert.ok(left.position.y < join.position.y);
+}
