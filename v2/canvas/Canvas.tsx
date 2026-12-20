@@ -210,8 +210,8 @@ function anchors(from: CardNode, to: CardNode) {
     : { sourceHandle: 'up', targetHandle: 'below' };
 }
 
-function Camera({ recordCamera, restored, readFromTop, related, clearRelated, hidden, setGesturing }: {
-  related?: string; clearRelated: () => void; setGesturing: (active: boolean) => void;
+function Camera({ dockedTask, recordCamera, restored, readFromTop, related, clearRelated, hidden, setGesturing }: {
+  dockedTask?: string; related?: string; clearRelated: () => void; setGesturing: (active: boolean) => void;
   recordCamera: (camera: Viewport) => void; restored: boolean; readFromTop: boolean; hidden: boolean;
 }) {
   const { x, y, zoom } = useViewport();
@@ -252,11 +252,18 @@ function Camera({ recordCamera, restored, readFromTop, related, clearRelated, hi
     return () => cancelAnimationFrame(frame);
   }, [hidden, getNodes, getViewport, setViewport]);
   const previous = useRef<ReturnType<typeof getViewport> | null>(null);
+  // Undo only our own reveal pan. Keep any subsequent manual navigation.
+  const reveal = useRef<{ before: Viewport; after: Viewport } | null>(null);
+  function beforeReveal(view: Viewport) {
+    const after = reveal.current?.after;
+    return after && after.x === view.x && after.y === view.y && after.zoom === view.zoom
+      ? reveal.current!.before : view;
+  }
   const initialRelated = useRef(restored ? related : undefined);
   useEffect(() => {
     if (related) {
       if (initialRelated.current === related) return;
-      previous.current ??= getViewport();
+      previous.current ??= beforeReveal(getViewport());
       const frame = requestAnimationFrame(() => void fitView(autoFit));
       return () => cancelAnimationFrame(frame);
     }
@@ -284,6 +291,38 @@ function Camera({ recordCamera, restored, readFromTop, related, clearRelated, hi
     });
     return () => cancelAnimationFrame(frame);
   }, [hidden, initialTop, fitView, getNodes, getNodesBounds, setViewport]);
+  // Reveal just the covered part of a card. Preserve zoom and let the user
+  // pan away freely after opening details.
+  useEffect(() => {
+    if (!dockedTask) {
+      if (reveal.current) {
+        const view = getViewport();
+        const original = beforeReveal(view);
+        reveal.current = null;
+        if (!related && original !== view) void setViewport(original);
+      }
+      return;
+    }
+    if (hidden) return;
+    const frame = requestAnimationFrame(() => {
+      const flow = controls.current?.closest<HTMLElement>('.react-flow');
+      const card = document.getElementById('card-' + dockedTask);
+      if (!flow || !card) return;
+      const bounds = flow.getBoundingClientRect();
+      const rect = card.getBoundingClientRect();
+      const shift = (start: number, end: number, size: number) =>
+        start < 16 || end - start > size - 32 ? 16 - start : Math.min(0, size - 16 - end);
+      const dx = shift(rect.left - bounds.left, rect.right - bounds.left, bounds.width);
+      const dy = shift(rect.top - bounds.top, rect.bottom - bounds.top, bounds.height);
+      if (dx || dy) {
+        const view = getViewport();
+        const after = { ...view, x: view.x + dx, y: view.y + dy };
+        reveal.current = { before: beforeReveal(view), after };
+        void setViewport(after);
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [dockedTask, hidden, related, getViewport, setViewport]);
   useEffect(() => {
     const flow = controls.current?.closest<HTMLElement>('.react-flow');
     if (!flow) return;
@@ -310,8 +349,8 @@ function Camera({ recordCamera, restored, readFromTop, related, clearRelated, hi
   </div>;
 }
 
-export function Canvas({ workers, prNodes, issueNodes, camera, recordCamera, cue, related, clearRelated, board, entries, filter, jump, setGesturing, ...actions }: Actions & {
-  related?: string; clearRelated: () => void;
+export function Canvas({ dockedTask, workers, prNodes, issueNodes, camera, recordCamera, cue, related, clearRelated, board, entries, filter, jump, setGesturing, ...actions }: Actions & {
+  dockedTask?: string; related?: string; clearRelated: () => void;
   board: RefObject<HTMLDivElement | null>;
   camera?: Viewport; recordCamera: (camera: Viewport) => void;
   cue?: string | null;
@@ -521,7 +560,7 @@ export function Canvas({ workers, prNodes, issueNodes, camera, recordCamera, cue
       {!nodes.length && <div className="empty filter-empty" role="status">
         {filter.length ? 'No visible cards match the selected states.' : 'No states selected.'} Select all states to see all cards.
       </div>}
-      <Camera recordCamera={recordCamera} restored={!!camera} readFromTop={!camera && !focus}
+      <Camera dockedTask={dockedTask} recordCamera={recordCamera} restored={!!camera} readFromTop={!camera && !focus}
         setGesturing={setGesturing} related={focus?.item.id} clearRelated={clearRelated} hidden={!nodes.length} />
     </ReactFlow>
   );

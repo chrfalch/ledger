@@ -371,7 +371,7 @@ dialog.item-sheet[open] { display: flex; flex-direction: column; }
 }
 
 
-/* Task details cover the graph while leaving the Ledger toolbar visible. */
+/* Narrow screens keep the full details sheet below the toolbar. */
 dialog.details-sheet {
   inset: 48px 0 0;
   margin: 0;
@@ -381,6 +381,20 @@ dialog.details-sheet {
   border-radius: 0;
   border-top: 1px solid var(--border);
   box-shadow: none;
+}
+.app[data-docked] { --pane-width: clamp(440px, 38vw, 640px); }
+.app[data-docked] main > :is(.surface, .diagnostics) {
+  width: calc(100% - var(--pane-width));
+}
+.app[data-docked] .surface { isolation: isolate; }
+.app[data-docked] dialog.details-sheet {
+  position: fixed;
+  z-index: 7;
+  left: auto;
+  width: var(--pane-width);
+  border-top: 0;
+  border-left: 1px solid var(--border);
+  --task-content-inset: 20px;
 }
 dialog.details-sheet::backdrop { background: transparent; }
 .details-sheet { --task-content-inset: calc(var(--toolbar-inline-padding) + var(--space-chooser-inset)); }

@@ -130,7 +130,7 @@ function ThemeButton({ choice, onCycle, menuItem }: {
   );
 }
 
-function useMediaQuery(query: string) {
+export function useMediaQuery(query: string) {
   const [matches, setMatches] = useState(() =>
     typeof window !== 'undefined' ? window.matchMedia(query).matches : false,
   );

@@ -10,7 +10,7 @@ import { ProposalReview } from './ProposalReview';
 import { PullLink, WhatsNew } from './Changes';
 import { SelectForAgent } from './AgentSelection';
 import { DescriptionEditor } from './Description';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from 'react';
 import type { FixtureCommand } from '../server/commands.js';
 import { spaceChoices } from './spaceTree';
 import type { Item, Space, SpaceView } from '../core/planning.js';
@@ -154,9 +154,11 @@ function History({ spaceId, itemId, revision }: { spaceId: string; itemId: strin
   );
 }
 
-export function Sheet({ refresh, spaces, panel, view, entry, close, disabled, save, notice, share, visit, showRelated, explicit }: {
+export function Sheet({ docked, leaveGuard, refresh, spaces, panel, view, entry, close, disabled, save, notice, share, visit, showRelated, explicit }: {
   refresh: () => Promise<void>;
   explicit: boolean;
+  docked: boolean;
+  leaveGuard: Ref<() => boolean>;
   share?: ReactNode;
   showRelated: (id: string) => void;
   panel: Panel;
@@ -228,6 +230,7 @@ export function Sheet({ refresh, spaces, panel, view, entry, close, disabled, sa
       dialog.current?.querySelector('[data-unsaved-description="true"], [data-unsaved-relation="true"], [data-unsaved-pr="true"], [data-unsaved-requirements="true"], [data-unsaved-proposal="true"]'));
     return !unsaved || window.confirm('Discard unsaved changes and leave this task? Cancel to keep editing or save.');
   }
+  useImperativeHandle(leaveGuard, () => canLeaveTask);
   function requestClose() {
     if (canLeaveTask()) close();
   }
@@ -256,12 +259,33 @@ export function Sheet({ refresh, spaces, panel, view, entry, close, disabled, sa
     add: 'Add item', 'create-space': panel.type === 'create-space' && panel.parentSpaceId ? 'New subspace' : 'New space', 'rename-space': 'Rename or move space', details: 'Item details',
   }[panel.type];
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const element = dialog.current!;
-    element.showModal();
+    if (docked) element.show();
+    else element.showModal();
     if (panel.type !== 'details') element.querySelector('input')?.focus();
     return () => element.close();
-  }, [panel.type]);
+  }, [panel.type, docked]);
+
+  function dismiss() {
+    if (more) { setMore(false); trigger.current?.focus(); }
+    else if (confirm) setConfirm(false);
+    else if (details && draftTitle !== undefined) endTitleEdit();
+    else requestClose();
+  }
+
+  // A non-modal dialog doesn't receive the native Escape cancellation.
+  useEffect(() => {
+    if (!docked) return;
+    function escape(event: KeyboardEvent) {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing ||
+          document.querySelector('dialog:modal, .topbar-popover, .change-preview, .edge-tip')) return;
+      event.preventDefault();
+      dismiss();
+    }
+    window.addEventListener('keydown', escape);
+    return () => window.removeEventListener('keydown', escape);
+  });
 
   function submit() {
     const name = title.trim();
@@ -292,10 +316,7 @@ export function Sheet({ refresh, spaces, panel, view, entry, close, disabled, sa
     <dialog ref={dialog} aria-labelledby="heading" className={details ? 'item-sheet details-sheet' : 'item-sheet'}
       onCancel={event => {
         event.preventDefault();
-        if (more) { setMore(false); trigger.current?.focus(); }
-        else if (confirm) setConfirm(false);
-        else if (details && draftTitle !== undefined) endTitleEdit();
-        else requestClose();
+        dismiss();
       }}
       onClick={event => { if (event.target === dialog.current) requestClose(); }}>
       <div className="sheet">
