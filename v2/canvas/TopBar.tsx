@@ -866,21 +866,21 @@ export function TopBar({
                     {activityOpen && <CheckIcon className="overlay-check" />}
                   </button>
                 )}
-                <ThemeButton choice={theme.choice} onCycle={theme.cycle} menuItem />
               </div>
-              <div className="overlay-divider" role="separator" />
             </>
           )}
-          {space && <>
-            <button type="button" className="overlay-item" aria-haspopup="dialog" disabled={disabled}
-              onClick={() => { closeMenu('overflow', false); setLearning({space:space.id, workflows:true}); }}>
-              <Icon name="workflow" /><span className="overlay-item-label">Workflows</span>
-            </button>
-            <button type="button" className="overlay-item" aria-haspopup="dialog" disabled={disabled}
-              onClick={() => { closeMenu('overflow', false); setLearning({space:space.id, workflows:false}); }}>
-              <Icon name="agent" /><span className="overlay-item-label">Preferences &amp; guidance</span>
-            </button>
+          {space && <button type="button" className="overlay-item" aria-haspopup="dialog" disabled={disabled}
+            onClick={() => { closeMenu('overflow', false); setLearning({space:space.id, workflows:true}); }}>
+            <Icon name="workflow" /><span className="overlay-item-label">Workflows</span>
+          </button>}
+          {compact && <>
+            <div className="overlay-divider" role="separator" />
+            <ThemeButton choice={theme.choice} onCycle={theme.cycle} menuItem />
           </>}
+          {space && <button type="button" className="overlay-item" aria-haspopup="dialog" disabled={disabled}
+            onClick={() => { closeMenu('overflow', false); setLearning({space:space.id, workflows:false}); }}>
+            <Icon name="agent" /><span className="overlay-item-label">Preferences &amp; guidance</span>
+          </button>}
           <div className="fixture-notice" role="note">
             <span className="fixture-badge">v2</span>
             <span>Synthetic fixture</span>

@@ -80,6 +80,13 @@ try {
   const more = page.getByRole('button', { name: 'More options' });
   async function open() {
     await more.click();
+    const menu = page.locator('.overflow-overlay');
+    await menu.waitFor();
+    const order = await menu.locator('.overlay-item-label, [role="separator"]').evaluateAll(items =>
+      items.map(item => item.getAttribute('role') === 'separator' ? 'divider' : item.textContent));
+    assert.deepEqual(order.slice(-5), page.viewportSize()!.width <= 820
+      ? ['Activity', 'Workflows', 'divider', 'Theme', 'Preferences & guidance']
+      : ['Workflows', 'Preferences & guidance']);
     await page.getByRole('button', { name: 'Workflows', exact: true }).click();
     await workflows.waitFor();
     assert.equal(await button('Preferences').count(), 0);
