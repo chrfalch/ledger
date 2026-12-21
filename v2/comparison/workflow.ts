@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { parseReference } from '../follow/reference.js';
-import { maxSteps, steps } from '../procedures/steps.js';
+import { maxSteps, steps } from './review-hints.js';
 import { compare, type Pair, type Run } from './index.js';
 
 type Step = keyof typeof steps;

@@ -1,9 +1,6 @@
 import { createHash } from 'node:crypto';
-import { existsSync } from 'node:fs';
 import type { PlanningStore, Space, SpaceView } from '../core/planning.js';
-import { workflow } from './shared.js';
 import { bind, restoreInputs, compose, fields, validateTemplate } from './bind.js';
-import { legacyPlan } from './convert.js';
 import { instantiate, snapshot } from './tree.js';
 import type { Binding, Catalog, Definition, Preview, RepeatRequest, Run, Scope } from './types.js';
 
@@ -12,7 +9,15 @@ function check(ok: unknown, message = 'Invalid workflow arguments'): asserts ok 
   if (!ok) throw Error(message);
 }
 function records<T>(store: PlanningStore, operator: string, kind: 'version' | 'run', id?: string): T[] {
-  return store.workflowRecords(operator, kind, id).map((s) => JSON.parse(s));
+  return store.workflowRecords(operator, kind, id).map((s) => {
+    const value = JSON.parse(s);
+    // Preserve the reviewer binding on immutable 0.29.0 snapshots.
+    if (kind === 'version' && value.legacy) {
+      value.reviewer = value.legacy;
+      delete value.legacy;
+    }
+    return value;
+  });
 }
 function discover(store: PlanningStore, operator: string, space: string) {
   const spaces = new Map(store.listSpaces().map((s) => [s.id, s]));
@@ -43,7 +48,10 @@ const same = (a: Scope | undefined, b: Scope) =>
 export function reviewerDefinition(store: PlanningStore, operator: string, space: string, repo: string) {
   const { items, current } = discover(store, operator, space);
   if (!current.repositories?.some((r) => r.toLowerCase() === repo.toLowerCase())) return;
-  return items.find((d) => same(d.legacy, { repo: repo.toLowerCase(), role: 'reviewer', context: 'sdk-duty' }));
+  const matches = items.filter((d) =>
+    same(d.reviewer, { repo: repo.toLowerCase(), role: 'reviewer', context: 'sdk-duty' }),
+  );
+  return matches.find((d) => d.spaceId === matches[0].spaceId && !d.retired) ?? matches[0];
 }
 
 function launch(
@@ -92,8 +100,7 @@ export function startReviewer(
 const allowed = {
   catalog: [],
   runs: ['id'],
-  save: ['taskId', 'id', 'fields', 'includes'],
-  convert: ['repo', 'role', 'context'],
+  save: ['taskId', 'id', 'fields', 'includes', 'reviewerRepo'],
   start: ['id', 'inputs'],
   copy: ['id'],
   retire: ['id'],
@@ -106,24 +113,18 @@ function request(raw: unknown): RepeatRequest {
   if (r.action !== 'catalog' && r.action !== 'runs') keys.push('confirm');
   check(Object.keys(r).every((k) => keys.includes(k)));
   if ('confirm' in r) check(typeof r.confirm === 'string' && /^[a-f0-9]{64}$/.test(r.confirm));
-  if (r.action !== 'catalog' && r.action !== 'convert' && (r.action !== 'save' || 'id' in r))
+  if (r.action !== 'catalog' && (r.action !== 'save' || 'id' in r))
     check(typeof r.id === 'string' && /^[a-f0-9]{64}$/.test(r.id));
   return r;
 }
 
-export function repeat(store: PlanningStore, file: string, operator: string, space: string, raw: unknown) {
+export function repeat(store: PlanningStore, operator: string, space: string, raw: unknown) {
   const r = request(raw);
   check(operator && typeof operator === 'string');
   return store.writeBatch(() => {
     const { items, current } = discover(store, operator, space);
     const repos = current.repositories ?? [];
-    if (r.action === 'catalog') {
-      const legacy = existsSync(file) ? (workflow(file, operator, repos, { action: 'list' }).items ?? []) : [];
-      return {
-        items,
-        legacy: legacy.filter((l) => l.steps.length && !items.some((d) => same(d.legacy, l))),
-      } satisfies Catalog;
-    }
+    if (r.action === 'catalog') return { items } satisfies Catalog;
     const selected = 'id' in r ? items.find((d) => d.id === r.id) : undefined;
     const history = (id: string) =>
       records<Run>(store, operator, 'run', id).filter((run) => run.spaceId === space);
@@ -162,21 +163,7 @@ export function repeat(store: PlanningStore, file: string, operator: string, spa
     const base = { spaceId: space, spaceTitle: current.title, id: newId, version: 1, includes: [] };
     let d: Definition;
     let previous: Definition | undefined;
-    if (r.action === 'convert') {
-      const { repo, role, context } = r;
-      check(typeof repo === 'string' && typeof role === 'string' && typeof context === 'string');
-      const scope = { repo: repo.toLowerCase(), role, context };
-      check(!items.some((item) => same(item.legacy, scope)), 'Workflow already converted');
-      check(existsSync(file), 'Unknown workflow');
-      const plan = workflow(file, operator, repos, { action: 'history', ...scope }).current!;
-      check(plan.steps.length, 'Unknown workflow');
-      d = {
-        ...base,
-        fields: ['repo', 'pr', 'head'],
-        legacy: { ...scope, version: plan.version },
-        plan: legacyPlan(plan.steps),
-      };
-    } else if (r.action === 'save') {
+    if (r.action === 'save') {
       check(typeof r.taskId === 'string');
       previous = selected;
       check(!selected || selected.spaceId === space, 'Copy inherited workflow first');
@@ -186,6 +173,21 @@ export function repeat(store: PlanningStore, file: string, operator: string, spa
       const includes = r.includes ?? [];
       check(Array.isArray(includes) && includes.length <= 16 && new Set(includes).size === includes.length);
       d = { ...base, plan, fields: fields(r.fields ?? selected?.fields ?? []), sourceId: r.taskId };
+      if (r.reviewerRepo !== undefined) {
+        check(!previous && typeof r.reviewerRepo === 'string', 'Bind a new reviewer tree only');
+        const repo = r.reviewerRepo.toLowerCase();
+        check(
+          repos.some((name) => name.toLowerCase() === repo),
+          'Expected a registered repository',
+        );
+        const scope = { repo, role: 'reviewer', context: 'sdk-duty' };
+        check(
+          !items.some((item) => item.spaceId === space && !item.retired && same(item.reviewer, scope)),
+          'Local reviewer already exists',
+        );
+        check(!includes.length && d.fields.join(',') === 'repo,pr,head', 'Keep review inputs');
+        d.reviewer = scope;
+      }
       if (previous) {
         d.id = previous.id;
         d.version = previous.version + 1;
@@ -195,10 +197,10 @@ export function repeat(store: PlanningStore, file: string, operator: string, spa
           restoreInputs(plan, previous, run);
           d.sourceId = previous.sourceId;
         }
-        if (previous.legacy) {
-          check(run, 'Update converted reviews from a current run');
+        if (previous.reviewer) {
+          check(run, 'Update reviews from a current run');
           check(!includes.length && d.fields.join(',') === 'repo,pr,head', 'Keep review inputs');
-          d.legacy = previous.legacy;
+          d.reviewer = previous.reviewer;
         }
       }
       compose(
@@ -211,9 +213,9 @@ export function repeat(store: PlanningStore, file: string, operator: string, spa
       );
     } else if (r.action === 'copy') {
       check(selected && selected.spaceId !== space, 'Expected an inherited workflow');
-      if (selected.legacy) {
-        const scope = selected.legacy;
-        check(!items.some((d) => d.spaceId === space && same(d.legacy, scope)), 'Local reviewer already exists');
+      if (selected.reviewer) {
+        const scope = selected.reviewer;
+        check(!items.some((d) => d.spaceId === space && same(d.reviewer, scope)), 'Local reviewer already exists');
       }
       d = { ...selected, spaceId: space, spaceTitle: current.title, id: newId, version: 1 };
       delete d.sourceId;
@@ -224,9 +226,9 @@ export function repeat(store: PlanningStore, file: string, operator: string, spa
     } else {
       check(selected);
       d = selected;
-      if (d.legacy)
+      if (d.reviewer)
         check(
-          repos.some((repo) => repo.toLowerCase() === d.legacy!.repo),
+          repos.some((repo) => repo.toLowerCase() === d.reviewer!.repo),
           'Expected a registered repository',
         );
     }

@@ -1,6 +1,6 @@
 ---
 name: ledger-everywhere
-description: Use for “on-call round” requests, teaching and recalling operator preferences and for making tasks repeatable, finding workflows, starting or resuming runs and converting Ledger PR workflows, and for “continue working on Ledger v2”, “what were we doing yesterday?” about Ledger work, numbered canvas targeting, selected tasks, task lookup, creating child tasks, adding checklist items, renaming selected tasks and task usage and space switching. Check the installed profile before editing.
+description: Use for “on-call round” requests, teaching and recalling operator preferences and for making tasks repeatable, finding workflows, starting or resuming runs and managing PR review trees, and for “continue working on Ledger v2”, “what were we doing yesterday?” about Ledger work, numbered canvas targeting, selected tasks, task lookup, creating child tasks, adding checklist items, renaming selected tasks and task usage and space switching. Check the installed profile before editing.
 ---
 
 # Ledger Everywhere
@@ -471,10 +471,11 @@ Do not save credentials, transcripts or authorisations in a tree.
 4. For an explicit improvement request, compare the edited task tree with
    the previous version using `workflow save TASK_ID '{"id":"ID"}'`.
    Preserve required fields and inclusions. Retire with `workflow retire ID`.
-   No edits to past runs. Old review procedures support read-only
-   `workflow list` and `workflow history REPO ROLE CONTEXT`. Preview conversion
-   with `workflow convert expo/expo reviewer sdk-duty` in the intended space.
-   Review the exact steps and scope. Keep the PR and current head pinned.
+   No edits to past runs. For SDK duty use the registered reviewer tree
+   from the catalog. Keep the PR and current head pinned. A pre-migration
+   offer must be renewed after resuming. Never reuse an old answer.
+   To register a new reviewer tree when none exists, preview
+   `workflow save TASK_ID '{"reviewerRepo":"expo/expo","fields":["repo","pr","head"]}'`.
 
 For **every** change above, first run without confirmation. Show the scope,
 version, inputs, effect and proposed tree or differences. Only on explicit

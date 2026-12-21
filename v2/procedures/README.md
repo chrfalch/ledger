@@ -63,25 +63,20 @@ Never include credentials, private conversations or standing permissions.
 - Use `workflow retire ID` to withdraw a definition. Preserve completed
   runs and review evidence.
 
-## Convert a PR review
+## PR reviews
 
-The old eight-step vocabulary is historical. Keep the existing private
-workflow database for history and unfinished rounds. Inspect the existing
-version before converting it in the intended space.
+A reviewer is an ordinary workflow with a repository binding. Find it
+using `workflow catalog`. Use `workflow runs ID` for runs and versions.
+If a registered repository has no SDK reviewer, preview a new binding
+from an ordinary task tree in the intended space.
 
 ```sh
-ledger-v2 --space sdk-on-call workflow list
-ledger-v2 --space sdk-on-call workflow history expo/expo reviewer sdk-duty
-ledger-v2 --space sdk-on-call workflow convert expo/expo reviewer sdk-duty
+ledger-v2 --space sdk-on-call workflow save TASK_ID '{"reviewerRepo":"expo/expo","fields":["repo","pr","head"]}'
 ```
 
-The first two commands only read legacy records. Conversion previews
-the saved steps in order. For the original SDK duty example, compare
-triage → ask about expo-bot → wait for review → draft review → check
-backport. Confirm only after checking the proposed wording and scope.
-Keep private definitions separate from the ordinary board tasks a run
-will create. Never publish an operator's private instructions without
-consent. Keep reviewer guidance separate from the workflow.
+Choose steps, dependencies and acceptance criteria in the tree. Keep
+guidance separate. A previous fixed-step store is an offline archive.
+The app does not read it or create a replacement.
 
 In a [shared round](../rounds/README.md), show the PR and disclose tree
 creation when offering Workflow or Skip. Resume an existing
@@ -105,4 +100,3 @@ Keep the SQLite file and signing material private. Roll back the server
 and client bundle together and preserve the separate workflow database.
 
 Run disposable tests with `node --import tsx --test v2/procedures/*.test.ts`.
-The original C.3 local CLI and fixtures are for compatibility testing only.

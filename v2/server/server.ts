@@ -22,7 +22,6 @@ import { readFile, realpath } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { resolve, dirname, join } from 'node:path';
 import { preference } from '../preferences/store.js';
-import { workflow } from '../procedures/shared.js';
 import { repeat, markRepeatable } from '../procedures/repeat.js';
 import { PlanningGraphError, type ActivityQuery, type PlanningStore, type SpaceView } from '../core/planning.js';
 import { readUsage } from '../meter/usage-report.js';
@@ -171,11 +170,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
     if (!grantFile) throw new RequestError(503, 'Workflow store unavailable');
     const current = store.listSpaces().find(s => s.id === space);
     if (!current) throw new RequestError(404, 'Unknown space');
-    const file = join(dirname(grantFile), 'workflows.sqlite');
-    const action = (input as { action?: unknown } | null)?.action;
-    return action === 'list' || action === 'history'
-      ? workflow(file, operator, current.repositories ?? [], input)
-      : repeat(store, file, operator, space, input);
+    return repeat(store, operator, space, input);
   }
   function operatorPreferences(space: string, input: unknown) {
     if (!grantFile) throw new RequestError(503, 'Preference store unavailable');
@@ -550,7 +545,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
         };
         const input = JSON.parse(authorize().argument ?? 'null');
         return json(response, 200, await session({store,inboxFile,workFile,handledFile}, previewRound,
-          operator, join(dirname(grantFile), 'workflows.sqlite'), proposals[1], input, authorize));
+          operator, dirname(grantFile), proposals[1], input, authorize));
       }
       if (operatorRoute) {
         return json(response, 200, operatorPreferences(operatorRoute[1], command));

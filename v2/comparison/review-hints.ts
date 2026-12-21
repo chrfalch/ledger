@@ -1,4 +1,4 @@
-// Only short, closed-vocabulary plans are stored. No free-form prompts or executable commands.
+// Offline comparison hints only. Workflow trees have no fixed vocabulary.
 export const steps = {
   'expo-bot': 'Ask before requesting @expo-bot as reviewer',
   'wait-review': 'Check for review updates on request',

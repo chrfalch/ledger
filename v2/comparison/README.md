@@ -59,14 +59,13 @@ const input = {
 }
 ```
 
-- Read the current plan using `ledger-v2 --space SPACE workflow history
-  expo/expo reviewer sdk-duty`. Use a local operator alias in the batch.
+- Read the current plan using `ledger-v2 --space SPACE workflow catalog`. Use a local operator alias in the batch.
   The comparison trusts the caller's approval declaration and aliases.
   It cannot authenticate the operator, verify live versions or detect
   fabricated summaries. The host handles identity and decisions separately.
 - Every run needs the same `scope` string (here `alice/expo/expo/reviewer/sdk-duty`)
   and `workflowVersion` (here `"2"`). Use opaque IDs and labels without spaces.
-  Use only [supported steps](../procedures/steps.ts) in `corrections`, e.g.
+  Use only [comparison hints](review-hints.ts) in `corrections`, e.g.
   `["check-backport"]`. An empty list means no corrections. Never supply
   messages, prompts, GitHub content, credentials or additional fields.
 - Each proposal appends one missing step observed in at least two distinct

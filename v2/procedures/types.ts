@@ -22,7 +22,7 @@ export type Definition = {
   fields: Field[];
   sourceId?: string;
   lineage?: string[];
-  legacy?: Scope & { version: number };
+  reviewer?: Scope & { version?: number };
   retired?: boolean;
   includes: { id: string; version: number; title: string }[];
 };
@@ -39,8 +39,7 @@ export type Run = {
   plan: Blueprint;
 };
 export type Change =
-  | { action: 'save'; taskId: string; id?: string; fields?: Field[]; includes?: string[] }
-  | { action: 'convert'; repo: string; role: string; context: string }
+  | { action: 'save'; taskId: string; id?: string; fields?: Field[]; includes?: string[]; reviewerRepo?: string }
   | { action: 'copy' | 'retire'; id: string }
   | { action: 'start'; id: string; inputs: Binding };
 export type RepeatRequest =
@@ -54,4 +53,4 @@ export type Preview = {
   notice: string;
   inputs?: Binding;
 };
-export type Catalog = { items: Definition[]; legacy: (Scope & { version: number; steps: string[] })[] };
+export type Catalog = { items: Definition[] };

@@ -1,4 +1,4 @@
-# Ledger Everywhere 0.29.0
+# Ledger Everywhere 0.30.0
 
 Before creating or updating a tree, compare the [six planning examples](../canvas/graphExamples.md)
 with the requested outcome. Use `create-tree --dry-run` or `update-tree --dry-run`.
@@ -182,9 +182,7 @@ ledger-v2 --space ledger workflow runs ID
 
 Preview `workflow save TASK_ID` on an ordinary task tree. For machine-bound
 cleanup, add `'{"fields":["machine"]}'` after the task ID. Preview a new
-run with `workflow start ID '{"machine":"MBP M4 Max"}'`. For a legacy SDK
-reviewer, preview `workflow convert expo/expo reviewer sdk-duty` in its
-intended space. Only after approval of each preview repeat that exact
+run with `workflow start ID '{"machine":"MBP M4 Max"}'`. Use the registered reviewer tree for SDK duty. Only after approval of each preview repeat that exact
 command with `--confirm DIGEST`. Starting creates tasks. It grants no
 execution permissions. Resume an existing run via `plan-tree TASK_ID`.
 
@@ -194,8 +192,8 @@ Use Node 22+ on a trusted operator account with Tailscale access to the
 canvas. From this directory, package the release with
 
 ```sh
-COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.29.0.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs skill/SKILL.md README.md PILOT.md
-shasum -a 256 ledger-everywhere-0.29.0.tgz
+COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.30.0.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs skill/SKILL.md README.md PILOT.md
+shasum -a 256 ledger-everywhere-0.30.0.tgz
 ```
 
 Transfer the archive privately. Compare its SHA-256 with the approved

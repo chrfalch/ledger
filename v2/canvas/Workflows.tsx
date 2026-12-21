@@ -11,7 +11,7 @@ const hints: Record<Field, string> = {
   machine: 'MBP M4 Max', repo: 'owner/repository', pr: 'https://github.com/owner/repository/pull/123',
   head: '40 lowercase hexadecimal characters', package: '@scope/package', version: '1.2.3', branch: 'main',
 };
-const confirmLabel = { save: 'Save workflow', copy: 'Make local copy', start: 'Start run', retire: 'Retire workflow', convert: 'Convert workflow' };
+const confirmLabel = { save: 'Save workflow', copy: 'Make local copy', start: 'Start run', retire: 'Retire workflow' };
 type Props = { spaceId: string; source?: {id:string; title:string}; close: (task: string) => void; changed: () => void };
 type History = { runs: Run[]; versions: Definition[] };
 
@@ -48,31 +48,10 @@ function Outline({ definition: d }: { definition: Definition }) {
   return <section>
     <h3>{d.spaceTitle} · v{d.version}{d.retired && ' · Retired'}</h3>
     {!!d.fields.length && <p>Inputs · {d.fields.map(f => fields[f]).join(', ')}</p>}
-    {d.legacy && <p>{d.legacy.repo} · {d.legacy.role} · {d.legacy.context} · converted from v{d.legacy.version}</p>}
+    {d.reviewer && <p>{d.reviewer.repo} · {d.reviewer.role} · {d.reviewer.context} {d.reviewer.version && '· migrated from v' + d.reviewer.version}</p>}
     {d.includes.map(ref => <p key={ref.id}>Includes {ref.title} · v{ref.version}</p>)}
     <Tree plan={d.plan} />
   </section>;
-}
-
-function LegacyHistory({spaceId,repo,role,context}: {spaceId:string; repo:string; role:string; context:string}) {
-  const [versions, setVersions] = useState<{steps:string[]; version:number}[]>();
-  const [error, setError] = useState('');
-  const [open, setOpen] = useState(false);
-  useEffect(() => {
-    if (!open || versions) return;
-    const controller = new AbortController();
-    setError('');
-    workflowRequest<{history: NonNullable<typeof versions>}>(spaceId,
-      {action:'history',repo,role,context},controller.signal)
-      .then(result => setVersions(result.history))
-      .catch(e => { if (!controller.signal.aborted) setError(e.message); });
-    return () => controller.abort();
-  }, [open,spaceId,repo,role,context,versions]);
-  return <details onToggle={e => setOpen(e.currentTarget.open)}>
-    <summary>PR procedure history</summary>
-    {error && <p role="alert">{error}</p>}
-    {versions?.map(v => <p key={v.version}>v{v.version} · {v.steps.join(' → ')}</p>)}
-  </details>;
 }
 
 export function Workflows({ spaceId, source, close, changed }: Props) {
@@ -116,7 +95,7 @@ export function Workflows({ spaceId, source, close, changed }: Props) {
       const data = await workflowRequest<Catalog>(spaceId, {action:'catalog'}, signal);
       if (signal.aborted) return;
       setCatalog(data);
-      if (fromTask) choose(data.items.find(d => !d.retired && !d.legacy && d.spaceId === spaceId && d.sourceId === source?.id));
+      if (fromTask) choose(data.items.find(d => !d.retired && !d.reviewer && d.spaceId === spaceId && d.sourceId === source?.id));
     });
   }
   useEffect(() => {
@@ -131,7 +110,7 @@ export function Workflows({ spaceId, source, close, changed }: Props) {
   }
   function inspect(d: Definition) {
     choose(d);
-    setInputs(d.legacy ? {repo:d.legacy.repo} : {});
+    setInputs(d.reviewer ? {repo:d.reviewer.repo} : {});
     setEditing(false);
     setHistory(undefined);
     void perform(async signal => {
@@ -171,7 +150,7 @@ export function Workflows({ spaceId, source, close, changed }: Props) {
     {name:'Inherited', items:catalog?.items.filter(d => !d.retired && d.spaceId !== spaceId)},
     {name:'Retired', items:catalog?.items.filter(d => d.retired)},
   ];
-  const others = catalog?.items.filter(d => !d.retired && !d.legacy && d.id !== selected?.id) ?? [];
+  const others = catalog?.items.filter(d => !d.retired && !d.reviewer && d.id !== selected?.id) ?? [];
   return <div className="workflows workflow-body repeatable" ref={body} tabIndex={-1}>
     {message && <p role="status">{message}</p>}
     {error && <><p role="alert">{error}</p><button className="secondary" onClick={() => load(!!source)}>Reload</button></>}
@@ -196,7 +175,7 @@ export function Workflows({ spaceId, source, close, changed }: Props) {
       <label>Destination
         <select value={selected?.id ?? ''} onChange={e => choose(catalog.items.find(d => d.id === e.target.value))}>
           <option value="">New workflow</option>
-          {groups[0].items?.filter(d => !d.legacy).map(d => <option key={d.id} value={d.id}>Update {d.plan.title} · v{d.version}</option>)}
+          {groups[0].items?.filter(d => !d.reviewer).map(d => <option key={d.id} value={d.id}>Update {d.plan.title} · v{d.version}</option>)}
         </select>
       </label>
       <details open={!!required.length}><summary>Ask for inputs at each run</summary>
@@ -218,11 +197,10 @@ export function Workflows({ spaceId, source, close, changed }: Props) {
         ...(selected && {id:selected.id}), fields:required, includes})}>Preview workflow</button>
     </section> : selected ? <>
       <Outline definition={selected} />
-      {selected.legacy && local && <LegacyHistory spaceId={spaceId} {...selected.legacy} />}
       {local && selected.sourceId && <button disabled={busy} onClick={() => close(selected.sourceId!)}>Open source task</button>}
       {!selected.retired && <form onSubmit={e => { e.preventDefault(); preview({action:'start', id:selected.id, inputs}); }}>
         {selected.fields.map(f => <label key={f}>{fields[f]}
-          <input required placeholder={hints[f]} readOnly={f === 'repo' && !!selected.legacy} value={inputs[f] ?? ''} onChange={e => setInputs({...inputs,[f]:e.target.value})} />
+          <input required placeholder={hints[f]} readOnly={f === 'repo' && !!selected.reviewer} value={inputs[f] ?? ''} onChange={e => setInputs({...inputs,[f]:e.target.value})} />
         </label>)}
         <button className="primary" disabled={busy}>Preview run</button>
       </form>}
@@ -250,17 +228,9 @@ export function Workflows({ spaceId, source, close, changed }: Props) {
       {groups.map(({name,items}) => items?.length ? <div key={name} className="repeat-group">
         <h3>{name}</h3>
         {items.map(d => <button key={d.id} className="workflow-row" disabled={busy} onClick={() => inspect(d)}>
-          <b>↻ {d.legacy ? [d.legacy.repo, d.legacy.role, d.legacy.context].join(' · ') : d.plan.title}</b><span>{d.spaceTitle} · v{d.version}</span>
+          <b>↻ {d.reviewer ? [d.reviewer.repo, d.reviewer.role, d.reviewer.context].join(' · ') : d.plan.title}</b><span>{d.spaceTitle} · v{d.version}</span>
         </button>)}
       </div> : null)}
-      {!!catalog.legacy.length && <><h3>PR review procedures</h3>
-        {catalog.legacy.map(({repo,role,context,version,steps}) => <section key={[repo,role,context].join(':')}>
-          <b>{repo} · {role} · {context} · v{version}</b>
-          <p>{steps.join(' → ')}</p>
-          <LegacyHistory spaceId={spaceId} repo={repo} role={role} context={context} />
-          <button disabled={busy} className="secondary" onClick={() => preview({action:'convert',repo,role,context})}>Preview conversion</button>
-        </section>)}
-      </>}
     </>}
   </div>;
 }

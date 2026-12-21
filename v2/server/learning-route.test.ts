@@ -6,7 +6,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { preference } from '../preferences/store.js';
-import { workflow } from '../procedures/shared.js';
 import { openFixture } from './fixture.js';
 import { startFixtureServer } from './server.js';
 
@@ -54,7 +53,7 @@ test('learning routes require the Serve identity, origin, same-host JSON guards 
   const { post } = await setup(t);
   const unavailable = await setup(t, false);
   for (const route of ['operator-preferences', 'workflows']) {
-    const body = route === 'workflows' ? { action: 'list' } : { action: 'history' };
+    const body = route === 'workflows' ? { action: 'catalog' } : { action: 'history' };
     await post(route, body, 403, { 'tailscale-user-login': 'other' });
     await post(route, body, 403, { origin: 'https://other.example' });
     await post(route, body, 403, { host: 'other.example' });
@@ -65,7 +64,7 @@ test('learning routes require the Serve identity, origin, same-host JSON guards 
     await unavailable.post(route, body, 503);
     await post(route, { ...body, operator: 'other' }, 400);
     const invalid = await post(route, { action: 'history', ...(route === 'workflows' ? scope : {}), repo: 'unknown/project' }, 400);
-    assert.equal(invalid.error, 'Expected a registered repository');
+    assert.equal(invalid.error, route === 'workflows' ? 'Invalid workflow arguments' : 'Expected a registered repository');
   }
 });
 
@@ -95,25 +94,9 @@ test('preference previews are scoped, cancellable, and share the CLI operator st
   assert.deepEqual((await post(route, { action: 'history' })).current.values, {});
 });
 
-test('canvas preserves legacy history, rejects old edits and requires a confirmed conversion', async t => {
-  const { post, dir } = await setup(t);
-  const route = 'workflows';
-  const file = join(dir, 'workflows.sqlite');
-  const propose = { ...scope, action: 'propose', steps: ['triage', 'review'] };
-  const { ticket } = workflow(file, operator, [repo], propose);
-  const save = { ...scope, action: 'decide', ticket, answer: 'OK' };
-  workflow(file, operator, [repo], save);
-  const read = { action: 'history', ...scope };
-  const original = workflow(file, operator, [repo], read);
-  for (const edit of [propose, save, { ...scope, action: 'rollback', version: 0 }, { ...scope, action: 'suggest' }])
-    await post(route, edit, 400);
-  const convert = { ...scope, action: 'convert' };
-  const preview = await post(route, convert);
-  assert.deepEqual((await post(route, { action: 'catalog' })).items, []);
-  await post(route, { ...convert, confirm: '0'.repeat(64) }, 409);
-  await post(route, { ...convert, confirm: preview.digest });
-  const catalog = await post(route, { action: 'catalog' });
-  assert.deepEqual(catalog.legacy, []);
-  assert.deepEqual(catalog.items[0].plan.children.map((c: {key:string}) => c.key), propose.steps);
-  assert.deepEqual(await post(route, read), original);
+test('the workflow endpoint rejects all old procedure actions', async t => {
+  const { post } = await setup(t);
+  for (const action of ['list','history','convert','propose','decide','suggest','rollback'])
+    await post('workflows', action==='list'?{action}:{action,...scope},400);
+  assert.deepEqual(await post('workflows',{action:'catalog'}),{items:[]});
 });

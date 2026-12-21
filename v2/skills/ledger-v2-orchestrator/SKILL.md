@@ -35,7 +35,7 @@ A saved procedure, earlier approval or machine name grants no authority.
 Separate cleanup measurement from any deletion. Respect exclusions and
 confirm actual worktree and file lists where required. Check the current PR
 head before continuing review. Keep GitHub actions and CI separately
-authorised. Refer requests to save, convert or improve a workflow to the
+authorised. Refer requests to save or improve a workflow to the
 planning skill for a preview and explicit confirmation.
 
 ## Check the plan before delegation

@@ -17,7 +17,7 @@ async function localPreview(argv: string[]) {
     const sources = {store, inboxFile, workFile: join(dir, 'work-inbox.sqlite')};
     const preview = previewService(sources, hostDiscovery(inboxFile));
     if ('action' in request) return {data: await session(sources, preview,
-      process.env.LEDGER_V2_WORKFLOW_OPERATOR ?? 'operator', join(dir,'workflows.sqlite'), space.id, request)};
+      process.env.LEDGER_V2_WORKFLOW_OPERATOR ?? 'operator', dir, space.id, request)};
     const {repo, since} = request;
     return { data: await preview(space.id, new URLSearchParams({repo, since: String(since)}).toString()) };
   } finally { store.close(); }

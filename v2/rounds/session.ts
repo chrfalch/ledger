@@ -1,13 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { preference } from '../preferences/store.js';
 import type { Sources } from '../server/changes.js';
 import { github } from '../server/github.js';
 import { prSnapshot } from '../follow/merge.js';
 import { access } from '../server/pr-inbox.js';
 import { parseReference } from '../follow/reference.js';
-import { workflow } from '../procedures/shared.js';
-import { steps } from '../procedures/steps.js';
 import { reviewerDefinition, startReviewer } from '../procedures/repeat.js';
 import { inventory } from './inventory.js';
 import { digest } from './preview.js';
@@ -27,9 +25,7 @@ type Round = Omit<Snapshot, 'queue'> & {
   queue: Item[];
   token: string;
   phase: 'additions' | 'next' | 'offered' | 'working' | 'finish';
-  plan:
-    | { definitionId: string; version: number; steps: string[] }
-    | { version: number; steps: (keyof typeof steps)[] };
+  plan: { definitionId: string | null; version: number; steps: string[] };
 };
 type Journal = {
   initial?: number;
@@ -54,7 +50,7 @@ export async function session(
   sources: Sources,
   preview: Preview,
   operator: string,
-  file: string,
+  dataDir: string,
   space: string,
   input: { repo: string; action: string; token?: string },
   authorize = () => {},
@@ -80,12 +76,12 @@ export async function session(
       version: template.version,
       steps: template.retired ? [] : template.plan.children?.map(child => child.title) ?? [template.plan.title],
     };
-    return workflow(file, operator, [repo], { ...reviewer, action: 'history' }).current!;
+    return {definitionId:null,version:0,steps:[]};
   }
   function summary(round: Round, prompt = false) {
     // Resolve guidance for this response only. A resumed round keeps its
     // approved plan and queue, but never retains removed preference text.
-    const result = preference(join(dirname(file), 'operator-preferences.sqlite'), operator, [repo], {
+    const result = preference(join(dataDir, 'operator-preferences.sqlite'), operator, [repo], {
       ...reviewer,
       guidance: true,
       action: 'effective',
@@ -102,7 +98,7 @@ export async function session(
       ...(round.phase === 'working' ? {
         instructions: item?.runTaskId
           ? ['Resume task tree ' + item.runTaskId + ' at the pinned PR head. Check outstanding steps and approvals.']
-          : 'definitionId' in round.plan ? [] : round.plan.steps.map((s) => steps[s]),
+          : ['Finish the already accepted review separately. No task tree was started.'],
       } : {}),
       authority: 'none',
     };
@@ -124,6 +120,15 @@ export async function session(
     valid(token === undefined);
     const prior = store.writeBatch(() => {
       const journal = read();
+      // Replace pre-tree offers only on explicit resume. Keep the frozen
+      // queue and decisions. Old tokens must never authorise tree creation.
+      const active = journal.active;
+      if (active && active.plan.definitionId === undefined) {
+        active.plan = reviewerPlan();
+        if (active.phase === 'offered') active.phase = 'next';
+        active.token = randomUUID();
+        save(journal);
+      }
       if (journal.initial === undefined && journal.through === undefined) {
         journal.initial = Math.max(0, clock() - 86400000);
         save(journal);
@@ -172,6 +177,7 @@ export async function session(
     const journal = read();
     const round = journal.active;
     valid(round && typeof token === 'string' && token === round.token, 'Stale round. Resume the round.');
+    valid(round.plan.definitionId !== undefined || action === 'cancel', 'Stale round. Resume the round.');
     const item = current(round);
     if (action === 'cancel') {
       const unresolved = pending(round).map(({ taskId, url }) => ({ taskId, url }));
@@ -252,17 +258,10 @@ export async function session(
       round.phase = 'offered';
     } else if (item && round.phase === 'offered' && (action === 'skip' || action === 'workflow')) {
       if (action === 'workflow') {
-        valid(round.plan.steps.length, 'No saved SDK reviewer workflow');
-        // Existing private checkpoints keep their original semantics. An
-        // older offer cannot implicitly authorise creation of a board tree.
-        if ('definitionId' in round.plan) {
-          const latest = reviewerDefinition(store, operator, space, repo);
-          valid(latest && !latest.retired && latest.id === round.plan.definitionId &&
-            latest.version === round.plan.version, 'Workflow changed. Cancel and reopen.');
-        } else {
-          const latest = workflow(file, operator, [repo], { ...reviewer, action: 'history' });
-          valid(latest.current?.version === round.plan.version, 'Workflow changed. Cancel and reopen.');
-        }
+        valid(round.plan.definitionId && round.plan.steps.length, 'No saved SDK reviewer workflow');
+        const latest = reviewerDefinition(store, operator, space, repo);
+        valid(latest && !latest.retired && latest.id === round.plan.definitionId &&
+          latest.version === round.plan.version, 'Workflow changed. Cancel and reopen.');
         const record = access(sources.inboxFile, false, (inbox) =>
           inbox.get({ repoId: round.repoId!, number: item.number }),
         );
@@ -274,15 +273,13 @@ export async function session(
             : clock() - round.until <= 15 * 60_000 && clock() >= round.until,
           'PR changed. Cancel and reopen.',
         );
-        if ('definitionId' in round.plan) {
-          valid(item.head && /^[a-f0-9]{40}$/.test(item.head), 'PR changed. Cancel and reopen.');
-          // The run and journal commit under one writer lock. On an
-          // uncertain reply, resume the saved run rather than starting over.
-          const run = startReviewer(store, operator, space, round.plan.definitionId, round.plan.version,
-            { repo, pr: item.url, head: item.head }, 'round-' + digest([scope, token]).slice(0, 32));
-          item.runTaskId = run.taskId;
-          item.runId = run.id;
-        }
+        valid(item.head && /^[a-f0-9]{40}$/.test(item.head), 'PR changed. Cancel and reopen.');
+        // The run and journal commit under one writer lock. On an
+        // uncertain reply, resume the saved run rather than starting over.
+        const run = startReviewer(store, operator, space, round.plan.definitionId, round.plan.version,
+          { repo, pr: item.url, head: item.head }, 'round-' + digest([scope, token]).slice(0, 32));
+        item.runTaskId = run.taskId;
+        item.runId = run.id;
       }
       item.decision = action;
       round.phase = action === 'workflow' ? 'working' : current(round) ? 'next' : 'finish';

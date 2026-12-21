@@ -5,7 +5,6 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { chromium } from 'playwright';
 import { preference } from '../preferences/store.js';
-import { workflow } from '../procedures/shared.js';
 import { openFixture } from '../server/fixture.js';
 import { startFixtureServer } from '../server/server.js';
 
@@ -21,26 +20,10 @@ store.apply({
   repositories: [repo],
 });
 store.apply({action:'create-space',operation:'make-child',spaceId:'child',title:'Child',parentSpaceId:'canvas',repositories:[repo]});
-const scope = { repo, role: 'reviewer', context: 'baseline' };
-function call(action: string, args: object, operator = 'operator') {
-  return workflow(join(dir, 'workflows.sqlite'), operator, [repo], {
-    ...scope,
-    context: operator === 'operator' ? scope.context : 'private',
-    action,
-    ...args,
-  });
-}
-function teach(steps: string[], operator = 'operator') {
-  const result = call('propose', { steps }, operator);
-  assert.ok('ticket' in result);
-  call('decide', { answer: 'OK', ticket: result.ticket }, operator);
-}
-teach(['triage', 'approvals']);
-teach(['check-backport', 'triage']);
-teach(['reply'], 'another');
-const sdk = call('propose', {context: 'sdk-duty', steps: ['triage','expo-bot','wait-review','review','check-backport']});
-assert.ok('ticket' in sdk);
-call('decide', {context:'sdk-duty', answer:'OK',ticket:sdk.ticket});
+store.writeBatch(() => store.appendWorkflow('operator','version','a'.repeat(64),'1',{
+  id:'a'.repeat(64),spaceId:'canvas',spaceTitle:'Canvas',version:1,includes:[],fields:['repo','pr','head'],
+  legacy:{repo,role:'reviewer',context:'sdk-duty',version:1},plan:{key:'r',title:'Review {{pr}}'},
+}));
 const { server, url } = await startFixtureServer(
   store,
   resolve(process.env.CANVAS_DIST ?? 'v2/canvas/dist'),
@@ -73,23 +56,14 @@ try {
     await more.click();
     await page.getByRole('button', { name: 'Preferences & workflows', exact: true }).click();
     await button('Workflows').click();
-    await dialog.getByText('PR review procedures', {exact:true}).waitFor();
+    await dialog.locator('.workflow-body').waitFor();
   }
   await page.goto(url + '/#canvas');
   await more.waitFor();
   assert.equal(calls, 0);
   await open();
   assert.doesNotMatch(await dialog.innerText(), /private/);
-  const baseline = dialog.locator('section').filter({hasText:'baseline'});
-  await baseline.getByText('PR procedure history').click();
-  await baseline.getByText('v1 · triage → approvals').waitFor();
-  await dialog.locator('section').filter({hasText:'sdk-duty'}).getByRole('button',{name:'Preview conversion'}).click();
-  await button('Convert workflow').waitFor();
-  await dialog.getByText('Triage the PR',{exact:true}).waitFor();
-  await button('Cancel').click();
-  await dialog.locator('section').filter({hasText:'sdk-duty'}).getByRole('button',{name:'Preview conversion'}).click();
-  await button('Convert workflow').click();
-  await dialog.locator('.workflow-row').first().waitFor();
+  assert.equal(await dialog.getByText('PR review procedures').count(),0);
   await page.keyboard.press('Escape');
   await dialog.waitFor({ state: 'hidden' });
   await more.and(page.locator(':focus')).waitFor();

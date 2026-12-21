@@ -4,7 +4,6 @@ import { applyPrEdit, inspectPrLinks, reconcile } from './pr-links.js';
 import { stageRequest } from '../migration/stage-request.js';
 import { stagedHistory } from '../migration/history.js';
 import { github } from '../server/github.js';
-import { workflow } from '../procedures/shared.js';
 import { repeat } from '../procedures/repeat.js';
 import { preference } from '../preferences/store.js';
 import { githubArgs, githubWait, githubRetry, GITHUB_WAIT_MS, workflowArgs, schema, preferenceArgs, publishPreferences } from '../everywhere/client.mjs';
@@ -453,6 +452,10 @@ export function runLocal(
       revision = value === '0' ? 0 : parsePositiveInt(value, '--revision');
       continue;
     }
+    if (!stopFlags && token === '--confirm' && positionals[0] === 'workflow') {
+      positionals.push(token);
+      continue;
+    }
     if (!stopFlags && token === '--commit' && positionals[0] === 'import-v1') {
       positionals.push(token);
       continue;
@@ -479,14 +482,10 @@ export function runLocal(
     if (!spaceOverride || canvasRef || limit || before || revision !== undefined || dryRun)
       throw Error('Expected --space SPACE workflow ACTION');
     const input = workflowArgs(args);
-    const legacy = input.action === 'list' || input.action === 'history';
-    const store = legacy ? PlanningStore.openReadOnly(file) : PlanningStore.open(file);
+    const store = PlanningStore.open(file);
     try {
       const space = resolveSpace(store, spaceOverride);
-      const procedures = join(dirname(file), 'workflows.sqlite');
-      const operator = env.LEDGER_V2_WORKFLOW_OPERATOR ?? 'operator';
-      return { data: legacy ? workflow(procedures, operator, space.repositories ?? [], input)
-        : repeat(store, procedures, operator, space.id, input) };
+      return { data: repeat(store, env.LEDGER_V2_WORKFLOW_OPERATOR ?? 'operator', space.id, input) };
     } finally { store.close(); }
   }
   const registration = githubWait(positionals, dryRun);

@@ -7,7 +7,6 @@ import test from 'node:test';
 import { PlanningStore } from '../core/planning.js';
 import { startFixtureServer } from '../server/server.js';
 import { runLocal } from '../client/workspace.js';
-import { workflow } from '../procedures/shared.js';
 const { dispatch, schema, workflowArgs } = await import(new URL('./client.mjs', import.meta.url).href);
 
 test('workflow discovery and preview parsing are offline and reject hidden confirmations', () => {
@@ -22,7 +21,7 @@ test('workflow discovery and preview parsing are offline and reject hidden confi
   assert.deepEqual(workflowArgs(['save', 'base', JSON.stringify(options)]), { action: 'save', taskId: 'base', ...options });
   assert.deepEqual(workflowArgs(['start', id, '{}']), { action: 'start', id, inputs: {} });
   for (const args of [
-    ['list', 'x'], ['history'], ['catalog', '--confirm', confirm], ['runs', id, '--confirm', confirm],
+    ['list'], ['history','a/b','a','b'], ['convert','a/b','a','b'], ['catalog', '--confirm', confirm], ['runs', id, '--confirm', confirm],
     ['propose', 'a/b', 'a', 'b', 'review'], ['suggest', 'a/b', 'a', 'b', 'a/b#1', 'a'.repeat(40)],
     ['rollback', 'a/b', 'a', 'b', '0'], ['decide', 'a/b', 'a', 'b', 'ticket', 'OK'],
     ['save', 'base', JSON.stringify({ confirm })], ['save', 'base', '{"action":"retire"}'],
@@ -32,7 +31,7 @@ test('workflow discovery and preview parsing are offline and reject hidden confi
   ]) assert.throws(() => workflowArgs(args), /Expected workflow/);
 });
 
-test('two signed installations share conversion, save and start previews with the host', async (t) => {
+test('two signed installations share save and start previews with the host', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'workflow-host-'));
   const file = join(dir, 'planning.sqlite'),
     grant = join(dir, 'grants.json');
@@ -111,42 +110,16 @@ test('two signed installations share conversion, save and start previews with th
   );
   await assert.rejects(prefs('one', '--space', 'sdk', 'prefs', 'team/project', 'preview-install'), /Expected/);
   await assert.rejects(prefs('one', 'prefs', 'global', 'propose', 'questions', 'widget'), /No preference change/);
-  const scope = ['team/project', 'reviewer', 'sdk-duty'];
-  const legacy = (input: object) => workflow(join(dir, 'workflows.sqlite'), 'operator', [scope[0]], {
-    repo: scope[0], role: scope[1], context: scope[2], ...input,
-  });
-  const list = async (space: string) =>
-    (
-      await fetch(url + '/api/spaces/' + space + '/workflows', {
-        method: 'POST',
-        headers: { origin: url, 'content-type': 'application/json', 'x-ledger-fixture': '1' },
-        body: JSON.stringify({ action: 'list' }),
-      })
-    ).json();
-  assert.deepEqual(await list('sdk'), { items: [] });
-  await assert.rejects(one('history', 'other/repo', 'reviewer', 'sdk-duty'), /registered repository/);
-  const draft = legacy({ action: 'propose', steps: ['triage', 'check-backport'] });
-  legacy({ action: 'decide', ticket: draft.ticket, answer: 'OK' });
-  assert.equal((await one('list')).items[0].version, 1);
-  assert.deepEqual(await list('other'), { items: [] });
-  assert.deepEqual(runLocal([file, '--space', 'sdk', 'workflow', 'history', ...scope], {}), {
-    data: await two('history', ...scope),
-  });
-  const conversion = await one('convert', ...scope);
-  assert.equal((await two('catalog')).legacy.length, 1);
-  const converted = await two('convert', ...scope, '--confirm', conversion.digest);
-  assert.equal(converted.definition.legacy.version, 1);
-  assert.equal((await one('catalog')).legacy.length, 0);
-  assert.equal((await one('history', ...scope)).current.version, 1);
-
   store.createAndPlace(
     { action: 'create', operation: 'create-base', id: 'base', kind: 'task', title: 'Clean {{machine}}' },
     'sdk', 'place-base',
   );
   const options = JSON.stringify({ fields: ['machine'] });
   const preview = await one('save', 'base', options);
-  assert.equal((await two('catalog')).items.length, 1);
+  assert.equal((await two('catalog')).items.length, 0);
   const { definition } = await two('save', 'base', options, '--confirm', preview.digest);
+  const local = runLocal([file, '--space', 'sdk', 'workflow', 'save', 'base', options, '--confirm', preview.digest], {});
+  assert.deepEqual(local, {data:{definition,run:undefined}});
   const inputs = JSON.stringify({ machine: 'mini' });
   const start = await two('start', definition.id, inputs);
   assert.deepEqual((await one('runs', definition.id)).runs, []);
@@ -158,7 +131,17 @@ test('two signed installations share conversion, save and start previews with th
   assert.equal(history.runs.length, 1);
   assert.equal(history.runs[0].taskId, run.taskId);
   assert.equal(history.versions.length, 1);
+  const reviewer = JSON.stringify({reviewerRepo:'team/project',fields:['repo','pr','head']});
+  store.createAndPlace(
+    { action: 'create', operation: 'create-review', id: 'review', kind: 'task', title: 'Inspect {{pr}}' },
+    'sdk', 'place-review',
+  );
+  const reviewPreview = await one('save', 'review', reviewer);
+  assert.equal(reviewPreview.definition.reviewer.repo,'team/project');
+  await two('save','review',reviewer,'--confirm',reviewPreview.digest);
+  await assert.rejects(one('save','review',JSON.stringify({reviewerRepo:'other/repo'})), /already has/);
+  assert.equal((await two('catalog')).items.length,2);
   writeFileSync(grant, '{}');
-  await assert.rejects(two('list'), /403/);
+  await assert.rejects(two('catalog'), /403/);
   await assert.rejects(prefs('two', 'prefs', 'global', 'history'), /403/);
 });

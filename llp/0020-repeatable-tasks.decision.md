@@ -39,3 +39,15 @@ check. Bind the PR and current head on each run. Keep Workflow / Skip,
 guidance, stale-head checks and independent action confirmations. Replaying
 a selection cannot create duplicate trees. Retire legacy editing once the
 replacement is available. No speculative data deletion.
+
+## After migration
+
+Task trees are the only active workflow model. Keep old receipts and
+versions in a private offline archive. Use the workflow ID for history.
+The SDK reviewer binding pins the repository, PR and head on a normal
+tree. A new reviewer can be registered from any suitable task tree.
+Retirement never falls back to a fixed procedure.
+
+On explicit resume, keep an older round’s queue, decisions and cutoff.
+Rotate its token and return an outstanding offer to the queue for a
+fresh choice. No earlier decision authorises task creation.

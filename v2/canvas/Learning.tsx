@@ -2,8 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { rules } from '../preferences/rules';
 import { Guidance } from './Guidance';
-import { operatorPreferencesRequest, workflowRequest, type WorkflowScope } from './api';
+import { operatorPreferencesRequest, workflowRequest } from './api';
 import { Icon } from './icons';
+import type { Catalog, Scope as WorkflowScope } from '../procedures/types.js';
 import { Workflows } from './Workflows';
 import './learning.css';
 
@@ -86,9 +87,14 @@ function Preferences({ spaceId, repositories, guidance }: Omit<Props, 'close'> &
   useEffect(() => {
     if (!guidance || !repositories.length) return;
     const controller = new AbortController();
-    workflowRequest<{ items: WorkflowScope[] }>(spaceId, { action: 'list' }, controller.signal)
+    workflowRequest<Catalog>(spaceId, { action: 'catalog' }, controller.signal)
       .then(({ items }) => {
-        if (!controller.signal.aborted) setTargets(items);
+        const targets = new Map<string, WorkflowScope>();
+        for (const {reviewer,retired} of items) {
+          if (reviewer && !retired && repositories.includes(reviewer.repo))
+            targets.set(JSON.stringify([reviewer.repo,reviewer.role,reviewer.context]), reviewer);
+        }
+        if (!controller.signal.aborted) setTargets([...targets.values()]);
       })
       .catch(() => {
         if (!controller.signal.aborted) setTargetError(true);

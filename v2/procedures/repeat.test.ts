@@ -22,7 +22,7 @@ function fixture(t: TestContext) {
     { key: 'a', title: 'Clean {{machine}}', children: [{ key: 'b', title: 'Measure' }] },
     'seed',
   );
-  const call = (r: RepeatRequest, space = 'home', operator = 'me') => repeat(store, '', operator, space, r);
+  const call = (r: RepeatRequest, space = 'home', operator = 'me') => repeat(store, operator, space, r);
   const preview = (r: Change, space = 'home') => call(r, space) as Preview;
   const confirm = (r: Change, space = 'home', digest = preview(r, space).digest) =>
     call({ ...r, confirm: digest }, space) as { definition: Definition; run: Run };

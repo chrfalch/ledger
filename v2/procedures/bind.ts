@@ -56,7 +56,7 @@ export function bind(def: Definition, inputs: Binding) {
   }
   if (inputs.repo && inputs.pr && parseReference(inputs.pr).repo !== inputs.repo.toLowerCase())
     throw Error('Different repository');
-  if (def.legacy && inputs.repo?.toLowerCase() !== def.legacy.repo) throw Error('Different repository');
+  if (def.reviewer && inputs.repo?.toLowerCase() !== def.reviewer.repo) throw Error('Different repository');
   const plan = structuredClone(def.plan);
   mapText(plan, (text) => text.replace(variable, (_, field: Field) => inputs[field]!));
   if (def.fields.length) {
@@ -90,7 +90,7 @@ export function compose(def: Definition, children: Definition[]) {
   if (children.length) rekey(def.plan, 'base-');
   for (const c of children) {
     if (c.id === def.id || c.lineage?.includes(def.id)) throw Error('Workflow reference cycle');
-    if (c.legacy) throw Error('Keep PR review workflows bound to their own target');
+    if (c.reviewer) throw Error('Keep PR review workflows bound to their own target');
     ancestry.add(c.id);
     c.lineage?.forEach((a) => ancestry.add(a));
     const nested = structuredClone(c.plan);
