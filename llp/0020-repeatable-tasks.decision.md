@@ -51,3 +51,31 @@ Retirement never falls back to a fixed procedure.
 On explicit resume, keep an older round’s queue, decisions and cutoff.
 Rotate its token and return an outstanding offer to the queue for a
 fresh choice. No earlier decision authorises task creation.
+
+## C.13 · Conditional steps
+
+An optional rule on a task describes when the step applies and who decides.
+Workflow definitions store rules only. Each run starts with fresh decisions
+on its own task IDs. Keep ordinary tasks unchanged. Show the rule in previews
+and make pending decisions, waits and skips visible on the canvas and to
+agents. A condition is descriptive data, never an executable expression.
+
+- Ledger evaluates a named signal against linked evidence on the run task.
+  Missing, ambiguous, stale or inconclusive evidence stays pending. Never
+  assume that an open PR will not merge or an unpublished version will never
+  appear. Use existing observations without extra polling. On the normal
+  host tick, record a conclusive skip for a PR closed without meeting the
+  condition. A recorded skip stays final for that run. A changed PR head
+  requires fresh approval. Shared placements direct decisions back to the
+  original space without disclosing the operator’s answer.
+- Agents may resolve agent judgement with a recorded reason. Operators can
+  resolve human decisions in the canvas. Never trust a caller-supplied actor.
+- Approval is independent of applicability. Declining leaves a wait. Explicit
+  skipping needs its own reason. An approval records a planning decision only
+  and grants no tool permissions or authorisation for external actions.
+- Pending and waiting steps cannot be reported as done. A skipped step
+  satisfies its parent and dependents without claiming verification. Retain
+  the reason and keep the decision local to this run. Recheck prerequisites,
+  the task revision and evidence on confirmation. Reject stale answers.
+- Test Disk cleanup and SDK review patterns on disposable data. Leave saved
+  definitions and existing runs untouched until an explicit update is approved.

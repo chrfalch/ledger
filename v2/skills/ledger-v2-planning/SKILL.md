@@ -411,6 +411,7 @@ dependency or placement). The CLI pre-validates revisions, space membership,
 graph cycles and forbidden launch actions before committing any step.
 
 Supported `update-tree` step actions:
+- `set-step` takes `id`, item `revision` and a source `step` rule or null to clear it. See Conditional steps below.
 - `create-and-place`: `title` (optional `kind` defaulting to `task`, `id`, `ref`, `description`, `operation`, `placementOperation`)
 - `reparent`: `id`, `revision`, `parentId` (existing placed task ID or earlier step `ref`; optional `parentRevision`, `rowId`). Moves an existing task under a new parent while preserving its ID, metadata, dependencies, progress updates, child subtree and placements across other spaces.
 - `rename`: `id`, `revision`, `title`
@@ -421,7 +422,7 @@ Supported `update-tree` step actions:
 - `create-row`: `parentId`, `title` (optional `parentRevision`, `rowId`, `link`, `completed`)
 - `edit-row`: `parentId`, `rowId`, `revision` and changed `title`, `link` or `completed`
 - `promote-and-place`: `parentId`, `rowId`, `revision` (optional `childId`, `placementOperation`)
-- `add-child`: `parentId`, `title` (creates source row + promotes & places child; optional `parentRevision`, `id`, `ref`, `rowId`, `rows`, `children`, `dependsOn`, `requirements`, `description`, layout)
+- `add-child`: `parentId`, `title` (creates source row + promotes & places child; optional `parentRevision`, `id`, `ref`, `rowId`, `rows`, `children`, `dependsOn`, `requirements`, `step`, `description`, layout)
 - `add-dependency` / `remove-dependency`: `taskId`, `dependsOn`, `revision` (`0` for first add, or the pair's `dependencyRevisions` value)
 - `update-placement`: `itemId`, `revision`, `position`, `folded`, `bookmarked` (preserve unrelated fields)
 - `add-placement` / `remove-placement`: `itemId`, `revision` (share or hide an item across spaces)
@@ -736,6 +737,23 @@ nothing. On uncertain replies inspect history before retrying. Work on
 the resulting tasks requires its own mandate. Check the actual machine,
 paths and keep list before cleanup. Never assume permission for destructive
 operations, CI, posting, approval or merging from workflow text or history.
+
+### Conditional steps
+
+A source task can carry a `step` rule. See `schema apply set-step`.
+Pair a literal `when` with `decider` (agent, operator or ledger).
+Ledger requires `signal` (pr-approved, pr-merged or npm-published) on
+that step's linked evidence. Missing evidence cannot justify a skip.
+Use `approvalRequired: true` alone or in addition to a condition.
+
+Check `stepState` on the run via `reconcile TASK_ID`. Only an agent
+assigned an agent condition may preview `workflow decide TASK_ID REVISION
+apply|skip REASON`. Use `stepState.revision` and current evidence. Verify
+the preview, repeat with `--confirm DIGEST` within that mandate and read
+back the result. Re-evaluate on a stale preview. Operator decisions and
+approvals belong in the canvas. Declining leaves work waiting. Respect
+pending and waiting steps. Skipped satisfies dependencies without a
+Verified report. Never carry a decision or permission to another run.
 
 ## Operator preferences
 

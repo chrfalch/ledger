@@ -6,7 +6,7 @@ type Entry = SpaceView['entries'][number];
 export function stateLabel(entry: Entry) {
   if (!readyForVerification(entry)) return displayStage(entry) ?? 'Planned';
   const progress = entry.childrenProgress;
-  return usesChildProgress(entry) && progress && progress.verified < progress.total
+  return usesChildProgress(entry) && progress && progress.verified + (progress.skipped ?? 0) < progress.total
     ? 'Child ready for verification' : 'Ready for verification';
 }
 

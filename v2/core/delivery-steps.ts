@@ -6,7 +6,7 @@ import type { Update } from './progress.js';
 type Entry = SpaceView['entries'][number];
 type State = DeliveryStep['state'];
 type Evidence = { state: State; label: string; reason: string };
-type TaskStage = (id: string) => Update['stage'] | undefined;
+type TaskStage = (id: string) => Update['stage'] | 'Skipped' | undefined;
 
 // Resolve a delivery link independently of its owning task. Requiring another
 // task's merge does not require its other work, or its local handoff.
@@ -94,7 +94,7 @@ export function deliveryResolver(rules: Rule[], entries: Map<string, Entry>, lin
   function prerequisite(target: Target, taskStage: TaskStage): State {
     if (target.type === 'task') {
       const stage = taskStage(target.taskId);
-      return stage === 'Verified' ? 'satisfied' : stage === 'Blocked' || stage === 'Abandoned' ? 'blocked' : 'waiting';
+      return stage === 'Verified' || stage === 'Skipped' ? 'satisfied' : stage === 'Blocked' || stage === 'Abandoned' ? 'blocked' : 'waiting';
     }
     const key = targetKey(target);
     const rule = byKey.get(key);

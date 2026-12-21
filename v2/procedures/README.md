@@ -63,6 +63,53 @@ Never include credentials, private conversations or standing permissions.
 - Use `workflow retire ID` to withdraw a definition. Preserve completed
   runs and review evidence.
 
+## Conditional steps
+
+Set a rule on the source task before saving the workflow. The rule is
+copied into new runs. Decisions, evidence and approvals stay in the run
+where they were recorded. Removing a source rule uses `set-step` with
+`step: null`. For schema details, use `ledger-v2 schema apply set-step`.
+
+For example, a cleanup run may include a child that applies only when
+there are inactive worktrees. An agent can decide whether candidates
+exist. The operator separately reviews the exact list before deletion.
+
+```json
+{
+  "title": "Prune inactive worktrees",
+  "step": {
+    "when": "There are inactive worktrees eligible for removal",
+    "decider": "agent",
+    "approvalRequired": true
+  }
+}
+```
+
+On the run task, read `stepState.revision` from `reconcile`. An agent
+assigned to evaluate this condition can preview a decision using current
+evidence. For example, after inspecting the target and finding no candidates,
+with revision 0, use
+
+```sh
+ledger-v2 --space ledger workflow decide TASK_ID 0 skip "No eligible worktrees found"
+```
+
+Check the preview and repeat it with `--confirm DIGEST` only within the
+agent's decision mandate. Reconcile again after the write. A stale preview
+requires a fresh evaluation. An explicit skip satisfies prerequisites
+without claiming work was done. If candidates exist, use `apply`. The
+step then waits for operator approval in the canvas. Declining leaves it
+waiting. Approval alone grants no permission to delete anything.
+
+- For human judgement use `decider: "operator"` with `when`. For an
+  unconditional approval checkpoint use only `approvalRequired: true`.
+- For Ledger use `decider: "ledger"`, a literal `when` and one named
+  signal from `pr-approved`, `pr-merged`, or `npm-published`. Check the
+  linked evidence on the run task. Missing or stale evidence cannot
+  justify skipping. A PR closed without satisfying its condition can be
+  skipped automatically at the next host check. A recorded skip is final
+  for this run. Conditions never run commands or expand inputs.
+
 ## PR reviews
 
 A reviewer is an ordinary workflow with a repository binding. Find it

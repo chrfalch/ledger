@@ -1,4 +1,4 @@
-# Ledger Everywhere 0.30.0
+# Ledger Everywhere 0.31.0
 
 Before creating or updating a tree, compare the [six planning examples](../canvas/graphExamples.md)
 with the requested outcome. Use `create-tree --dry-run` or `update-tree --dry-run`.
@@ -192,8 +192,8 @@ Use Node 22+ on a trusted operator account with Tailscale access to the
 canvas. From this directory, package the release with
 
 ```sh
-COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.30.0.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs skill/SKILL.md README.md PILOT.md
-shasum -a 256 ledger-everywhere-0.30.0.tgz
+COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.31.0.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs skill/SKILL.md README.md PILOT.md
+shasum -a 256 ledger-everywhere-0.31.0.tgz
 ```
 
 Transfer the archive privately. Compare its SHA-256 with the approved
@@ -211,6 +211,14 @@ The command and both skill links follow a shared current pointer under
 ~/.local/share/ledger-everywhere. The installer refuses conflicting files.
 It leaves earlier local planning skills and Quick Work alone. Check for
 overlapping instructions when qualifying each harness.
+
+## Conditional work
+
+Use `schema apply set-step` to author workflow rules and `schema workflow`
+for run decisions. Check `reconcile TASK_ID` for step state and revision.
+Agents can evaluate only assigned agent conditions. The canvas handles
+operator choices and approvals. Declining leaves the task waiting.
+See [conditional steps](../procedures/README.md#conditional-steps).
 
 ## Verify or revert
 

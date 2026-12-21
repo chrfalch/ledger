@@ -679,6 +679,16 @@ Follow [LLP 0020](0020-repeatable-tasks.decision.md).
 - **C.12.5** Ship portable commands and guidance. Expose the same guarded operations through the planner and signed client.
 - **C.12.6** Qualify both examples and migration. Rehearse Disk cleanup and SDK review without executing either. Verify tests and reconcile.
 
+#### C.13 · Conditional steps
+
+Follow [LLP 0020](0020-repeatable-tasks.decision.md#c13--conditional-steps).
+
+- **C.13.1** Project conditional steps through completion and prerequisites. Skipped satisfies dependencies and parents without a Verified report. Waiting cannot bypass approval.
+- **C.13.2** Preserve rules in fresh runs and expose agent commands. Tree round trips preserve only rules. Planner and signed clients show and decide permitted conditions.
+- **C.13.3** Show rules, decisions and skipped steps in the canvas. Edit rules inline, inspect conditions and decide with a reason. Show skipped separately.
+- **C.13.4** Record scoped decisions and evaluate linked evidence. Require the correct decision maker, fresh preview and explicit approval. Unknown evidence remains pending.
+- **C.13.5** Qualify conditional workflows and reconcile the rollout. Test the two patterns on disposable data. Type checks, fast suite and browser checks pass.
+
 ### D · Distributed coordination
 
 Test E8 ownership first, then D.1–D.3 together with two independent

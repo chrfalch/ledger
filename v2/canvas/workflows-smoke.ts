@@ -70,10 +70,19 @@ try {
   await page.setViewportSize({ width: 360, height: 740 });
   await page.goto(url + '/#canvas?task=keyboard');
   await page.getByRole('button',{ name:'More task actions' }).click();
+  await page.getByRole('button',{name:'Add step rule'}).click();
+  const step = page.locator('.workflow-step');
+  const act = (name: string) => step.getByRole('button',{name,exact:true}).click();
+  await step.getByLabel('Applies when').fill('Testing is requested');
+  await step.getByRole('checkbox').check();
+  await act('Save step');
+  await step.getByText(/Testing is requested/).waitFor();
+  await page.getByRole('button',{ name:'More task actions' }).click();
   await page.getByRole('button',{ name:'Make repeatable' }).click();
   await dialog.getByText('Ask for inputs at each run').click();
   await dialog.getByLabel('Target machine').check();
   await button('Preview workflow').click();
+  await dialog.locator('.step-outline').filter({hasText:'Testing is requested'}).first().waitFor();
   await button('Save workflow').click();
   const keyboard = dialog.locator('.workflow-row').filter({hasText:'Add keyboard navigation'});
   await keyboard.click();
@@ -86,6 +95,23 @@ try {
   await dialog.waitFor({state:'hidden'});
   await page.waitForFunction(() => location.hash.includes('?task=') && !location.hash.includes('keyboard'));
   assert.equal(store.view('canvas')!.entries.length, before + 1);
+  await page.locator('.workflow-step[data-status=pending]').waitFor();
+  assert.equal(await step.getByRole('button',{name:'Edit workflow step'}).count(),0);
+  async function decide(name: string, reason: string) {
+    await act(name);
+    await step.getByLabel('Reason').fill(reason);
+    await act('Preview decision');
+    await step.locator("p").filter({hasText:reason}).waitFor();
+    await act('Confirm decision');
+  }
+  await decide('Applies','Operator requested testing');
+  await page.locator('.workflow-step[data-status=waiting]').waitFor();
+  await decide('Decline and wait','Hold for the lab');
+  await step.getByText('Approval declined · Waiting').waitFor();
+  assert.ok(await step.evaluate(el => el.scrollWidth <= el.clientWidth));
+  await decide('Skip step','No longer needed');
+  await page.locator('.workflow-step[data-status=skipped]').waitFor();
+  await page.locator('.card.state-skipped').first().waitFor({state:'attached'});
   await page.keyboard.press('Escape');
   await page.locator('.item-sheet').waitFor({state:'hidden'});
   await more.waitFor();

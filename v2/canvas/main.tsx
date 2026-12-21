@@ -143,9 +143,14 @@ function App() {
         setLive(false);
         const value = saved ?? { collapsed: false, states: [...defaultStates] };
         preferences.current = saved === undefined || !nextSpace ? null : { space: nextSpace, value };
-        // Legacy unfiltered views included every state available before Waiting.
-        setFilter(saved && !saved.stateVersion && saved.states.length === defaultStates.length - 1 && !saved.states.includes('waiting')
-          ? defaultStates : cardStates.filter(s => value.states.includes(s)));
+        // Extend prior defaults while preserving explicitly narrowed filters.
+        const states = new Set(value.states);
+        if (saved && saved.stateVersion !== 3 && defaultStates.every(s =>
+          s === 'skipped' || (!saved.stateVersion && s === 'waiting') || states.has(s))) {
+          states.add('skipped');
+          if (!saved.stateVersion) states.add('waiting');
+        }
+        setFilter(cardStates.filter(s => states.has(s)));
         setRelated(snapshot.view?.entries.find(e => e.item.id === value.related)?.item.id);
         // Only resume on entry. Following history back to the bare current
         // space dismisses the sheet. A specific link always wins, even if stale.
@@ -210,7 +215,8 @@ function App() {
     const old = active.value;
     const changedGraph = old.related !== related || old.states.join() !== filter.join();
     if (!changedGraph && old.panel === drawer && old.selected === detailId) return;
-    active.value = { ...old, stateVersion: 2, collapsed: old.collapsed, states: [...filter], related, selected: detailId, panel: drawer,
+    active.value = { ...old, stateVersion: 3, collapsed: old.collapsed, states: [...filter], related, selected: detailId, panel: drawer,
+      filterLayout: changedGraph ? undefined : old.filterLayout,
       flowCamera: old.related !== related ? undefined : old.flowCamera };
     savePreferences(active.space, active.value);
   }, [space?.id, filter, related, drawer, detailId]);
@@ -287,7 +293,7 @@ function App() {
         completed++;
       }
       const keepDetails = panel?.type === 'details' && ('taskId' in first ||
-        first.action === 'set-requirements' || first.action === 'set-description' ||
+        first.action === 'set-step' || first.action === 'set-requirements' || first.action === 'set-description' ||
         first.action === 'add-placement' || first.action === 'rename' || first.action === 'create-row' ||
         first.action === 'update-placement' || first.action === 'edit-row' || first.action === 'delete-row' || first.action === 'promote-and-place') ? panel.id : undefined;
       if (!keepDetails) setPanel(undefined);

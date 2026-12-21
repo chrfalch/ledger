@@ -1,0 +1,29 @@
+.workflow-step {
+  display: grid; gap: 6px; padding: 12px 14px; border-radius: 12px;
+  background: var(--surface-muted); border: 1px solid var(--border-strong);
+  font-size: 14px; line-height: 1.45; overflow-wrap: anywhere;
+}
+.workflow-step[data-status="waiting"], .workflow-step[data-status="pending"] {
+  border-inline-start: 4px solid var(--waiting);
+}
+.workflow-step p { margin: 0; }
+.workflow-step small { color: var(--muted); font-size: 13px; }
+.workflow-step fieldset {
+  border: 0; margin: 0; padding: 0; min-inline-size: 0; display: grid; gap: 10px;
+}
+.workflow-step legend { font-weight: 600; margin-bottom: 8px; }
+.workflow-step label { display: grid; gap: 5px; font-size: 14px; }
+.workflow-step :is(textarea,select) { width: 100%; min-width: 0; font-size: 16px; min-height: 44px; }
+.workflow-step :is(.step-approval,.step-heading), .workflow-step fieldset > div {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+}
+.workflow-step .step-approval { flex-wrap: nowrap; }
+.workflow-step .step-approval input { width: 20px; height: 20px; flex-shrink: 0; }
+.workflow-step .step-heading { justify-content: space-between; }
+.workflow-step button { min-height: 44px; min-width: 44px; }
+.workflow-step form { min-width: 0; }
+.workflow-step [role=alert] { color: var(--danger); }
+.repeat-tree .step-outline { color: var(--blue); }
+.card.state-skipped { --area: var(--deferred); border-style: dashed; }
+.card.state-skipped strong { color: var(--muted); }
+.chip.report.Skipped { --area: var(--deferred); --pill-bg: var(--muted-bg); --pill-fg: var(--text); }

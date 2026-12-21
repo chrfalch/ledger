@@ -1,3 +1,4 @@
+import { validateStep, type StepRule, type StepState } from '../core/step.js';
 import { description } from '../core/description.js';
 import { createHash } from 'node:crypto';
 import {
@@ -229,9 +230,11 @@ export type TreeNode = {
   itemLink?: string | null;
   completed?: boolean;
   requirements?: string[];
+  step?: StepRule;
   description?: Item['description'];
   deliverySteps?: SpaceEntry['deliverySteps'];
   completion?: SpaceEntry['completion'];
+  stepState?: StepState;
   llps?: SpaceEntry['llps'];
   missingLlps?: SpaceEntry['missingLlps'];
   link: TaskLink;
@@ -312,6 +315,8 @@ export function inspectTree(store: PlanningStore, spaceRef: string, rootRef?: st
       ...(entry.item.completed !== undefined ? { completed: entry.item.completed } : {}),
       ...(entry.item.containerOnly === undefined ? {} : { containerOnly: entry.item.containerOnly }),
       ...(entry.item.requirements ? { requirements: entry.item.requirements } : {}),
+      ...(entry.item.step && { step: entry.item.step }),
+      ...(entry.stepState && { stepState: entry.stepState }),
       ...(entry.deliverySteps && { deliverySteps: entry.deliverySteps }),
       ...(entry.completion && { completion: entry.completion }),
       ...(entry.llps && { llps: entry.llps }),
@@ -356,8 +361,10 @@ export function inspectTree(store: PlanningStore, spaceRef: string, rootRef?: st
 }
 
 export type FindMatch = {
+  step?: StepRule;
   deliverySteps?: SpaceEntry['deliverySteps'];
   completion?: SpaceEntry['completion'];
+  stepState?: StepState;
   id: string;
   kind: Item['kind'];
   title: string;
@@ -400,6 +407,8 @@ export function findItems(store: PlanningStore, spaceRef: string, query: string,
       title: entry.item.title,
       revision: entry.item.revision,
       ...(entry.item.parentId ? { parentId: entry.item.parentId } : {}),
+      ...(entry.item.step && { step: entry.item.step }),
+      ...(entry.stepState && { stepState: entry.stepState }),
       ...(entry.deliverySteps && { deliverySteps: entry.deliverySteps }),
       ...(entry.completion && { completion: entry.completion }),
       matchedOn,
@@ -452,6 +461,7 @@ export type TreeNodeSpec = {
   link?: string | null;
   completed?: boolean;
   requirements?: string[];
+  step?: StepRule;
   description?: Item['description'];
   bookmarked?: boolean;
   folded?: boolean;
@@ -498,7 +508,7 @@ function executeGuardedPlan(store: PlanningStore, space: Space, plan: CompiledPl
   // Track which items are mutated by this batch so guards on untouched items remain strict even on replay.
   const mutatedItemFirstRev = new Map<string, number>();
   for (const cmd of plan.commands) {
-    if (cmd.action === 'rename' || cmd.action === 'promote' || cmd.action === 'set-container' || cmd.action === 'set-requirements' ||
+    if (cmd.action === 'rename' || cmd.action === 'promote' || cmd.action === 'set-container' || cmd.action === 'set-step' || cmd.action === 'set-requirements' ||
         cmd.action === 'set-description' || cmd.action === 'reparent') {
       if (!mutatedItemFirstRev.has(cmd.id)) mutatedItemFirstRev.set(cmd.id, cmd.revision);
     }
@@ -625,11 +635,12 @@ function executeGuardedPlan(store: PlanningStore, space: Space, plan: CompiledPl
       case 'rename':
       case 'promote':
       case 'set-container':
+      case 'set-step':
       case 'set-requirements':
       case 'set-description': {
         if (!placed.has(cmd.id)) throw Error(`Select an item placed in this workspace: ${cmd.id}`);
         const cur = getItem(cmd.id)!;
-        if ((cmd.action === 'set-container' || cmd.action === 'set-requirements') && cur.kind !== 'task') {
+        if ((cmd.action === 'set-container' || cmd.action === 'set-step' || cmd.action === 'set-requirements') && cur.kind !== 'task') {
           throw Error(`Expected a task: ${cmd.id}`);
         }
         if (cur.revision === cmd.revision) {
@@ -839,8 +850,8 @@ function compileTreeNode(
 ) {
   const obj = assertObject(raw, path);
   const allowed = parentContext
-    ? ['id', 'ref', 'rowId', 'title', 'link', 'completed', 'requirements', 'description', 'bookmarked', 'folded', 'position', 'dependsOn', 'rows', 'children']
-    : ['id', 'ref', 'kind', 'title', 'requirements', 'description', 'bookmarked', 'folded', 'position', 'dependsOn', 'rows', 'children'];
+    ? ['id', 'ref', 'rowId', 'title', 'link', 'completed', 'step', 'requirements', 'description', 'bookmarked', 'folded', 'position', 'dependsOn', 'rows', 'children']
+    : ['id', 'ref', 'kind', 'title', 'step', 'requirements', 'description', 'bookmarked', 'folded', 'position', 'dependsOn', 'rows', 'children'];
   assertNoExtraKeys(obj, allowed, path);
 
   const kind: Item['kind'] = parentContext ? 'task' : (obj.kind === undefined ? 'task' : obj.kind as Item['kind']);
@@ -907,6 +918,18 @@ function compileTreeNode(
   });
 
   let itemRevision = 1;
+  if (obj.step !== undefined) {
+    if (kind !== 'task') throw Error(`Only tasks support step rules (${path})`);
+    const step = validateStep(obj.step);
+    if (!step) throw Error('Omit step to create an unconditional task');
+    commands.push({
+      action: 'set-step',
+      operation: deriveId('op', operation, `${path}:step`, 48),
+      id,
+      revision: itemRevision++,
+      step,
+    });
+  }
   if (obj.requirements !== undefined) {
     if (kind !== 'task') throw Error(`Only tasks support requirements (${path})`);
     commands.push({
@@ -1254,6 +1277,14 @@ function updateTreeInTransaction(store: PlanningStore, spaceRef: string, rawInpu
         affectedItemIds.add(id);
         break;
       }
+      case 'set-step': {
+        assertNoExtraKeys(step, ['action', 'operation', 'id', 'revision', 'step'], label);
+        const id = validId(step.id, `${label}.id`);
+        const revision = assertNonNegativeRevision(step.revision, `${label}.revision`, 1);
+        commands.push({ action: 'set-step', operation: stepOp, id, revision, step: validateStep(step.step) });
+        affectedItemIds.add(id);
+        break;
+      }
       case 'set-container': {
         assertNoExtraKeys(step, ['action', 'operation', 'id', 'revision', 'containerOnly'], label);
         const id = validId(step.id, `${label}.id`);
@@ -1371,7 +1402,7 @@ function updateTreeInTransaction(store: PlanningStore, spaceRef: string, rawInpu
         assertNoExtraKeys(
           step,
           ['action', 'parentId', 'parentRevision', 'id', 'ref', 'rowId', 'title', 'link', 'completed',
-            'requirements', 'description', 'bookmarked', 'folded', 'position', 'dependsOn', 'rows', 'children'],
+            'step', 'requirements', 'description', 'bookmarked', 'folded', 'position', 'dependsOn', 'rows', 'children'],
           label,
         );
         const parentId = validId(step.parentId, `${label}.parentId`);

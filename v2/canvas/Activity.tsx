@@ -16,6 +16,7 @@ export function describe(event: ActivityEntry, current: string, related?: string
   switch (event.action) {
     case 'create':
       return [`Created ${event.kind}`, event.title !== current ? event.title : undefined];
+    case 'set-step': return ['Updated workflow step'];
     case 'set-container': return ['Updated parent role'];
     case 'set-requirements': return ['Updated start requirements'];
     case 'set-description': return ['Updated description'];

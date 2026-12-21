@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { workflowRequest } from './api';
 import type { Binding, Blueprint, Catalog, Change, Definition, Field, Preview, Run } from '../procedures/types.js';
+import { ruleLabel } from './Step';
 import './workflows.css';
 
 const fields: Record<Field, string> = {
@@ -26,6 +27,7 @@ function Tree({ plan }: { plan: Blueprint }) {
     const detail = node.description;
     return <li key={node.key}>
       <b>{node.title}</b>
+      {node.step && <p className="step-outline">{ruleLabel(node.step)}</p>}
       {!!node.dependsOn?.length && <p>Waits for {node.dependsOn.map(id => titles.get(id) ?? id).join(', ')}</p>}
       {detail && <details>
         <summary>Instructions</summary>

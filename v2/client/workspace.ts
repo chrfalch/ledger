@@ -200,6 +200,7 @@ export function workspace(
         if (!command.parentId) throw Error('Invalid ID: parentId');
         entry(command.parentId);
         break;
+      case 'set-step':
       case 'set-container':
       case 'set-requirements':
       case 'set-description':
@@ -336,7 +337,7 @@ export function workspace(
     if (extra !== undefined) throw Error('Unexpected field' + (/^[A-Za-z][A-Za-z0-9_]{0,39}$/.test(extra) ? ': ' + extra : ''));
     if ('spaceId' in data && data.spaceId !== space.id) throw Error('Wrong workspace');
     exactEntry(data.itemId);
-    return store.report({ ...data, spaceId: space.id });
+    return store.report({ ...data, spaceId: space.id }, links => observedPrs(options.inboxFile, links));
   }
   if (action === 'create-tree') {
     if (!arg) throw Error('Expected create-tree JSON');
@@ -485,7 +486,8 @@ export function runLocal(
     const store = PlanningStore.open(file);
     try {
       const space = resolveSpace(store, spaceOverride);
-      return { data: repeat(store, env.LEDGER_V2_WORKFLOW_OPERATOR ?? 'operator', space.id, input) };
+      return { data: repeat(store, env.LEDGER_V2_WORKFLOW_OPERATOR ?? 'operator', space.id, input,
+        'agent', links => observedPrs(join(dirname(file), 'pr-inbox.sqlite'), links)) };
     } finally { store.close(); }
   }
   const registration = githubWait(positionals, dryRun);

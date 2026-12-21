@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PlanningStore } from '../core/planning.js';
-import { createTree } from '../client/tree.js';
+import { bind } from './bind.js';
+import { createTree, updateTree } from '../client/tree.js';
 import { snapshot, instantiate } from './tree.js';
 
 function fixture(t: import('node:test').TestContext) {
@@ -66,4 +67,37 @@ test('unknown references never bind to a placed task and failed runs leave no ca
   assert.throws(() => instantiate(store, 'home', plan, 'bad'), /prerequisite/);
   assert.throws(() => instantiate(store, 'home', { ...plan, dependsOn: ['x'] }, 'loop'));
   assert.deepEqual(store.planningStructure('home'), before);
+});
+
+test('conditional rules survive snapshot, binding and creation without copying decision state', t => {
+  const store = fixture(t);
+  const step = { when: 'Files on {{machine}} can be regenerated', decider: 'agent', approvalRequired: true } as const;
+  const ledger = { when: 'The release exists', decider: 'ledger', signal: 'npm-published' } as const;
+  const { tree } = createTree(store, 'home', { operation: 'create-steps', root: {
+    title: 'Clean {{machine}}', children: [
+      { title: 'Assess', step, requirements: ['runtime.node22'] },
+      { title: 'Review', step: ledger },
+      { title: 'Remove', step: { approvalRequired: true } },
+    ],
+  } });
+  assert.deepEqual(tree.children[0].step, step);
+  const plan = snapshot(store, 'home', tree.id);
+  const bound = bind({
+    id: 'workflow', version: 1, spaceId: 'home', spaceTitle: 'Home', includes: [], fields: ['machine'], plan,
+  }, { machine: 'Laptop' });
+  assert.equal(bound.title, 'Clean Laptop');
+  assert.deepEqual(bound.children?.map(c => c.step), [step, ledger, {approvalRequired:true}]);
+  const run = instantiate(store, 'other', bound, 'repeat-steps');
+  const children = snapshot(store, 'other', run).children!;
+  assert.deepEqual(children.map(c => c.step), [step, ledger, {approvalRequired:true}]);
+  assert.ok(children.every(c => !('stepState' in c)));
+  assert.throws(() => createTree(store, 'home', {operation: 'bad-step', root: {
+    title: 'Bad', children: [{ title: 'Bad child', step: { ...step, decision: 'skip' } }],
+  }}));
+  const target = tree.children[0];
+  updateTree(store, 'home', { operation: 'edit-rule', operations: [
+    {action:'set-step', id:target.id, revision:target.revision, step:null},
+  ]});
+  assert.equal(store.get(target.id)?.step, undefined);
+  assert.deepEqual(store.get(children[0].key)?.step, step);
 });

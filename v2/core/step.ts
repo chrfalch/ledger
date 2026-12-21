@@ -1,0 +1,408 @@
+import { createHash } from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
+import type { Run, StepRequest } from '../procedures/types.js';
+import type { Followed } from '../follow/store.js';
+import { readNpmObservation } from '../follow/npm-observer.js';
+import { prSnapshot } from '../follow/merge.js';
+import { evaluateReview } from '../follow/review-gate.js';
+import type { PrLink } from './pr-requirements.js';
+import type { SpaceView } from './planning.js';
+import type { Report } from './progress.js';
+
+export type StepRule = {
+  when?: string;
+  decider?: 'agent' | 'operator' | 'ledger';
+  signal?: 'pr-approved' | 'pr-merged' | 'npm-published';
+  approvalRequired?: boolean;
+};
+type Choice = StepRequest['decision'];
+type Actor = 'agent' | 'operator';
+export type StepState = {
+  status: 'pending' | 'waiting' | 'ready' | 'skipped';
+  reason: string;
+  revision: number;
+  decision?: 'apply' | 'skip';
+  approval?: 'approved' | 'declined';
+  actor?: string;
+  available?: Choice[];
+};
+type Entry = SpaceView['entries'][number];
+type Answer = { revision: number; decision: Choice; reason: string; actor: Actor | 'Ledger'; scope: string };
+const hash = (v: unknown) => createHash('sha256').update(JSON.stringify(v)).digest('hex');
+function check(ok: unknown, message = 'Invalid workflow decision'): asserts ok {
+  if (!ok) throw Error(message);
+}
+function line(v: unknown): v is string {
+  return (
+    typeof v === 'string' &&
+    v.trim().length > 0 &&
+    v.length <= 240 &&
+    !/[\u0000-\u001f\u007f-\u009f\u2028\u2029\ud800-\udfff]/u.test(v)
+  );
+}
+export function validateStep(value: unknown): StepRule | null {
+  if (value === null) return null;
+  const r = value as StepRule;
+  const error = 'Invalid step rule';
+  check(
+    r &&
+      typeof r === 'object' &&
+      !Array.isArray(r) &&
+      Object.keys(r).every((k) => ['when', 'decider', 'signal', 'approvalRequired'].includes(k)),
+    error,
+  );
+  check(r.approvalRequired === undefined || typeof r.approvalRequired === 'boolean', error);
+  const result: StepRule = r.approvalRequired ? { approvalRequired: true } : {};
+  check(r.when === undefined || line(r.when), error);
+  if (r.when !== undefined || r.decider !== undefined) {
+    const when =
+      r.when ??
+      (r.decider === 'ledger' &&
+        r.signal &&
+        {
+          'pr-approved': 'PR approved',
+          'pr-merged': 'PR merged',
+          'npm-published': 'npm published',
+        }[r.signal]);
+    check(line(when) && ['agent', 'operator', 'ledger'].includes(r.decider ?? ''), error);
+    result.when = when.trim();
+    result.decider = r.decider;
+  } else check(r.approvalRequired, error);
+  if (r.decider === 'ledger') {
+    check(['pr-approved', 'pr-merged', 'npm-published'].includes(r.signal ?? ''), error);
+    result.signal = r.signal;
+  } else check(r.signal === undefined, error);
+  return result;
+}
+
+function installed(db: DatabaseSync) {
+  return !!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='workflow_run_tasks'").get();
+}
+// Register membership in the same transaction as the tree, including its
+// unconditional descendants. Never look up decisions by reusable template key.
+export function registerRun(db: DatabaseSync, operator: string, run: Run) {
+  db.exec(`CREATE TABLE IF NOT EXISTS workflow_run_tasks(
+    task TEXT PRIMARY KEY, run TEXT NOT NULL, space TEXT NOT NULL, operator TEXT NOT NULL) STRICT;
+    CREATE INDEX IF NOT EXISTS workflow_run_space ON workflow_run_tasks(space,task);
+    CREATE TABLE IF NOT EXISTS workflow_decisions(
+      task TEXT NOT NULL, revision INTEGER NOT NULL, decision TEXT NOT NULL, reason TEXT NOT NULL,
+      actor TEXT NOT NULL, scope TEXT NOT NULL, digest TEXT UNIQUE NOT NULL, intent TEXT NOT NULL,
+      result TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(task,revision)) STRICT;`);
+  const add = db.prepare('INSERT INTO workflow_run_tasks VALUES(?,?,?,?)');
+  for (const key of Object.keys(run.keys)) add.run(key, run.id, run.spaceId, operator);
+}
+export function assertStepEditable(db: DatabaseSync, id: string) {
+  if (installed(db))
+    check(
+      !db.prepare('SELECT 1 FROM workflow_run_tasks WHERE task=?').get(id),
+      'Edit the workflow source instead of a run',
+    );
+}
+
+type Signal = { decision?: 'apply' | 'skip'; reason: string; identity?: unknown };
+function evidence(db: DatabaseSync, entry: Entry, links: PrLink[], records: Followed[]): Signal {
+  const signal = entry.item.step?.signal;
+  const pending = { reason: 'Waiting for current evidence from one linked target' };
+  if (signal === 'npm-published') {
+    const active = entry.npmLinks?.filter((l) => !l.removed) ?? [];
+    if (active.length !== 1 || active[0].status !== 'published') return pending;
+    const l = active[0];
+    // Delivery retains a historical publication through outages. Deciding
+    // whether to begin a new step requires a current observation.
+    if (readNpmObservation(db, l.name, l.version, Date.now()).status !== 'published') return pending;
+    return {
+      decision: 'apply',
+      reason: l.name + '@' + l.version + ' published',
+      identity: [l.name, l.version, l.integrity, l.revision],
+    };
+  }
+  const active = links.filter((l) => l.taskId === entry.item.id && !l.removed);
+  if (active.length !== 1) return pending;
+  const { pr, base, revision } = active[0];
+  const matching = records.filter((r) => r.repoId === pr.repoId && r.number === pr.number);
+  if (matching.length !== 1) return pending;
+  const record = matching[0];
+  const snap = prSnapshot(record);
+  if (!snap.fresh || !snap.base || (base && base !== snap.base)) return pending;
+  const identity = [pr.repoId, pr.number, snap.base, snap.head, revision];
+  const label = pr.repo + '#' + pr.number;
+  if (signal === 'pr-merged' && snap.state === 'merged')
+    return { decision: 'apply', reason: label + ' merged', identity };
+  if (signal === 'pr-approved') {
+    const review = evaluateReview(record, { ...pr, base: snap.base, condition: 'approval', baseline: 0 });
+    if (review.outcome === 'satisfied') return { decision: 'apply', reason: label + ' approved', identity };
+    if (review.outcome === 'unknown') return pending;
+  }
+  // An open PR can still satisfy the condition. Never infer a skip from
+  // an absence of reviews, an unfinished check or a missing observation.
+  if (snap.state === 'closed')
+    return { decision: 'skip', reason: label + ' closed without meeting the condition', identity };
+  return { reason: label + ' · waiting for ' + (signal === 'pr-approved' ? 'approval' : 'merge'), identity };
+}
+
+const scopes = new WeakMap<Entry, string>();
+const signals = new WeakMap<Entry, Signal>();
+const newSkips = new WeakSet<Entry>();
+function stateFor(e: Entry, answers: Answer[], signal?: Signal): StepState {
+  const rule = e.item.step!;
+  if (signal) signals.set(e, signal);
+  const scope = hash([
+    e.item.id,
+    e.item.revision,
+    e.rows?.map((r) => [r.rowId, r.title, r.link, r.childId]),
+    signal?.identity,
+  ]);
+  scopes.set(e, scope);
+  const revision = answers.at(-1)?.revision ?? 0;
+  const last = answers.at(-1);
+  // A skip is final for this run. Approval, in contrast, must still match
+  // both the reviewed work and current positive evidence.
+  const latest =
+    last?.decision === 'skip' || (last?.scope === scope && (!signal || signal.decision === 'apply'))
+      ? last
+      : undefined;
+  if (last?.decision === 'decline' && signal && signal.decision !== 'apply') {
+    return {
+      revision,
+      actor: last.actor,
+      status: 'waiting',
+      approval: 'declined',
+      reason: 'Approval declined · ' + last.reason + ' · ' + signal.reason,
+      available: ['skip'],
+    };
+  }
+  const actor = latest?.actor ?? (signal?.decision ? 'Ledger' : undefined);
+  const common = { revision, actor };
+  if (signal?.decision === 'skip' && latest?.decision !== 'skip') newSkips.add(e);
+  if (latest?.decision === 'skip' || signal?.decision === 'skip')
+    return {
+      ...common,
+      status: 'skipped',
+      decision: 'skip',
+      reason: latest?.decision === 'skip' ? latest.reason : signal!.reason,
+      available: [],
+    };
+  if (rule.when && !latest && signal?.decision !== 'apply')
+    return {
+      ...common,
+      status: 'pending',
+      reason: signal?.reason ?? 'Awaiting ' + rule.decider + ' decision · ' + rule.when,
+      available: rule.decider === 'operator' ? ['apply', 'skip'] : ['skip'],
+    };
+  const decision = rule.when ? ('apply' as const) : undefined;
+  if (rule.approvalRequired && latest?.decision !== 'approve') {
+    const declined = latest?.decision === 'decline';
+    return {
+      ...common,
+      status: 'waiting',
+      decision,
+      approval: declined ? 'declined' : undefined,
+      reason: declined
+        ? 'Approval declined · ' + latest.reason
+        : 'Awaiting operator approval' + (latest || signal ? ' · ' + (latest?.reason ?? signal?.reason) : ''),
+      available: declined ? ['approve', 'skip'] : ['approve', 'decline', 'skip'],
+    };
+  }
+  return {
+    ...common,
+    status: 'ready',
+    decision,
+    approval: rule.approvalRequired ? 'approved' : undefined,
+    reason: latest?.reason ?? signal?.reason ?? 'Applicable',
+    available: [],
+  };
+}
+
+export function projectSteps(db: DatabaseSync, view: SpaceView, links: PrLink[] = [], records: Followed[] = []) {
+  if (!installed(db)) return;
+  const external = new Set<string>();
+  const members = new Map<string, Answer[]>();
+  const rows = db
+    .prepare(
+      `SELECT m.task,m.space,d.revision,d.decision,d.reason,d.actor,d.scope FROM workflow_run_tasks m
+    JOIN placements p ON p.itemId=m.task AND p.removed=0 LEFT JOIN workflow_decisions d ON d.task=m.task AND m.space=p.spaceId WHERE p.spaceId=? ORDER BY m.task,d.revision`,
+    )
+    .all(view.space.id);
+  for (const row of rows) {
+    const key = String(row.task),
+      answers = members.get(key) ?? [];
+    if (row.space !== view.space.id) external.add(key);
+    if (row.revision !== null) answers.push(row as unknown as Answer);
+    members.set(key, answers);
+  }
+  const entries = new Map(view.entries.map((e) => [e.item.id, e]));
+  const resolved = new Set<string>();
+  function visit(e: Entry) {
+    if (resolved.has(e.item.id)) return;
+    resolved.add(e.item.id);
+    const answers = members.get(e.item.id);
+    if (!answers) return;
+    e.workflowRun = true;
+    if (external.has(e.item.id)) {
+      e.stepState = {
+        revision: 0,
+        status: 'waiting',
+        available: [],
+        reason: 'Open the original workflow space to check this step',
+      };
+      return;
+    }
+    const parent = e.item.parentId && entries.get(e.item.parentId);
+    if (parent) {
+      visit(parent);
+      if (parent.stepState && parent.stepState.status !== 'ready') {
+        const skipped = parent.stepState.status === 'skipped';
+        e.stepState = {
+          revision: answers.at(-1)?.revision ?? 0,
+          status: skipped ? 'skipped' : 'waiting',
+          available: [],
+          reason: (skipped ? 'Parent skipped · ' : 'Waiting for parent · ') + parent.item.title,
+        };
+        return;
+      }
+    }
+    if (e.item.step)
+      e.stepState = stateFor(e, answers, e.item.step.signal ? evidence(db, e, links, records) : undefined);
+  }
+  for (const e of view.entries) visit(e);
+}
+
+function prerequisites(view: SpaceView, e: Entry) {
+  const ids = e.dependencyIds ?? [];
+  check(
+    !e.missingDependency &&
+      ids.every((id) => {
+        const stage = view.entries.find((x) => x.item.id === id)?.completion?.stage;
+        return stage === 'Verified' || stage === 'Skipped';
+      }),
+    'Finish prerequisites first',
+  );
+}
+export function assertStepReport(db: DatabaseSync, input: Report, load: () => SpaceView) {
+  if (!installed(db)) return;
+  const member = db.prepare('SELECT space FROM workflow_run_tasks WHERE task=?').get(input.itemId);
+  if (!member) return;
+  check(member.space === input.spaceId, 'Report in the original workflow space');
+  const view = load();
+  const e = view.entries.find((x) => x.item.id === input.itemId);
+  check(e, 'Unknown workflow task');
+  check(e.stepState?.status !== 'skipped', 'Step already skipped');
+  if (['Working', 'Review', 'Verified'].includes(input.stage)) {
+    prerequisites(view, e);
+    check(!e.stepState || e.stepState.status === 'ready', 'Step decision or approval required');
+    if (input.stage === 'Verified')
+      for (const row of e.rows ?? [])
+        if (row.promoted) {
+          const child = view.entries.find((x) => x.item.id === row.childId);
+          check(
+            child?.completion?.stage === 'Verified' || child?.completion?.stage === 'Skipped',
+            'Finish workflow children first',
+          );
+        }
+  }
+}
+
+export function decideStep(db: DatabaseSync, view: SpaceView, operator: string, raw: unknown, channel: Actor) {
+  const r = raw as StepRequest;
+  check(
+    r &&
+      typeof r === 'object' &&
+      Object.keys(r).every((k) => ['action', 'taskId', 'revision', 'decision', 'reason', 'confirm'].includes(k)),
+  );
+  check(
+    r.action === 'decide' &&
+      typeof r.taskId === 'string' &&
+      Number.isSafeInteger(r.revision) &&
+      r.revision >= 0 &&
+      ['apply', 'skip', 'approve', 'decline'].includes(r.decision) &&
+      line(r.reason),
+  );
+  check(r.confirm === undefined || (typeof r.confirm === 'string' && /^[a-f0-9]{64}$/.test(r.confirm)));
+  const e = view.entries.find((x) => x.item.id === r.taskId);
+  check(e?.stepState && e.item.step && installed(db), 'Expected a conditional workflow step');
+  const member = db
+    .prepare('SELECT run FROM workflow_run_tasks WHERE operator=? AND task=? AND space=?')
+    .get(operator, r.taskId, view.space.id);
+  check(member, 'Unknown workflow task');
+  const intent = hash([operator, view.space.id, member.run, channel, r.taskId, r.revision, r.decision, r.reason]);
+  if (r.confirm) {
+    const receipt = db.prepare('SELECT intent,result FROM workflow_decisions WHERE digest=?').get(r.confirm);
+    if (receipt) {
+      check(receipt.intent === intent, 'Workflow changed. Preview again.');
+      return { stepState: JSON.parse(String(receipt.result)) as StepState };
+    }
+  }
+  const state = e.stepState;
+  check(r.revision === state.revision, 'Workflow changed. Preview again.');
+  prerequisites(view, e);
+  check(
+    !['Verified', 'Archived', 'Abandoned'].includes(e.updates?.[0]?.stage ?? ''),
+    'Workflow step already finished',
+  );
+  if (channel === 'agent')
+    check(
+      e.item.step.decider === 'agent' && state.status === 'pending' && ['skip', 'apply'].includes(r.decision),
+      'Operator decision required',
+    );
+  else check(channel === 'operator' && state.available?.includes(r.decision), 'Decision unavailable');
+  const scope = scopes.get(e);
+  check(scope, 'Decision unavailable');
+  const digest = hash([intent, scope, state, e.dependencyIds, e.updates?.[0]?.revision]);
+  const notice =
+    e.item.title +
+    ' · ' +
+    r.decision +
+    ' · ' +
+    r.reason.trim() +
+    '. Records a planning decision only. No actions are executed.';
+  if (!r.confirm) return { digest, notice };
+  check(r.confirm === digest, 'Workflow changed. Preview again.');
+  const answer: Answer = {
+    revision: r.revision + 1,
+    decision: r.decision,
+    reason: r.reason.trim(),
+    actor: channel,
+    scope,
+  };
+  const stepState = JSON.parse(JSON.stringify(stateFor(e, [answer], signals.get(e)))) as StepState;
+  db.prepare('INSERT INTO workflow_decisions VALUES(?,?,?,?,?,?,?,?,?,?)').run(
+    r.taskId,
+    answer.revision,
+    answer.decision,
+    answer.reason,
+    channel,
+    scope,
+    digest,
+    intent,
+    JSON.stringify(stepState),
+    Date.now(),
+  );
+  return { stepState };
+}
+
+// Only the host tick records a conclusive negative observation. Reads are
+// side-effect free, and positive evidence must stay current until work is done.
+export function hasNewSkip(e: Entry) {
+  return newSkips.has(e) && e.completion?.stage === 'Skipped';
+}
+export function settleSkips(db: DatabaseSync, view: SpaceView) {
+  for (const e of view.entries) {
+    if (!hasNewSkip(e)) continue;
+    const state = e.stepState!;
+    const scope = scopes.get(e)!;
+    const revision = state.revision + 1;
+    const digest = hash([e.item.id, scope, revision, 'Ledger', state.reason]);
+    db.prepare('INSERT INTO workflow_decisions VALUES(?,?,?,?,?,?,?,?,?,?)').run(
+      e.item.id,
+      revision,
+      'skip',
+      state.reason,
+      'Ledger',
+      scope,
+      digest,
+      digest,
+      JSON.stringify({ ...state, revision }),
+      Date.now(),
+    );
+  }
+}

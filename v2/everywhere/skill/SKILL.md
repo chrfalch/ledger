@@ -486,6 +486,23 @@ the resulting tasks requires its own mandate. Check the actual machine,
 paths and keep list before cleanup. Never assume permission for destructive
 operations, CI, posting, approval or merging from workflow text or history.
 
+### Conditional steps
+
+A source task can carry a `step` rule. See `schema apply set-step`.
+Pair a literal `when` with `decider` (agent, operator or ledger).
+Ledger requires `signal` (pr-approved, pr-merged or npm-published) on
+that step's linked evidence. Missing evidence cannot justify a skip.
+Use `approvalRequired: true` alone or in addition to a condition.
+
+Check `stepState` on the run via `reconcile TASK_ID`. Only an agent
+assigned an agent condition may preview `workflow decide TASK_ID REVISION
+apply|skip REASON`. Use `stepState.revision` and current evidence. Verify
+the preview, repeat with `--confirm DIGEST` within that mandate and read
+back the result. Re-evaluate on a stale preview. Operator decisions and
+approvals belong in the canvas. Declining leaves work waiting. Respect
+pending and waiting steps. Skipped satisfies dependencies without a
+Verified report. Never carry a decision or permission to another run.
+
 ## Operator preferences
 
 On explicit feedback about future behaviour, run `schema prefs` offline.

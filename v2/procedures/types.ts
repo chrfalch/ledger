@@ -1,3 +1,4 @@
+import type { StepRule } from '../core/step.js';
 import type { Item } from '../core/planning.js';
 
 export type Blueprint = {
@@ -6,6 +7,7 @@ export type Blueprint = {
   description?: Item['description'];
   requirements?: string[];
   containerOnly?: boolean;
+  step?: StepRule;
   rows?: { title: string; link?: string | null }[];
   children?: Blueprint[];
   dependsOn?: string[];
@@ -54,3 +56,12 @@ export type Preview = {
   inputs?: Binding;
 };
 export type Catalog = { items: Definition[] };
+
+export type StepRequest = {
+  action: 'decide';
+  taskId: string;
+  revision: number;
+  decision: 'apply' | 'skip' | 'approve' | 'decline';
+  reason: string;
+  confirm?: string;
+};

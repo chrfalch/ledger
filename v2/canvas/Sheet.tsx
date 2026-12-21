@@ -12,6 +12,7 @@ import { stateLabel } from './delivery';
 import { ProposalReview } from './ProposalReview';
 import { PullLink, WhatsNew } from './Changes';
 import { SelectForAgent } from './AgentSelection';
+import { Step } from './Step';
 import { DescriptionEditor } from './Description';
 import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from 'react';
 import type { FixtureCommand } from '../server/commands.js';
@@ -217,7 +218,7 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
     latest.note !== latest.review.check && latest.note !== latest.review.evidence));
   const next = details && entry && item.kind === 'task' && view && nextCheck(entry, view.entries, !!visible);
   const remaining = details && visible && entry?.completion?.reasons.filter(text =>
-    text !== reason?.text && !(reason?.delivery && text.startsWith(reason.delivery.label + ' · ')) &&
+    text !== entry?.stepState?.reason && text !== reason?.text && !(reason?.delivery && text.startsWith(reason.delivery.label + ' · ')) &&
     !(next && text === '1 unmet prerequisite') &&
     !(reason?.target === 'task-dependencies' && !reason.report && text === '1 unfinished subtask'));
   function navigate(id: string) {
@@ -236,7 +237,7 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
   }
   function hasUnsaved() {
     return details && ((draftTitle !== undefined && title.trim() !== initialTitle) ||
-      dialog.current?.querySelector('[data-unsaved-description="true"], [data-unsaved-relation="true"], [data-unsaved-pr="true"], [data-unsaved-npm="true"], [data-unsaved-order="true"], [data-unsaved-requirements="true"], [data-unsaved-proposal="true"]'));
+      dialog.current?.querySelector('[data-unsaved-step="true"], [data-unsaved-description="true"], [data-unsaved-relation="true"], [data-unsaved-pr="true"], [data-unsaved-npm="true"], [data-unsaved-order="true"], [data-unsaved-requirements="true"], [data-unsaved-proposal="true"]'));
   }
   function canLeaveTask() {
     return !hasUnsaved() || window.confirm('Discard unsaved changes and leave this task? Cancel to keep editing or save.');
@@ -247,6 +248,7 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
   }
   const menu = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
+  const [editStep, setEditStep] = useState<string>();
   const [workflowTask, setWorkflowTask] = useState<string>();
   const [more, setMore] = useState(false);
   useEffect(() => {
@@ -392,6 +394,11 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
                 }}>
                 <Icon name="agent" />{entry?.repeatableId ? 'Update workflow' : 'Make repeatable'}
               </button>}
+              {item!.kind === 'task' && visible && !entry!.workflowRun && !item!.step &&
+                <button type="button" disabled={disabled || draftTitle !== undefined} onClick={() => {
+                  setMore(false);
+                  setEditStep(item!.id);
+                }}><Icon name="branch" />Add step rule</button>}
               {share && <button type="button" aria-label="Share across spaces" aria-expanded={sharing}
                 onClick={() => { setSharing(!sharing); setMore(false); trigger.current?.focus(); }}>
                 <Icon name="share" />Share across spaces
@@ -424,6 +431,13 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
         {reason && entry && <TaskReason entry={entry} reason={reason} />}
         <div className="sheet-body">
         {notice}
+        {details && visible && item?.kind === 'task' && entry && space &&
+          <Step key={item.id} entry={entry} space={space.id} disabled={disabled} save={save} refresh={refresh}
+            blocked={!!entry.missingDependency || !!entry.dependencyIds?.some(id => {
+              const stage = view!.entries.find(e => e.item.id === id)?.completion?.stage;
+              return stage !== 'Verified' && stage !== 'Skipped';
+            })}
+            editing={editStep === item.id && !entry.workflowRun} edit={open => setEditStep(open ? item.id : undefined)}/>}
         {details && item?.kind === 'task' && space && <WhatsNew key={space.id + ':' + item.id}
           space={space.id} task={item.id} shownDelivery={reason?.delivery} automatic={explicit} entries={view!.entries}
           visit={navigate} />}

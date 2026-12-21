@@ -1,3 +1,4 @@
+import { assertStepEditable, assertStepReport, decideStep, projectSteps, hasNewSkip, settleSkips, registerRun, validateStep, type StepRule, type StepState } from './step.js';
 import { applyOrder, readOrders, targetKey, validateOrders, type OrderCommand, type DeliveryStep } from './delivery-order.js';
 import { deliveryResolver } from './delivery-steps.js';
 import { llpResolver, type LlpReference } from './llp.js';
@@ -28,6 +29,7 @@ export type Item = {
   description?: Description;
   requirements?: string[];
   containerOnly?: boolean;
+  step?: StepRule;
   id: string; kind: 'idea' | 'task'; title: string; revision: number;
   parentId?: string; sourceRowId?: string; link?: string | null; completed?: boolean;
 };
@@ -46,6 +48,8 @@ export type Dependency = DependencyEdge & { revision: number; removed?: never };
 export type RemovedDependency = DependencyEdge & { revision: number; removed: true };
 type SpaceEntry = {
   repeatableId?: string;
+  workflowRun?: boolean;
+  stepState?: StepState;
   missingDependency?: boolean;
   deliverySteps?: DeliveryStep[];
   completion?: import('./completion.js').Completion;
@@ -54,8 +58,8 @@ type SpaceEntry = {
   updates?: Update[];
   delivery?: Delivery;
   npmLinks?: NpmEvidence[];
-  foldedDelivery?: { stage?: Update['stage']; ready?: boolean };
-  childrenProgress?: { ready?: boolean; verified: number; total: number; incomplete?: boolean; inherited?: Update['stage'] };
+  foldedDelivery?: { stage?: Update['stage'] | 'Skipped'; ready?: boolean };
+  childrenProgress?: { ready?: boolean; verified: number; skipped?: number; total: number; incomplete?: boolean; inherited?: Update['stage'] | 'Skipped' };
   item: Item;
   placement: Placement;
   rows?: InlineRow[];
@@ -69,7 +73,7 @@ export type SpaceView = { issueNodes?: (import('../follow/issues.js').IssueLink 
 
 export type ActivityEntry = { sequence: number; itemId: string; revision: number } & (
   | { action: 'set-description' }
-  | { action: 'set-container' }
+  | { action: 'set-container' | 'set-step' }
   | { action: 'set-requirements' }
   | { action: 'create' | 'rename' | 'promote'; kind: Item['kind']; title: string }
   | { action: 'reparent'; parentId: string; rowId: string }
@@ -83,6 +87,7 @@ export type ActivityPage = { entries: ActivityEntry[]; nextBefore?: number };
 export type ItemCommand = { operation: string; id: string } & (
   | { action: 'create'; kind: Item['kind']; title: string; description?: Description }
   | { action: 'set-description'; revision: number; description: Description }
+  | { action: 'set-step'; revision: number; step: StepRule | null }
   | { action: 'set-container'; revision: number; containerOnly: boolean }
   | { action: 'set-requirements'; revision: number; requirements: string[] }
   | { action: 'rename'; revision: number; title: string }
@@ -124,6 +129,9 @@ function canonical(input: Command): Command {
       ...(input.description === undefined ? {} : { description: description(input.description) }) }; break;
     case 'set-description':
       command = { operation, id: input.id, action, revision: input.revision, description: description(input.description) };
+      break;
+    case 'set-step':
+      command = { operation, id: input.id, action, revision: input.revision, step: validateStep(input.step) };
       break;
     case 'set-container':
       if (typeof input.containerOnly !== 'boolean') throw Error('set-container: containerOnly must be a boolean');
@@ -239,7 +247,7 @@ function activityFromRow(row: Record<string, SQLOutputValue>): ActivityEntry {
   const { action } = row;
   switch (action) {
     case 'set-description':
-    case 'set-container': case 'set-requirements': return { ...event, action };
+    case 'set-step': case 'set-container': case 'set-requirements': return { ...event, action };
     case 'create':
     case 'rename':
     case 'promote':
@@ -291,6 +299,7 @@ function itemFromRow(row: Record<string, SQLOutputValue>): Item {
     title: row.title as string,
     revision: row.itemRevision as number,
     ...(row.description == null ? {} : { description: JSON.parse(String(row.description)) as Description }),
+    ...(row.step == null ? {} : { step: JSON.parse(String(row.step)) as StepRule }),
     ...(row.containerOnly == null ? {} : { containerOnly: row.containerOnly === 1 }),
     ...(row.requirements == null ? {} : { requirements: requirements(JSON.parse(String(row.requirements))) }),
     ...(row.originId === null ? {} : { link: row.originLink as string | null, completed: row.originCompleted === 1 }),
@@ -304,6 +313,11 @@ const descriptionColumn = `(SELECT json_extract(e.result, '$.description') FROM 
   WHERE e.item=i.id AND e.space IS NULL AND e.rowId IS NULL AND e.dependsOn IS NULL
     AND json_extract(e.request, '$.action') IN ('create','set-description')
   ORDER BY e.revision DESC LIMIT 1) AS description`;
+
+const stepColumn = `(SELECT json_extract(e.result, '$.step') FROM events e
+  WHERE e.item=i.id AND e.space IS NULL AND e.rowId IS NULL AND e.dependsOn IS NULL
+    AND json_extract(e.request, '$.action')='set-step'
+  ORDER BY e.revision DESC LIMIT 1) AS step`;
 
 const containerColumn = `(SELECT json_extract(e.result, '$.containerOnly') FROM events e
   WHERE e.item=i.id AND e.space IS NULL AND e.rowId IS NULL AND e.dependsOn IS NULL
@@ -462,6 +476,7 @@ export class PlanningStore {
       operator TEXT NOT NULL, kind TEXT NOT NULL, owner TEXT NOT NULL, id TEXT NOT NULL, body TEXT NOT NULL,
       PRIMARY KEY(operator,kind,owner,id)) STRICT`);
     this.#db.prepare('INSERT INTO repeatable_records VALUES(?,?,?,?,?)').run(operator, kind, owner, id, JSON.stringify(value));
+    if (kind === 'run') registerRun(this.#db, operator, value as import('../procedures/types.js').Run);
   }
 
   // Checkpoints share the planning transaction with approved task creation.
@@ -569,7 +584,7 @@ export class PlanningStore {
       };
       const parent = task.parentId ? placed(task.parentId) : undefined;
       const entries = this.#view(spaceId, false, observe, 'all')!.entries;
-      const { completion, deliverySteps } = entries.find(e => e.item.id === taskId)!;
+      const { completion, deliverySteps, stepState } = entries.find(e => e.item.id === taskId)!;
       const parentStage = parent && entries.find(e => e.item.id === parent.id)?.completion?.stage;
       const references = llpResolver(id => id === task.parentId ? parent : placed(id));
       const reports = recent(this.#db, spaceId, new Set(parent ? [taskId, parent.id] : [taskId]));
@@ -578,7 +593,7 @@ export class PlanningStore {
         return { taskId: item.id, title: item.title, stage: report?.stage ?? 'Planned', reportRevision: report?.revision ?? 0 };
       }
       return { spaceId, ...summary(task), ...references(task), report: reports.get(taskId)?.[0] ?? null,
-        completion, ...(deliverySteps && {deliverySteps}), parent: parent ? { ...summary(parent), stage: parentStage ?? summary(parent).stage } : null,
+        completion, ...(task.step && {step: task.step}), ...(stepState && {stepState}), ...(deliverySteps && {deliverySteps}), parent: parent ? { ...summary(parent), stage: parentStage ?? summary(parent).stage } : null,
         acceptanceCriteria: task.description?.acceptanceCriteria, pr, npmLinks };
     }, 'read');
   }
@@ -655,7 +670,7 @@ export class PlanningStore {
       // dependency aliases. Check both sides of each edge.
       this.#treeGuard = command => {
         switch (command.action) {
-          case 'rename': case 'set-description': case 'set-container': case 'set-requirements': return check(command.id);
+          case 'rename': case 'set-description': case 'set-step': case 'set-container': case 'set-requirements': return check(command.id);
           case 'create-row': case 'edit-row': case 'delete-row': return check(command.parentId);
           case 'reparent':
             if (command.id === p.taskId) break;
@@ -788,7 +803,7 @@ export class PlanningStore {
     if (['add-dependency','add-placement','reparent','promote-row'].includes(command.action))
       validateOrders(this.#db);
     if (['add-dependency','remove-dependency','remove-placement','add-placement','reparent',
-        'create-row','delete-row','promote-row','set-container','set-requirements'].includes(command.action))
+        'create-row','delete-row','promote-row','set-step','set-container','set-requirements'].includes(command.action))
       graph.reconcileEdits(this.#db, space, id => this.#gates(id));
     return result;
   }
@@ -810,7 +825,12 @@ export class PlanningStore {
     const item = { ...before, revision: before.revision + 1 };
     if (command.action === 'rename') item.title = command.title;
     else if (command.action === 'set-description') item.description = command.description;
-    else if (command.action === 'set-container') {
+    else if (command.action === 'set-step') {
+      if (before.kind !== 'task') throw Error('Expected a task');
+      assertStepEditable(this.#db, id);
+      if (command.step) item.step = command.step;
+      else delete item.step;
+    } else if (command.action === 'set-container') {
       if (before.kind !== 'task') throw Error('Expected a task');
       item.containerOnly = command.containerOnly;
     } else if (command.action === 'set-requirements') {
@@ -1033,7 +1053,7 @@ export class PlanningStore {
   get(id: string): Item | undefined {
     const row = this.#db.prepare(`
       SELECT i.id AS itemId, i.kind, i.title, i.revision AS itemRevision,
-             ${descriptionColumn}, ${containerColumn},
+             ${descriptionColumn}, ${containerColumn}, ${stepColumn},
              (SELECT json_extract(e.result, '$.requirements') FROM events e
                WHERE e.item=i.id AND e.space IS NULL AND e.rowId IS NULL AND e.dependsOn IS NULL
                  AND json_extract(e.request, '$.action')='set-requirements'
@@ -1224,8 +1244,9 @@ export class PlanningStore {
       if (!view) return 0;
       graph.deliveryAttention(this.#db, view);
       const changes = prepareCompletions(this.#db, view);
-      if (!changes.length) return 0;
+      if (!changes.length && !view.entries.some(hasNewSkip)) return 0;
       const before = this.#gates(spaceId);
+      settleSkips(this.#db, view);
       writeCompletions(this.#db, changes);
       const after = graph.gates(this.#db, spaceId, () => view);
       graph.reportBatch(this.#db, spaceId, changes.map(change => change.input), before, after);
@@ -1237,10 +1258,23 @@ export class PlanningStore {
     return this.settleCompletion(spaceId, observe);
   }
 
-  report(input: Parameters<typeof guardReport>[2]) {
+  decideStep(operator: string, space: string, raw: unknown, channel: 'agent' | 'operator',
+    observe?: (links: PrLink[]) => Followed[]) {
+    return this.writeBatch(() => {
+      const view = this.#view(space, false, observe, 'all');
+      if (!view) throw Error('Unknown space');
+      const before = this.#gates(space);
+      const result = decideStep(this.#db, view, operator, raw, channel);
+      if ('stepState' in result) graph.reportBatch(this.#db, space, [], before, this.#gates(space));
+      return result;
+    });
+  }
+
+  report(input: Parameters<typeof guardReport>[2], observe?: (links: PrLink[]) => Followed[]) {
     return this.#transaction(() => {
       if (this.#archived(input.spaceId)) throw Error('Space removed');
       guardReport(this.#db, this.#reportLocks, input);
+      assertStepReport(this.#db, input, () => this.#view(input.spaceId, false, observe, 'all')!);
       const previous = recent(this.#db, input.spaceId, new Set([input.itemId])).get(input.itemId)?.[0];
       if (input.stage === 'Verified' && previous?.stage !== 'Verified' && hasNpmLinks(this.#db)) {
         const required = readNpmRequirements(this.#db, input.spaceId, input.itemId)
@@ -1310,7 +1344,7 @@ export class PlanningStore {
     const rows = this.#db.prepare(`
       SELECT s.id AS spaceId, s.title AS spaceTitle, s.revision AS spaceRevision,
              i.id AS itemId, i.kind, i.title, i.revision AS itemRevision,
-             ${descriptionColumn}, ${containerColumn},
+             ${descriptionColumn}, ${containerColumn}, ${stepColumn},
              (SELECT json_extract(e.result, '$.requirements') FROM events e
                WHERE e.item=i.id AND e.space IS NULL AND e.rowId IS NULL AND e.dependsOn IS NULL
                  AND json_extract(e.request, '$.action')='set-requirements'
@@ -1367,8 +1401,9 @@ export class PlanningStore {
     const reports = recent(this.#db, spaceId, new Set(entries.keys()));
     const npm = hasNpmLinks(this.#db) ? readNpmRequirements(this.#db, spaceId).filter(link => !link.removed) : [];
     const requirements = readPrRequirements(this.#db, spaceId);
-    if (requirements.links.length || requirements.handoffs.length || npm.length) {
-      const records = observe?.(requirements.links) ?? [];
+    const hasDelivery = requirements.links.length || requirements.handoffs.length || npm.length;
+    const records = hasDelivery ? observe?.(requirements.links) ?? [] : [];
+    if (hasDelivery) {
       const now = Date.now();
       const nodes = projectPrNodes(requirements.links.filter(link => visible.has(link.taskId)), records, now);
       if (observe && nodes.length) view.prNodes = nodes;
@@ -1414,11 +1449,17 @@ export class PlanningStore {
     }
     const proofs = new Map([...identities].map(([id, keys]) =>
       [id, createHash('sha256').update(JSON.stringify(keys.sort())).digest('hex')]));
+    projectSteps(this.#db, view, requirements.links, records);
     parentProgress(view.entries, reports, visible, dependencies, projection === 'journal' ? undefined : {
       resolve: deliveryResolver(orders, entries, requirements.links, visible),
       reports: automaticReports(this.#db, spaceId), proofs, protectedTask: id => !!reportRoot(this.#db, id),
     }, projection === 'journal');
-    for (const entry of view.entries) if (!visible.has(entry.item.id)) { delete entry.delivery; delete entry.npmLinks; delete entry.deliverySteps; }
+    for (const entry of view.entries) if (!visible.has(entry.item.id)) {
+      if (projection !== 'planning') delete entry.stepState;
+      delete entry.delivery;
+      delete entry.npmLinks;
+      delete entry.deliverySteps;
+    }
     for (const [id, updates] of reports) {
       if (visible.has(id)) entries.get(id)!.updates = updates;
       else if (pending && updates[0]?.stage === 'Review') entries.get(id)!.updates = [updates[0]];
@@ -1427,6 +1468,7 @@ export class PlanningStore {
       if (!visible.has(id)) continue;
       const entry = entries.get(id)!;
       const pairs = JSON.parse(json) as [string | null, number, number][];
+      if (projection === 'all' && pairs.some(([target,,removed]) => target === null && !removed)) entry.missingDependency = true;
       const scoped = pairs.filter((pair): pair is [string, number, number] => pair[0] !== null && visible.has(pair[0]));
       if (!scoped.length) continue;
       // Removed pairs still need their last revision for a subsequent add.

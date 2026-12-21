@@ -4,7 +4,7 @@ import type { Update } from './progress.js';
 type Entry = SpaceView['entries'][number];
 type Stage = Update['stage'];
 export type Completion = {
-  stage: Stage | 'Planned';
+  stage: Stage | 'Planned' | 'Skipped';
   eligible: boolean;
   automatic: boolean;
   needsLocalWork: boolean;
@@ -18,15 +18,30 @@ export type CompletionContext = {
   proofs: Map<string, string>;
 };
 
+// A skipped task still sits in its original position in the dependency
+// chain. Never let a skip bypass an unresolved upstream prerequisite.
+export function gatedStep(entry: Entry, unmet: number): (Completion & { stage: 'Skipped' | 'Waiting' }) | undefined {
+  const state = entry.stepState;
+  if (!state || state.status === 'ready') return;
+  const reasons = [state.reason];
+  if (unmet) reasons.push(unmet === 1 ? '1 unmet prerequisite' : unmet + ' unmet prerequisites');
+  return {
+    stage: state.status === 'skipped' && !unmet ? 'Skipped' : 'Waiting',
+    automatic: false, eligible: false, needsLocalWork: false, reasons,
+  };
+}
+
 // A completed prerequisite enables work. It cannot stand in for doing it.
 // An explicit human or agent decision always wins over derived evidence.
 export function completion(entry: Entry, context: CompletionContext, automatic: boolean,
-  report: Stage | undefined, projected: Stage | undefined, children: number,
+  report: Stage | undefined, projected: Stage | 'Skipped' | undefined, children: number,
   unfinished: number, unmet: number): Completion {
   const { item, delivery } = entry;
   const reasons: string[] = [];
   const result = (stage: Completion['stage'], eligible = false, needsLocalWork = false): Completion =>
     ({ stage, eligible, automatic, needsLocalWork, reasons });
+  const gate = gatedStep(entry, unmet);
+  if (gate) return { ...gate, automatic };
   if (report && report !== 'Working' && report !== 'Waiting') return result(report);
 
   const checks = entry.rows?.filter(row => !row.promoted) ?? [];

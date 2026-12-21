@@ -40,7 +40,7 @@ export function prepareCompletions(db: DatabaseSync, view: SpaceView) {
     for (const row of entry.rows ?? []) if (row.childId) visit(row.childId);
     for (const dep of entry.dependencyIds ?? []) visit(dep);
     const decision = entry.completion;
-    if (!decision || entry.item.kind !== 'task') return;
+    if (!decision || decision.stage === 'Skipped' || entry.item.kind !== 'task') return;
     const last = entry.updates?.[0];
     if (!decision.automatic && (!decision.eligible || (last && last.stage !== 'Working' && last.stage !== 'Waiting'))) return;
     const stage = decision.eligible ? 'Verified' : decision.stage === 'Blocked' ? 'Blocked' : 'Waiting';

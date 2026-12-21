@@ -94,9 +94,9 @@ test('all-space planning is explicit and rollback restores the prior profile', t
   assert.equal(run(cli, 'doctor').profile, 'selected-planning');
 });
 
-test('0.30.0 ships the complete planning reference offline on read-only installations', t => {
+test('0.31.0 ships the complete planning reference offline on read-only installations', t => {
   const { cli, run, install } = fixture(t);
-  assert.equal(install().version, '0.30.0');
+  assert.equal(install().version, '0.31.0');
   assert.equal(run(cli, 'schema', 'stage-v1').example.roots[0].slug, 'root-task');
   assert.match(run(cli, 'schema', 'import-v1').usage, /--dry-run/);
   assert.match(run(cli, 'schema', 'v1-history').usage, /TASK_ID/);
@@ -107,13 +107,19 @@ test('0.30.0 ships the complete planning reference offline on read-only installa
   assert.match(run(cli, 'schema', 'prefs').rules.questions.widget, /self-contained/);
   const index = run(cli, 'schema');
   assert.deepEqual(run(cli, '--help').planning, index);
-  assert.equal(index.apply.length, 26);
+  assert.equal(index.apply.length, 27);
+  assert.match(run(cli, 'schema', 'workflow').actions.decide, /apply\|skip/);
+  for (const verb of ['apply', 'update-tree']) {
+    const spec = run(cli, 'schema', verb, 'set-step');
+    assert.match(spec.actions['set-step'].step, /StepRule.*null/);
+    assert.match(spec.types.StepRule['signal?'], /pr-approved.*npm-published/);
+  }
   const order = run(cli, 'schema', 'apply', 'set-delivery-order');
   assert.equal(order.example.source.type, 'npm');
   assert.equal(order.example.prerequisites[0].type, 'pr');
   assert.match(order.rules, /retains its revision/);
   assert.match(run(cli, 'schema', 'reconcile').rules, /deliverySteps.*nextAction/);
-  assert.equal(index['update-tree'].length, 17);
+  assert.equal(index['update-tree'].length, 18);
   const apply = run(cli, 'schema', 'apply');
   assert.deepEqual(Object.keys(apply.actions), index.apply);
   assert.equal(apply.actions['create-row'].revision, 0);

@@ -38,6 +38,14 @@ head before continuing review. Keep GitHub actions and CI separately
 authorised. Refer requests to save or improve a workflow to the
 planning skill for a preview and explicit confirmation.
 
+Before dispatch, reconcile each conditional run task. Hold pending,
+waiting and skipped steps. A skip with a recorded reason satisfies
+dependencies without verification. Delegate applicability decisions
+only for agent conditions with an explicit mandate. Use the planning
+skill for decision previews and revisions. Operator decisions and
+approvals stay in the canvas. A decline leaves a wait. Never treat a
+planning approval as permission for execution.
+
 ## Check the plan before delegation
 
 Use these patterns to review the agreed tree. Hand each worker the task

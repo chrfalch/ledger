@@ -118,7 +118,18 @@ function request(raw: unknown): RepeatRequest {
   return r;
 }
 
-export function repeat(store: PlanningStore, operator: string, space: string, raw: unknown) {
+export function repeat(
+  store: PlanningStore,
+  operator: string,
+  space: string,
+  raw: unknown,
+  channel: 'agent' | 'operator' = 'agent',
+  observe?: Parameters<PlanningStore['decideStep']>[4],
+) {
+  if ((raw as { action?: unknown } | null)?.action === 'decide') {
+    check(typeof operator === 'string' && operator);
+    return store.decideStep(operator, space, raw, channel, observe);
+  }
   const r = request(raw);
   check(operator && typeof operator === 'string');
   return store.writeBatch(() => {
@@ -131,7 +142,7 @@ export function repeat(store: PlanningStore, operator: string, space: string, ra
     if (r.action === 'runs') {
       const local = history(r.id);
       check(selected || local.length, 'Unknown workflow');
-      const live = new Map(store.planningSnapshot(space)!.entries.map((e) => [e.item.id, e]));
+      const live = new Map(store.planningSnapshot(space, observe)!.entries.map((e) => [e.item.id, e]));
       const runs = local.reverse().map((run) => {
         const entry = live.get(run.taskId);
         return {

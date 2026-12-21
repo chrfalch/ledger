@@ -41,8 +41,9 @@ export function cardRepository({ item }: CardBox['entry']) {
   return item.kind === 'task' ? item.description?.repository : undefined;
 }
 
-export function flowSummary({ item, updates, completion }: CardBox['entry']) {
+export function flowSummary({ item, updates, completion, stepState }: CardBox['entry']) {
   if (item.kind !== 'task') return '';
+  if (stepState && stepState.status !== 'ready') return stepState.reason;
   const { goal, context } = item.description ?? {};
   const report = updates?.[0];
   const oldWait = report?.stage === 'Waiting' && completion && (completion.stage !== 'Waiting' || completion.needsLocalWork);

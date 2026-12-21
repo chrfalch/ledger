@@ -1,10 +1,10 @@
-import { completion, type CompletionContext } from './completion.js';
+import { completion, gatedStep, type CompletionContext } from './completion.js';
 import type { SpaceView } from './planning.js';
 import type { Update } from './progress.js';
 
 type Entry = SpaceView['entries'][number];
 type Stage = Update['stage'];
-type Path = { stage?: Stage; incomplete?: boolean; ready?: boolean };
+type Path = { stage?: Stage | 'Skipped'; incomplete?: boolean; ready?: boolean };
 
 function decision(report?: Stage) {
   return report === 'Archived' || report === 'Abandoned' || report === 'Blocked' || report === 'Review' || report === 'Deferred' || report === 'Verified';
@@ -44,12 +44,16 @@ export function readyForVerification(entry: Entry): boolean {
   return usesChildProgress(entry) ? !!entry.childrenProgress?.ready : !!ownPath(entry, entry.updates?.[0]?.stage).ready;
 }
 
+function unresolved(path: Path) {
+  return path.incomplete || (path.stage !== 'Verified' && path.stage !== 'Skipped');
+}
+
 function aggregate(paths: Path[]): Stage | undefined {
   if (paths.some(path => path.stage === 'Blocked')) return 'Blocked';
   if (paths.some(path => path.stage === 'Working')) return 'Working';
   if (paths.some(path => path.stage === 'Review')) return 'Review';
   if (paths.some(path => !path.stage || path.incomplete)) return undefined;
-  const pending = paths.filter(path => path.stage !== 'Verified');
+  const pending = paths.filter(unresolved);
   if (!pending.length) return 'Verified';
   if (pending.every(path => path.stage === 'Waiting')) return 'Waiting';
   if (pending.every(path => path.stage === 'Deferred')) return 'Deferred';
@@ -98,7 +102,8 @@ export function parentProgress(entries: Entry[], reports: Map<string, Update[]>,
       });
       const total = paths.length;
       const verified = paths.filter(path => path.stage === 'Verified').length;
-      unfinished = total - verified;
+      const skipped = paths.filter(path => path.stage === 'Skipped').length;
+      unfinished = total - verified - skipped;
       const incomplete = paths.some(path => path.incomplete);
       const inherit = derives(entry, report);
       // A parent's own delivery is a separate gate, never an extra child.
@@ -108,20 +113,27 @@ export function parentProgress(entries: Entry[], reports: Map<string, Update[]>,
       // For attention, only pure grouping parents inherit a journal
       // transition immediately. Other parents settle on their own tick.
       const independent = journal && (entry.delivery || entry.rows?.some(row => !row.promoted)
-        || prerequisites(entry).some(path => path.incomplete || path.stage !== 'Verified') || entry.item.requirements?.length);
+        || prerequisites(entry).some(unresolved) || entry.item.requirements?.length);
       const inherited = inherit && !independent ? aggregate(gates) : undefined;
       const ready = inherited === 'Waiting' &&
-        (paths.some(path => path.ready) || (verified === total && !!own.ready));
+        (paths.some(path => path.ready) || (!unfinished && !!own.ready));
       if (visible.has(id)) entry.childrenProgress = {
-        verified, total, inherited, ...(incomplete && { incomplete: true }), ...(ready && { ready: true }),
+        verified, ...(skipped && { skipped }), total, inherited, ...(incomplete && { incomplete: true }), ...(ready && { ready: true }),
       };
       result = inherit ? { stage: inherited, incomplete, ready } : own.stage ? own : planned(entry);
     } else {
       result = own.stage ? own : planned(entry);
     }
+    if (journal && entry.stepState) {
+      const gate = gatedStep(entry, prerequisites(entry).filter(unresolved).length);
+      if (gate) {
+        entry.completion = gate;
+        result = { stage: gate.stage };
+      }
+    }
     if (context && entry.item.kind === 'task') {
       const inherit = children?.length && derives(entry, report);
-      const unmet = prerequisites(entry).filter(path => path.incomplete || path.stage !== 'Verified').length;
+      const unmet = prerequisites(entry).filter(unresolved).length;
       const steps = context.resolve?.(id, taskId => visit(byId.get(taskId)).stage);
       if (steps?.length) entry.deliverySteps = steps;
       const state = completion(entry, context, automatic, report, inherit ? result.stage : own.stage,
@@ -136,7 +148,7 @@ export function parentProgress(entries: Entry[], reports: Map<string, Update[]>,
     }
     // A folded task can still be opened through What's New. Keep only
     // its status, without projecting hidden PRs or prerequisite details.
-    if (!visible.has(id) && entry.delivery) {
+    if (!visible.has(id) && (entry.delivery || entry.stepState)) {
       const status = context || (children?.length && derives(entry, report)) ? result : own;
       entry.foldedDelivery = { stage: status.stage, ready: status.ready };
     }

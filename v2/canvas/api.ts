@@ -160,7 +160,7 @@ export async function loadIssues(space: string, task: string, signal?: AbortSign
     prPath(space, task, 'issue-links'), { signal })).data.links;
 }
 
-type WorkflowCommand = import('../procedures/types.js').RepeatRequest;
+type WorkflowCommand = import('../procedures/types.js').StepRequest | import('../procedures/types.js').RepeatRequest;
 export async function workflowRequest<T>(space: string, command: WorkflowCommand, signal: AbortSignal) {
   return (await request<T>(`/api/spaces/${encodeURIComponent(space)}/workflows`, { command, signal })).data;
 }

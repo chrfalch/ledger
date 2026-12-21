@@ -58,8 +58,8 @@ function raise(db: DatabaseSync, space: string, task: string, kind: Attention['k
     .run(space, task, kind, text, Date.now(), causes ? JSON.stringify(causes) : null);
 }
 
-type Stage = Update['stage'];
-type Gate = { stage?: Stage; ready: boolean; blocked: Set<string>; pending: Set<string> };
+type Stage = Update['stage'] | 'Skipped';
+type Gate = { skipped?: boolean; stage?: Stage; ready: boolean; blocked: Set<string>; pending: Set<string> };
 
 // Use the same inherited stages as the canvas, including folded descendants.
 // Keep missing targets as unsatisfied gates. Never include their names or IDs in messages.
@@ -81,7 +81,8 @@ export function gates(db: DatabaseSync, space: string, read: () => SpaceView) {
         blocked: new Set(), pending: new Set() };
       result.set(task, gate);
     }
-    if (stage !== 'Verified') {
+    if (stage === 'Skipped') gate.skipped = true;
+    if (stage !== 'Verified' && stage !== 'Skipped') {
       gate.ready = false;
       gate.pending.add(target);
     }
@@ -121,7 +122,7 @@ export function reportBatch(db: DatabaseSync, space: string, inputs: Report[],
     if (!prior || task === manualTask) continue;
     if (!eligible(gate.stage) && gate.stage !== 'Working') continue;
     if (gate.ready && !prior.ready && eligible(gate.stage)) {
-      raise(db, space, task, 'ready', 'All prerequisite tasks verified', []);
+      raise(db, space, task, 'ready', gate.skipped ? 'All prerequisite tasks verified or skipped' : 'All prerequisite tasks verified', []);
     } else {
       const causes: Cause[] = [];
       for (const id of gate.pending) {

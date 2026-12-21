@@ -166,11 +166,11 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
   // One authenticated Serve login owns this host. Installation keys authorise
   // the signed route, never a caller-supplied operator. Local fixtures are isolated.
   const operator = serve ? createHash('sha256').update(serve.login).digest('hex') : 'operator';
-  function workflows(space: string, input: unknown) {
+  function workflows(space: string, input: unknown, channel: 'agent' | 'operator') {
     if (!grantFile) throw new RequestError(503, 'Workflow store unavailable');
     const current = store.listSpaces().find(s => s.id === space);
     if (!current) throw new RequestError(404, 'Unknown space');
-    return repeat(store, operator, space, input);
+    return repeat(store, operator, space, input, channel, links => observedPrs(inboxFile, links));
   }
   function operatorPreferences(space: string, input: unknown) {
     if (!grantFile) throw new RequestError(503, 'Preference store unavailable');
@@ -551,7 +551,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
         return json(response, 200, operatorPreferences(operatorRoute[1], command));
       }
       if (workflowRoute) {
-        return json(response, 200, workflows(workflowRoute[1], command));
+        return json(response, 200, workflows(workflowRoute[1], command, 'operator'));
       }
       if(hostEdit){
         const data=command as unknown as Record<string,unknown>;
@@ -576,7 +576,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
             let input;
             try { input = JSON.parse(proposal.argument ?? ''); }
             catch { throw new RequestError(400, 'Invalid workflow request'); }
-            return workflows(proposal.spaceId, input);
+            return workflows(proposal.spaceId, input, 'agent');
           }
           if(proposal.verb==='github'){
             let input;

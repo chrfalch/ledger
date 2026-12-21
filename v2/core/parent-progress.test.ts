@@ -304,3 +304,54 @@ test('historical children cannot verify a container or its prerequisites', () =>
     assert.equal(root.childrenProgress?.total, 4);
   }
 });
+
+test('pending and declined run steps gate progress, skips satisfy dependencies without verification', () => {
+  const { root, pr, docs, guide, entries } = release();
+  const reports = new Map(entries.filter(e => e.updates).map(e => [e.item.id, e.updates!]));
+  const context = {reports: new Map(), proofs: new Map(), protectedTask: () => false};
+  const project = (visible = entries) =>
+    parentProgress(entries, reports, new Set(visible.map(e => e.item.id)), new Map(), context);
+  docs.rows = [{rowId:'check', position:0, title:'Write', completed:true, revision:1, promoted:false,
+    parentId:docs.item.id, link:null}];
+  guide.stepState = {status:'skipped',reason:'No changes',revision:1};
+  for (const status of ['pending','waiting'] as const) {
+    pr.stepState = {status, reason:'Not approved', revision:1};
+    project();
+    assert.equal(displayStage(pr),'Waiting');
+    assert.deepEqual(pr.completion?.reasons,['Not approved']);
+    assert.ok(docs.completion?.reasons.includes('1 unmet prerequisite'));
+    assert.equal(displayStage(guide),'Waiting');
+    assert.equal(root.childrenProgress?.verified,1);
+    assert.equal(root.completion?.eligible,false);
+  }
+  pr.stepState = {status:'skipped', reason:'No PR needed', revision:2};
+  project();
+  assert.equal(displayStage(pr),'Skipped');
+  assert.equal(pr.completion?.eligible,false);
+  assert.equal(displayStage(docs),'Verified');
+  assert.equal(displayStage(guide),'Skipped');
+  assert.equal(displayStage(root),'Verified');
+  assert.deepEqual(root.childrenProgress,{verified:2, skipped:2, total:4, inherited:'Verified'});
+  project([root]);
+  assert.equal(root.completion?.eligible,true);
+  assert.equal(root.childrenProgress?.skipped,2);
+  assert.equal(pr.updates?.[0].stage,'Waiting');
+});
+
+test('set-step is revisioned source metadata, reversible and never a live run decision', t => {
+  const store = PlanningStore.memory();
+  t.after(() => store.close());
+  store.apply({ action:'create-space', spaceId:'s', title:'Test', operation:'s' });
+  store.createAndPlace({ action:'create', id:'source', title:'Source', kind:'task', operation:'new' },'s','place');
+  const step = { when:'Unused simulators exist', decider:'agent' as const, approvalRequired:true };
+  const command = { action:'set-step' as const, id:'source', operation:'step', revision:1, step };
+  assert.equal(store.apply(command).revision,2);
+  assert.deepEqual(store.apply(command).step,step);
+  assert.throws(()=>store.apply({...command,operation:'stale'}),/Stale/);
+  store.apply({action:'rename',id:'source',operation:'rename',title:'Delete unused simulators',revision:2});
+  assert.deepEqual(store.planningStructure('s')[0].item.step,step);
+  assert.equal(store.view('s')!.entries[0].stepState, undefined);
+  store.apply({...command,revision:3,step:null,operation:'clear'});
+  assert.equal(store.get('source')?.step,undefined);
+  assert.equal(store.planningStructure('s')[0].item.step,undefined);
+});

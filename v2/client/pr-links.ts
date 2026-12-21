@@ -81,6 +81,10 @@ export function reconcile(store: PlanningStore, spaceId: string, taskId: string,
     const references = task.missingLlps.map(id => 'LLP ' + id).join(', ');
     advisories.push('Missing document links for ' + references + '. Confirm the relevant sections and add them to description.links on the governing task.');
   }
+  if (task.stepState && task.stepState.status !== 'ready') {
+    if (task.stepState.status !== 'skipped') advisories.push(task.stepState.reason);
+    return { ...task, stage, reportedStage, prLinks, localWorkComplete, handoffRevision: handoffs[0]?.revision ?? 0, advisories };
+  }
   if (stage === 'Planned' && !task.reportRevision) advisories.push('No progress report. Record the evidenced stage for work already underway.');
   const localOnly = task.completion?.needsLocalWork && task.completion.reasons.length === 1;
   if ((localOnly || outcomes.length) && !localWorkComplete && stage !== 'Verified')

@@ -48,6 +48,9 @@ const knownErrors = new Set([
   'Tracking links cannot require an outcome', 'localWorkComplete must be a boolean',
   'Delivery requires base', 'Refresh required checks with check-required before linking', 'Refresh complete review evidence before linking', 'PR identity or base differs from the latest observation',
   'Refresh the followed PR before linking',
+  'Invalid step rule', 'Edit the workflow source instead of a run', 'Step already skipped',
+  'Finish prerequisites first', 'Report in the original workflow space', 'Unknown workflow task',
+  'Step decision or approval required', 'Finish workflow children first',
   'Invalid revision', 'Invalid link', 'Expected a placed task', 'Expected a parent task',
   'Description exceeds 15 KiB', 'This change would create a cycle', 'Unsupported planning operation',
   'Invalid repositories: expected up to 64 owner/name strings',
@@ -134,6 +137,8 @@ async function refusal(response, fallback, planning) {
         'Workflow tree too large', 'Expected a workflow task in this space', 'Workflow has a prerequisite outside the tree',
         'Workflow has a child outside this space', 'Invalid workflow fields', 'Undeclared workflow input',
         'Expected exact workflow inputs', 'Workflow reference cycle', 'Keep PR review workflows bound to their own target',
+        'Invalid workflow decision', 'Expected a conditional workflow step', 'Unknown workflow task',
+        'Finish prerequisites first', 'Workflow step already finished', 'Operator decision required', 'Decision unavailable',
         ...workflowSchema.fields.map(field => 'Invalid workflow input: ' + field)];
       return Error(fallback + ' ' + (safe.includes(data?.error) ? data.error : 'Invalid workflow request. See schema workflow.'));
     }
@@ -641,7 +646,13 @@ const layout = { position: 'null | {x:number,y:number}', folded: 'boolean', book
 const description = { context: 'string', goal: 'string', acceptanceCriteria: 'string', links: 'URL[]',
   'repository?': 'GitHub owner/name', 'branch?': 'Git branch name', 'pullRequest?': 'https://github.com/owner/name/pull/123' };
 const row = { title: 'string', 'rowId?': 'ID', 'link?': 'URL | null', 'completed?': 'boolean' };
-const node = { title: 'string', 'id?': 'ID', 'ref?': 'string', 'description?': description,
+const stepRule = {
+  'when?': 'One line, 1–240 characters. Pair with decider. Conditions are literal text.',
+  'decider?': 'agent | operator | ledger',
+  'signal?': 'pr-approved | pr-merged | npm-published. Required only for ledger, using evidence linked to this step.',
+  'approvalRequired?': 'boolean. True can stand alone or add operator approval after applicability.',
+};
+const node = { 'step?': stepRule, title: 'string', 'id?': 'ID', 'ref?': 'string', 'description?': description,
   'requirements?': 'requirement[]', 'bookmarked?': 'boolean', 'folded?': 'boolean', 'position?': layout.position,
   'dependsOn?': '(ID | ref)[]', 'rows?': [row], 'children?': 'Child[]' };
 const child = { ...node, ...row };
@@ -655,6 +666,7 @@ const shared = {
   rename: { ...item, title: 'string' },
   promote: item,
   'set-description': { ...item, description },
+  'set-step': { ...item, step: 'StepRule | null (clear the source rule)' },
   'set-container': { ...item, containerOnly: 'boolean (true for coordination only, false for independent work)' },
   'set-requirements': { ...item, requirements: 'requirement[]' },
   'delete-row': promotion,
@@ -808,7 +820,10 @@ const workflowSchema = {
     copy: 'copy ID',
     retire: 'retire ID',
     start: 'start ID INPUTS_JSON',
+    decide: 'decide TASK_ID REVISION apply|skip REASON [--confirm DIGEST]',
   },
+  stepRule,
+  decisions: 'Use reconcile TASK_ID for stepState.revision. Decide only agent conditions on run tasks with a one-line reason (1–240 characters). Preview first, then confirm the same decision with its digest. Operator decisions and approvals require the canvas. Declining leaves the step waiting. Only an explicit skip satisfies a declined step without doing it. No decision grants execution authority.',
   options: 'Optional save object with id to update, fields as an array of input names and includes as an array of workflow IDs. For a new SDK reviewer tree set reviewerRepo to the registered owner/repo and fields to ["repo","pr","head"].',
   fields: ['machine', 'repo', 'pr', 'head', 'package', 'version', 'branch'],
   inputs: 'Supply a JSON object of string values for the declared {{fields}}, or {} for no inputs.',
@@ -826,7 +841,7 @@ export function workflowArgs([action, ...args]) {
   };
   const confirmation = {};
   if (args.at(-2) === '--confirm') {
-    if (!['save', 'start', 'copy', 'retire'].includes(action) || !/^[a-f0-9]{64}$/.test(args.at(-1))) fail();
+    if (!['save', 'start', 'copy', 'retire', 'decide'].includes(action) || !/^[a-f0-9]{64}$/.test(args.at(-1))) fail();
     confirmation.confirm = args.pop();
     args.pop();
   }
@@ -834,6 +849,13 @@ export function workflowArgs([action, ...args]) {
   const [id, text] = args;
   if (action === 'catalog' && !args.length) return { action };
   if (!validId(id)) fail();
+  if (action === 'decide') {
+    const [, revision, decision, reason] = args;
+    if (args.length !== 4 || !/^(0|[1-9]\d*)$/.test(revision) || !Number.isSafeInteger(Number(revision)) ||
+        !['apply', 'skip'].includes(decision) || !reason.trim() || reason !== reason.trim() || reason.length > 240 ||
+        /[\u0000-\u001f\u007f-\u009f\u2028\u2029\ud800-\udfff]/u.test(reason)) fail();
+    return { action, taskId: id, revision: Number(revision), decision, reason, ...confirmation };
+  }
   if (['runs', 'copy', 'retire'].includes(action) && args.length === 1) return { action, id, ...confirmation };
   if (action === 'save' && args.length <= 2) {
     const options = text === undefined ? {} : object(text, ['id', 'fields', 'includes', 'reviewerRepo']);
@@ -961,7 +983,7 @@ export function schema(args = []) {
     throw Error('Expected ' + usage + (shapes ? '. Valid actions: ' + Object.keys(shapes).join(', ') : ''));
   if (command === 'reconcile') return {
     command, usage: 'reconcile TASK_ID', llp: llpGuidance,
-    rules: 'Read-only handoff check for a placed task. stage and parent.stage are effective. reportedStage is null without a report. Use reportRevision for edits. Read deliverySteps for prerequisites, fulfilment, state, reasons and nextAction. Use schema apply set-delivery-order for changes. A suggested action grants no authority. Check completion.reasons, needsLocalWork, eligible and automatic before handoff. Compare the latest report, parent, local completion and active PR/npm conditions against the intended work. Ignore removed links. A pending registration is unfinished. Check acceptance before reporting or setting local completion. Read back after corrections.',
+    rules: 'Read-only handoff check for a placed task. stage and parent.stage are effective. reportedStage is null without a report. Use reportRevision for reports. For conditional run tasks inspect step and stepState. Use stepState.revision for workflow decide. Pending and waiting steps cannot proceed. Skipped satisfies dependencies without claiming execution. Read deliverySteps for prerequisites, fulfilment, state, reasons and nextAction. Use schema apply set-delivery-order for changes. A suggested action grants no authority. Check completion.reasons, needsLocalWork, eligible and automatic before handoff. Compare the latest report, parent, local completion and active PR/npm conditions against the intended work. Ignore removed links. A pending registration is unfinished. Check acceptance before reporting or setting local completion. Read back after corrections.',
   };
   if (command === 'npm-links') return { command, usage: 'npm-links TASK_ID', rules: npmRules };
   if (command === 'pr-links') return { command, usage: 'pr-links TASK_ID',
@@ -974,7 +996,7 @@ export function schema(args = []) {
     ID: '1-128 ASCII letters, digits, underscores or hyphens' };
   if (command === 'report') return { ...info, input: reportShape,
     rules: 'Include review exactly for Review. Use Waiting for external PRs. Use hideRevisions only to correct earlier reports.' };
-  const types = { URL: 'http, https or t3-thread', requirement: requirementRule,
+  const types = { ...((!name || name === 'set-step') && {StepRule: stepRule}), URL: 'http, https or t3-thread', requirement: requirementRule,
     revision: 'Use observed integers. New placements and dependencies start at 0.', operation: 'Fresh ID per edit. Reuse for identical retries.' };
   if (command === 'create-tree') return { ...info, types, Child: child, oneOf: [
     { ...treeBase, root: { ...node, 'kind?': 'task | idea' } },

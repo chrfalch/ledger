@@ -33,6 +33,7 @@ export function snapshot(store: PlanningStore, spaceId: string, taskId: string):
       node.description = { ...text, links: links.filter(reusableLink) };
     }
     if (requirements?.length) node.requirements = [...requirements];
+    if (e.item.step) node.step = { ...e.item.step };
     if (containerOnly) node.containerOnly = true;
     if (e.dependencyIds?.length) {
       node.dependsOn = [...e.dependencyIds];
@@ -65,7 +66,7 @@ export function instantiate(store: PlanningStore, spaceId: string, plan: Bluepri
     if (node.containerOnly) containers.add(node.key);
     for (const dep of node.dependsOn ?? []) required.add(dep);
     return {
-      ref: node.key, title: node.title, description: node.description, requirements: node.requirements,
+      ref: node.key, title: node.title, description: node.description, requirements: node.requirements, step: node.step,
       rows: node.rows?.map(({ title, link }) => ({ title, link })),
       dependsOn: node.dependsOn, children: node.children?.map(child => spec(child, depth + 1)),
     };

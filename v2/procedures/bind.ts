@@ -21,7 +21,7 @@ export function fields(input: unknown): Field[] {
 }
 
 // Only human-readable fields support substitution. Never interpolate IDs,
-// links, prerequisites, repositories or execution requirements.
+// links, prerequisites, step conditions, repositories or execution requirements.
 function mapText(plan: Blueprint, replace: (s: string) => string) {
   plan.title = replace(plan.title);
   for (const row of plan.rows ?? []) row.title = replace(row.title);

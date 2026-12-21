@@ -38,7 +38,7 @@ export type StateFilter = readonly CardState[];
 export function cardState(entry: Entry): CardState {
   if (entry.item.kind === 'idea') return 'idea';
   const stage = displayStage(entry);
-  return stage ? stageState[stage] : 'planned';
+  return stage === 'Skipped' ? 'skipped' : stage ? stageState[stage] : 'planned';
 }
 
 const stageState: Record<NonNullable<Entry['updates']>[number]['stage'], CardState> = {
@@ -89,20 +89,27 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
   const references = folded ? undefined : cardLlps(data);
   const repository = !data.group && cardRepository(data);
   const summary = !folded && !data.group && flowSummary(data);
-  const reason = data.reason;
+  const reason = data.stepState && data.stepState.status !== 'ready'
+    ? {text:data.stepState.reason,short:data.stepState.reason, delivery:undefined}
+    : data.reason;
   const progress = data.childrenProgress;
   // A visible child carries the badge. The parent only counts it.
-  const rollup = data.group && !reason?.delivery ? data.rollup : undefined;
+  const rollup = data.group && (!data.stepState || data.stepState.status === 'ready') && !reason?.delivery ? data.rollup : undefined;
   const stage = displayStage(data);
   // The activity line already separates active runs, working and waiting children.
   const suffix = stage === 'Waiting' || stage === 'Working' ? undefined : rollup;
-  const count = progress && (data.group
+  const count = progress && (progress.skipped
+    ? `${progress.verified} verified · ${progress.skipped} skipped · ${progress.total} total`
+    : data.group
     ? `${progress.verified} of ${progress.total} verified${suffix ? ' · ' + suffix : ''}`
     : `${progress.verified}/${progress.total} verified`);
-  const label = stateLabel(data);
+  const label = data.stepState?.status === 'pending' ? 'Decision pending' :
+    data.stepState?.status === 'ready' && !stage ? 'Step ready' : stateLabel(data);
   const report = data.updates?.[0];
   const derived = usesChildProgress(data) || stage !== report?.stage || label !== stage;
-  const latest = stage && (derived
+  const latest = data.stepState?.status === 'ready' && !stage
+    ? { stage:'Planned', agent:'Workflow', note:data.stepState.reason }
+    : stage && (derived
     ? { stage, agent: usesChildProgress(data) ? 'Children' : data.completion ? 'Requirements' : 'PR',
         note: data.completion?.reasons.join(' · ') || deliveryNote(data) || count || 'All requirements met' }
     : report);
