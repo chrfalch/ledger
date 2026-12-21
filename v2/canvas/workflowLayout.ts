@@ -1,3 +1,4 @@
+import { conditionalSize } from './conditionalLayout.js';
 import type { Blueprint } from '../procedures/types.js';
 import type { DisplayGraph } from './displayGraph.js';
 import { packGraph } from './packGraph.js';
@@ -21,11 +22,12 @@ export function workflowGraph(plan: Blueprint, available = 640) {
     // Reserve the frame inset at each depth. Let the viewport scroll instead
     // of compressing deep groups until their headings become unreadable.
     const width = Math.max(220, Math.min(280, room - 32 * depth));
+    const branch = step.step && conditionalSize(step.step);
     graph.nodes.push({
       id, parentId, row, width,
       kind: group ? 'group' : 'task',
-      height: step.step?.when ? 144 : 112,
-      ...(group && { headerHeight: step.step?.when ? 114 : 88 }),
+      height: branch?.height ?? 112,
+      ...(group && { headerHeight: branch ? branch.height + 32 : 88 }),
     });
     step.children?.forEach((child, index) => visit(child, depth + 1, id, index));
   }

@@ -1,0 +1,85 @@
+.conditional-branch {
+  --route: light-dark(#36659e, #91c2fb);
+  position: relative;
+  display: block;
+  margin-inline: auto;
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  text-align: center;
+  white-space: normal;
+  color: var(--text);
+  line-height: 1.2;
+  font-size: 13px;
+  font-weight: 550;
+}
+button.conditional-branch:hover:enabled { background: transparent; }
+button.conditional-branch:hover .branch-part { border-color: var(--point); }
+.branch-placeholder {
+  display: grid;
+  gap: 6px;
+  overflow-wrap: anywhere;
+  max-height: 100%;
+  overflow: hidden;
+}
+.conditional-branch > svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  font-size: 12px;
+  font-weight: 650;
+  overflow: visible;
+}
+.conditional-branch svg [data-tone=normal] { color: var(--route); }
+.conditional-branch svg [data-tone=done] { color: var(--green); }
+.conditional-branch svg [data-tone=muted] { color: var(--muted); }
+.conditional-branch svg [data-tone=muted] path { stroke-dasharray: 3 4; }
+.conditional-branch .branch-arrow { fill: currentColor; }
+.branch-part {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+  padding: 4px 6px;
+  --point: var(--route);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  color: var(--text);
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.branch-part[data-part=approval] { --point: var(--amber); }
+.branch-part:is([data-part=approval],[data-part=ask]) {
+  border-color: color-mix(in srgb, var(--point) 65%, var(--surface));
+  background: color-mix(in srgb, var(--point) 9%, var(--surface));
+}
+.branch-part[data-part=skip] { border-style: dashed; --point: var(--muted); }
+.branch-part[data-tone=done] {
+  --point: var(--green);
+  border-color: var(--point);
+  background: color-mix(in srgb, var(--point) 10%, var(--surface));
+}
+.branch-part[data-tone=active] {
+  border-color: var(--point);
+  box-shadow: inset 0 0 0 1px var(--point);
+}
+.branch-part[data-tone=muted] { --point: var(--muted); color: var(--muted); }
+.branch-part[data-part=join] {
+  background: var(--point);
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+}
+.branch-part > span:first-child { font-size: 12px; color: var(--point); font-weight: 650; }
+.branch-part > span:last-child {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}

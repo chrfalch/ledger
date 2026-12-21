@@ -33,7 +33,7 @@ store.writeBatch(() => store.appendWorkflow('operator', 'version', 'a'.repeat(64
       step: { decider: 'agent', when: 'Review is missing', approvalRequired: true },
       description: { context: 'Current head {{head}}', goal: 'Check feedback', acceptanceCriteria: 'Record findings', links: [] },
       rows: [{ title: 'Check existing requests' }] },
-    { key: 'checks', title: 'Check CI', dependsOn: ['first'] },
+    { key: 'checks', title: 'Check CI', dependsOn: ['first'], step: { approvalRequired: true } },
     { key: 'last', title: 'Draft review', dependsOn: ['checks', 'bot'] },
     { key: 'backport', title: 'Check backport', dependsOn: ['last'], step: { decider: 'agent', when: 'SDK branch targeted' } },
   ] },
@@ -100,8 +100,9 @@ try {
   assert.equal(await dialog.getByText('PR review procedures').count(),0);
   const graph = dialog.locator('.workflow-graph');
   const instructions = page.locator('dialog.workflow-instructions');
-  const nodes = graph.locator('button.workflow-node');
-  const bot = nodes.filter({hasText:'Request feedback'});
+  const nodes = graph.locator('button.workflow-node, button.conditional-branch');
+  const branches = graph.locator('.conditional-branch[data-ready=true][data-status=definition]');
+  const bot = branches.filter({hasText:'Request feedback'});
   const atOpen = store.view('canvas')!.entries.length;
   await dialog.locator('.workflow-row').filter({hasText:'sdk-duty'}).click();
   await dialog.getByText('Runs · 0').waitFor();
@@ -114,22 +115,57 @@ try {
     const length = edge.getTotalLength();
     return edge.hasAttribute('marker-end') && edge.getPointAtLength(length).y > edge.getPointAtLength(0).y;
   })));
-  await bot.locator('.workflow-condition').waitFor();
-  await bot.locator('.workflow-approval').waitFor();
+  // All three rule shapes share the same workflow. Internal decision paths
+  // must never multiply the five real prerequisites or create extra tasks.
+  await branches.nth(2).waitFor();
+  assert.equal(await branches.count(), 3);
+  for (const part of ['ask', 'approval', 'work', 'skip', 'join']) {
+    assert.equal(await bot.locator('[data-part=' + part + ']').count(), 1, part);
+  }
+  const routes = await bot.locator('[data-branch-edge]').evaluateAll(paths => Object.fromEntries(
+    paths.map(path => [path.getAttribute('data-branch-edge'), path.parentElement?.querySelector('text')?.textContent ?? ''])
+  ));
+  assert.deepEqual(routes, {
+    'ask-approval': 'Yes', 'ask-skip': 'No', 'approval-work': 'Approve', 'approval-skip': 'Skip',
+    'work-join': '', 'skip-join': '',
+  });
+  const checks = branches.filter({hasText:'Check CI'});
+  assert.equal(await checks.locator('[data-part=approval]').count(), 1);
+  assert.equal(await checks.locator('[data-part=ask]').count(), 0);
+  const backport = branches.filter({hasText:'Check backport'});
+  assert.equal(await backport.locator('[data-part=ask]').count(), 1);
+  assert.equal(await backport.locator('[data-part=approval]').count(), 0);
+  assert.ok(await branches.evaluateAll(items => items.every(item =>
+    item.scrollHeight <= item.clientHeight + 1 && item.scrollWidth <= item.clientWidth + 1)));
   const atInspect = calls;
   await bot.focus();
   await page.keyboard.press('Enter');
   await instructions.getByText(/Record findings/).waitFor();
   assert.match(await instructions.innerText(), /Review is missing/);
   assert.match(await instructions.innerText(), /Check existing requests/);
+  const simulation = instructions.locator('.branch-simulation');
+  await simulation.locator('summary').click();
+  const outcome = simulation.getByLabel('Simulate outcome');
+  await outcome.selectOption({label:'Declined'});
+  await simulation.locator('[data-part=approval][data-tone=active]').waitFor();
+  assert.match(await simulation.innerText(), /Simulation only/);
+  assert.equal(await simulation.locator('[data-part=join][data-tone=done]').count(), 0);
+  await outcome.selectOption({label:'Approved'});
+  await simulation.locator('[data-part=work][data-tone=active]').waitFor();
+  await outcome.selectOption({label:'Work verified'});
+  await simulation.locator('[data-part=join][data-tone=done]').waitFor();
+  assert.equal(calls, atInspect, 'Simulated decisions must stay local');
   await instructions.getByRole('button', {name:'Close instructions'}).click();
+  await instructions.waitFor({state:'detached'});
   assert.equal(await graph.locator('input,select,textarea').count(), 0);
   await button('History').click();
   await dialog.locator('h3:focus').waitFor();
   const historySummary = dialog.locator('summary').filter({hasText:'Version history'});
   await historySummary.click();
   const versions = dialog.getByLabel('Workflow version');
+  await graph.last().locator('.conditional-branch[data-ready=true]').nth(2).waitFor();
   await versions.selectOption({index:1});
+  assert.equal(await graph.last().locator('.conditional-branch').count(), 0);
   assert.equal(await graph.count(), 2);
   assert.equal(await graph.last().locator('button.workflow-node').count(), 1);
   await historySummary.click();
@@ -160,13 +196,18 @@ try {
   await dialog.getByText('Runs · 0').waitFor();
   assert.equal(await nodes.count(), 10);
   assert.equal(await edges.count(), 8);
-  assert.equal(await graph.locator('.workflow-approval').count(), 3);
+  await branches.nth(6).waitFor();
+  assert.equal(await branches.count(), 7);
+  assert.equal(await branches.locator('[data-part=approval]').count(), 3);
+  assert.ok(await graph.locator('.workflow-viewport').evaluate(el => el.scrollWidth <= el.clientWidth + 1));
   await nodes.filter({hasText:'Report results'}).tap();
   await instructions.waitFor();
   await instructions.getByRole('button', {name:'Close instructions'}).tap();
   await page.keyboard.press('Escape');
-  await dialog.waitFor({ state: 'hidden' });
+  await dialog.waitFor({ state: 'detached' });
   await more.and(page.locator(':focus')).waitFor();
+  // Open the run fixture via a fresh deep link, outside the catalog session.
+  await page.goto('about:blank');
   await page.goto(url + '/#canvas?task=keyboard');
   await page.getByRole('button',{ name:'More task actions' }).click();
   await page.getByRole('button',{name:'Add step rule'}).click();
@@ -181,7 +222,7 @@ try {
   await dialog.getByText('Ask for inputs at each run').click();
   await dialog.getByLabel('Target machine').check();
   await button('Preview workflow').click();
-  await nodes.locator('.workflow-condition').waitFor();
+  await branches.locator('[data-part=ask]').waitFor();
   await nodes.tap();
   assert.match(await instructions.innerText(), /Testing is requested/);
   await instructions.getByRole('button', {name:'Close instructions'}).tap();
@@ -198,6 +239,11 @@ try {
   await page.waitForFunction(() => location.hash.includes('?task=') && !location.hash.includes('keyboard'));
   assert.equal(store.view('canvas')!.entries.length, before + 1);
   await page.locator('.workflow-step[data-status=pending]').waitFor();
+  const path = step.locator('details.conditional-path');
+  const current = path.locator('.conditional-branch[data-ready=true]');
+  await current.locator('[data-part=ask][data-tone=active]').waitFor();
+  assert.equal(await current.getAttribute('data-status'), 'pending');
+  assert.equal(await current.locator('[data-tone=active]').count(), 1);
   assert.equal(await step.getByRole('button',{name:'Edit workflow step'}).count(),0);
   async function decide(name: string, reason: string) {
     await act(name);
@@ -208,12 +254,22 @@ try {
   }
   await decide('Applies','Operator requested testing');
   await page.locator('.workflow-step[data-status=waiting]').waitFor();
+  await current.locator('[data-part=approval][data-tone=active]').waitFor();
   await decide('Decline and wait','Hold for the lab');
-  await step.getByText('Approval declined · Waiting').waitFor();
+  await step.getByText('Approval declined · Waiting', {exact:true}).first().waitFor();
+  await current.locator('[data-part=approval][data-tone=active]').waitFor();
+  assert.equal(await current.getAttribute('data-status'), 'waiting');
+  assert.equal(await current.locator('[data-tone=active]').count(), 1, 'Declining must pause at approval');
   assert.ok(await step.evaluate(el => el.scrollWidth <= el.clientWidth));
   await decide('Skip step','No longer needed');
   await page.locator('.workflow-step[data-status=skipped]').waitFor();
   await page.locator('.card.state-skipped').first().waitFor({state:'attached'});
+  await path.locator('summary').waitFor();
+  assert.equal(await path.evaluate(el => (el as HTMLDetailsElement).open), false);
+  await path.locator('summary').tap();
+  await current.locator('[data-part=skip][data-tone=done]').waitFor();
+  assert.equal(await current.getAttribute('data-status'), 'skipped');
+  assert.equal(await current.locator('[data-tone=active]').count(), 0);
   await page.keyboard.press('Escape');
   await page.locator('.item-sheet').waitFor({state:'hidden'});
   await more.waitFor();
@@ -225,7 +281,8 @@ try {
   await dialog.locator('summary').filter({hasText:'Previous version'}).click();
   await graph.nth(1).waitFor();
   assert.equal(await graph.count(), 2);
-  assert.equal(await nodes.locator('.workflow-approval').count(), 2);
+  await branches.nth(1).waitFor();
+  assert.equal(await branches.locator('[data-part=approval]').count(), 2);
   await button('Cancel').click();
   const runRow = dialog.locator('.workflow-row').filter({hasText:'mini-m4'});
   await runRow.click();

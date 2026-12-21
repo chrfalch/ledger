@@ -698,6 +698,15 @@ Follow [LLP 0020](0020-repeatable-tasks.decision.md#c14--workflow-graphs).
 - **C.14.3** Give Workflows a separate menu item and dialog. Show definitions, bound previews, previous versions and history. Keep confirmation separate and open real runs on the live board.
 - **C.14.4** Qualify workflow graphs. Check layout, mobile and desktop navigation, version selection and preview isolation on disposable fixtures. Verify the two saved patterns.
 
+#### C.15 · Conditional workflow graphs
+
+Follow [LLP 0020](0020-repeatable-tasks.decision.md#c15--conditional-workflow-graphs).
+
+- **C.15.1** Lay out decision paths with ELK JSON. Render conditions and approvals with labelled branches, a skip path and a join. Cache only geometry.
+- **C.15.2** Show who decides and what happens next. Draw smooth arrows, clearly separate approval from work, and preserve readable paths on narrow screens.
+- **C.15.3** Integrate saved definitions and live runs. Use the same branches for previews and step details. Allow local exploration and keep resolved runs compact. Never simulate a real decision.
+- **C.15.4** Verify conditional graphs and navigation. Test independent skips, declined approvals, ordinary tasks and joins, phone and desktop, and the Workflows menu order.
+
 ### D · Distributed coordination
 
 Test E8 ownership first, then D.1–D.3 together with two independent

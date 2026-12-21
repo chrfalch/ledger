@@ -1,3 +1,4 @@
+import { conditionalSize } from './conditionalLayout.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { Blueprint } from '../procedures/types.js';
@@ -19,6 +20,7 @@ test('workflow definitions preserve explicit fork and join edges even on narrow 
       ['first', 'done'], ['second', 'done'], ['start', 'first'], ['start', 'second'],
     ]);
     const byKey = new Map(boxes.map(box => [steps.get(box.id)!.key, box]));
+    assert.equal(byKey.get('second')!.height, conditionalSize({approvalRequired:true}).height);
     assert.equal(byKey.get('first')!.y, byKey.get('second')!.y);
     assert.ok(byKey.get('first')!.x < byKey.get('second')!.x);
     for (const { source, target } of graph.edges) {
@@ -45,6 +47,7 @@ test('subgroups, checklist rows and condition labels do not invent edges or live
   for (const id of layout.steps.keys()) assert.match(id, /^step-\d+$/);
   const [, frame, leaf, last] = layout.boxes;
   assert.equal(layout.graph.nodes[2].parentId, frame.id);
+  assert.ok(leaf.y > frame.y + conditionalSize(plan.children![0].step!).height);
   assert.ok(leaf.y >= frame.y + layout.graph.nodes[1].headerHeight!);
   assert.ok(leaf.y + leaf.height < frame.y + frame.height);
   assert.ok(frame.y + frame.height < last.y);

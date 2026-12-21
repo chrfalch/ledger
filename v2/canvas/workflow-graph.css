@@ -71,14 +71,14 @@ button.workflow-node:focus-visible {
   font-weight: 600;
 }
 .workflow-node-label svg { margin-left: auto; }
-.workflow-condition, .workflow-approval {
-  background: color-mix(in srgb, currentColor 10%, var(--surface));
-  border-radius: 6px;
-  padding-inline: 6px;
-  color: var(--blue);
+.workflow-branch {
+  position: absolute;
+  text-align: center;
 }
-.workflow-approval { color: var(--amber); }
-.workflow-node b, .workflow-goal, .workflow-when {
+.workflow-branch small { display: block; font-size: 12px; line-height: 14px; }
+.branch-simulation summary, .conditional-path summary { cursor: pointer; padding-block: 8px; }
+.branch-simulation select { display: block; max-width: 100%; font-size: 16px; min-height: 44px; }
+.workflow-node b, .workflow-goal {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
@@ -89,7 +89,6 @@ button.workflow-node:focus-visible {
   font-size: 14px;
   line-height: 17px;
 }
-.workflow-when { color: var(--flow-line); }
 .workflow-instructions {
   margin: auto;
   width: min(450px, 95%);

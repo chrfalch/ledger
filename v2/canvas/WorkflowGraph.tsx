@@ -1,3 +1,5 @@
+import { ConditionalBranch } from './ConditionalBranch';
+import { BranchSimulation } from './BranchSimulation';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Position } from '@xyflow/react';
 import { dependencyCurve } from './dependencyCurve';
@@ -34,6 +36,7 @@ function Instructions({ node, titles, close }: {
       {detail?.pullRequest && <p>{detail.pullRequest}</p>}
       {detail?.links.map((url, i) => <p key={i}>{url}</p>)}
       {!!node.rows?.length && <ul>{node.rows.map((r, i) => <li key={i}>{r.title} {r.link}</li>)}</ul>}
+      {node.step && <BranchSimulation step={node.step} title={node.title} />}
     </div>
   </dialog>;
 }
@@ -89,20 +92,22 @@ export function WorkflowGraph({ plan }: { plan: Blueprint }) {
           const step = steps.get(id)!;
           const box = positions.get(id)!;
           const group = kind === 'group';
+          if (step.step) return <div key={id} className="workflow-branch" data-node={id} data-kind={kind}
+            style={{left:box.x, top:box.y, width:box.width, height:group ? headerHeight : box.height}}>
+            <ConditionalBranch step={step.step} title={step.title} onInspect={() => select(id)} />
+            {group && <small>Skipping bypasses all steps below in this group</small>}
+          </div>;
           const goal = step.description?.goal;
           return <button type="button" className="workflow-node" key={id} data-kind={kind} data-node={id}
             style={{left:box.x, top:box.y, width:box.width, height:group ? headerHeight! - 12 : box.height}}
-            aria-label={step.title + (step.step ? ' · ' + ruleLabel(step.step) : '')}
+            aria-label={step.title}
             aria-haspopup="dialog" onClick={() => select(id)}>
             <span className="workflow-node-label">
               {group && <span>{step.children!.length === 1 ? '1 step' : step.children!.length + ' steps'}</span>}
-              {step.step?.when && <span className="workflow-condition">Conditional</span>}
-              {step.step?.approvalRequired && <span className="workflow-approval">Approval</span>}
-              {!group && !step.step && <span>Always</span>}
+              {!group && <span>Always</span>}
               <Icon name="unfold" />
             </span>
             <b>{step.title}</b>
-            {step.step?.when && <span className="workflow-when">{step.step.when}</span>}
             {!group && goal && <span className="workflow-goal">{goal}</span>}
           </button>;
         })}

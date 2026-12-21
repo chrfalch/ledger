@@ -108,3 +108,28 @@ changes board selection or grants authority. Keep explicit confirmation
 separate. Open existing runs on their real board with their own statuses.
 Check the nine-step cleanup and five-step SDK review patterns, a parallel
 join, nested groups and a single task on desktop and mobile.
+
+## C.15 · Conditional workflow graphs
+
+Keep the existing board layout for tasks, groups and prerequisites. Inside
+each conditional step, project a small [ELK JSON graph](https://eclipse.dev/elk/documentation/tooldevelopers/graphdatastructure/jsonformat.html).
+ELK Layered orders these local choices downward. Render smooth paths and
+label the outcomes. These nodes have no task IDs or execution authority.
+Use only structural geometry in the layout cache. Never send workflow text
+or run data to an external layout service.
+
+- Show who evaluates the condition. Yes leads to work or to a separate
+  approval. No skips the step with a reason. Unknown stays at the question.
+- Approval alone can be the first decision. Approving permits work to
+  proceed under the existing mandate. Declining pauses there. A separate
+  explicit skip is possible. Approval never counts as verification.
+- Show where verified and skipped paths rejoin. Each later prerequisite
+  still applies. Skipping a new bot request must leave the check for an
+  outstanding review intact. Skipping a group covers its descendants.
+- Show both paths in saved definitions, history and previews. Any simulation
+  stays local and is labelled as such. In a run, use recorded state, keep
+  decisions separate from the diagram, and collapse resolved paths by
+  default. Never turn a diagram interaction into a write.
+
+In the compact menu put Workflows below Activity and Theme below the
+separator. Keep the desktop toolbar controls.

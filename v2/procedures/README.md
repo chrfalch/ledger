@@ -14,6 +14,15 @@ instructions, conditions and approval requirements. **History** shows
 previous versions and links to actual runs. **Run setup** takes you to
 the input fields. Previewing the graph does not start work.
 
+A conditional step shows who decides, where Yes and No lead, and where
+the paths meet again. Select the diagram and open **Try a decision** to
+explore outcomes locally. A declined approval pauses work. An explicit
+skip bypasses the step, leaving other prerequisites in force.
+
+In a run, open the task’s **Decision path** to see the recorded outcome.
+Pending decisions expand automatically once prerequisites are met.
+Use the separate decision controls to preview and confirm an actual change.
+
 To discover definitions from the command line, run the
 following from an all-spaces installation. Use the trusted planner on the
 host instead of `ledger-v2` if appropriate.

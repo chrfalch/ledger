@@ -1,3 +1,4 @@
+import { ConditionalBranch } from './ConditionalBranch';
 import { useEffect, useRef, useState } from 'react';
 import type { SpaceView } from '../core/planning.js';
 import type { StepRule, StepState } from '../core/step.js';
@@ -144,6 +145,12 @@ export function Step(props: Props) {
       {item.step && <p>{ruleLabel(item.step)}</p>}
       {state && <>
         <small>{state.reason}{state.actor && ' · ' + state.actor}</small>
+        {item.step && <details className="conditional-path" key={state.status + state.revision}
+          open={!props.blocked && (state.status === 'pending' || state.status === 'waiting')}>
+          <summary>Decision path</summary>
+          <ConditionalBranch step={item.step} title={item.title} state={state}
+            completed={props.entry.completion?.stage === 'Verified'} />
+        </details>}
         {props.blocked && state.available?.length ? <small>Finish prerequisites before deciding.</small> :
           <Decide key={state.revision} task={item.id} state={state} {...props}/>}
       </>}

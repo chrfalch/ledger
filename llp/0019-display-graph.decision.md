@@ -41,7 +41,10 @@ Retain the packer. Both engines placed all seven examples twice at each
 width with stable coordinates, no sibling overlaps and no frame violations.
 For the 200-node stress case at a 390 px budget, the packer used 392 × 26,562
 graph units and ELK used 6,652 × 1,352. The packer favours vertical scrolling
-at the cost of a long overview. ELK remains an offline experiment.
+at the cost of a long overview. Whole-board ELK layout remains an offline experiment.
+For conditional workflow steps, [C.15](0020-repeatable-tasks.decision.md#c15--conditional-workflow-graphs)
+uses ELK locally inside the space reserved for a single step. The packer
+still positions the surrounding workflow and its prerequisites.
 
 Coordinate checks alone missed a line through the bump task on desktop.
 Align delivery chains vertically, even across cards, without creating a
