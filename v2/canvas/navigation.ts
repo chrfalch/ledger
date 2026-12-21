@@ -2,7 +2,12 @@ import { validPreferences, type Preferences } from '../core/preferences.js';
 
 export function readRoute() {
   const [space, query] = location.hash.slice(1).split('?');
-  return { space, task: new URLSearchParams(query).get('task') ?? undefined };
+  const params = new URLSearchParams(query);
+  const requests = params.getAll('approval');
+  // A malformed or duplicated approval must never fall back to a normal task link.
+  const approval = !requests.length ? undefined :
+    requests.length === 1 && params.getAll('task').length === 1 && /^[a-f0-9]{64}$/.test(requests[0]) ? requests[0] : 'invalid';
+  return { space, task: params.get('task') ?? undefined, approval };
 }
 
 const freshId = () => crypto.randomUUID().replaceAll('-', '');

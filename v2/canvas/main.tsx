@@ -61,9 +61,9 @@ function App() {
   const selected = panel && 'id' in panel ? entries.find(entry => entry.item.id === panel.id) : undefined;
   const disabled = busy || !!removal || !!problem?.retry;
   const [explicit, setExplicit] = useState(false);
-  const open = (id: string, user = true, trail: string[] = []) => {
+  const open = (id: string, user = true, trail: string[] = [], approval?: string) => {
     setExplicit(user);
-    setPanel({ type: 'details', id, trail });
+    setPanel({ type: 'details', id, trail, approval });
   };
 
   const primary = useRef<(id: string) => void>(null);
@@ -132,7 +132,8 @@ function App() {
       if (route === 'agent' ? dirty.current || document.hidden : route && route.space !== readRoute().space) return;
       if (linked !== undefined) {
         if (snapshot.view && snapshot.view.space.id === id && snapshot.view.entries.some(e => e.item.id === linked)) {
-          open(linked);
+          const approval = route && route !== 'agent' ? route.approval : undefined;
+          open(linked, !approval, [], approval);
           keepDetails = linked;
           focus = linked;
         } else {
@@ -191,6 +192,7 @@ function App() {
 
   useEffect(() => { followLink(); }, []);
   const detailId = panel?.type === 'details' ? selected?.item.id : undefined;
+  const approval = panel?.type === 'details' ? panel.approval : undefined;
   const drawer = machinesOpen ? panel.type : undefined;
   useEffect(() => {
     if (!space) {
@@ -203,13 +205,13 @@ function App() {
     }
     const restoring = navigating.current;
     navigating.current = false;
-    const hash = '#' + space.id + (detailId ? '?task=' + encodeURIComponent(detailId) : '');
+    const hash = '#' + space.id + (detailId ? '?task=' + encodeURIComponent(detailId) + (approval ? '&approval=' + approval : '') : '');
     if (location.hash !== hash) {
       if (restoring || !currentHash.current) history.replaceState(null, '', hash);
       else history.pushState(null, '', hash);
     }
     currentHash.current = hash;
-  }, [space?.id, detailId, restored.epoch]);
+  }, [space?.id, detailId, approval, restored.epoch]);
 
   useEffect(() => {
     const active = preferences.current;
@@ -259,7 +261,10 @@ function App() {
             if (signal.aborted || !current.view || current.view.space.id !== observed.space.id) return current;
             const entries = current.view.entries.map(entry => {
               const recent = live.get(entry.item.id);
-              return { ...entry, npmLinks: recent?.npmLinks, delivery: recent?.delivery, foldedDelivery: recent?.foldedDelivery,
+              // Replace only the addressed approval state. A changed or missing
+              // request invalidates even a decision preview already on screen.
+              const linkedApproval = panel.approval && panel.id === entry.item.id;
+              return { ...entry, ...(linkedApproval && {stepState: recent?.stepState}), npmLinks: recent?.npmLinks, delivery: recent?.delivery, foldedDelivery: recent?.foldedDelivery,
                 deliverySteps: recent?.deliverySteps, completion: recent?.completion, childrenProgress: recent?.childrenProgress,
                 updates: recent?.updates, reviewSubject: recent?.reviewSubject };
             });

@@ -180,7 +180,8 @@ export function repeat(
   channel: 'agent' | 'operator' = 'agent',
   observe?: Parameters<PlanningStore['decideStep']>[4],
 ) {
-  if ((raw as { action?: unknown } | null)?.action === 'decide') {
+  const action = (raw as { action?: unknown } | null)?.action;
+  if (action === 'decide' || action === 'request-approval') {
     check(typeof operator === 'string' && operator);
     return store.decideStep(operator, space, raw, channel, observe);
   }

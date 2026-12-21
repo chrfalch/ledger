@@ -26,3 +26,10 @@
 .card.state-skipped { --area: var(--deferred); border-style: dashed; }
 .card.state-skipped strong { color: var(--muted); }
 .chip.report.Skipped { --area: var(--deferred); --pill-bg: var(--muted-bg); --pill-fg: var(--text); }
+.step-request {
+  display: grid; gap: 8px; min-width: 0;
+  padding-block: 8px; border-block: 1px solid var(--border-strong);
+}
+.step-request ol { margin: 0; padding-inline-start: 1.6em; }
+.step-request li + li { margin-top: 6px; }
+.step-request :is(code,p) { white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: plaintext; }

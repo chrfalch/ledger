@@ -146,7 +146,8 @@ async function refusal(response, fallback, planning) {
         'Workflow tree too large', 'Expected a workflow task in this space', 'Workflow has a prerequisite outside the tree',
         'Workflow has a child outside this space', 'Invalid workflow fields', 'Undeclared workflow input',
         'Expected exact workflow inputs', 'Workflow reference cycle', 'Keep PR review workflows bound to their own target',
-        'Invalid workflow decision', 'Expected a conditional workflow step', 'Unknown workflow task',
+        'Invalid approval request', 'Step is not awaiting approval', 'Approval request changed. Reconcile this step.',
+        'Approval request already current', 'Invalid workflow decision', 'Expected a conditional workflow step', 'Unknown workflow task',
         'Finish prerequisites first', 'Workflow step already finished', 'Operator decision required', 'Decision unavailable',
         'Invalid history page', 'Invalid history cursor', 'Invalid round history query', 'Invalid round scope',
         'Repository identity changed. Reconcile registration.', 'Unknown run',
@@ -394,7 +395,9 @@ export async function dispatch(origin, defaultSpace, args, root, profile, env = 
   if (args[0] === 'workflow') {
     if (profile !== 'all-spaces-planning') throw Error('Requires all-spaces planning');
     if (!spaceOverride || explicit) throw Error('Specify --space SPACE explicitly for workflows');
-    return signedWorkspace(origin, resolved.space, 'workflow', JSON.stringify(workflowArgs(args.slice(1))), root, false);
+    const input = workflowArgs(args.slice(1));
+    const result = await signedWorkspace(origin, resolved.space, 'workflow', JSON.stringify(input), root, false);
+    return workflowResult(input, result, resolved.space, origin + '/');
   }
   if(Object.hasOwn(githubCommands,args[0])){
     if (profile!=='all-spaces-planning') throw Error('Requires all-spaces planning');
@@ -906,11 +909,17 @@ const workflowSchema = {
     copy: 'copy ID',
     retire: 'retire ID',
     start: 'start ID INPUTS_JSON',
+    'request-approval': 'request-approval TASK_ID REVISION REQUEST_JSON [--confirm DIGEST]',
     decide: 'decide TASK_ID REVISION apply|skip REASON [--confirm DIGEST]',
   },
   machine: 'When machine is the only input, start offers the unfinished run for that operator, space, workflow and machine. Reuse the exact name. Resume preserves the pinned tree. Verify the target and recheck candidates before acting. A completed run starts fresh. Run details include the latest available root report.',
   history: 'runs returns indexed run summaries newest first (default 20, max 100) without loading plan bodies. Filter by workflow ID, --open, --machine NAME (exact, ASCII case insensitive), or exact --pr/--issue reference (number, #number, owner/repo#number or exact GitHub URL). Use run RUN_ID for one full run, versions ID for version history and pending proposals, and insights ID for recurring patterns and paged evidence. Pass --cursor to continue; restart from page one if membership changes.',
   stepRule,
+  approvalRequest: {
+    example: {summary:'Remove one finished worktree', targets:['/repo/.worktrees/finished-123']},
+    limits: 'Trimmed single lines of 1–240 characters. List 1–50 distinct exact targets. Keep the signed request under 16 KiB.',
+    rules: 'Use reconcile TASK_ID for stepState.revision after applicability. Preview then confirm only the request. Share approvalLink and pause. Retry the identical confirmation before a decision for the same link. A chat reply cannot approve. Reconcile again and require ready, approved and the same request ID, run, machine and exact targets. Recheck the actual candidates before acting. If changed, request again. No execution authority is granted.',
+  },
   decisions: 'Use reconcile TASK_ID for stepState.revision. Decide only agent conditions on run tasks with a one-line reason (1–240 characters). Preview first, then confirm the same decision with its digest. Operator decisions and approvals require the canvas. Declining leaves the step waiting. Only an explicit skip satisfies a declined step without doing it. No decision grants execution authority.',
   options: 'Optional save object with id to update, fields as an array of input names and includes as an array of workflow IDs. For a new SDK reviewer tree set reviewerRepo to the registered owner/repo and fields to ["repo","pr","head"].',
   fields: ['machine', 'repo', 'pr', 'head', 'package', 'version', 'branch'],
@@ -931,6 +940,17 @@ const workflowSchema = {
   consent: 'Save, revise, copy, retire and start preview first. Show the exact change and space, then repeat identical arguments with --confirm DIGEST only after explicit consent. If a direct start preview returns an open matching run to resume, show it and confirm to resume that existing run without creating duplicate work. Preview again if changed. Start creates tasks and grants no execution or GitHub authority.',
 };
 
+// Only the authenticated canvas can record an operator decision. A link
+// locates a particular request without carrying the target list or consent.
+export function workflowResult(input, result, space, base = '') {
+  if (input.action !== 'request-approval' || !input.confirm) return result;
+  const id = result?.stepState?.request?.id;
+  if (typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id))
+    throw Error('Missing approval request ID. Reconcile the workflow step.');
+  const fragment = '#' + encodeURIComponent(space) + '?task=' + encodeURIComponent(input.taskId) + '&approval=' + id;
+  return { ...result, approvalLink: base + fragment };
+}
+
 export function workflowArgs([action, ...args]) {
   const fail = () => { throw Error('Expected workflow ' + (Object.hasOwn(workflowSchema.actions, action)
     ? workflowSchema.actions[action] : 'action. See schema workflow')); };
@@ -942,7 +962,7 @@ export function workflowArgs([action, ...args]) {
   };
   const confirmation = {};
   if (args.at(-2) === '--confirm') {
-    if (!['save', 'revise', 'start', 'copy', 'retire', 'decide'].includes(action) || !/^[a-f0-9]{64}$/.test(args.at(-1))) fail();
+    if (!['save', 'revise', 'start', 'copy', 'retire', 'decide', 'request-approval'].includes(action) || !/^[a-f0-9]{64}$/.test(args.at(-1))) fail();
     confirmation.confirm = args.pop();
     args.pop();
   }
@@ -1000,6 +1020,18 @@ export function workflowArgs([action, ...args]) {
       }
     }
     return query;
+  }
+  if (action === 'request-approval') {
+    const [, revision, json] = args;
+    if (args.length !== 3 || !/^(0|[1-9]\d*)$/.test(revision) || !Number.isSafeInteger(Number(revision))) fail();
+    const { summary, targets } = object(json, ['summary', 'targets']);
+    const line = value => typeof value === 'string' && value.length > 0 && value.length <= 240 &&
+      value === value.trim() && !/[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff\ud800-\udfff]/u.test(value);
+    if (!line(summary) || !Array.isArray(targets) || !targets.length || targets.length > 50 ||
+        !targets.every(line) || new Set(targets).size !== targets.length) fail();
+    const request = { action, taskId:id, revision:Number(revision), summary, targets, ...confirmation };
+    if (Buffer.byteLength(JSON.stringify(request)) > 16384) throw Error('Planning request exceeds 16 KiB');
+    return request;
   }
   if (action === 'decide') {
     const [, revision, decision, reason] = args;

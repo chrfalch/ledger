@@ -91,6 +91,17 @@ test('workflow discovery and preview parsing are offline and reject hidden confi
   ]) assert.throws(() => workflowArgs(args), /Expected workflow/);
 });
 
+test('approval requests accept exact targets and cannot inject an operator answer', () => {
+  const request = { summary:'Remove stale worktree', targets:['/repo/worktree'] };
+  const parse = (value:unknown, revision='0') => workflowArgs(['request-approval','step',revision,JSON.stringify(value)]);
+  assert.deepEqual(parse(request), {action:'request-approval',taskId:'step',revision:0,...request});
+  for (const revision of ['01','-1','0.1','999999999999999999']) assert.throws(() => parse(request,revision));
+  for (const patch of [{decision:'approve'},{actor:'operator'},{confirm:'a'.repeat(64)},{summary:' summary'},
+    {summary:'line\nbreak'},{summary:'a\u200db'},{targets:['a\u202eb']},{targets:['a','a']},{targets:[]},{targets:['']},{targets:[false]},
+    {targets:['a'.repeat(241)]},{targets:Array.from({length:51},(_,i)=>String(i))},
+    {targets:Array.from({length:50},(_,i)=>String(i)+'界'.repeat(200))}]) assert.throws(() => parse({...request,...patch}));
+});
+
 test('two signed installations share save and start previews with the host', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'workflow-host-'));
   const file = join(dir, 'planning.sqlite'),
@@ -185,7 +196,7 @@ test('two signed installations share save and start previews with the host', asy
     { action: 'create', operation: 'create-base', id: 'base', kind: 'task', title: 'Clean {{machine}}' },
     'sdk', 'place-base',
   );
-  const rule = {when:'Candidates exist',decider:'agent'};
+  const rule = {when:'Candidates exist',decider:'agent',approvalRequired:true};
   await prefs('one','--space','sdk','apply',JSON.stringify({
     operation:'rule',action:'set-step',id:'base',revision:1,step:rule,
   }));
@@ -263,6 +274,26 @@ test('two signed installations share save and start previews with the host', asy
     (localPage.data as { runs: { runId: string }[] }).runs.map(r => r.runId),
     [next.run.id],
   );
+  const applies = ['decide',next.run.taskId,'0','apply','One eligible target'];
+  await one(...applies,'--confirm',(await two(...applies)).digest);
+  const targets = ['/repo/stale'];
+  const approval = ['request-approval',next.run.taskId,'1',JSON.stringify({summary:'Prune',targets})];
+  const ask = await one(...approval);
+  assert.equal(ask.approvalLink,undefined);
+  assert.equal((await read(next.run.taskId)).stepState.request,undefined);
+  const commit = [...approval,'--confirm',ask.digest];
+  const asked = await two(...commit);
+  const state = asked.stepState;
+  assert.equal(state.status,'waiting');
+  assert.equal(state.request.runId,next.run.id);
+  assert.equal(state.request.machine,'mini');
+  assert.deepEqual(state.request.targets,targets);
+  assert.match(state.request.id,/^[0-9a-f]{64}$/);
+  assert.equal(asked.approvalLink,url + '/#sdk?task=' + next.run.taskId + '&approval=' + state.request.id);
+  assert.deepEqual(runLocal([file,'--canvas-url',url,'--space','sdk','workflow',...commit],{}),{data:asked});
+  const forged = {...request,taskId:next.run.taskId,revision:state.revision,decision:'approve',requestId:state.request.id};
+  assert.equal((await send(forged)).status,400);
+  assert.equal((await read(next.run.taskId)).stepState.status,'waiting');
   const reviewer = JSON.stringify({reviewerRepo:'team/project',fields:['repo','pr','head']});
   store.createAndPlace(
     { action: 'create', operation: 'create-review', id: 'review', kind: 'task', title: 'Inspect {{pr}}' },

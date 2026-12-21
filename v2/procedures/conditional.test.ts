@@ -332,3 +332,74 @@ test('an exact npm publication makes work applicable but never grants operator a
   db.exec('UPDATE npm_cache SET checkedAt=0');
   assert.equal(f.entry().stepState?.status, 'pending');
 });
+
+test('target review binds the latest list to the original run, with no approval on agent confirmation', t => {
+  const f = fixture(t, { decider: 'agent', when: 'Candidates exist', approvalRequired: true });
+  const taskId = f.first.key;
+  const request = (target: string) => ({
+    action: 'request-approval', taskId, revision: f.entry().stepState!.revision,
+    summary: 'Prune clean worktree', targets: [target],
+  });
+  assert.throws(() => f.call(request('A')), /not awaiting/);
+  f.commit(f.decide('apply'));
+  const a = request('A');
+  const { digest } = f.call(a) as Preview;
+  assert.equal(f.entry().stepState?.request, undefined);
+  assert.throws(() => f.call({ ...a, targets: ['B'], confirm: digest }), /changed/);
+  const saved = f.call({ ...a, confirm: digest });
+  assert.deepEqual(f.call({ ...a, confirm: digest }), saved);
+  const state = () => f.entry().stepState!;
+  assert.equal(state().status, 'waiting');
+  assert.deepEqual(state().request?.targets, ['A']);
+  assert.throws(() => f.verify(taskId), /approval/);
+  assert.throws(() => f.verify(f.last.key), /prerequisites/);
+  assert.throws(() => f.call(f.decide('approve'), 'operator'), /request changed/);
+  const approve = () => ({ ...f.decide('approve'), requestId: state().request!.id });
+  assert.throws(() => f.call(approve()), /Operator/);
+  const old = approve();
+  const preview = f.call(old, 'operator') as Preview;
+  f.commit(request('B'));
+  assert.throws(() => f.call({ ...old, confirm: preview.digest }, 'operator'), /changed/);
+  assert.throws(() => f.call({ ...approve(), requestId: old.requestId }, 'operator'), /request changed/);
+  assert.throws(() => f.call({ ...a, confirm: digest }), /request changed/);
+  const current = approve();
+  const answer = { ...current, confirm: (f.call(current, 'operator') as Preview).digest };
+  f.call(answer, 'operator');
+  assert.equal(state().status, 'ready');
+  assert.equal(state().approval, 'approved');
+  assert.deepEqual(state().request?.targets, ['B']);
+  assert.throws(() => f.call(request('B')), /already current/);
+  f.commit(request('C'));
+  assert.equal(state().approval, undefined);
+  assert.equal(state().status, 'waiting');
+  assert.throws(() => f.call(answer, 'operator'), /request changed/);
+  assert.throws(() => f.verify(taskId), /approval/);
+  f.commit({ ...f.decide('decline'), requestId: state().request!.id }, 'operator');
+  assert.throws(() => f.call(request('D')), /not awaiting/);
+  assert.equal(state().approval, 'declined');
+  f.commit({ ...f.decide('skip'), requestId: state().request!.id }, 'operator');
+  f.verify(f.last.key);
+  assert.equal(f.entry(f.start().children![0].key).stepState?.request, undefined);
+});
+
+test('requests reject forged identity, ambiguous targets, excessive payloads and shared-space disclosure', t => {
+  const f = fixture(t, { approvalRequired: true });
+  const taskId = f.first.key;
+  const ask = { action: 'request-approval', taskId, revision: 0, summary: 'Prune worktrees', targets: ['private-path'] };
+  for (const patch of [
+    { machine: 'Other' }, { actor: 'operator' }, { decision: 'approve' }, { summary: '' },
+    { targets: [] }, { targets: ['a','a'] }, { targets: ['a\nb'] }, { targets: ['a\u202eb'] },
+    { targets: [' trailing'] }, { targets: ['x'.repeat(241)] },
+    { targets: Array.from({length:51},(_,i) => String(i)) },
+    { targets: Array.from({length:50},(_,i) => '界'.repeat(200) + i) },
+  ]) assert.throws(() => f.call({ ...ask, ...patch }));
+  assert.throws(() => f.call(ask,'operator'));
+  f.commit(ask);
+  f.store.apply({ action: 'create-space', operation: 'other', spaceId: 'other', title: 'Other' });
+  f.store.apply({ action: 'add-placement', operation: 'share', spaceId: 'other', itemId: taskId, revision: 0 });
+  assert.doesNotMatch(JSON.stringify(f.store.planningSnapshot('other')), /private-path/);
+  assert.throws(() => repeat(f.store,'another','home',ask), /Unknown workflow task/);
+  f.commit({ ...f.decide('approve'), requestId: f.entry().stepState!.request!.id }, 'operator');
+  f.verify(taskId);
+  assert.throws(() => f.call({ ...ask, revision: 2, targets: ['changed'] }), /finished/);
+});

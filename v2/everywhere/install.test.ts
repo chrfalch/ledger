@@ -94,9 +94,9 @@ test('all-space planning is explicit and rollback restores the prior profile', t
   assert.equal(run(cli, 'doctor').profile, 'selected-planning');
 });
 
-test('0.34.0 ships the complete planning reference offline on read-only installations', t => {
+test('0.35.0 ships the complete planning reference offline on read-only installations', t => {
   const { cli, run, install } = fixture(t);
-  assert.equal(install().version, '0.34.0');
+  assert.equal(install().version, '0.35.0');
   assert.equal(run(cli, 'schema', 'stage-v1').example.roots[0].slug, 'root-task');
   assert.match(run(cli, 'schema', 'import-v1').usage, /--dry-run/);
   assert.match(run(cli, 'schema', 'v1-history').usage, /TASK_ID/);
@@ -110,6 +110,8 @@ test('0.34.0 ships the complete planning reference offline on read-only installa
   const actions = workflowSpec.actions;
   assert.match(actions.runs, /--pr REF \| --issue REF.*--open.*--cursor CURSOR.*--limit N/);
   assert.equal(actions.run, 'run RUN_ID');
+  assert.match(actions['request-approval'], /TASK_ID REVISION REQUEST_JSON.*--confirm DIGEST/);
+  assert.match(workflowSpec.approvalRequest.rules, /chat reply cannot approve/);
   assert.match(actions.versions, /--cursor CURSOR.*--limit N/);
   assert.match(actions.insights, /--cursor CURSOR.*--limit N/);
   assert.match(workflowSpec.history, /default 20, max 100/);

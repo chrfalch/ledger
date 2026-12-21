@@ -61,6 +61,25 @@ skill for decision previews and revisions. Operator decisions and
 approvals stay in the canvas. A decline leaves a wait. Never treat a
 planning approval as permission for execution.
 
+**Approvals from chat (LLP 0020 C.18).** Before acting on a gated step,
+resolve applicability, check prerequisites and reconcile. For exact targets,
+preview `workflow request-approval TASK_ID REVISION REQUEST_JSON` using
+`stepState.revision`. Supply a summary and the full list, for example
+`{"summary":"Prune finished worktree, keep branch","targets":["/repo/worktree-a · clean · head abc1234"]}`.
+Use literal, unambiguous names. Never include secrets or shorten a list to
+fit. Within the planning mandate confirm the same request with
+`--confirm DIGEST`. This requests review only. Send the resulting
+`approvalLink` in chat with a concise summary and pause. Do not ask for
+a duplicate widget decision or use browser automation to approve. Agents
+can answer T3 questions. Chat replies cannot satisfy operator gates.
+
+On return, reconcile the original task. Require ready, approved and the
+same request ID, run, machine, action and full list. Check the actual host,
+exclusions and current candidates again. Stop on drift. Replace a changed
+list with a new request and wait for fresh approval. Respect declines.
+Execute only within an existing mandate. If work already happened, report
+the discrepancy, never repeat the action or misstate when approval occurred.
+
 ## Check the plan before delegation
 
 Use these patterns to review the agreed tree. Hand each worker the task

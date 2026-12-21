@@ -104,6 +104,62 @@ agents. A condition is descriptive data, never an executable expression.
 - Test Disk cleanup and SDK review patterns on disposable data. Leave saved
   definitions and existing runs untouched until an explicit update is approved.
 
+## C.18 · Review exact workflow targets from chat
+
+The disk cleanup incident exposed two different questions. Does the step
+apply? Has the operator approved the particular work? An agent answered
+the first correctly, acted on a chat answer and discovered the second was
+still waiting when it tried to report completion.
+
+**T3 boundary.** T3 Code 0.1.17 exposes `t3_pending_request respond` to
+agents. It can answer an ordinary question. It explicitly excludes native
+permission approvals. The installed client dispatches user-input answers
+and permission decisions separately. Neither interface supplies Ledger
+with an independently verifiable operator receipt for a specific target
+list. See also [LLP 0001](0001-ledger-workflow.plan.md#11-questions-to-the-operator)
+and [LLP 0004](0004-task-start.decision.md). A widget response, transcript,
+agent summary, permission to run a command or opened link cannot stand in
+for a Ledger decision. Revisit native approvals if T3 can attest to the
+operator, challenge, scope and answer with replay protection.
+
+**Decision.** Reuse the authenticated canvas decision route and existing
+workflow decision history. A planning client can prepare a request and
+share a focused link in T3. Only the operator route can approve. This
+retains the existing canvas identity boundary. It cannot distinguish a
+person from arbitrary software controlling that same authenticated session.
+Agents must never drive the operator route or browser to approve their own work.
+
+1. Resolve applicability and prerequisites first. Inspect actual candidates
+   against the exclusions and keep rules. If none apply, record a justified
+   skip where allowed. Missing evidence means pause.
+2. Preview `workflow request-approval TASK REVISION REQUEST_JSON` with a
+   concrete action summary and 1–50 distinct exact targets. Each is a
+   trimmed single line of up to 240 characters. Include identifying evidence
+   where a path may be reused. Do not include secrets or truncate a list.
+   The names are visible on the original board. Confirming the preview
+   records the request only. It neither schedules nor performs work.
+3. Bind the request to the authenticated operator, space, pinned run,
+   machine input if present, step, revision, current scope and literal list.
+   The chat link contains the space, task and request ID only. Opening it
+   displays the request. It cannot acknowledge activity or record consent.
+   Require the current request ID on decisions. Preview and confirm the
+   operator decision separately. A changed request invalidates old links,
+   previews and prior approval. Declining leaves the step waiting. Preserve
+   the ordinary manual decision path for steps without a request.
+4. Stop until reconciliation shows ready and approved for the identical
+   request. Recheck the machine, targets and mandate immediately before
+   acting. Ledger cannot observe external filesystem changes or prevent an
+   agent from invoking shell tools. Submit changed candidates for fresh
+   approval. Never treat a report or the approval as execution evidence.
+5. On a handoff after work already happened, preserve the actual sequence.
+   Never repeat removal, invent prior approval or skip to erase the mismatch.
+   Explain what happened to the operator, check what remains and record
+   any later reconciliation separately.
+
+Exercise signed and local requests, stale links, changed lists, declines,
+retries, shared placements and a phone-width confirmation on disposable
+runs. Leave the real cleanup, saved workflows and preferences unchanged.
+
 ## C.14 · Workflow graphs
 
 Use **More options → Workflows** for the library. Keep preferences and

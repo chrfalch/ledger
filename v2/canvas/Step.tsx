@@ -11,7 +11,7 @@ type Entry = SpaceView['entries'][number];
 type Props = {
   entry: Entry; space: string; disabled: boolean; refresh: () => Promise<void>;
   save: (commands: FixtureCommand[]) => Promise<boolean>;
-  blocked: boolean; editing: boolean; edit: (open: boolean) => void;
+  approval?: string; blocked: boolean; editing: boolean; edit: (open: boolean) => void;
 };
 
 const signals = { 'pr-approved': 'PR approved', 'pr-merged': 'PR merged', 'npm-published': 'npm published' };
@@ -97,10 +97,11 @@ function Decide({state, task, space, refresh, disabled}: Pick<Props,'space'|'ref
   function cancel() {
     select(undefined); write(''); show(undefined); fail('');
   }
-  async function submit() {
-    if (!decision || busy || !reason.trim()) return;
+  async function submit(choice = decision, note = reason) {
+    if (!choice || busy || !note.trim()) return;
     const {signal} = controller.current = new AbortController();
-    const command = {action:'decide' as const, taskId:task, revision:state.revision, decision, reason:reason.trim()};
+    const command = {action:'decide' as const, taskId:task, revision:state.revision, decision:choice, reason:note.trim(),
+      ...(state.request && {requestId:state.request.id})};
     wait(true); fail('');
     try {
       if (!preview) {
@@ -121,13 +122,20 @@ function Decide({state, task, space, refresh, disabled}: Pick<Props,'space'|'ref
       {decision ? <>
         <b>{decisions[decision]}</b>
         {preview ? <p>{preview.notice}</p> :
-          <label>Reason<textarea rows={2} required autoFocus maxLength={240} value={reason} onChange={e => write(e.target.value.replace(/[\r\n]+/g,' '))} /></label>}
+          <label>Reason<textarea rows={2} required autoFocus={!state.request || decision !== 'approve'} maxLength={240} value={reason} onChange={e => write(e.target.value.replace(/[\r\n]+/g,' '))} /></label>}
         <div>
           <button type="submit" className="primary" disabled={!reason.trim()}>{preview ? 'Confirm decision' : 'Preview decision'}</button>
           <button type="button" onClick={cancel}>Cancel</button>
         </div>
         {error && <p role="alert">{error}</p>}
-      </> : <div>{available.map(action => <button key={action} type="button" onClick={() => select(action)}>{decisions[action]}</button>)}</div>}
+      </> : <div>{available.map(action => <button key={action} type="button" onClick={() => {
+        select(action);
+        if (state.request && action === 'approve') {
+          const note = 'Approved the listed targets for this step.';
+          write(note);
+          void submit(action, note);
+        }
+      }}>{decisions[action]}</button>)}</div>}
     </fieldset>
   </form>;
 }
@@ -136,23 +144,43 @@ export function Step(props: Props) {
   const {entry:{item,stepState:state}, editing, edit, disabled} = props;
   const panel = useRef<HTMLElement>(null);
   useEffect(() => {if (editing) panel.current?.scrollIntoView({block:'nearest'});}, [editing]);
+  const request = state?.request;
+  const stale = props.approval && props.approval !== request?.id;
+  useEffect(() => {
+    if (!props.approval) return;
+    const frame = requestAnimationFrame(() => {
+      panel.current?.focus({preventScroll:true});
+      panel.current?.scrollIntoView({block:'start'});
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [props.approval]);
+  if (stale) return <section ref={panel} tabIndex={-1} className="workflow-step">
+    <p role="alert">This approval request has changed or expired. Ask for the latest link before deciding.</p>
+  </section>;
   if (!editing && !item.step && !state) return null;
-  return <section ref={panel} className="workflow-step" aria-label="Workflow step" data-status={state?.status}>
+  return <section ref={panel} tabIndex={-1} className="workflow-step" aria-label="Workflow step" data-status={state?.status}>
     {editing ? <RuleEditor {...props}/> : <>
       <div className="step-heading"><b>{state ? stepLabel(state) : 'Workflow step'}</b>
         {!props.entry.workflowRun && <button aria-label="Edit workflow step" disabled={disabled} onClick={() => edit(true)}><Icon name="edit"/></button>}
       </div>
+      {request && <section className="step-request" aria-label="Approval request">
+        {request.machine && <b>Machine · <bdi>{request.machine}</bdi></b>}
+        <p>{request.summary}</p>
+        <strong>{request.targets.length === 1 ? '1 target' : request.targets.length + ' targets'}</strong>
+        <ol>{request.targets.map((target, i) => <li key={i}><code>{target}</code></li>)}</ol>
+        <small>Run {request.runId.slice(0, 8)} · Records a planning decision only. No actions run here.</small>
+      </section>}
       {item.step && <p>{ruleLabel(item.step)}</p>}
       {state && <>
         <small>{state.reason}{state.actor && ' · ' + state.actor}</small>
         {item.step && <details className="conditional-path" key={state.status + state.revision}
-          open={!props.blocked && (state.status === 'pending' || state.status === 'waiting')}>
+          open={!request && !props.blocked && (state.status === 'pending' || state.status === 'waiting')}>
           <summary>Decision path</summary>
           <ConditionalBranch step={item.step} title={item.title} state={state}
             completed={props.entry.completion?.stage === 'Verified'} />
         </details>}
         {props.blocked && state.available?.length ? <small>Finish prerequisites before deciding.</small> :
-          <Decide key={state.revision} task={item.id} state={state} {...props}/>}
+          <Decide key={state.revision + ':' + (request?.id ?? '')} task={item.id} state={state} {...props}/>}
       </>}
     </>}
   </section>;

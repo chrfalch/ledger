@@ -1,4 +1,4 @@
-# Ledger Everywhere 0.34.0
+# Ledger Everywhere 0.35.0
 
 Before creating or updating a tree, compare the [six planning examples](../canvas/graphExamples.md)
 with the requested outcome. Use `create-tree --dry-run` or `update-tree --dry-run`.
@@ -223,8 +223,8 @@ Use Node 22+ on a trusted operator account with Tailscale access to the
 canvas. From this directory, package the release with
 
 ```sh
-COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.34.0.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs skill/SKILL.md README.md PILOT.md
-shasum -a 256 ledger-everywhere-0.34.0.tgz
+COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.35.0.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs skill/SKILL.md README.md PILOT.md
+shasum -a 256 ledger-everywhere-0.35.0.tgz
 ```
 
 Transfer the archive privately. Compare its SHA-256 with the approved
@@ -249,6 +249,27 @@ Use `schema apply set-step` to author workflow rules and `schema workflow`
 for run decisions. Check `reconcile TASK_ID` for step state and revision.
 Agents can evaluate only assigned agent conditions. The canvas handles
 operator choices and approvals. Declining leaves the task waiting.
+When a step applies and awaits approval, use its current `stepState.revision`
+and an exact list of candidates. For example, preview a request with
+
+```sh
+ledger-v2 --space ledger workflow request-approval TASK_ID REVISION '{"summary":"Remove one finished worktree","targets":["/repo/worktrees/finished-123"]}'
+```
+
+Use 1–50 distinct targets. Each entry and summary must be a trimmed single
+line of at most 240 characters. Keep the signed request under 16 KiB. Review
+the preview, then repeat with `--confirm DIGEST` to record the request.
+If the confirmation response is lost, retry the identical confirmation
+before a decision to recover the same link. Reconcile if the request changed.
+Send the resulting `approvalLink` in chat and pause. Opening the link grants
+nothing. A chat reply cannot approve the step.
+
+After the operator decides on the canvas, run `reconcile TASK_ID`. Require
+`ready`, `approved`, and the same request ID, run, machine and targets.
+Recheck actual candidates and execution authority before acting. Changed
+targets require another request. Respect a decline. If work already happened,
+record what happened and avoid repeating it.
+
 See [conditional steps](../procedures/README.md#conditional-steps).
 
 ## Verify or revert

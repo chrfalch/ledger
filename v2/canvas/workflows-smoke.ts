@@ -6,6 +6,8 @@ import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { chromium } from 'playwright';
 import { FollowStore } from '../follow/store.js';
+import { repeat } from '../procedures/repeat.js';
+import type { Run } from '../procedures/types.js';
 import { preference } from '../preferences/store.js';
 import { openFixture } from '../server/fixture.js';
 import { startFixtureServer } from '../server/server.js';
@@ -497,6 +499,66 @@ try {
   assert.equal(store.view('canvas')!.entries.length, tasks);
   assert.equal(reviewRuns().length, 1);
   assert.ok(!actions.includes('runs'), 'The canvas must not request unbounded history');
+  // A chat link addresses a specific request. No URL or initial render can answer it.
+  function commit(command: Record<string, unknown>) {
+    const { digest } = repeat(store, 'operator', 'canvas', command) as {digest:string};
+    return repeat(store, 'operator', 'canvas', {...command,confirm:digest});
+  }
+  const {run} = commit({action:'start',id:'b'.repeat(64),inputs:{machine:'Mac test'},resumeAware:true}) as {run:Run};
+  const task = (index:number) => Object.keys(run.keys).find(id => run.keys[id] === 'step-' + index)!;
+  store.report({spaceId:'canvas',itemId:task(0),agent:'Test',revision:0,stage:'Verified',note:'Synthetic baseline'});
+  const taskId = task(1);
+  const state = () => store.view('canvas')!.entries.find(e => e.item.id === taskId)!.stepState!;
+  commit({action:'decide',taskId,revision:0,decision:'apply',reason:'Eligible worktrees'});
+  const summary = 'Prune two finished worktrees';
+  const targets = ['repos/test/<example>', 'repos/test/' + 'long-folder-'.repeat(10)];
+  commit({action:'request-approval',taskId,revision:state().revision,summary,targets});
+  const requestId = state().request!.id;
+  const link = url + '/#canvas?task=' + taskId + '&approval=';
+  const phone = await browser.newPage({hasTouch:true,viewport:{width:360,height:740}});
+  phone.setDefaultTimeout(4500);
+  phone.on('pageerror',e => errors.push(e.message));
+  const answers: {requestId:string;confirm?:string}[] = [];
+  phone.on('request',r => {
+    if (/\/workflows$/.test(r.url()) && r.postDataJSON().action === 'decide') answers.push(r.postDataJSON());
+  });
+  const approval = phone.getByRole('button',{name:'Approve step',exact:true});
+  for (const stale of ['0'.repeat(64), 'invalid', requestId + '&approval=' + requestId]) {
+    await phone.goto(link + stale);
+    await phone.getByText(/approval request has changed or expired/).waitFor();
+    assert.equal(await approval.count(),0);
+  }
+  await phone.goto(link + requestId);
+  const request = phone.getByLabel('Approval request');
+  await request.getByText('Mac test',{exact:true}).waitFor();
+  await request.getByText(summary,{exact:true}).waitFor();
+  assert.deepEqual(await request.locator('code').allTextContents(),targets);
+  assert.ok(await phone.locator('.workflow-step').evaluate(el => el.scrollWidth <= el.clientWidth));
+  assert.equal(phone.url(),link + requestId);
+  assert.equal(answers.length,0);
+  await approval.tap();
+  await phone.getByRole('button',{name:'Confirm decision'}).waitFor();
+  assert.equal(state().status,'waiting');
+  assert.equal(answers.length,1);
+  assert.equal(answers[0].confirm,undefined);
+  // Replace the manifest while the confirmation is visible. The live sheet
+  // must discard the preview, never retarget an open link to new work.
+  const replacement = [...targets, 'repos/test/another'];
+  commit({action:'request-approval',taskId,revision:state().revision,summary,targets:replacement});
+  const replacementId = state().request!.id;
+  assert.notEqual(replacementId,requestId);
+  await phone.getByText(/approval request has changed or expired/).waitFor();
+  assert.equal(await phone.getByRole('button',{name:'Confirm decision'}).count(),0);
+  assert.equal(await approval.count(),0);
+  assert.equal(answers.length,1);
+  await phone.goto(link + replacementId);
+  await approval.tap();
+  await phone.getByRole('button',{name:'Confirm decision'}).tap();
+  await phone.locator('.workflow-step[data-status=ready]').waitFor();
+  assert.equal(state().approval,'approved');
+  assert.deepEqual(answers.map(answer => answer.requestId),[requestId,replacementId,replacementId]);
+  assert.deepEqual(await request.locator('code').allTextContents(),replacement);
+  await phone.close();
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

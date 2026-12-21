@@ -115,7 +115,16 @@ export type Preview = {
 };
 export type Catalog = { items: Definition[] };
 
+export type ApprovalRequest = {
+  action: 'request-approval';
+  taskId: string;
+  revision: number;
+  summary: string;
+  targets: string[];
+  confirm?: string;
+};
 export type StepRequest = {
+  requestId?: string;
   action: 'decide';
   taskId: string;
   revision: number;

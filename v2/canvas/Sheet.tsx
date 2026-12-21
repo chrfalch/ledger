@@ -27,7 +27,7 @@ import { displayStage, usesChildProgress } from '../core/parent-progress.js';
 export type Panel = { type: 'add'; kind?: Item['kind'] }
   | { type: 'create-space'; parentSpaceId?: string }
   | { type: 'rename-space' }
-  | { type: 'details'; id: string; trail?: string[] }
+  | { type: 'details'; id: string; trail?: string[]; approval?: string }
   | { type: 'row'; id: string; rowId?: string };
 type Entry = SpaceView['entries'][number];
 
@@ -431,8 +431,8 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
         {reason && entry && <TaskReason entry={entry} reason={reason} />}
         <div className="sheet-body">
         {notice}
-        {details && visible && item?.kind === 'task' && entry && space &&
-          <Step key={item.id} entry={entry} space={space.id} disabled={disabled} save={save} refresh={refresh}
+        {details && (visible || panel.approval) && item?.kind === 'task' && entry && space &&
+          <Step key={item.id + ':' + (panel.approval ?? '')} approval={panel.approval} entry={entry} space={space.id} disabled={disabled} save={save} refresh={refresh}
             blocked={!!entry.missingDependency || !!entry.dependencyIds?.some(id => {
               const stage = view!.entries.find(e => e.item.id === id)?.completion?.stage;
               return stage !== 'Verified' && stage !== 'Skipped';

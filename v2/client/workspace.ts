@@ -6,7 +6,7 @@ import { stagedHistory } from '../migration/history.js';
 import { github } from '../server/github.js';
 import { repeat } from '../procedures/repeat.js';
 import { preference } from '../preferences/store.js';
-import { githubArgs, githubWait, githubRetry, GITHUB_WAIT_MS, workflowArgs, schema, preferenceArgs, publishPreferences } from '../everywhere/client.mjs';
+import { githubArgs, githubWait, githubRetry, GITHUB_WAIT_MS, workflowArgs, workflowResult, schema, preferenceArgs, publishPreferences } from '../everywhere/client.mjs';
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { currentAttention, recent, handle } from '../follow/recent.js';
@@ -495,11 +495,13 @@ export function runLocal(
     if (!spaceOverride || canvasRef || limit || before || revision !== undefined || dryRun)
       throw Error('Expected --space SPACE workflow ACTION');
     const input = workflowArgs(args);
+    const base = input.action === 'request-approval' ? normalizeCanvasUrl(canvasUrlFlag ?? env.LEDGER_V2_CANVAS_URL) : undefined;
     const store = PlanningStore.open(file);
     try {
       const space = resolveSpace(store, spaceOverride);
-      return { data: repeat(store, workflowOperator(env), space.id, input,
-        'agent', links => observedPrs(join(dirname(file), 'pr-inbox.sqlite'), links)) };
+      const result = repeat(store, workflowOperator(env), space.id, input,
+        'agent', links => observedPrs(join(dirname(file), 'pr-inbox.sqlite'), links));
+      return { data: workflowResult(input, result, space.id, base) };
     } finally { store.close(); }
   }
   const registration = githubWait(positionals, dryRun);
