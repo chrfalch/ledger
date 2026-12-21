@@ -43,6 +43,10 @@ Show the exact `workflow revise` preview and obtain explicit approval
 before publishing. Never carry a run’s permissions into another version.
 
 A saved procedure, earlier approval or machine name grants no authority.
+For machine-only workflows use `workflow runs ID --machine "MBP M4 Max" --open`
+in the same space. Keep the exact target name across sessions. Resume the
+pinned task tree and recheck targets. Record before and after free space
+and reclaimed GB in the final root report for `workflow run RUN_ID`.
 Separate cleanup measurement from any deletion. Respect exclusions and
 confirm actual worktree and file lists where required. Check the current PR
 head before continuing review. Keep GitHub actions and CI separately

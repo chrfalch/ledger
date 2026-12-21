@@ -154,11 +154,12 @@ async function refusal(response, fallback, planning) {
         'Reconcile conflicting or missing review tasks',
         'Reconcile previous repository identity before starting this review',
         'Reconcile tracking link and repository identity first',
+        'Reconcile conflicting or missing machine runs',
         'Reconcile superseded review before resuming',
         'Refresh the tracked PR and confirm its current head first',
         'Invalid pull request reference', 'Invalid GitHub repository', 'Unsafe pull request number',
         ...workflowSchema.fields.map(field => 'Invalid workflow input: ' + field)];
-      const resumeError = typeof data?.error === 'string' && /^Resume existing review [a-f0-9]{64} with an updated client$/.test(data.error);
+      const resumeError = typeof data?.error === 'string' && /^Resume existing (?:review|run) [a-f0-9]{64} with an updated client$/.test(data.error);
       return Error(fallback + ' ' + (safe.includes(data?.error) || resumeError ? data.error : 'Invalid workflow request. See schema workflow.'));
     }
     if (planning) {
@@ -894,7 +895,7 @@ const workflowSchema = {
   scope: 'Catalog includes inherited workflows. Copy one to edit it locally. Use runs, run, versions and insights for bounded history reads.',
   actions: {
     catalog: 'catalog',
-    runs: 'runs [ID] [--pr REF | --issue REF] [--open] [--cursor CURSOR] [--limit N]',
+    runs: 'runs [ID] [--pr REF | --issue REF | --machine NAME] [--open] [--cursor CURSOR] [--limit N]',
     run: 'run RUN_ID',
     versions: 'versions ID [--cursor CURSOR] [--limit N]',
     insights: 'insights ID [--evidence KEY] [--cursor CURSOR] [--limit N]',
@@ -907,7 +908,8 @@ const workflowSchema = {
     start: 'start ID INPUTS_JSON',
     decide: 'decide TASK_ID REVISION apply|skip REASON [--confirm DIGEST]',
   },
-  history: 'runs returns indexed run summaries newest first (default 20, max 100) without loading plan bodies. Filter by workflow ID, --open, or exact --pr/--issue reference (number, #number, owner/repo#number or exact GitHub URL). Use run RUN_ID for one full run, versions ID for version history and pending proposals, and insights ID for recurring patterns and paged evidence. Pass --cursor to continue; restart from page one if membership changes.',
+  machine: 'When machine is the only input, start offers the unfinished run for that operator, space, workflow and machine. Reuse the exact name. Resume preserves the pinned tree. Verify the target and recheck candidates before acting. A completed run starts fresh. Run details include the latest available root report.',
+  history: 'runs returns indexed run summaries newest first (default 20, max 100) without loading plan bodies. Filter by workflow ID, --open, --machine NAME (exact, ASCII case insensitive), or exact --pr/--issue reference (number, #number, owner/repo#number or exact GitHub URL). Use run RUN_ID for one full run, versions ID for version history and pending proposals, and insights ID for recurring patterns and paged evidence. Pass --cursor to continue; restart from page one if membership changes.',
   stepRule,
   decisions: 'Use reconcile TASK_ID for stepState.revision. Decide only agent conditions on run tasks with a one-line reason (1–240 characters). Preview first, then confirm the same decision with its digest. Operator decisions and approvals require the canvas. Declining leaves the step waiting. Only an explicit skip satisfies a declined step without doing it. No decision grants execution authority.',
   options: 'Optional save object with id to update, fields as an array of input names and includes as an array of workflow IDs. For a new SDK reviewer tree set reviewerRepo to the registered owner/repo and fields to ["repo","pr","head"].',
@@ -956,7 +958,11 @@ export function workflowArgs([action, ...args]) {
     }
     for (; i < args.length; i++) {
       const option = args[i];
-      if ((option === '--pr' || option === '--issue') && query.pr === undefined && query.issue === undefined) {
+      if (option === '--machine' && query.machine === undefined && query.pr === undefined && query.issue === undefined) {
+        const value = args[++i];
+        if (!value || !/^[\p{L}\p{N}][\p{L}\p{N} ._-]{0,99}$/u.test(value)) fail();
+        query.machine = value;
+      } else if ((option === '--pr' || option === '--issue') && query.machine === undefined && query.pr === undefined && query.issue === undefined) {
         const key = option.slice(2);
         const value = args[++i];
         if (!parseSubjectRef(value, key)) fail();

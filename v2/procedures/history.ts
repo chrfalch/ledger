@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 import type { PlanningStore, SpaceView } from '../core/planning.js';
 import { parseReference } from '../follow/reference.js';
+import { validMachine } from './bind.js';
 import { patterns } from './insights.js';
 import type { Definition, HistoryRequest, Page, Run, RunSummary } from './types.js';
 
@@ -10,6 +11,7 @@ function check(ok: unknown, message = 'Invalid history page'): asserts ok {
   if (!ok) throw Error(message);
 }
 type Row = {
+  machine: string | null;
   seq: number;
   operator: string;
   space: string;
@@ -32,6 +34,7 @@ type Row = {
 };
 function summary(r: Row): RunSummary {
   return {
+    ...(r.machine && { machine: r.machine }),
     runId: r.run,
     taskId: r.root,
     definitionId: r.def,
@@ -74,14 +77,25 @@ export class RunIndex {
   exists(table = 'run_summary') {
     return !!this.db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(table);
   }
+  needsMachineIndex() {
+    return this.exists() && !this.db.prepare("SELECT 1 FROM pragma_table_info('run_summary') WHERE name='machine'").get();
+  }
+  migrateMachines() {
+    if (!this.needsMachineIndex()) return;
+    this.db.exec(`ALTER TABLE run_summary ADD COLUMN machine TEXT COLLATE NOCASE;
+      UPDATE run_summary AS s SET machine=trim((SELECT json_extract(b.body,'$.inputs.machine')
+        FROM repeatable_records b WHERE b.operator=s.operator AND b.owner=s.def AND b.kind='run' AND b.id=s.run));
+      CREATE INDEX run_machine ON run_summary(operator,space,machine,started DESC,seq DESC);`);
+  }
   install() {
     if (this.exists()) return;
     this.db.exec(`CREATE TABLE run_summary(
       seq INTEGER PRIMARY KEY, operator TEXT NOT NULL,space TEXT NOT NULL,run TEXT UNIQUE NOT NULL,root TEXT UNIQUE NOT NULL,
       def TEXT NOT NULL,version INTEGER NOT NULL,started INTEGER NOT NULL,updated INTEGER NOT NULL,
       stage TEXT DEFAULT 'Planned',terminal INTEGER DEFAULT 0,superseded INTEGER DEFAULT 0,
-      repo TEXT,repoId TEXT,num INTEGER,head TEXT,tracking TEXT,round TEXT,title TEXT NOT NULL,
+      repo TEXT,repoId TEXT,num INTEGER,head TEXT,tracking TEXT,round TEXT,title TEXT NOT NULL,machine TEXT COLLATE NOCASE,
       claimed INTEGER NOT NULL DEFAULT 0) STRICT;
+      CREATE INDEX run_machine ON run_summary(operator,space,machine,started DESC,seq DESC);
       CREATE INDEX run_page ON run_summary(operator,space,started DESC,seq DESC);
       CREATE INDEX run_def ON run_summary(operator,space,def,started DESC,seq DESC);
       CREATE INDEX run_subject ON run_summary(operator,space,repoId,num,head);
@@ -128,8 +142,8 @@ export class RunIndex {
     // Unbound runs with a PR input are searchable but never acquire a claim.
     this.db
       .prepare(
-        `INSERT INTO run_summary(operator,space,run,root,def,version,started,updated,repo,repoId,num,head,tracking,round,title,claimed)
-      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        `INSERT INTO run_summary(operator,space,run,root,def,version,started,updated,repo,repoId,num,head,tracking,round,title,claimed,machine)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       )
       .run(
         operator,
@@ -148,6 +162,7 @@ export class RunIndex {
         s?.roundId ?? null,
         r.plan.title,
         Number(!!s && !legacy),
+        r.inputs.machine?.trim() ?? null,
       );
     if (s)
       this.db
@@ -290,6 +305,7 @@ export class RunIndex {
   history(operator: string, space: string, q: HistoryRequest, repos: string[]) {
     check(q.open === undefined || typeof q.open === 'boolean');
     check(q.issue === undefined || q.pr === undefined);
+    if (q.machine !== undefined) check(validMachine(q.machine) && q.pr === undefined && q.issue === undefined);
     const ref = q.pr ?? q.issue;
     let repo: string | undefined, num: number | undefined;
     if (ref !== undefined) {
@@ -310,7 +326,7 @@ export class RunIndex {
             .prepare('SELECT revision FROM review_membership WHERE operator=? AND space=?')
             .get(operator, space)?.revision
         : undefined;
-    const filters = [q.id, q.pr, q.issue, q.open, revision];
+    const filters = [q.id, q.pr, q.issue, q.open, revision, q.machine];
     const p = page(
       q,
       [operator, space, filters, repos],
@@ -322,6 +338,10 @@ export class RunIndex {
     if (q.id) {
       where += ' AND def=?';
       args.push(q.id);
+    }
+    if (q.machine) {
+      where += ' AND machine=?';
+      args.push(q.machine.trim());
     }
     if (num) {
       where += ' AND num=?';

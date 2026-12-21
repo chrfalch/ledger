@@ -107,15 +107,30 @@ function DefinitionGraph({ definition: d }: { definition: Definition }) {
   </section>;
 }
 
-function RunHistory({space, definition, heading, busy, openTask, openRound, update}: {
+type HistoryProps = {
   space: string; definition: Definition; heading: React.RefObject<HTMLHeadingElement | null>; busy: boolean;
   openTask: (id: string) => void; openRound: (repo: string, id: string) => void; update?: (run: RunSummary) => void;
-}) {
+};
+function RunHistory(props: HistoryProps) {
+  const [machine, setMachine] = useState('');
+  return <>
+    {props.definition.fields.includes('machine') && <form onSubmit={e => {
+      e.preventDefault();
+      setMachine(String(new FormData(e.currentTarget).get('machine')).trim());
+    }} onReset={() => setMachine('')}>
+      <label>Run history by machine<input name="machine" maxLength={100} placeholder="Exact machine name" /></label>
+      <button type="submit">Filter runs</button>
+      <button type="reset">All machines</button>
+    </form>}
+    <RunList key={machine} {...props} machine={machine} />
+  </>;
+}
+function RunList({space, definition, heading, busy, openTask, openRound, update, machine}: HistoryProps & {machine:string}) {
   const list = usePages<RunPage>((cursor, signal) =>
-    workflowRequest(space, {action:'history', id:definition.id, limit:20, ...(cursor && {cursor})}, signal));
+    workflowRequest(space, {action:'history', id:definition.id, limit:20, ...(machine && {machine}), ...(cursor && {cursor})}, signal));
   const rows = list.pages.flatMap(page => page.runs);
   return <>
-    <h3 ref={heading} tabIndex={-1}>Runs{list.loaded && ' · ' + rows.length + (list.next ? '+' : '')}</h3>
+    <h3 ref={heading} tabIndex={-1}>Runs{machine && " · " + machine}{list.loaded && ' · ' + rows.length + (list.next ? '+' : '')}</h3>
     {rows.map(run => <RunRow key={run.runId} space={space} run={run} disabled={busy} openTask={openTask} openRound={openRound}>
       {update && definition.version === run.version && run.stage !== 'Removed' && <>
         {!!definition.includes.length && <p>Updating from a run saves included tasks as ordinary steps.</p>}
@@ -273,7 +288,7 @@ export function Workflows({ spaceId, repositories, subject, source, close, chang
     });
   }
   const resume = pending?.preview.resume;
-  const confirmText = resume ? 'Resume review' : pending && confirmLabel[pending.change.action];
+  const confirmText = resume ? (resume.machine ? 'Resume run' : 'Resume review') : pending && confirmLabel[pending.change.action];
   const open = {
     task: close,
     subject: (subject: SubjectRef) => visit({type:'subject', subject}),
@@ -308,7 +323,7 @@ export function Workflows({ spaceId, repositories, subject, source, close, chang
         all={repo => visit({type:'rounds',repo})} />
     : pending ? <>
       <h3>Review · {confirmText}</h3>
-      {resume && <p role="status"><strong>This review is already open.</strong> Resume run {resume.runId.slice(0,8)} on v{resume.version}. No tasks will be created.</p>}
+      {resume && <p role="status"><strong>{resume.machine ? 'Run already open on ' + resume.machine + '.' : 'This review is already open.'}</strong> Resume run {resume.runId.slice(0,8)} on v{resume.version}. No tasks will be created.</p>}
       {pending.change.action === 'retire' && <p>Stop new runs. Existing runs and versions stay available.</p>}
       <p>{pending.preview.notice}</p>
       {pending.change.action === 'save' && pending.preview.previous?.improvement &&

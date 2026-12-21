@@ -753,13 +753,20 @@ Do not save credentials, transcripts or authorisations in a tree.
 2. To make a task repeatable, preview `workflow save TASK_ID`. The source
    remains ordinary work. For a machine-specific cleanup, use
    `workflow save TASK_ID '{"fields":["machine"]}'`. Preserve exclusions,
-   before/after measurements and approval steps. For composition use
+   before/after measurements and approval steps.
+   When machine is the sole input, check `workflow runs ID --machine "MBP M4 Max" --open`
+   in the same space. Use the same machine name each time. Resume the pinned
+   tree and recheck the actual host, candidates and approvals. If several
+   runs match, reconcile them first. On completion record before and after
+   free space and GB reclaimed in the root report. Find past results with
+   `workflow runs ID --machine "MBP M4 Max"` then `workflow run RUN_ID`.
+   For composition use
    `includes` with definition IDs in the options object. Check pinned
    versions and reject cycles. Copy an inherited definition locally with
    `workflow copy ID` before customising it.
 3. Start a run with `workflow start ID '{"machine":"MBP M4 Max"}'`
    or `{}` for no inputs. Supply the declared fields only. Direct `start`
-   checks for an open matching review: if the preview returns `resume`, show
+   checks for an open matching review or machine run. If the preview returns `resume`, show
    that existing run ID, version and task ID and confirm only to resume it
    without creating duplicate tasks. Otherwise inspect the rendered tree and
    target; confirmation creates ordinary tasks in the current space and does

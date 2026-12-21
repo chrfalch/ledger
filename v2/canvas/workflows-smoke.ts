@@ -307,6 +307,17 @@ try {
   assert.equal(await current.getAttribute('data-status'), 'waiting');
   assert.equal(await current.locator('[data-tone=active]').count(), 1, 'Declining must pause at approval');
   assert.ok(await step.evaluate(el => el.scrollWidth <= el.clientWidth));
+  await page.keyboard.press('Escape');
+  await page.locator('.item-sheet').waitFor({state:'hidden'});
+  await more.waitFor();
+  await open();
+  await keyboard.click();
+  await dialog.getByLabel('Target machine').fill('mini-m4');
+  await button('Preview run').click();
+  await button('Resume run').click();
+  await dialog.waitFor({state:'hidden'});
+  await page.locator('.workflow-step[data-status=waiting]').waitFor();
+  assert.equal(store.view('canvas')!.entries.length, before + 1);
   await decide('Skip step','No longer needed');
   await page.locator('.workflow-step[data-status=skipped]').waitFor();
   await page.locator('.card.state-skipped').first().waitFor({state:'attached'});
@@ -322,6 +333,16 @@ try {
   await open();
   await keyboard.click();
   await dialog.getByText('Runs · 1').waitFor();
+  const filter = dialog.getByLabel('Run history by machine');
+  await filter.fill('other');
+  await button('Filter runs').click();
+  await dialog.getByText('Runs · other · 0').waitFor();
+  await button('All machines').click();
+  await dialog.getByText('Runs · 1').waitFor();
+  await dialog.getByLabel('Target machine').fill('mini-m4');
+  await button('Preview run').click();
+  await button('Start run').waitFor(); // The previous run was skipped.
+  await button('Cancel').click();
   await button('Preview update from run').click();
   await button('Save workflow').waitFor();
   await dialog.locator('summary').filter({hasText:'Previous version'}).click();
@@ -332,7 +353,7 @@ try {
   await button('Cancel').click();
   const runRow = dialog.locator('.run-row');
   await runRow.getByText('Run details').click();
-  await runRow.getByText(/mini-m4/).waitFor();
+  await runRow.getByText('machine · mini-m4', {exact:true}).waitFor();
   await runRow.locator('.workflow-row').click();
   await page.locator('.item-sheet').waitFor();
   assert.equal(store.view('canvas')!.entries.length, before + 1);

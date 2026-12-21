@@ -394,6 +394,7 @@ export class PlanningStore {
           }
           index.migrate();
         });
+        if (index.needsMachineIndex()) this.#transaction(() => index.migrateMachines());
         return;
       }
       this.#transaction(() => {

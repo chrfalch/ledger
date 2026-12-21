@@ -441,7 +441,7 @@ export function runLocal(
       canvasUrlFlag = value;
       continue;
     }
-    if (!stopFlags && positionals[0]==='workflow' && ['--open','--limit','--cursor','--pr','--issue','--evidence'].includes(token)) {
+    if (!stopFlags && positionals[0]==='workflow' && ['--open','--limit','--cursor','--pr','--issue','--machine','--evidence'].includes(token)) {
       positionals.push(token);
       continue;
     }

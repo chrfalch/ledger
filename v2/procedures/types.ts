@@ -31,6 +31,7 @@ export type Definition = {
 };
 export type Subject = { repoId: string; number: number; trackingTaskId?: string; roundId?: string };
 export type RunSummary = {
+  machine?: string;
   runId: string;
   taskId: string;
   definitionId: string;
@@ -51,6 +52,7 @@ export type RunSummary = {
 export type Page = { cursor?: string; limit?: number };
 export type HistoryRequest = Page & {
   action: 'history';
+  machine?: string;
   id?: string;
   pr?: string;
   issue?: string;

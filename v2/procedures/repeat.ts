@@ -144,7 +144,7 @@ const allowed = {
   dismiss: ['id', 'version', 'expected'],
   catalog: [],
   runs: ['id'],
-  history: ['id', 'pr', 'issue', 'open', 'cursor', 'limit'],
+  history: ['id', 'pr', 'issue', 'machine', 'open', 'cursor', 'limit'],
   run: ['id'],
   versions: ['id', 'cursor', 'limit'],
   insights: ['id', 'cursor', 'limit', 'evidence'],
@@ -212,7 +212,11 @@ export function repeat(
       return roundHistory(store, operator, space, query);
     }
     if (r.action === 'history') return index.history(operator, space, r, repos);
-    if (r.action === 'run') return { run: index.run(operator, space, r.id) };
+    if (r.action === 'run') {
+      const run = index.run(operator, space, r.id);
+      const report = run.inputs.machine && store.trackingContext(space, run.taskId)?.reports[0];
+      return { run, ...(report && { report }) };
+    }
     if (r.action === 'versions') {
       check(selected, 'Unknown workflow');
       const draft = pending();
@@ -391,6 +395,21 @@ export function repeat(
     let shown = start ? { ...d, plan: bind(d, r.inputs) } : d;
     let subject: Subject | undefined;
     let resume: ReturnType<typeof lookupAttempt>;
+    const machine = start && !d.reviewer && d.fields.length === 1 && d.fields[0] === 'machine' ? r.inputs.machine : undefined;
+    if (start && machine) {
+      // Preview and confirmation both repeat this lookup under the store's write lock.
+      const { runs } = index.history(operator, space, {
+        action: 'history', id: d.id, machine, open: true, limit: 2,
+      }, repos);
+      check(runs.length <= 1 && runs[0]?.stage !== 'Removed', 'Reconcile conflicting or missing machine runs');
+      if (runs.length) {
+        resume = runs[0];
+        check(r.resumeAware, 'Resume existing run ' + resume.runId + ' with an updated client');
+        const original = index.run(operator, space, resume.runId);
+        check(Object.keys(original.inputs).length === 1, 'Reconcile conflicting or missing machine runs');
+        shown = { ...d, version: original.version, plan: original.plan };
+      }
+    }
     if (start && d.reviewer) {
       const { repo, number } = parseReference(r.inputs.pr!);
       const links = store
@@ -421,13 +440,13 @@ export function repeat(
       subject = { repoId, number, trackingTaskId: links[0]?.taskId };
     }
     const last = start
-      ? index.history(operator, space, { action: 'history', id: d.id, limit: 1 }, repos).runs[0]?.runId
+      ? index.history(operator, space, { action: 'history', id: d.id, machine, limit: 1 }, repos).runs[0]?.runId
       : undefined;
     const digest = hash([intent, current.revision, shown, previous, last, subject, resume?.runId]);
     if (!confirm) {
       if (start && !resume) store.preview(() => instantiate(store, space, shown.plan, 'preview-' + digest));
       const notice = resume
-        ? 'Resume existing review ' +
+        ? (resume.machine ? 'Resume existing run on ' + resume.machine + ' · ' : 'Resume existing review ') +
           resume.runId +
           ' at version ' +
           resume.version +
@@ -447,7 +466,8 @@ export function repeat(
       } satisfies Preview;
     }
     check(confirm === digest, 'Workflow changed. Preview again.');
-    const run = start ? launch(store, operator, space, d, r.inputs, digest, subject) : undefined;
+    const run = resume?.machine ? index.run(operator, space, resume.runId)
+      : start ? launch(store, operator, space, d, r.inputs, digest, subject) : undefined;
     if (!start) {
       store.appendWorkflow(operator, 'version', d.id, String(d.version), d);
       if (previous) store.setWorkflowDraft(operator, d.id);

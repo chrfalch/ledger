@@ -10,6 +10,9 @@ const validators: Record<Field, (s: string) => boolean> = {
   version: (s) => /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[\w.-]+)?(?:\+[\w.-]+)?$/.test(s),
   branch: (s) => /^[a-zA-Z0-9][a-zA-Z0-9_./-]*$/.test(s) && !/\.\.|\/\/|\.lock$|[./]$/.test(s),
 };
+export function validMachine(value: unknown): value is string {
+  return typeof value === 'string' && validators.machine(value);
+}
 export function fields(input: unknown): Field[] {
   if (
     !Array.isArray(input) ||

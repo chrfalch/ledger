@@ -1,4 +1,4 @@
-# Ledger Everywhere 0.33.0
+# Ledger Everywhere 0.34.0
 
 Before creating or updating a tree, compare the [six planning examples](../canvas/graphExamples.md)
 with the requested outcome. Use `create-tree --dry-run` or `update-tree --dry-run`.
@@ -187,6 +187,14 @@ ledger-v2 --space ledger workflow versions ID
 ledger-v2 --space ledger workflow insights ID
 ```
 
+For Disk cleanup use `workflow runs ID --machine "MBP M4 Max" --open`.
+When machine is the only input, a confirmed start resumes the matching
+unfinished run in the same space for that operator and workflow. Names
+ignore ASCII case and trailing spaces. Use the same name across sessions.
+Recheck the physical target and candidates. After completion, a new run
+has fresh decisions. Omit `--open` to include completed runs, then read
+`workflow run RUN_ID` for the latest root report with any recorded totals.
+
 `workflow runs` returns bounded indexed summaries newest first (default 20, cap
 100) without loading plan bodies. Filter by optional workflow ID, `--open`, or
 exact `--pr REF` / `--issue REF` (number, `#number`, `owner/repo#number` or
@@ -215,8 +223,8 @@ Use Node 22+ on a trusted operator account with Tailscale access to the
 canvas. From this directory, package the release with
 
 ```sh
-COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.33.0.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs skill/SKILL.md README.md PILOT.md
-shasum -a 256 ledger-everywhere-0.33.0.tgz
+COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.34.0.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs skill/SKILL.md README.md PILOT.md
+shasum -a 256 ledger-everywhere-0.34.0.tgz
 ```
 
 Transfer the archive privately. Compare its SHA-256 with the approved

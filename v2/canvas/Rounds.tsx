@@ -20,12 +20,13 @@ export function Pager({ list, label }: {
 }
 
 function RunDetails({ space, run }: { space: string; run: RunSummary }) {
+  const [report, setReport] = useState<string>();
   const [inputs, setInputs] = useState<Run['inputs']>();
   const [error, setError] = useState('');
   useEffect(() => {
     const controller = new AbortController();
-    workflowRequest<{ run: Run }>(space, { action: 'run', id: run.runId }, controller.signal)
-      .then(data => setInputs(data.run.inputs), e => {
+    workflowRequest<{ run: Run; report?: { note:string } }>(space, { action: 'run', id: run.runId }, controller.signal)
+      .then(data => { setInputs(data.run.inputs); setReport(data.report?.note); }, e => {
         if (!controller.signal.aborted) setError(e instanceof Error ? e.message : 'Could not load this run.');
       });
     return () => controller.abort();
@@ -35,6 +36,7 @@ function RunDetails({ space, run }: { space: string; run: RunSummary }) {
     {error ? <p role="alert">{error}</p> : !inputs ? <p role="status">Loading run…</p> :
       Object.entries(inputs).filter(([key]) => key !== 'head' || !run.head).map(([key, value]) => <p key={key}>{key} · {value}</p>)}
     <p>Started {when(run.startedAt)}</p>
+    {report && <p>Latest report · {report}</p>}
     <p>Run <code>{run.runId}</code></p>
   </>;
 }
@@ -49,7 +51,7 @@ export function RunRow({ space, run, openTask, openRound, disabled, children }: 
   return <section className="run-row" data-run={run.runId} data-terminal={run.terminal}>
     <button className="workflow-row" disabled={disabled || removed} onClick={() => openTask(run.taskId)}>
       <b>{run.title}</b>
-      <span>{[run.stage + (run.superseded ? ' · Superseded' : ''), run.head?.slice(0, 8), 'v' + run.version, 'last activity ' + when(run.updatedAt)]
+      <span>{[run.machine, run.stage + (run.superseded ? ' · Superseded' : ''), run.head?.slice(0, 8), 'v' + run.version, 'last activity ' + when(run.updatedAt)]
         .filter(Boolean).join(' · ')}</span>
     </button>
     {run.unverified && <p>Older run. Its repository identity is not verified.</p>}

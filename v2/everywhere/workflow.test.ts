@@ -206,6 +206,15 @@ test('two signed installations share save and start previews with the host', asy
   assert.equal(history.runs.length, 1);
   assert.equal(history.runs[0].taskId, run.taskId);
   assert.equal(history.runs[0].runId, run.id);
+  assert.equal(history.runs[0].machine,'mini');
+  assert.deepEqual(await two('runs',definition.id,'--machine','MINI','--open'),history);
+  assert.deepEqual((await one('runs','--machine','mini2')).runs,[]);
+  assert.deepEqual(runLocal([file,'--space','sdk','workflow','runs','--machine','mini'],{}),{data:history});
+  const resume=await two('start',definition.id,inputs);
+  assert.equal(resume.resume.taskId,run.taskId);
+  assert.equal((await one('start',definition.id,inputs,'--confirm',resume.digest)).run.id,run.id);
+  for(const args of [['--machine'],['--machine','../bad'],['--machine','mini','--pr','1'],['--issue','2','--machine','mini']])
+    assert.throws(()=>workflowArgs(['runs',...args]));
   assert.equal(history.versions, undefined);
   assert.equal((await two('run', run.id)).run.plan.title, 'Clean mini');
   assert.equal((await two('versions', definition.id)).versions.length, 1);

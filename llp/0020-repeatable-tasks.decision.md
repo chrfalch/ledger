@@ -20,7 +20,7 @@ definition. A move changes discovery, never the contents of an old run.
 Retire a definition without erasing its history.
 
 For a new attempt, create a fresh ordinary tree in the caller’s space.
-Check for a resumable reviewer attempt first under the proposed SDK
+Check for a resumable machine run or reviewer attempt under the SDK
 review lifecycle below. For fresh tasks reset progress,
 approvals, worker state and live external links. Remap internal prerequisites
 and checklists. Refuse ambiguous external dependencies. Pin inputs and the
@@ -33,6 +33,24 @@ Use Disk cleanup as a machine-bound example. Preserve its nine steps,
 exclusions, before/after evidence and per-run decisions. Preview only until
 the operator selects the actual target and approves a run. Saving a machine
 name does not verify execution placement or authorise deletion.
+
+## Machine history and resume · C.17
+
+For workflows declaring only `machine`, resolve a run by operator, current
+space, definition ID and machine name. Ignore ASCII case and trailing spaces.
+Keep aliases distinct. A machine name is a label and cannot verify a host.
+A workflow with other inputs can use the machine filter without sharing runs.
+
+Index the bound name from existing immutable runs. Page exact matches through
+`workflow runs ID --machine NAME`, optionally with `--open`. Show the machine
+in each row and the latest available root report on detail. Record measured
+before and after space and reclaimed GB there. Never infer missing results.
+
+Repeat the lookup during confirmation under the write lock. One open run
+resumes its pinned version, tasks and decisions. Stop on ambiguous or missing
+trees. Verified, skipped, archived and abandoned runs stay searchable. A
+subsequent start creates a fresh tree with no inherited approvals. Recheck
+actual candidates and exclusions even on resume. No cleanup runs on start.
 
 ## Retire fixed PR procedures
 
@@ -162,5 +180,4 @@ can be removed. Avoid repeating a dismissed suggestion without new evidence.
 ## SDK review lifecycle
 
 [LLP 0021](0021-on-call-rounds.plan.md) proposes a scoped resume check for
-SDK reviews, durable round history and bounded evidence reads. Only workflows without a reviewer
-binding always start fresh. Direct reviewer starts share the round guard. A review may span several rounds.
+SDK reviews, durable round history and bounded evidence reads. Workflows with neither a reviewer binding nor a sole machine input start fresh. Direct reviewer starts share the round guard. A review may span several rounds.

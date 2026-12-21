@@ -28,13 +28,13 @@ function fixture(t: TestContext) {
     call({ ...r, confirm: digest }, space) as { definition: Definition; run: Run };
   const save: Change = { action: 'save', taskId, fields: ['machine'] };
   const id = confirm(save).definition.id;
-  const start: Change = { action: 'start', id, inputs: { machine: 'Laptop' } };
+  const start: Change = { action: 'start', id, inputs: { machine: 'Laptop' }, resumeAware:true };
   const rename = (id: string, title: string) =>
     store.apply({ action: 'rename', id, title, operation: 'rename-' + id, revision: store.get(id)!.revision });
   return { store, call, preview, confirm, save, id, start, rename, taskId };
 }
 
-test('a confirmed start can be retried, a new preview creates independent fresh work', (t) => {
+test('a confirmed start can be retried, a new preview resumes the same machine until the run ends', (t) => {
   const { store, preview, confirm, start, id, call } = fixture(t);
   const { digest } = preview(start);
   assert.equal(store.planningStructure('home').length, 2);
@@ -43,6 +43,10 @@ test('a confirmed start can be retried, a new preview creates independent fresh 
   const first = confirm(start, 'home', digest).run;
   assert.deepEqual(confirm(start, 'home', digest).run, first);
   assert.throws(() => confirm({ ...start, inputs: { machine: 'Other' } } as Change, 'home', digest), /changed/);
+  assert.equal(preview(start).resume?.taskId, first.taskId);
+  assert.equal(confirm(start).run.taskId, first.taskId);
+  assert.equal(store.planningStructure('home').length, 4);
+  store.report({spaceId:'home',itemId:first.taskId,revision:0,agent:'Test',stage:'Abandoned',note:'Stopped'});
   assert.notEqual(confirm(start).run.taskId, first.taskId);
   assert.equal(store.planningStructure('home').length, 6);
   confirm({ action: 'retire', id });
@@ -55,7 +59,7 @@ test('a confirmed start can be retried, a new preview creates independent fresh 
 test('run edits preserve inputs and original source, reject stale updates and bound text', (t) => {
   const { store, confirm, preview, start, id, rename, taskId } = fixture(t);
   const run = confirm(start).run;
-  const other = confirm(start).run;
+  const other = confirm({...start,inputs:{machine:'Desktop'}} as Change).run;
   const change: Change = { action: 'save', id, taskId: run.taskId };
   const p = preview(change);
   rename(snapshot(store, 'home', run.taskId).children![0].key, 'Measure disk');
@@ -66,8 +70,8 @@ test('run edits preserve inputs and original source, reject stale updates and bo
   assert.equal(d.plan.children![0].title, 'Measure disk');
   assert.ok(!JSON.stringify(d).includes('Laptop'));
   assert.throws(() => preview({ ...change, taskId: other.taskId }), /current version/);
-  const fresh = confirm(start).run;
-  rename(fresh.taskId, 'Clean Laptop again');
+  const fresh = confirm({...start,inputs:{machine:'New'}} as Change).run;
+  rename(fresh.taskId, 'Clean New again');
   assert.throws(() => preview({ ...change, taskId: fresh.taskId }), /run-specific/);
   const view = store.planningSnapshot('home')!;
   markRepeatable(store, 'me', view);
@@ -149,7 +153,8 @@ test('private drafts compare and swap, preserve active work and publish exactly 
   assert.throws(() => call({action:'propose',...args}), /changed/);
   assert.deepEqual(snapshot(store,'home',taskId),source);
   assert.equal(store.get(run.taskId)?.title,'Clean Laptop');
-  assert.equal(confirm(start).run.plan.title,'Review Laptop');
+  assert.equal(confirm(start).run.plan.title,'Clean Laptop');
+  assert.equal(confirm({...start,inputs:{machine:'Desktop'}} as Change).run.plan.title,'Review Desktop');
 });
 
 test('reject invalid revisions before they become drafts', t => {
@@ -177,4 +182,64 @@ test('pinned workflow contents cannot be rewritten through an outer definition',
   const change:Change = {action:'revise',id:outer.id,version:1,plan,rationale:'Clarify'};
   assert.deepEqual(preview(change).definition.includes,outer.includes);
   assert.throws(() => preview({...change,plan:{...plan,children:[]}}),/pinned/);
+});
+
+test('machine history isolates targets and spaces, fences stale previews and preserves pinned tasks', t => {
+  const {store,call,confirm,preview,start,id} = fixture(t);
+  const target = (machine:string):Change => ({action:'start',id,inputs:{machine},resumeAware:true});
+  const first = confirm(start).run;
+  const before = preview(target('laptop'));
+  assert.equal(before.resume?.runId,first.id);
+  assert.throws(() => preview({action:'start',id,inputs:{machine:'Laptop'}}),/updated client/);
+  assert.notEqual(confirm(start,'child').run.id,first.id);
+  assert.notEqual(confirm(target('Laptop 2')).run.id,first.id);
+  const history = (machine:string) => call({action:'history',id,machine,open:true}) as {runs:{runId:string}[]};
+  assert.deepEqual(history('Lap').runs,[]);
+  assert.deepEqual(history('LAPTOP').runs.map(r=>r.runId),[first.id]);
+  assert.throws(()=>call({action:'history',machine:'Laptop',pr:'1'}));
+  assert.throws(()=>call({action:'history',machine:'../bad'}));
+  assert.deepEqual(confirm(target('laptop')).run,first);
+  const stale = preview(start);
+  store.report({spaceId:'home',itemId:first.taskId,agent:'Test',revision:0,stage:'Abandoned',note:'Stopped safely'});
+  assert.throws(()=>confirm(start,'home',stale.digest),/changed/);
+  assert.equal(history('Laptop').runs.length,0);
+  const detail=call({action:'run',id:first.id}) as {report:{note:string}};
+  assert.equal(detail.report.note,'Stopped safely');
+  const next=confirm(start).run;
+  assert.notEqual(next.taskId,first.taskId);
+  assert.deepEqual(history('Laptop').runs.map(r=>r.runId),[next.id]);
+});
+
+test('upgrading existing machine runs backfills exact names and refuses ambiguous open trees', async t => {
+  const {mkdtempSync, rmSync} = await import('node:fs');
+  const {tmpdir} = await import('node:os');
+  const {join} = await import('node:path');
+  const {DatabaseSync} = await import('node:sqlite');
+  const dir = mkdtempSync(join(tmpdir(), 'machine-runs-'));
+  t.after(() => rmSync(dir,{recursive:true,force:true}));
+  const file = join(dir,'planning.sqlite');
+  const store = PlanningStore.create(file);
+  store.apply({action:'create-space',spaceId:'home',title:'Home',operation:'home'});
+  const taskId = instantiate(store,'home',{key:'root',title:'Maintenance'},'seed');
+  const commit = (r:Change) => {
+    const {digest} = repeat(store,'me','home',r) as Preview;
+    return repeat(store,'me','home',{...r,confirm:digest}) as {definition:Definition;run:Run};
+  };
+  const {id} = commit({action:'save',taskId,fields:['machine']}).definition;
+  const start = {action:'start',id,inputs:{machine:'Mini'},resumeAware:true} as const;
+  const first = commit(start).run;
+  const second = commit({...start,inputs:{machine:'Other'}}).run;
+  store.close();
+  const db = new DatabaseSync(file);
+  db.exec('DROP INDEX run_machine; ALTER TABLE run_summary DROP COLUMN machine');
+  db.prepare("UPDATE repeatable_records SET body=json_set(body,'$.inputs.machine','MINI') WHERE kind='run' AND id=?").run(second.id);
+  db.close();
+  const upgraded = PlanningStore.open(file);
+  t.after(() => upgraded.close());
+  const call = (r:RepeatRequest) => repeat(upgraded,'me','home',r);
+  const history = call({action:'history',id,machine:'Mini'}) as {runs:Run[]};
+  assert.equal(history.runs.length,2);
+  assert.throws(()=>call(start),/conflicting/);
+  upgraded.report({spaceId:'home',itemId:second.taskId,agent:'Test',stage:'Abandoned',revision:0,note:'Duplicate'});
+  assert.equal((call(start) as Preview).resume?.runId,first.id);
 });
