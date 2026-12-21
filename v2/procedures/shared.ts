@@ -98,10 +98,10 @@ function processRequest(
       items: rows
         .filter((r) => allowed.has(String(r.repo)))
         .map(({ repo, role, context, version, plan }) => ({
-          repo,
-          role,
-          context,
-          version,
+          repo: String(repo),
+          role: String(role),
+          context: String(context),
+          version: Number(version),
           steps: (JSON.parse(String(plan)) as Plan).steps,
         })),
     };

@@ -128,10 +128,13 @@ async function refusal(response, fallback, planning) {
       return Error(fallback + ' ' + (safe.includes(data?.error) ? data.error : 'Invalid preference request. See schema prefs.'));
     }
     if (planning?.verb === 'workflow') {
-      const safe = ['Workflow changed. Request a fresh suggestion.', 'PR changed. Request a fresh suggestion.',
-        'Workflow wording changed. Request a fresh suggestion.', 'Unknown or altered workflow ticket',
-        'Decision already recorded', 'Expected a registered repository', 'Expected a PR reference and current head',
-        'Expected an earlier workflow version', 'Different repository', 'Specify a single repository, role and work context'];
+      const safe = ['Workflow changed. Preview again.', 'Unknown workflow', 'Workflow already converted',
+        'Expected a registered repository', 'Different repository', 'Specify a single repository, role and work context',
+        'Copy inherited workflow first', 'Expected an inherited workflow', 'Task already has a workflow', 'Keep review inputs',
+        'Workflow tree too large', 'Expected a workflow task in this space', 'Workflow has a prerequisite outside the tree',
+        'Workflow has a child outside this space', 'Invalid workflow fields', 'Undeclared workflow input',
+        'Expected exact workflow inputs', 'Workflow reference cycle', 'Keep PR review workflows bound to their own target',
+        ...workflowSchema.fields.map(field => 'Invalid workflow input: ' + field)];
       return Error(fallback + ' ' + (safe.includes(data?.error) ? data.error : 'Invalid workflow request. See schema workflow.'));
     }
     if (planning) {
@@ -221,7 +224,7 @@ function preference(root, origin, env) {
 const roundSchema = {
   usage: '--space SPACE on-call-round OWNER/REPO [--since ISO_UTC | ACTION TOKEN]',
   round: 'Without a cutoff, open or resume the shared round. First window 24 hours, then since the last completed round started. All-spaces planning required.',
-  actions: 'add or decline the proposed batch, link pending references, offer the next PR, workflow or skip, done after handling, finish, or cancel. Pass the latest token each time. Only finish advances the cutoff.',
+  actions: 'add or decline the proposed batch, link pending references, offer the next PR, workflow or skip, done after handling, finish, or cancel. Pass the latest token each time. For a converted review workflow, Workflow creates a task tree. Resume current.runTaskId. Only finish advances the cutoff.',
   consent: 'Confirm the exact additions before add. Offer Workflow or Skip once. No CI, GitHub actions or mark-seen permission.',
   example: '--space trial on-call-round example/app --since 2026-12-20T08:00:00Z',
   read: 'With --since, read-only preview only. No board edits, acknowledgements, workflow decisions or GitHub writes.',
@@ -797,35 +800,59 @@ export function publishPreferences(result, digest, env, local = false) {
 
 const workflowSchema = {
   usage: '--space SPACE workflow ACTION ...',
-  scope: 'REPO ROLE CONTEXT, e.g. expo/expo reviewer sdk-duty. Use a registered repository. Operator comes from the host.',
+  scope: 'Catalog includes inherited workflows. Copy one to edit it locally. List and history read legacy review plans. Convert previews a new workflow and preserves legacy history.',
   actions: {
+    catalog: 'catalog',
+    runs: 'runs ID',
+    save: 'save TASK_ID [OPTIONS_JSON]',
+    copy: 'copy ID',
+    retire: 'retire ID',
+    convert: 'convert REPO ROLE CONTEXT',
+    start: 'start ID INPUTS_JSON',
     list: 'list',
     history: 'history REPO ROLE CONTEXT',
-    propose: 'propose REPO ROLE CONTEXT STEP... (one to six distinct steps in order)',
-    suggest: 'suggest REPO ROLE CONTEXT PR_REF HEAD_SHA',
-    rollback: 'rollback REPO ROLE CONTEXT EARLIER_VERSION (0 disables)',
-    decide: 'decide REPO ROLE CONTEXT TICKET OK|Cancel [PR_REF HEAD_SHA]',
   },
-  steps: ['expo-bot','wait-review','check-backport','triage','review','rereview','approvals','reply'],
-  consent: 'Show the exact preview and scope first. Only decide after an explicit answer. Re-read and supply the PR and current head for suggestion OK only. Never reuse approval. No GitHub authority.',
+  options: 'Optional save object with id to update, fields as an array of input names and includes as an array of workflow IDs.',
+  fields: ['machine', 'repo', 'pr', 'head', 'package', 'version', 'branch'],
+  inputs: 'Supply a JSON object of string values for the declared {{fields}}, or {} for no inputs.',
+  consent: 'Save, copy, retire, convert and start preview first. Show the exact change and space, then repeat identical arguments with --confirm DIGEST only after explicit consent. Preview again if changed. Start creates tasks and grants no execution or GitHub authority.',
 };
 
-export function workflowArgs([action, repo, role, context, ...args]) {
-  if (action === 'list' && repo === undefined) return { action };
+export function workflowArgs([action, ...args]) {
   const fail = () => { throw Error('Expected workflow ' + (Object.hasOwn(workflowSchema.actions, action)
     ? workflowSchema.actions[action] : 'action. See schema workflow')); };
-  if (!repo || !role || !context) fail();
-  const scope = { action, repo, role, context };
-  if (action === 'history' && !args.length) return scope;
-  if (action === 'propose' && args.length && args.length <= 6 && new Set(args).size === args.length &&
-      args.every(step => workflowSchema.steps.includes(step))) return { ...scope, steps: args };
-  if (action === 'suggest' && args.length === 2) return { ...scope, ref: args[0], head: args[1] };
-  if (action === 'rollback' && args.length === 1 && /^(0|[1-9][0-9]*)$/.test(args[0]) && Number.isSafeInteger(Number(args[0])))
-    return { ...scope, version: Number(args[0]) };
-  if (action === 'decide') {
-    const [ticket, answer, ref, head] = args;
-    if (args.length === 2 && ['OK', 'Cancel'].includes(answer)) return { ...scope, ticket, answer };
-    if (args.length === 4 && answer === 'OK') return { ...scope, ticket, answer, ref, head };
+  const object = (text, keys) => {
+    let value;
+    try { value = JSON.parse(text); } catch { fail(); }
+    if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(k => !keys.includes(k))) fail();
+    return value;
+  };
+  const confirmation = {};
+  if (args.at(-2) === '--confirm') {
+    if (!['save', 'start', 'copy', 'retire', 'convert'].includes(action) || !/^[a-f0-9]{64}$/.test(args.at(-1))) fail();
+    confirmation.confirm = args.pop();
+    args.pop();
+  }
+  if (args.includes('--confirm')) fail();
+  const [id, text] = args;
+  if (['catalog', 'list'].includes(action) && !args.length) return { action };
+  if (['history', 'convert'].includes(action) && args.length === 3 && args.every(Boolean))
+    return { action, repo: id, role: text, context: args[2], ...confirmation };
+  if (!validId(id)) fail();
+  if (['runs', 'copy', 'retire'].includes(action) && args.length === 1) return { action, id, ...confirmation };
+  if (action === 'save' && args.length <= 2) {
+    const options = text === undefined ? {} : object(text, ['id', 'fields', 'includes']);
+    if (options.id !== undefined && !validId(options.id)) fail();
+    for (const [key, valid] of [['fields', k => workflowSchema.fields.includes(k)], ['includes', validId]]) {
+      const values = options[key];
+      if (values !== undefined && (!Array.isArray(values) || !values.every(valid) || new Set(values).size !== values.length)) fail();
+    }
+    return { action, taskId: id, ...options, ...confirmation };
+  }
+  if (action === 'start' && args.length === 2) {
+    const inputs = object(text, workflowSchema.fields);
+    if (Object.values(inputs).some(value => typeof value !== 'string')) fail();
+    return { action, id, inputs, ...confirmation };
   }
   fail();
 }

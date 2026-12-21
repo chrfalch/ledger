@@ -39,6 +39,7 @@ type TopBarProps = {
   onRenameSpace: () => void;
   onVisit: (id: string) => void;
   onFilterChange: (next: StateFilter) => void;
+  onWorkflow: (id?: string) => void;
   onRefresh: () => void;
   onToggleMachines: () => void;
   onToggleActivity: () => void;
@@ -428,6 +429,7 @@ export function TopBar({
   onRenameSpace,
   onVisit,
   onFilterChange,
+  onWorkflow,
   onRefresh,
   onToggleMachines,
   onToggleActivity,
@@ -879,8 +881,9 @@ export function TopBar({
           </div>
         </TopBarOverlay>
       )}
-      {space && learningSpace === space.id && <Learning spaceId={space.id} repositories={space.repositories ?? []} close={() => {
+      {space && learningSpace === space.id && <Learning spaceId={space.id} repositories={space.repositories ?? []} close={(id, changed) => {
         setLearningSpace(undefined);
+        if (id || changed) onWorkflow(id);
         overflowButton.current?.focus({ preventScroll: true });
       }} />}
     </header>

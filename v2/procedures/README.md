@@ -1,103 +1,100 @@
-# Conversational procedures (C.3)
+# Repeatable task trees · C.12
 
-This trusted local CLI records manually proposed review plans. The operator,
-repository, role and context must match. The caller supplies those identifiers
-and verifies the operator's answer. Run only on request. Use a dedicated
-private path and a lowercase 40-character Git head from the current PR.
+Use a task tree as the source for a repeatable procedure. The source stays
+ordinary work. Saving captures a reviewed definition for later use. Each
+run gets a fresh root, descendants, checklist state and internal dependencies
+in the selected space. Run history and the saved version survive subsequent
+edits. See [LLP 0020](../../llp/0020-repeatable-tasks.decision.md).
 
-## Disposable walkthrough
+## Find the right version
 
-From the repository root, in Bash or Zsh, start a private store.
-
-```sh
-db="$(mktemp -d)/procedures.sqlite"
-procedure() { node --import tsx v2/procedures/cli.ts "$db" "$@"; }
-procedure init
-expo_review() { procedure "$1" alice expo/expo reviewer colleague "${@:2}"; }
-expo_review propose expo-bot wait-review
-```
-
-Show the operator the scope, version, target if present, effect, ordered
-preview and notice. Offer **OK** and **Cancel**. On an explicit choice, pass
-the returned ticket and that answer verbatim. Never infer consent from a
-previous answer. These commands illustrate separate conversation turns.
+Open **More options → Preferences & workflows → Workflows** or run the
+following from an all-spaces installation. Use the trusted planner on the
+host instead of `ledger-v2` if appropriate.
 
 ```sh
-expo_review decide TICKET OK
-expo_review history
-expo_review suggest expo/expo#42 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-expo_review decide NEW_TICKET Cancel
-expo_review rollback 0
-procedure propose alice expo/expo reviewer sdk-duty triage approvals
-procedure propose alice facebook/react-native codeowner internal rereview reply approvals
+ledger-v2 schema workflow
+ledger-v2 --space ledger workflow catalog
+ledger-v2 --space ledger workflow runs ID
 ```
 
-Each proposal contains one to six distinct step names from
-`expo-bot`, `wait-review`, `check-backport`, `triage`, `review`, `rereview`, `approvals`, `reply`.
-Use opaque identifiers and step names only. Never pass conversations or secrets.
+Resolve names by origin and ID. A space can discover its operator's
+workflows in ancestor spaces. Inheritance gives no execution privileges.
+To resume, take the local run's `taskId` and inspect `plan-tree TASK_ID`
+(`tree TASK_ID` on the host). Check `reconcile TASK_ID` and outstanding
+steps. Do not create another run just to continue a previous one.
 
-* OK on a proposal saves a new version. Rollback also requires OK and appends
-  a new version copying the requested earlier steps. Version zero disables suggestions.
-* OK on a suggestion records a plan pinned to that PR, head and procedure
-  version. Each request gets a fresh ticket. Repeating a decision returns its
-  original receipt. A stale pending OK fails after any version change.
-* Cancel records a refusal without changing the active version. The private
-  store retains suggestions and decisions. There is no automatic learning.
-* No choice grants authority. The CLI cannot inspect GitHub or revalidate a
-  head. Recheck the live target before using a plan. A new head requires a
-  new suggestion. Posting exact content, requesting a reviewer, approving
-  and merging remain separate protected actions outside this tool.
+## Preview each change
 
-Run tests with `node --import tsx --test v2/procedures/cli.test.ts`.
+The examples below are separate previews. Replace example names and IDs
+with actual values. Show the intended space, version, rendered plan,
+inputs and differences to the operator. After explicit approval of a
+single preview, repeat exactly that command with `--confirm DIGEST`
+using its digest. If stale, get another preview and a new answer. On
+a lost reply check history before retrying. Never reuse consent.
 
-## Shared host procedures (C.7)
-
-The host integration calls `workflow(file, operator, repositories, input)` in
-[shared.ts](shared.ts) with an authenticated operator and the current space's
-registered repositories. The server supplies a dedicated private SQLite path.
-The local C.3 walkthrough above uses a separate store. A device key or a
-space membership alone cannot establish the operator.
-
-Send `{ "action": "list" }` only for explicit library inspection. All other
-actions require one exact `repo`, `role` and `context`. Ask for clarification if
-a role or context is ambiguous. Never load procedures on startup. For example,
-to propose checking SDK backports before recommending closure, send
-
-```json
-{"action":"propose","repo":"expo/expo","role":"reviewer","context":"sdk-duty","steps":["triage","check-backport"]}
+```sh
+ledger-v2 --space ledger workflow save TASK_ID '{"fields":["machine"]}'
+ledger-v2 --space ledger workflow start ID '{"machine":"MBP M4 Max"}'
 ```
 
-Show the reason in the conversation, then compare `current.steps` with
-`offer.plan.steps` in order. Show the scope, effect and preview when asking
-for confirmation. Do not persist arbitrary text, transcripts or GitHub content.
-The host returns a signed ticket carrying the proposed steps. It is readable
-by its holder, so keep it private and discard it after the decision. No draft
-row is saved. Dismissal leaves the workflow untouched.
+For Disk cleanup, inspect all nine steps, the exclusion list, operator
+checkpoints and the measurements before and after cleanup. Verify the
+actual machine. A saved name cannot verify the machine where work runs.
+Discard previous deletion lists and approvals. Check the current targets
+with the operator before making destructive changes. The preview and the
+confirmed start never delete files or launch agents.
 
-* Send `decide` with the same scope, exact ticket and explicit `answer` of
-  `OK` or `Cancel`. Decision receipts store only a digest and the answer.
-  Replays return a historical receipt and grant no new use. A concurrent edit
-  invalidates an outstanding OK.
-* For `suggest`, supply a PR `ref` and current 40-character lowercase Git
-  `head`. A missing or disabled workflow returns `suggestion: null`. Recheck
-  both values and include them again on OK. The engine compares what the
-  caller supplies and does not fetch GitHub. A changed target needs a fresh
-  suggestion. Protected actions require their own approval.
-* `history` includes earlier versions. `rollback` takes an earlier numeric
-  `version` or zero to disable. A confirmed restore appends a new version.
+Inputs use declared fields from `machine`, `repo`, `pr`, `head`, `package`,
+`version` and `branch`. Use tokens such as `{{machine}}` in task titles,
+descriptions and checklist text. Inputs appear in the root context. Pass
+`{}` to start a workflow without inputs. Treat text and bindings as data.
+Never include credentials, private conversations or standing permissions.
 
-Run both suites from the repository root with
-`node --import tsx --test v2/procedures/*.test.ts`.
+- Save with `{"includes":["OTHER_ID"]}` to compose definitions. Inspect
+  the pinned versions and expanded tasks. Cycles and oversized expansions
+  are refused. Resolve external prerequisites before making a subtree
+  repeatable. Recheck live delivery links for every run.
+- Use `workflow copy ID` to make a local copy before customising an
+  inherited workflow. To propose improvements, edit an ordinary task
+  tree, then preview `workflow save TASK_ID '{"id":"ID"}'`. Include any
+  required fields and inclusions. Check the diff against the current
+  version, especially run-specific data. Never silently learn from a run.
+- Use `workflow retire ID` to withdraw a definition. Preserve completed
+  runs and review evidence.
 
-### Trusted host and clients
+## Convert a PR review
 
-The HTTPS route uses the verified Tailscale Serve login for the operator
-namespace. A signed installation also needs its current all-spaces grant.
-Open **More options → Preferences & workflows → Workflows** to inspect,
-create, reorder, disable or restore a procedure. Preview the ordered steps
-and confirm the repository, role and context before saving. A signed planner can teach and request a plan.
-Clients cannot set the operator in a request. Each local fixture uses its
-own database and the test operator `operator`.
+The old eight-step vocabulary is historical. Keep the existing private
+workflow database for history and unfinished rounds. Inspect the existing
+version before converting it in the intended space.
+
+```sh
+ledger-v2 --space sdk-on-call workflow list
+ledger-v2 --space sdk-on-call workflow history expo/expo reviewer sdk-duty
+ledger-v2 --space sdk-on-call workflow convert expo/expo reviewer sdk-duty
+```
+
+The first two commands only read legacy records. Conversion previews
+the saved steps in order. For the original SDK duty example, compare
+triage → ask about expo-bot → wait for review → draft review → check
+backport. Confirm only after checking the proposed wording and scope.
+Keep private definitions separate from the ordinary board tasks a run
+will create. Never publish an operator's private instructions without
+consent. Keep reviewer guidance separate from the workflow.
+
+In a [shared round](../rounds/README.md), show the PR and disclose tree
+creation when offering Workflow or Skip. Resume an existing
+`current.runTaskId`. Verify the PR head before proceeding. A run grants
+no permission to request a bot, trigger CI, post comments, approve, mark
+seen or merge. Each protected action requires its own approval.
+
+## Host and recovery
+
+The host supplies the operator from its authorised Serve login. A signed
+planner needs an active all-spaces grant. The digest binds a preview to
+the proposed change. It cannot prove that a person clicked a particular
+button. The client must faithfully convey the operator's answer.
 
 For a trusted host shell, set `LEDGER_V2_WORKFLOW_OPERATOR` in the private
 plan wrapper to the lowercase hex SHA-256 of the exact Serve login (UTF-8,
@@ -107,7 +104,5 @@ Never use the local fixture default as evidence of a production match.
 Keep the SQLite file and signing material private. Roll back the server
 and client bundle together and preserve the separate workflow database.
 
-The signed ticket proves which preview was shown to the calling client.
-Like other conversational decisions, it relies on the caller to convey
-the operator's actual answer. It cannot prove that a human clicked a
-particular button. The ticket grants no authority to act on GitHub.
+Run disposable tests with `node --import tsx --test v2/procedures/*.test.ts`.
+The original C.3 local CLI and fixtures are for compatibility testing only.

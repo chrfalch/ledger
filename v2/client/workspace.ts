@@ -5,6 +5,7 @@ import { stageRequest } from '../migration/stage-request.js';
 import { stagedHistory } from '../migration/history.js';
 import { github } from '../server/github.js';
 import { workflow } from '../procedures/shared.js';
+import { repeat } from '../procedures/repeat.js';
 import { preference } from '../preferences/store.js';
 import { githubArgs, githubWait, githubRetry, GITHUB_WAIT_MS, workflowArgs, schema, preferenceArgs, publishPreferences } from '../everywhere/client.mjs';
 import { readFileSync } from 'node:fs';
@@ -478,11 +479,14 @@ export function runLocal(
     if (!spaceOverride || canvasRef || limit || before || revision !== undefined || dryRun)
       throw Error('Expected --space SPACE workflow ACTION');
     const input = workflowArgs(args);
-    const store = PlanningStore.openReadOnly(file);
+    const legacy = input.action === 'list' || input.action === 'history';
+    const store = legacy ? PlanningStore.openReadOnly(file) : PlanningStore.open(file);
     try {
       const space = resolveSpace(store, spaceOverride);
-      return { data: workflow(join(dirname(file), 'workflows.sqlite'), env.LEDGER_V2_WORKFLOW_OPERATOR ?? 'operator',
-        space.repositories ?? [], input) };
+      const procedures = join(dirname(file), 'workflows.sqlite');
+      const operator = env.LEDGER_V2_WORKFLOW_OPERATOR ?? 'operator';
+      return { data: legacy ? workflow(procedures, operator, space.repositories ?? [], input)
+        : repeat(store, procedures, operator, space.id, input) };
     } finally { store.close(); }
   }
   const registration = githubWait(positionals, dryRun);

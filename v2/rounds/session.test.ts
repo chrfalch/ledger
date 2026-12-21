@@ -9,6 +9,7 @@ import { PlanningStore } from '../core/planning.js';
 import { FollowStore } from '../follow/store.js';
 import { preference } from '../preferences/store.js';
 import { workflow } from '../procedures/shared.js';
+import { repeat } from '../procedures/repeat.js';
 import { startFixtureServer } from '../server/server.js';
 import { previewService } from './live.js';
 import { session } from './session.js';
@@ -384,4 +385,80 @@ test('round guidance follows approved scope changes without altering choices or 
   assert.equal(f.reads.length, 1);
   const checkpoint = f.sources.store.roundCheckpoint(JSON.stringify([operator, space, repo]))!;
   assert.doesNotMatch(checkpoint, /guidance|triage-summary|full workflow|Show checks/);
+});
+
+function convert(f: ReturnType<typeof setup>) {
+  const request = { action: 'convert', repo, role: 'reviewer', context: 'sdk-duty' } as const;
+  const preview = repeat(f.sources.store, f.plans, operator, space, request) as { digest: string };
+  const saved = repeat(f.sources.store, f.plans, operator, space, { ...request, confirm: preview.digest }) as
+    { definition: { id: string } };
+  return saved.definition.id;
+}
+
+test('a converted reviewer creates one pinned run only after Workflow and resumes it across restarts', async t => {
+  const f = setup(t);
+  const id = convert(f);
+  const opened = await f.run();
+  assert.equal(opened.plan.definitionId, id);
+  assert.deepEqual(opened.plan.steps, ['Triage the PR', 'Draft the review']);
+  const next = await f.run('decline', opened.token);
+  const offered = await f.run('offer', next.token);
+  assert.deepEqual(offered.choices, ['Workflow', 'Skip']);
+  const before = f.sources.store.planningStructure(space).length;
+  const work = await f.run('workflow', offered.token);
+  assert.equal(work.authority, 'none');
+  assert.ok(work.current.runId);
+  const entries = f.sources.store.planningStructure(space);
+  assert.equal(entries.length, before + 3);
+  const root = entries.find(e => e.item.id === work.current.runTaskId)!;
+  assert.ok(root.item.title.includes(work.current.url));
+  assert.ok(root.item.description!.context.includes(work.current.head));
+  const children = entries.filter(e => e.item.parentId === root.item.id);
+  const triage = children.find(e => e.item.title === 'Triage the PR')!;
+  assert.deepEqual(children.find(e => e.item.title === 'Draft the review')!.dependencyIds, [triage.item.id]);
+  assert.equal(f.sources.store.readPrRequirements(space).links.length, 0);
+  f.reopen();
+  await assert.rejects(f.run('workflow', offered.token), /Stale round/);
+  const resumed = await f.run();
+  assert.equal(resumed.current.runTaskId, root.item.id);
+  assert.equal(resumed.current.runId, work.current.runId);
+  assert.equal(f.reads.length, 1);
+  const last = await f.run('offer', (await f.run('done', resumed.token)).token);
+  const skipped = await f.run('skip', last.token);
+  assert.equal(skipped.phase, 'finish');
+  assert.equal(f.sources.store.planningStructure(space).length, entries.length);
+});
+
+test('conversion during an old round never upgrades an outstanding decision to permission to create tasks', async t => {
+  const f = setup(t);
+  const offered = await f.run('offer', (await f.run('decline', (await f.run()).token)).token);
+  convert(f);
+  const before = f.sources.store.planningStructure(space);
+  const work = await f.run('workflow', offered.token);
+  assert.equal(work.current.runTaskId, undefined);
+  assert.equal(work.instructions[0], 'Summarize checks and outstanding feedback');
+  assert.deepEqual(f.sources.store.planningStructure(space), before);
+});
+
+test('retirement invalidates pending offers and prevents fallback to a superseded private plan', async t => {
+  const f = setup(t);
+  const id = convert(f);
+  const offered = await f.run('offer', (await f.run('decline', (await f.run()).token)).token);
+  const request = { action: 'retire', id } as const;
+  const preview = repeat(f.sources.store, f.plans, operator, space, request) as { digest: string };
+  repeat(f.sources.store, f.plans, operator, space, { ...request, confirm: preview.digest });
+  await assert.rejects(f.run('workflow', offered.token), /Workflow changed/);
+  await f.run('cancel', offered.token);
+  const again = await f.run('offer', (await f.run('decline', (await f.run()).token)).token);
+  await assert.rejects(f.run('workflow', again.token), /No saved SDK reviewer workflow/);
+});
+
+test('an expired snapshot never creates a reviewer tree', async t => {
+  const f = setup(t);
+  convert(f);
+  const offered = await f.run('offer', (await f.run('decline', (await f.run()).token)).token);
+  const before = f.sources.store.planningStructure(space);
+  f.advance(16 * 60_000);
+  await assert.rejects(f.run('workflow', offered.token), /PR changed/);
+  assert.deepEqual(f.sources.store.planningStructure(space), before);
 });

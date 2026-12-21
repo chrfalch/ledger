@@ -7,22 +7,32 @@ import test from 'node:test';
 import { PlanningStore } from '../core/planning.js';
 import { startFixtureServer } from '../server/server.js';
 import { runLocal } from '../client/workspace.js';
-import { steps } from '../procedures/steps.js';
+import { workflow } from '../procedures/shared.js';
 const { dispatch, schema, workflowArgs } = await import(new URL('./client.mjs', import.meta.url).href);
 
-test('workflow discovery is offline and matches the vocabulary on the host', () => {
-  assert.deepEqual(schema(['workflow']).steps, Object.keys(steps));
+test('workflow discovery and preview parsing are offline and reject hidden confirmations', () => {
+  const spec = schema(['workflow']);
+  assert.equal(spec.steps, undefined);
+  assert.match(spec.consent, /--confirm DIGEST/);
+  const id = 'a'.repeat(64), confirm = 'b'.repeat(64);
+  for (const action of ['copy', 'retire'])
+    assert.deepEqual(workflowArgs([action, id, '--confirm', confirm]), { action, id, confirm });
+  assert.deepEqual(workflowArgs(['save', 'base']), { action: 'save', taskId: 'base' });
+  const options = { id, includes: [confirm], fields: ['machine'] };
+  assert.deepEqual(workflowArgs(['save', 'base', JSON.stringify(options)]), { action: 'save', taskId: 'base', ...options });
+  assert.deepEqual(workflowArgs(['start', id, '{}']), { action: 'start', id, inputs: {} });
   for (const args of [
-    ['list', 'x'],
-    ['history'],
-    ['propose', 'a/b', 'a', 'b', 'foo'],
-    ['rollback', 'a/b', 'a', 'b', '-1'],
-    ['decide', 'a/b', 'a', 'b', 'ticket', 'yes'],
-  ])
-    assert.throws(() => workflowArgs(args));
+    ['list', 'x'], ['history'], ['catalog', '--confirm', confirm], ['runs', id, '--confirm', confirm],
+    ['propose', 'a/b', 'a', 'b', 'review'], ['suggest', 'a/b', 'a', 'b', 'a/b#1', 'a'.repeat(40)],
+    ['rollback', 'a/b', 'a', 'b', '0'], ['decide', 'a/b', 'a', 'b', 'ticket', 'OK'],
+    ['save', 'base', JSON.stringify({ confirm })], ['save', 'base', '{"action":"retire"}'],
+    ['save', 'base', '{"includes":"bad"}'], ['save', 'base', '{"fields":["command"]}'],
+    ['start', id, '[]'], ['start', id, '{"machine":1}'], ['start', id, 'null'], ['start', id, '{'],
+    ['start', id, '{}', '--confirm', 'bad'], ['start', id, '{}', '--confirm', confirm, '--confirm', confirm],
+  ]) assert.throws(() => workflowArgs(args), /Expected workflow/);
 });
 
-test('two signed installations and canvas share the operator, with separate save, use and restore decisions', async (t) => {
+test('two signed installations share conversion, save and start previews with the host', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'workflow-host-'));
   const file = join(dir, 'planning.sqlite'),
     grant = join(dir, 'grants.json');
@@ -102,7 +112,9 @@ test('two signed installations and canvas share the operator, with separate save
   await assert.rejects(prefs('one', '--space', 'sdk', 'prefs', 'team/project', 'preview-install'), /Expected/);
   await assert.rejects(prefs('one', 'prefs', 'global', 'propose', 'questions', 'widget'), /No preference change/);
   const scope = ['team/project', 'reviewer', 'sdk-duty'];
-  const pr = ['team/project#4', 'a'.repeat(40)];
+  const legacy = (input: object) => workflow(join(dir, 'workflows.sqlite'), 'operator', [scope[0]], {
+    repo: scope[0], role: scope[1], context: scope[2], ...input,
+  });
   const list = async (space: string) =>
     (
       await fetch(url + '/api/spaces/' + space + '/workflows', {
@@ -113,26 +125,39 @@ test('two signed installations and canvas share the operator, with separate save
     ).json();
   assert.deepEqual(await list('sdk'), { items: [] });
   await assert.rejects(one('history', 'other/repo', 'reviewer', 'sdk-duty'), /registered repository/);
-  const draft = await one('propose', ...scope, 'triage', 'check-backport');
-  assert.deepEqual(await list('sdk'), { items: [] });
-  await two('decide', ...scope, draft.ticket, 'Cancel');
-  await assert.rejects(one('decide', ...scope, draft.ticket, 'OK'), /already recorded/);
-  const save = await one('propose', ...scope, 'triage', 'check-backport');
-  await one('decide', ...scope, save.ticket, 'OK');
-  assert.equal((await list('sdk')).items[0].version, 1);
+  const draft = legacy({ action: 'propose', steps: ['triage', 'check-backport'] });
+  legacy({ action: 'decide', ticket: draft.ticket, answer: 'OK' });
+  assert.equal((await one('list')).items[0].version, 1);
   assert.deepEqual(await list('other'), { items: [] });
   assert.deepEqual(runLocal([file, '--space', 'sdk', 'workflow', 'history', ...scope], {}), {
     data: await two('history', ...scope),
   });
-  assert.equal((await two('suggest', scope[0], 'codeowner', scope[2], ...pr)).suggestion, null);
-  const use = await two('suggest', ...scope, ...pr);
-  await assert.rejects(two('decide', ...scope, use.ticket, 'OK', pr[0], 'b'.repeat(40)), /PR changed/);
-  assert.equal((await two('decide', ...scope, use.ticket, 'OK', ...pr)).authority, 'none');
-  const pending = await one('suggest', ...scope, ...pr);
-  const disable = await two('rollback', ...scope, '0');
-  await two('decide', ...scope, disable.ticket, 'OK');
-  await assert.rejects(one('decide', ...scope, pending.ticket, 'OK', ...pr), /Workflow changed/);
-  assert.equal((await one('suggest', ...scope, ...pr)).suggestion, null);
+  const conversion = await one('convert', ...scope);
+  assert.equal((await two('catalog')).legacy.length, 1);
+  const converted = await two('convert', ...scope, '--confirm', conversion.digest);
+  assert.equal(converted.definition.legacy.version, 1);
+  assert.equal((await one('catalog')).legacy.length, 0);
+  assert.equal((await one('history', ...scope)).current.version, 1);
+
+  store.createAndPlace(
+    { action: 'create', operation: 'create-base', id: 'base', kind: 'task', title: 'Clean {{machine}}' },
+    'sdk', 'place-base',
+  );
+  const options = JSON.stringify({ fields: ['machine'] });
+  const preview = await one('save', 'base', options);
+  assert.equal((await two('catalog')).items.length, 1);
+  const { definition } = await two('save', 'base', options, '--confirm', preview.digest);
+  const inputs = JSON.stringify({ machine: 'mini' });
+  const start = await two('start', definition.id, inputs);
+  assert.deepEqual((await one('runs', definition.id)).runs, []);
+  await assert.rejects(one('start', definition.id, '{"machine":"other"}', '--confirm', start.digest), /Workflow changed/);
+  const { run } = await one('start', definition.id, inputs, '--confirm', start.digest);
+  assert.equal(run.plan.title, 'Clean mini');
+  assert.equal((await two('start', definition.id, inputs, '--confirm', start.digest)).run.taskId, run.taskId);
+  const history = await two('runs', definition.id);
+  assert.equal(history.runs.length, 1);
+  assert.equal(history.runs[0].taskId, run.taskId);
+  assert.equal(history.versions.length, 1);
   writeFileSync(grant, '{}');
   await assert.rejects(two('list'), /403/);
   await assert.rejects(prefs('two', 'prefs', 'global', 'history'), /403/);

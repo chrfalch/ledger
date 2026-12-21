@@ -1,15 +1,7 @@
-.workflows .step-row,
 .workflows footer {
   display: flex;
   align-items: center;
   gap: 8px;
-}
-.workflows .step-row {
-  padding: 4px 0;
-}
-.workflows .step-row span,
-.workflows .workflow-row span:first-child {
-  flex: 1;
 }
 .workflows footer {
   justify-content: flex-end;
@@ -64,4 +56,40 @@
 }
 .workflows button:disabled {
   opacity: 0.5;
+}
+.repeatable .repeat-group,
+.repeatable .workflow-row {
+  display: grid;
+  gap: 8px;
+}
+.repeatable .workflow-row span {
+  color: var(--muted);
+  font-size: 13px;
+}
+.repeatable input:not([type=checkbox]), .repeatable select {
+  width: 100%;
+}
+.repeatable .repeat-choice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.repeatable .repeat-choice input {
+  min-width: 20px;
+  min-height: 20px;
+  width: 20px;
+  height: 20px;
+}
+.repeatable .repeat-tree {
+  list-style: none;
+  padding: 0;
+}
+.repeatable .repeat-tree ol {
+  list-style: disc;
+}
+.repeatable .repeat-tree li + li {
+  margin-top: 8px;
+}
+.repeatable p {
+  margin: 0;
 }

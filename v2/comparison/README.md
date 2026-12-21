@@ -77,8 +77,8 @@ const input = {
   No result establishes savings. Disabled and full plans stay unchanged.
 - Show the proposed change and evidence. After review, pass one proposal's
   `args` as separate arguments following `ledger-v2 --space SPACE`.
-  Check that the returned scope, base version and ordered steps still match
-  the reviewed proposal. Discard a stale preview and compare again. Saving
+  This opens the catalog. Compare the current tree with the proposal, edit
+  the appropriate task and preview a new version from its run. Discard a stale preview and compare again. Saving
   requires a fresh explicit operator decision. Using a plan and taking any
   protected action require their own decisions.
 

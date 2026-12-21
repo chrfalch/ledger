@@ -23,6 +23,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { resolve, dirname, join } from 'node:path';
 import { preference } from '../preferences/store.js';
 import { workflow } from '../procedures/shared.js';
+import { repeat, markRepeatable } from '../procedures/repeat.js';
 import { PlanningGraphError, type ActivityQuery, type PlanningStore, type SpaceView } from '../core/planning.js';
 import { readUsage } from '../meter/usage-report.js';
 import { lstatSync } from 'node:fs';
@@ -170,7 +171,11 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
     if (!grantFile) throw new RequestError(503, 'Workflow store unavailable');
     const current = store.listSpaces().find(s => s.id === space);
     if (!current) throw new RequestError(404, 'Unknown space');
-    return workflow(join(dirname(grantFile), 'workflows.sqlite'), operator, current.repositories ?? [], input);
+    const file = join(dirname(grantFile), 'workflows.sqlite');
+    const action = (input as { action?: unknown } | null)?.action;
+    return action === 'list' || action === 'history'
+      ? workflow(file, operator, current.repositories ?? [], input)
+      : repeat(store, file, operator, space, input);
   }
   function operatorPreferences(space: string, input: unknown) {
     if (!grantFile) throw new RequestError(503, 'Preference store unavailable');
@@ -182,6 +187,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
   function canvasView(id: string): SpaceView | undefined {
     const view=store.canvasSnapshot(id, links => observedPrs(inboxFile, links));
     if(view) addIssueNodes(view,inboxFile);
+    if(view && grantFile) markRepeatable(store, operator, view);
     return view;
   }
   const server = createServer({ requestTimeout: 10_000, headersTimeout: 5_000 }, (request, response) => {
@@ -550,8 +556,6 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
         return json(response, 200, operatorPreferences(operatorRoute[1], command));
       }
       if (workflowRoute) {
-        if (!['list', 'history', 'propose', 'rollback', 'decide'].includes(String(command.action)))
-          throw new RequestError(400, 'Invalid workflow action');
         return json(response, 200, workflows(workflowRoute[1], command));
       }
       if(hostEdit){

@@ -20,6 +20,7 @@ store.apply({
   revision: 1,
   repositories: [repo],
 });
+store.apply({action:'create-space',operation:'make-child',spaceId:'child',title:'Child',parentSpaceId:'canvas',repositories:[repo]});
 const scope = { repo, role: 'reviewer', context: 'baseline' };
 function call(action: string, args: object, operator = 'operator') {
   return workflow(join(dir, 'workflows.sqlite'), operator, [repo], {
@@ -37,6 +38,9 @@ function teach(steps: string[], operator = 'operator') {
 teach(['triage', 'approvals']);
 teach(['check-backport', 'triage']);
 teach(['reply'], 'another');
+const sdk = call('propose', {context: 'sdk-duty', steps: ['triage','expo-bot','wait-review','review','check-backport']});
+assert.ok('ticket' in sdk);
+call('decide', {context:'sdk-duty', answer:'OK',ticket:sdk.ticket});
 const { server, url } = await startFixtureServer(
   store,
   resolve(process.env.CANVAS_DIST ?? 'v2/canvas/dist'),
@@ -69,86 +73,75 @@ try {
     await more.click();
     await page.getByRole('button', { name: 'Preferences & workflows', exact: true }).click();
     await button('Workflows').click();
-    await dialog.locator('.workflow-row').click();
+    await dialog.getByText('PR review procedures', {exact:true}).waitFor();
   }
   await page.goto(url + '/#canvas');
   await more.waitFor();
   assert.equal(calls, 0);
   await open();
-  await dialog.getByText(/Current · v2/).waitFor();
-  assert.doesNotMatch(await dialog.innerText(), /Draft replies/);
-  assert.match(await dialog.innerText(), /Removed · Check required approvals/);
-  await button('Disable suggestions').click();
+  assert.doesNotMatch(await dialog.innerText(), /private/);
+  const baseline = dialog.locator('section').filter({hasText:'baseline'});
+  await baseline.getByText('PR procedure history').click();
+  await baseline.getByText('v1 · triage → approvals').waitFor();
+  await dialog.locator('section').filter({hasText:'sdk-duty'}).getByRole('button',{name:'Preview conversion'}).click();
+  await button('Convert workflow').waitFor();
+  await dialog.getByText('Triage the PR',{exact:true}).waitFor();
   await button('Cancel').click();
-  await dialog.getByText(/Current · v2/).waitFor();
-  await button('Restore v1').click();
-  await button('Confirm restore').waitFor();
-  teach(['review']);
-  await button('Confirm restore').click();
-  await dialog.getByRole('alert').waitFor();
-  assert.equal(await button('Confirm restore').count(), 0);
-  await button('Reload').click();
-  await dialog.getByText(/Current · v3/).waitFor();
-  teach(['review', 'rereview']);
-  await button('Disable suggestions').click();
-  await dialog
-    .getByRole('alert')
-    .filter({ hasText: /changed/ })
-    .waitFor();
-  assert.equal(await button('Confirm disable').count(), 0);
-  await button('Reload').click();
-  await dialog.getByText(/Current · v4/).waitFor();
-  await button('Disable suggestions').click();
-  await button('Confirm disable').click();
-  await dialog.getByText(/Current · v5 · Suggestions disabled/).waitFor();
+  await dialog.locator('section').filter({hasText:'sdk-duty'}).getByRole('button',{name:'Preview conversion'}).click();
+  await button('Convert workflow').click();
+  await dialog.locator('.workflow-row').first().waitFor();
   await page.keyboard.press('Escape');
   await dialog.waitFor({ state: 'hidden' });
-  // Native dialog close is dispatched after the dialog becomes hidden.
   await more.and(page.locator(':focus')).waitFor();
   await page.setViewportSize({ width: 360, height: 740 });
+  await page.goto(url + '/#canvas?task=keyboard');
+  await page.getByRole('button',{ name:'More task actions' }).click();
+  await page.getByRole('button',{ name:'Make repeatable' }).click();
+  await dialog.getByText('Ask for inputs at each run').click();
+  await dialog.getByLabel('Target machine').check();
+  await button('Preview workflow').click();
+  await button('Save workflow').click();
+  const keyboard = dialog.locator('.workflow-row').filter({hasText:'Add keyboard navigation'});
+  await keyboard.click();
+  await dialog.getByLabel('Target machine').fill('mini-m4');
+  await button('Preview run').click();
+  await button('Start run').waitFor();
+  assert.ok(await dialog.locator('.workflow-body').evaluate(el => el.scrollWidth <= el.clientWidth));
+  const before = store.view('canvas')!.entries.length;
+  await button('Start run').click();
+  await dialog.waitFor({state:'hidden'});
+  await page.waitForFunction(() => location.hash.includes('?task=') && !location.hash.includes('keyboard'));
+  assert.equal(store.view('canvas')!.entries.length, before + 1);
+  await page.keyboard.press('Escape');
+  await page.locator('.item-sheet').waitFor({state:'hidden'});
+  await more.waitFor();
+  await more.click();
+  await page.getByRole('button',{ name:'Preferences & workflows', exact:true }).click();
+  await button('Workflows').click();
+  await keyboard.click();
+  await dialog.getByText('Runs · 1').waitFor();
+  await button('Preview update from run').click();
+  await button('Save workflow').waitFor();
+  await button('Cancel').click();
+  const runRow = dialog.locator('.workflow-row').filter({hasText:'mini-m4'});
+  await runRow.click();
+  await page.locator('.item-sheet').waitFor();
+  assert.equal(store.view('canvas')!.entries.length, before + 1);
+  await page.keyboard.press('Escape');
+  await page.locator('.item-sheet').waitFor({state:'hidden'});
+  await page.goto(url + '/#child');
+  await page.waitForFunction(() => document.querySelector('header')?.textContent?.includes('Child'));
   await open();
-  await button('Restore v1').click();
-  await button('Confirm restore').waitFor();
-  assert.ok(
-    await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth && el.clientWidth <= window.innerWidth),
-  );
-  await button('Confirm restore').click();
-  await dialog.getByText(/Current · v6 · Restored from v1/).waitFor();
-  const data = call('history', {});
-  assert.ok('current' in data);
-  assert.deepEqual(data.current?.steps, ['triage', 'approvals']);
-  await button('All workflows').click();
-  await dialog.locator('.workflow-row').waitFor();
-  // SDK duty v1, reconstructed on the disposable store. No provider or GitHub calls.
-  const original = ['triage', 'expo-bot', 'wait-review', 'review', 'check-backport'];
-  const sdk = () => {
-    const result = call('history', { context: 'sdk-duty' });
-    assert.ok('current' in result && result.current);
-    return result.current;
-  };
-  await button('New workflow').click();
-  await dialog.getByLabel('Role', { exact: true }).fill('reviewer');
-  await dialog.getByLabel('Context', { exact: true }).fill('sdk-duty');
-  await button('Continue').click();
-  for (const step of original) await dialog.getByLabel('Step to add').selectOption(step);
-  await button('Preview').click();
-  await button('Confirm save').click();
-  await dialog.getByText(/Current · v1/).waitFor();
-  assert.deepEqual(sdk().steps, original);
-  for (const answer of ['Cancel', 'Confirm save']) {
-    await button('Edit steps').click();
-    await dialog.getByLabel('Step to add').selectOption('rereview');
-    await button('Move step 6 up').click();
-    await button('Preview').click();
-    await button(answer).click();
-    await button('Edit steps').waitFor();
-    if (answer === 'Cancel') assert.equal(sdk().version, 1);
-  }
-  assert.deepEqual(sdk().steps, [...original.slice(0, 4), 'rereview', 'check-backport']);
-  await button('Restore v1').click();
-  await button('Confirm restore').click();
-  await dialog.getByText(/Current · v3 · Restored from v1/).waitFor();
-  assert.deepEqual(sdk(), { version: 3, steps: original, restoredFrom: 1 });
+  await dialog.getByText('Inherited', {exact:true}).waitFor();
+  await keyboard.click();
+  await button('Preview local copy').click();
+  await button('Make local copy').click();
+  await dialog.getByText('This space', {exact:true}).waitFor();
+  assert.equal(await keyboard.count(),2);
+  await keyboard.first().click();
+  await button('Preview retirement').click();
+  await button('Retire workflow').click();
+  await dialog.getByText('Retired', {exact:true}).waitFor();
   await button('Preferences').click();
   const questions = dialog.getByRole('combobox', { name: 'Questions', exact: true });
   await questions.selectOption('widget');

@@ -153,7 +153,7 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
         aria-description={item.kind === 'task' ? 'Shift-click to toggle agent selection' : undefined}
         onClick={event => (multiple || event.shiftKey) && item.kind === 'task' ? toggle() : open(item.id)}
         title={latest ? `${item.title}\n${label} · ${latest.agent}: ${latest.note}` : item.title}>
-        <strong>{item.title}</strong>
+        <strong>{data.repeatableId && <span title="Repeatable task" aria-label="Repeatable task">↻ </span>}{item.title}</strong>
         {repository && <span className="card-repository" title={repository}>
           <Icon name="repository" /><span>{repository}</span>
         </span>}

@@ -170,6 +170,11 @@ function App() {
     }
   }
 
+  function afterWorkflow(task?: string) {
+    if (task && !canSwitch()) return;
+    void refresh(space?.id, task, task ?? detailId, task);
+  }
+
   function followLink() {
     const route = readRoute();
     navigating.current = true;
@@ -323,7 +328,7 @@ function App() {
   </div> : hidden && <p role="status">{hidden}</p>;
 
   return (
-    <div onInputCapture={event => { if ((event.target as Element).closest('dialog:not(.topbar-sheet)')) dirty.current = true; }} className="app" data-docked={docked || undefined} aria-busy={busy}>
+    <div onInputCapture={event => { if ((event.target as Element).closest('dialog:not(.topbar-sheet, .learning)')) dirty.current = true; }} className="app" data-docked={docked || undefined} aria-busy={busy}>
       {removal && <SpaceRemoval spaces={spaces} view={removal === 'remove' ? view : undefined} tag={viewTag}
         close={() => setRemoval(undefined)} done={id => {
           setRemoval(undefined);
@@ -357,6 +362,7 @@ function App() {
           onRenameSpace={() => canSwitch() && setPanel({ type: 'rename-space' })}
           onVisit={visitFromBoard}
           onFilterChange={next => { setRestored({ epoch: restored.epoch }); setRelated(undefined); setFilter(next); }}
+          onWorkflow={afterWorkflow}
           onRefresh={() => refresh(space?.id, undefined, detailId)}
           onToggleMachines={() => canSwitch() && setPanel(machinesOpen ? undefined : { type: 'machines' })}
           onToggleActivity={() => { if (!canSwitch()) return; setPanel(undefined); setLive(!live && !activityOpen); }}
@@ -400,7 +406,7 @@ function App() {
           }}
           covered={!!panel} />}
       </main>
-      {panel && !drawerOpen && <Sheet docked={docked} leaveGuard={leaveGuard} spaces={spaces} key={selected?.item.id} panel={panel} view={view} entry={selected} disabled={disabled}
+      {panel && !drawerOpen && <Sheet onWorkflow={afterWorkflow} docked={docked} leaveGuard={leaveGuard} spaces={spaces} key={selected?.item.id} panel={panel} view={view} entry={selected} disabled={disabled}
         notice={notice} explicit={explicit} refresh={() => refresh(space?.id, undefined, selected?.item.id)}
         share={panel.type === 'details' && space ? <ShareItem spaces={spaces} source={space.id}
           itemId={panel.id} disabled={disabled} save={save} /> : undefined} visit={visit} showRelated={id => {

@@ -22,6 +22,22 @@ limits against the parent incarnation and mandate revision. A fixed task
 list alone can bound a mandate. Resolve relative time once to an absolute
 deadline. New cards never expand scope automatically.
 
+## Resume a repeatable run
+
+Use the authorised run root as the boundary. Check `--space SPACE workflow
+runs ID` for the pinned version, inputs and existing run task ID. For an
+on-call round honour `current.runTaskId`. Inspect that tree, reconcile
+unfinished steps and verify the live target before delegation. The source
+tree and later versions do not override the approved run. Never restart
+from the template to resume. An on-call `done` advances the queue only.
+
+A saved procedure, earlier approval or machine name grants no authority.
+Separate cleanup measurement from any deletion. Respect exclusions and
+confirm actual worktree and file lists where required. Check the current PR
+head before continuing review. Keep GitHub actions and CI separately
+authorised. Refer requests to save, convert or improve a workflow to the
+planning skill for a preview and explicit confirmation.
+
 ## Check the plan before delegation
 
 Use these patterns to review the agreed tree. Hand each worker the task

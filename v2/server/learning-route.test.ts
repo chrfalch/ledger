@@ -95,21 +95,25 @@ test('preference previews are scoped, cancellable, and share the CLI operator st
   assert.deepEqual((await post(route, { action: 'history' })).current.values, {});
 });
 
-test('canvas workflow edits require approved previews and can restore prior versions', async t => {
+test('canvas preserves legacy history, rejects old edits and requires a confirmed conversion', async t => {
   const { post, dir } = await setup(t);
   const route = 'workflows';
-  const steps = ['triage', 'review'];
-  const preview = await post(route, { ...scope, action: 'propose', steps });
-  assert.deepEqual(preview.offer.plan.steps, steps);
-  assert.deepEqual((await post(route, { action: 'list' })).items, []);
-  const save = { ...scope, action: 'decide', ticket: preview.ticket, answer: 'OK' };
-  await post(route, { ...save, role: 'other' }, 404);
-  assert.equal((await post(route, save)).authority, 'none');
   const file = join(dir, 'workflows.sqlite');
+  const propose = { ...scope, action: 'propose', steps: ['triage', 'review'] };
+  const { ticket } = workflow(file, operator, [repo], propose);
+  const save = { ...scope, action: 'decide', ticket, answer: 'OK' };
+  workflow(file, operator, [repo], save);
   const read = { action: 'history', ...scope };
-  assert.deepEqual(await post(route, read), workflow(file, operator, [repo], read));
-  const restore = await post(route, { ...scope, action: 'rollback', version: 0 });
-  await post(route, { ...save, ticket: restore.ticket });
-  assert.deepEqual((await post(route, read)).current.steps, []);
-  await post(route, { ...scope, action: 'suggest' }, 400);
+  const original = workflow(file, operator, [repo], read);
+  for (const edit of [propose, save, { ...scope, action: 'rollback', version: 0 }, { ...scope, action: 'suggest' }])
+    await post(route, edit, 400);
+  const convert = { ...scope, action: 'convert' };
+  const preview = await post(route, convert);
+  assert.deepEqual((await post(route, { action: 'catalog' })).items, []);
+  await post(route, { ...convert, confirm: '0'.repeat(64) }, 409);
+  await post(route, { ...convert, confirm: preview.digest });
+  const catalog = await post(route, { action: 'catalog' });
+  assert.deepEqual(catalog.legacy, []);
+  assert.deepEqual(catalog.items[0].plan.children.map((c: {key:string}) => c.key), propose.steps);
+  assert.deepEqual(await post(route, read), original);
 });

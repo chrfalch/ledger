@@ -161,10 +161,7 @@ export async function loadIssues(space: string, task: string, signal?: AbortSign
 }
 
 export type WorkflowScope = { repo: string; role: string; context: string };
-type WorkflowCommand = { action: 'list' } | (WorkflowScope & (
-  { action: 'history' } | { action: 'propose'; steps: string[] } | { action: 'rollback'; version: number } |
-  { action: 'decide'; ticket: string; answer: 'OK' | 'Cancel' }
-));
+type WorkflowCommand = import('../procedures/types.js').RepeatRequest | { action: 'list' } | (WorkflowScope & {action: 'history'});
 export async function workflowRequest<T>(space: string, command: WorkflowCommand, signal: AbortSignal) {
   return (await request<T>(`/api/spaces/${encodeURIComponent(space)}/workflows`, { command, signal })).data;
 }

@@ -8,6 +8,7 @@ import { access } from '../server/pr-inbox.js';
 import { parseReference } from '../follow/reference.js';
 import { workflow } from '../procedures/shared.js';
 import { steps } from '../procedures/steps.js';
+import { reviewerDefinition, startReviewer } from '../procedures/repeat.js';
 import { inventory } from './inventory.js';
 import { digest } from './preview.js';
 import type { previewService } from './live.js';
@@ -16,6 +17,8 @@ type Preview = ReturnType<typeof previewService>;
 type Snapshot = Awaited<ReturnType<Preview>>;
 type Item = Snapshot['queue'][number] & {
   taskId?: string;
+  runTaskId?: string;
+  runId?: string;
   pending?: boolean;
   attempts?: number;
   decision?: 'skip' | 'workflow' | 'done';
@@ -24,7 +27,9 @@ type Round = Omit<Snapshot, 'queue'> & {
   queue: Item[];
   token: string;
   phase: 'additions' | 'next' | 'offered' | 'working' | 'finish';
-  plan: { version: number; steps: (keyof typeof steps)[] };
+  plan:
+    | { definitionId: string; version: number; steps: string[] }
+    | { version: number; steps: (keyof typeof steps)[] };
 };
 type Journal = {
   initial?: number;
@@ -66,6 +71,17 @@ export async function session(
   valid(parseReference(repo + '#1').repo === repo);
   const scope = JSON.stringify([operator, space, repo]);
   const reviewer = { repo, role: 'reviewer', context: 'sdk-duty' };
+  function reviewerPlan(): Round['plan'] {
+    const template = reviewerDefinition(store, operator, space, repo);
+    // Retirement is a deliberate opt-out, not an invitation to reactivate
+    // the superseded private procedure.
+    if (template) return {
+      definitionId: template.id,
+      version: template.version,
+      steps: template.retired ? [] : template.plan.children?.map(child => child.title) ?? [template.plan.title],
+    };
+    return workflow(file, operator, [repo], { ...reviewer, action: 'history' }).current!;
+  }
   function summary(round: Round, prompt = false) {
     // Resolve guidance for this response only. A resumed round keeps its
     // approved plan and queue, but never retains removed preference text.
@@ -83,7 +99,11 @@ export async function session(
       pendingLinks: pending(round).map((i) => i.url),
       current: item,
       ...(prompt ? { choices: ['Workflow', 'Skip'] } : {}),
-      ...(round.phase === 'working' ? { instructions: round.plan.steps.map((s) => steps[s]) } : {}),
+      ...(round.phase === 'working' ? {
+        instructions: item?.runTaskId
+          ? ['Resume task tree ' + item.runTaskId + ' at the pinned PR head. Check outstanding steps and approvals.']
+          : 'definitionId' in round.plan ? [] : round.plan.steps.map((s) => steps[s]),
+      } : {}),
       authority: 'none',
     };
   }
@@ -138,8 +158,7 @@ export async function session(
         const priority = (i: Item) => Number(i.author.toLowerCase() === 'juliusmarminge');
         queue.sort((a, b) => priority(b) - priority(a));
       }
-      const result = workflow(file, operator, [repo], { ...reviewer, action: 'history' });
-      const plan = result.current!;
+      const plan = reviewerPlan();
       const round: Round = { ...snapshot, queue, plan, token: randomUUID(), phase: 'additions' };
       if (!proposed(round).length) round.phase = current(round) ? 'next' : 'finish';
       journal.initial = since;
@@ -234,8 +253,16 @@ export async function session(
     } else if (item && round.phase === 'offered' && (action === 'skip' || action === 'workflow')) {
       if (action === 'workflow') {
         valid(round.plan.steps.length, 'No saved SDK reviewer workflow');
-        const latest = workflow(file, operator, [repo], { ...reviewer, action: 'history' });
-        valid(latest.current?.version === round.plan.version, 'Workflow changed. Cancel and reopen.');
+        // Existing private checkpoints keep their original semantics. An
+        // older offer cannot implicitly authorise creation of a board tree.
+        if ('definitionId' in round.plan) {
+          const latest = reviewerDefinition(store, operator, space, repo);
+          valid(latest && !latest.retired && latest.id === round.plan.definitionId &&
+            latest.version === round.plan.version, 'Workflow changed. Cancel and reopen.');
+        } else {
+          const latest = workflow(file, operator, [repo], { ...reviewer, action: 'history' });
+          valid(latest.current?.version === round.plan.version, 'Workflow changed. Cancel and reopen.');
+        }
         const record = access(sources.inboxFile, false, (inbox) =>
           inbox.get({ repoId: round.repoId!, number: item.number }),
         );
@@ -247,6 +274,15 @@ export async function session(
             : clock() - round.until <= 15 * 60_000 && clock() >= round.until,
           'PR changed. Cancel and reopen.',
         );
+        if ('definitionId' in round.plan) {
+          valid(item.head && /^[a-f0-9]{40}$/.test(item.head), 'PR changed. Cancel and reopen.');
+          // The run and journal commit under one writer lock. On an
+          // uncertain reply, resume the saved run rather than starting over.
+          const run = startReviewer(store, operator, space, round.plan.definitionId, round.plan.version,
+            { repo, pr: item.url, head: item.head }, 'round-' + digest([scope, token]).slice(0, 32));
+          item.runTaskId = run.taskId;
+          item.runId = run.id;
+        }
       }
       item.decision = action;
       round.phase = action === 'workflow' ? 'working' : current(round) ? 'next' : 'finish';

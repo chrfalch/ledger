@@ -166,7 +166,7 @@ export function propose(input: Evidence) {
             reason: steps[correction],
             after,
             candidatePairs: report.pairs.flatMap((p, i) => (evidence.includes(p.candidate.run) ? [i + 1] : [])),
-            args: ['workflow', 'propose', repo, role, context, ...after],
+            args: ['workflow', 'catalog'],
             status: 'requires-operator-review',
             authorized: false,
           },

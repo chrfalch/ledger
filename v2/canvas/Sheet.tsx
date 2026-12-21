@@ -1,3 +1,4 @@
+import { Learning } from './Learning';
 import { DeliveryOrder } from './DeliveryOrder';
 import { TaskNpm } from './TaskNpm';
 import { nextCheck, reviewerNames } from './progress';
@@ -156,7 +157,8 @@ function History({ spaceId, itemId, revision }: { spaceId: string; itemId: strin
   );
 }
 
-export function Sheet({ docked, leaveGuard, refresh, spaces, panel, view, entry, close, disabled, save, notice, share, visit, showRelated, explicit }: {
+export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, view, entry, close, disabled, save, notice, share, visit, showRelated, explicit }: {
+  onWorkflow: (id?: string) => void;
   refresh: () => Promise<void>;
   explicit: boolean;
   docked: boolean;
@@ -232,10 +234,12 @@ export function Sheet({ docked, leaveGuard, refresh, spaces, panel, view, entry,
       revision: item.revision, title: title.trim() }]);
     if (saved) endTitleEdit();
   }
-  function canLeaveTask() {
-    const unsaved = details && ((draftTitle !== undefined && title.trim() !== initialTitle) ||
+  function hasUnsaved() {
+    return details && ((draftTitle !== undefined && title.trim() !== initialTitle) ||
       dialog.current?.querySelector('[data-unsaved-description="true"], [data-unsaved-relation="true"], [data-unsaved-pr="true"], [data-unsaved-npm="true"], [data-unsaved-order="true"], [data-unsaved-requirements="true"], [data-unsaved-proposal="true"]'));
-    return !unsaved || window.confirm('Discard unsaved changes and leave this task? Cancel to keep editing or save.');
+  }
+  function canLeaveTask() {
+    return !hasUnsaved() || window.confirm('Discard unsaved changes and leave this task? Cancel to keep editing or save.');
   }
   useImperativeHandle(leaveGuard, () => canLeaveTask);
   function requestClose() {
@@ -243,6 +247,7 @@ export function Sheet({ docked, leaveGuard, refresh, spaces, panel, view, entry,
   }
   const menu = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
+  const [workflowTask, setWorkflowTask] = useState<string>();
   const [more, setMore] = useState(false);
   useEffect(() => {
     if (!more) return;
@@ -340,6 +345,7 @@ export function Sheet({ docked, leaveGuard, refresh, spaces, panel, view, entry,
               onClick={() => navigate(parentEntry.item.id)}>
               <Icon name="branch" /><span>{parentEntry.item.title}</span>
             </button> : <span className="kind"><Icon name={item!.kind} />{item!.kind}</span>}
+            {entry?.repeatableId && <span className="kind">↻ Repeatable</span>}
             </div>
             <div className="task-title-row">
               <h2 id="heading" className={draftTitle !== undefined ? 'sr-only' : undefined}>{item!.title}</h2>
@@ -377,6 +383,15 @@ export function Sheet({ docked, leaveGuard, refresh, spaces, panel, view, entry,
               onClick={() => setMore(!more)}>•••</button>
             {more && <div className="task-menu" ref={menu}>
               {item!.kind === 'task' && <SelectForAgent id={item!.id} />}
+              {item!.kind === 'task' && <button type="button" disabled={disabled || draftTitle !== undefined}
+                onClick={() => {
+                  setMore(false);
+                  trigger.current?.focus();
+                  if (hasUnsaved()) return window.alert('Save or discard your edits before making a workflow.');
+                  setWorkflowTask(item!.id);
+                }}>
+                <Icon name="agent" />{entry?.repeatableId ? 'Update workflow' : 'Make repeatable'}
+              </button>}
               {share && <button type="button" aria-label="Share across spaces" aria-expanded={sharing}
                 onClick={() => { setSharing(!sharing); setMore(false); trigger.current?.focus(); }}>
                 <Icon name="share" />Share across spaces
@@ -393,6 +408,8 @@ export function Sheet({ docked, leaveGuard, refresh, spaces, panel, view, entry,
             <textarea aria-label="T3 reference" readOnly rows={5} value={copyForT3.reference}
               autoFocus onFocus={event => event.target.select()} />
           </div>}
+          {workflowTask === item!.id && <Learning spaceId={space!.id} repositories={space!.repositories ?? []}
+            source={{ id: item!.id, title: item!.title }} close={(id, changed) => { setWorkflowTask(undefined); if (id || changed) onWorkflow(id); }} />}
           {sharing && share && <div id="share-panel" className="sheet-panel">
             <button className="close-share" onClick={() => setSharing(false)} aria-label="Close sharing"><Icon name="close" /></button>{share}
           </div>}

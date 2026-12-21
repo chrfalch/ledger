@@ -1,4 +1,4 @@
-# Ledger Everywhere 0.28.0
+# Ledger Everywhere 0.29.0
 
 Before creating or updating a tree, compare the [six planning examples](../canvas/graphExamples.md)
 with the requested outcome. Use `create-tree --dry-run` or `update-tree --dry-run`.
@@ -168,20 +168,25 @@ That requires a separate preview and confirmation.
 In **Guidance**, choose Global, a registered repository or a saved workflow.
 Add a named rule, edit or override it, preview its wording and confirm.
 
-In **Workflows**, choose an existing procedure or create one for a repository,
-role and context. Reorder the steps, preview and confirm. Restore a previous
-version or disable suggestions from its history. No step runs when you save.
+## Repeatable tasks
 
-## Review workflows (experimental)
+Use **Workflows** to discover local and inherited trees. The [workflow
+guide](../procedures/README.md) covers conversion, versioning and run history.
+All-spaces planners can start with these read-only commands.
 
-Use `ledger-v2 schema workflow` for the offline contract. On a matching task,
-`ledger-v2 --space SPACE workflow suggest REPO ROLE CONTEXT PR_REF HEAD_SHA`
-offers the current procedure to the authenticated operator. The host validates
-the registered repository and exact scope. Only all-spaces planners and the
-authorised canvas user have access. See [teaching and confirmation](skill/SKILL.md)
-and the [storage and replay rules](../procedures/README.md). Versioned steps
-are shared across spaces for the same operator, repository, role and context.
-No general user rules, transcripts or GitHub permissions are stored here.
+```sh
+ledger-v2 schema workflow
+ledger-v2 --space ledger workflow catalog
+ledger-v2 --space ledger workflow runs ID
+```
+
+Preview `workflow save TASK_ID` on an ordinary task tree. For machine-bound
+cleanup, add `'{"fields":["machine"]}'` after the task ID. Preview a new
+run with `workflow start ID '{"machine":"MBP M4 Max"}'`. For a legacy SDK
+reviewer, preview `workflow convert expo/expo reviewer sdk-duty` in its
+intended space. Only after approval of each preview repeat that exact
+command with `--confirm DIGEST`. Starting creates tasks. It grants no
+execution permissions. Resume an existing run via `plan-tree TASK_ID`.
 
 ## Prepare and install
 
@@ -189,8 +194,8 @@ Use Node 22+ on a trusted operator account with Tailscale access to the
 canvas. From this directory, package the release with
 
 ```sh
-COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.28.0.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs skill/SKILL.md README.md PILOT.md
-shasum -a 256 ledger-everywhere-0.28.0.tgz
+COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.29.0.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs skill/SKILL.md README.md PILOT.md
+shasum -a 256 ledger-everywhere-0.29.0.tgz
 ```
 
 Transfer the archive privately. Compare its SHA-256 with the approved

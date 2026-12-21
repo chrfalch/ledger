@@ -15,7 +15,7 @@ type Preview = {
   proposed: Snapshot;
   changes: { key: string; before: string | null; after: string | null; inherited: string | null }[];
 };
-type Props = { spaceId: string; repositories: string[]; close: () => void };
+type Props = { spaceId: string; repositories: string[]; close: (task?: string, changed?:boolean) => void };
 const labels: Record<string, string> = {
   questions: 'Questions',
   answers: 'Answers',
@@ -295,14 +295,16 @@ function Preferences({ spaceId, repositories, guidance }: Omit<Props, 'close'> &
   );
 }
 
-export function Learning({ spaceId, repositories, close }: Props) {
+export function Learning({ spaceId, repositories, close, source }: Props & { source?: { id:string; title:string } }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const [view, setView] = useState('Preferences');
+  const changed = useRef(false);
+  const destination = useRef<string>(undefined);
+  const [view, setView] = useState(source ? 'Workflows' : 'Preferences');
   useEffect(() => {
     dialog.current?.showModal();
   }, []);
   return createPortal(
-    <dialog ref={dialog} className="learning" aria-label="Preferences & workflows" onClose={close}>
+    <dialog ref={dialog} className="learning" aria-label="Preferences & workflows" onCancel={event => event.stopPropagation()} onClose={event => { event.stopPropagation(); close(destination.current, changed.current); }}>
       <header>
         <h2>Preferences &amp; workflows</h2>
         <button aria-label="Close learning" onClick={() => dialog.current?.close()}>
@@ -317,7 +319,7 @@ export function Learning({ spaceId, repositories, close }: Props) {
         ))}
       </div>
       {view === 'Workflows' ? (
-        <Workflows key={spaceId} spaceId={spaceId} repositories={repositories} />
+        <Workflows key={spaceId} spaceId={spaceId} source={source} changed={() => { changed.current = true; }} close={task => { destination.current = task; dialog.current?.close(); }} />
       ) : (
         <Preferences
           guidance={view === 'Guidance'}

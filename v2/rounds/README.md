@@ -1,6 +1,20 @@
 # On-call rounds
 
-## Shared rounds in 0.19.0
+## Repeatable PR reviews
+
+When the operator has converted the SDK reviewer procedure, the round pins
+its definition ID and version. Explain that choosing Workflow will create
+a task tree in the current space for this PR and head. Skip creates no
+run. Resume with the same round and inspect `current.runTaskId` for task
+progress. The tracking card and the run have separate identities. A
+changed definition or stale PR invalidates the offer. Finishing a decision
+does not mark the task tree verified or grant permission for GitHub actions.
+
+Unconverted procedures and existing private rounds retain the earlier
+instruction-only behaviour. Retiring a converted definition disables new
+starts without silently restoring the old procedure.
+
+## Shared rounds
 
 Ask for “on-call round” or use the all-spaces planner from any project.
 
@@ -21,6 +35,17 @@ reference. Return later for pending links. For each PR, `offer` yields a
 single Workflow or Skip question. Use `skip` or `workflow` as answered,
 then `done` after handling the saved workflow. Existing tracked external
 PRs updated during the window join new arrivals. Issues have no PR prompts.
+
+For a [converted reviewer](../procedures/README.md), `plan.definitionId`
+identifies the pinned workflow. In the Workflow / Skip question, show the PR
+and explain that Workflow creates a fresh task tree in this space for this
+head. It does not start CI, request a bot or post a review. Skip creates no
+run. Follow the returned guidance and inspect `current.runTaskId` with
+`ledger-v2 --space sdk-on-call plan-tree TASK_ID`. Resume that same run after
+interruption. Verify the current PR head before acting. Report actual step
+outcomes on the tasks. The round's `done` only advances the queue.
+Previously opened legacy rounds keep their original plan. Never convert
+or start a second tree merely to resume one.
 
 Only `finish` advances coverage after decisions and links are complete.
 An incomplete scan preserves the lower bound. Use `cancel` to abandon a

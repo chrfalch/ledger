@@ -668,6 +668,17 @@ by every provider. The signed and local planner trials used temporary stores.
 The canvas test used a 360px viewport. Actual phone and cross-provider recall
 remain rollout checks. No SDK-duty rule was saved by this trial.
 
+#### C.12 · Repeat a task tree
+
+Follow [LLP 0020](0020-repeatable-tasks.decision.md).
+
+- **C.12.1** Snapshot and instantiate ordinary task trees. Preserve instructions and internal edges, reset progress and reject unsafe references.
+- **C.12.2** Discover, compose and version repeatable tasks. Check ancestry, operator isolation, copy, inputs, cycles, immutable runs and replay.
+- **C.12.3** Manage workflows in the canvas. Make repeatable, preview, start, resume and inspect history in the current space.
+- **C.12.4** Convert PR procedures and preserve on-call rounds. Keep private history, PR head checks, approvals and continuity. Replace fixed-step editing.
+- **C.12.5** Ship portable commands and guidance. Expose the same guarded operations through the planner and signed client.
+- **C.12.6** Qualify both examples and migration. Rehearse Disk cleanup and SDK review without executing either. Verify tests and reconcile.
+
 ### D · Distributed coordination
 
 Test E8 ownership first, then D.1–D.3 together with two independent

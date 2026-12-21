@@ -115,7 +115,7 @@ test('suggests one additional step from distinct candidates without saving or cl
   const [p] = result.proposals;
   assert.equal(p.authorized, false);
   assert.deepEqual(p.candidatePairs, [1,2]);
-  assert.deepEqual(p.args, ['workflow','propose','expo/expo','reviewer','sdk-duty','triage','check-backport']);
+  assert.deepEqual(p.args, ['workflow','catalog']);
   assert.equal(result.pairs[0].candidate.retries, 1);
   assert.equal(result.pairs[0].candidate.bookkeeping, 5);
   assert.equal(result.pairs[0].baseline.corrections, 0);

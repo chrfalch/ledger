@@ -45,6 +45,8 @@ export type RemovedPlacement = PlacementKey & { revision: number; removed: true 
 export type Dependency = DependencyEdge & { revision: number; removed?: never };
 export type RemovedDependency = DependencyEdge & { revision: number; removed: true };
 type SpaceEntry = {
+  repeatableId?: string;
+  missingDependency?: boolean;
   deliverySteps?: DeliveryStep[];
   completion?: import('./completion.js').Completion;
   llps?: LlpReference[];
@@ -427,6 +429,40 @@ export class PlanningStore {
 
   #inTransaction = false;
   readonly #reportLocks = new Map<string, DatabaseSync>();
+
+  // Append-only workflow records share the transaction that creates a run.
+  // Scope every query to the authenticated operator. No definition or run
+  // metadata is part of an ordinary board or cross-operator task read.
+  // Board refreshes only need the current source markers, never whole trees.
+  workflowSources(operator: string, space: string) {
+    const sources = new Map<string, string>();
+    if (!this.#db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='repeatable_records'").get()) return sources;
+    const rows = this.#db.prepare(`SELECT owner, json_extract(body,'$.sourceId') AS source
+      FROM repeatable_records WHERE rowid IN (
+        SELECT max(rowid) FROM repeatable_records WHERE operator=? AND kind='version' GROUP BY owner
+      ) AND json_extract(body,'$.spaceId')=? AND json_extract(body,'$.retired') IS NOT TRUE`).all(operator,space);
+    for (const row of rows) if (typeof row.source === 'string') sources.set(row.source, String(row.owner));
+    return sources;
+  }
+
+  workflowRecords(operator: string, kind: 'version' | 'run' | 'receipt', owner?: string) {
+    if (!this.#db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='repeatable_records'").get()) return [];
+    const select = 'SELECT body FROM repeatable_records WHERE operator=? AND kind=?';
+    if (kind === 'version' && owner === undefined)
+      return this.#db.prepare(select + ' AND rowid IN (SELECT max(rowid) FROM repeatable_records WHERE operator=? AND kind=? GROUP BY owner) ORDER BY rowid')
+        .all(operator,kind,operator,kind).map(row => row.body as string);
+    const args = owner === undefined ? [operator, kind] : [operator, kind, owner];
+    return this.#db.prepare(select + (owner === undefined ? '' : ' AND owner=?') + ' ORDER BY rowid')
+      .all(...args).map(row => row.body as string);
+  }
+
+  appendWorkflow(operator: string, kind: 'version' | 'run' | 'receipt', owner: string, id: string, value: unknown) {
+    if (!this.#inTransaction) throw Error('Expected workflow transaction');
+    this.#db.exec(`CREATE TABLE IF NOT EXISTS repeatable_records(
+      operator TEXT NOT NULL, kind TEXT NOT NULL, owner TEXT NOT NULL, id TEXT NOT NULL, body TEXT NOT NULL,
+      PRIMARY KEY(operator,kind,owner,id)) STRICT`);
+    this.#db.prepare('INSERT INTO repeatable_records VALUES(?,?,?,?,?)').run(operator, kind, owner, id, JSON.stringify(value));
+  }
 
   // Checkpoints share the planning transaction with approved task creation.
   roundCheckpoint(scope: string, next?: string): string | undefined {
@@ -1317,6 +1353,7 @@ export class PlanningStore {
     if (projection === 'structure') {
       for (const [id, json] of dependencies) {
         const pairs = JSON.parse(json) as [string | null, number, number][];
+        if (pairs.some(([target,,removed]) => target === null && !removed)) entries.get(id)!.missingDependency = true;
         entries.get(id)!.dependencyIds = pairs.flatMap(([target, , removed]) => target && !removed ? [target] : []);
       }
       return view;
