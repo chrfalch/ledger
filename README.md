@@ -53,6 +53,29 @@ Each launch creates a fresh temporary directory. To keep experimenting, save the
 
 > The demo listens on loopback and has no user authentication. Keep it local and use sample data only.
 
+## Capture a task graph
+
+From a Ledger checkout with dependencies and Playwright Chromium installed,
+pass a space ID, one or more task IDs and a new PNG path.
+
+```sh
+npm run --silent screenshot:v2 -- --space SPACE TASK_ID --phone --out /tmp/task.png
+npm run --silent screenshot:v2 -- --space SPACE FIRST_ID SECOND_ID --light --out /tmp/pair.png
+```
+
+The tool builds the current checkout and reads the Mac host's local planning
+database in read-only mode. Use `--db /path/to/planning.sqlite` for a fixture
+or `--origin https://HOST` for one space read from a trusted Ledger server.
+The isolated browser has no access to your live tabs. It uses the board’s
+layout and folds without your personal camera, filters or unread state.
+
+Expanded parents include their visible descendants. Linked PRs, releases
+and issues are included by default. Use `--cards-only` to hide them.
+The default is dark desktop. `--phone` uses a 390 × 844 viewport.
+Output is cropped at 2× resolution. Standard output includes node rectangles,
+connection labels and SVG paths in graph coordinates. Compare the same IDs
+and options before and after a change. Keep both the PNG and JSON private.
+
 ## Connect an agent
 
 For an existing trusted canvas, follow the [Ledger Everywhere setup guide](v2/everywhere/README.md). It installs a small CLI and a [skill](v2/everywhere/skill/SKILL.md) that Claude Code, Codex, or another compatible agent can use from any repository. The client reads on request. It needs no startup hook or background process.
