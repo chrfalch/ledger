@@ -17,7 +17,7 @@ export function flowLayout(cards: CardBox[], prs: ExternalNode[], available: num
   const counts = new Map<string, number>();
   for (const node of graph.nodes) {
     if (node.summary) summaries.set(node.id, { text: node.summary, ids: node.foldedIds ?? [] });
-    if (node.sideOf && !geometry.get(node.sideOf)?.contentTop) lanes.add(node.sideOf);
+    if (node.sideOf && geometry.get(node.sideOf)?.contentTop === undefined) lanes.add(node.sideOf);
     if (node.parentId && (node.kind === 'task' || node.kind === 'idea' || node.kind === 'group')) {
       owner.set(node.id, node.parentId);
       counts.set(node.parentId, (counts.get(node.parentId) ?? 0) + 1);

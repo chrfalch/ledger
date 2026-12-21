@@ -199,6 +199,20 @@ missing targets before replacing the list. Preview with
 `apply --dry-run`, then apply and reconcile again. To clear, send an empty
 list and omit fulfilment. The cleared rule retains its revision.
 
+**Review Tools delivery pipeline (LLP 0019).** Group the CLI fix and Expo
+bump as siblings when each can finish independently. Make the bump a child
+of the fix only when adoption is part of finishing the fix. Keep local
+checks inline. Link PR #124 and `@expo/code-review-cli@0.27.1` to the fix,
+and Expo PR #55849 to the bump. Set two rules, each on the delivery that waits.
+
+- Publication requires the merge of #124.
+- The merge of #55849 requires that exact publication. The draft can start early.
+
+Compact rows preserve this chain. Reconcile both tasks even if a group hides
+its contents. Ageing CI alone cannot undo a confirmed merge. A withdrawn
+or changed release needs attention. Never add a later bot run as a gate
+unless requested. These are example identities only.
+
 **Public npm releases.** Use `--space SPACE npm-links TASK_ID` for status,
 removed links, revisions and shared handoff. Only link explicitly requested
 public packages. The host sends package names to registry.npmjs.org.

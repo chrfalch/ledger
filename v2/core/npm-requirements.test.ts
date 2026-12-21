@@ -46,7 +46,7 @@ test('public npm edits are scope checked, replayable, reversible and shared', t 
   assert.equal(entry().npmLinks![0].revision,3);
 });
 
-test('only exact fresh publications and handoff make a task ready, verification releases two consumers once', async t => {
+test('only exact confirmed publications and handoff make a task ready, verification releases two consumers once', async t => {
   const {store,db,entry,handoff} = setup(t);
   const versions: Record<string,{version:string}> = {};
   const observer = new NpmObserver(db,{fetch:async()=>Response.json({name:link.name,versions})});
@@ -114,7 +114,7 @@ test('host tick automatically verifies once and alerts only consumers, even when
   assert.deepEqual(store.attention().map(a=>a.task).sort(), ['one','two']);
 });
 
-test('auto-completion respects explicit holds, stale evidence and independent PRs', async t => {
+test('auto-completion respects explicit holds, future timestamps and independent PRs', async t => {
   const {store,db,entry,handoff} = setup(t);
   store.applyNpmRequirement(link);
   handoff();
@@ -125,7 +125,7 @@ test('auto-completion respects explicit holds, stale evidence and independent PR
   store.report({...report,stage:'Blocked',revision:0});
   assert.equal(settle(),0);
   store.report({...report,stage:'Waiting',revision:1});
-  db.exec('UPDATE npm_cache SET checkedAt=0');
+  db.prepare('UPDATE npm_cache SET checkedAt=?').run(Date.now()+60_000);
   assert.equal(settle(),0);
   db.prepare('UPDATE npm_cache SET checkedAt=?').run(Date.now());
   const pr = {forge:'github.com',repo:'team/repo',repoId:'1',number:1} as const;

@@ -77,6 +77,30 @@ const reviewTools = example([
   pr('bump', 55849, 'Bump the review CLI to 0.27.1', { repo: 'expo/expo', repoId: '3', state: 'draft', checks: 'PENDING', reviews: '0 reviews' }),
 ]);
 
+// The same pipeline when adoption belongs to the fix itself. Keep the
+// final PR visible even when the completed child starts compact.
+function completedTools() {
+  const fix = task('cli', cli.item.title, { stage: 'Verified', repository: 'expo/code-review-cli' });
+  const bump = task('bump', 'Bump expo/expo to code review CLI 0.27.1',
+    { parent: 'cli', stage: 'Verified', repository: 'expo/expo' });
+  bump.placement.folded = true;
+  fix.npmLinks = [{ ...cli.npmLinks![0], status: 'published' }];
+  const prs = [fix, bump].map((owner, index) => {
+    const original = reviewTools.cards.find(c => c.entry.item.id === owner.item.id)!.entry;
+    owner.deliverySteps = original.deliverySteps!.map(rule => ({
+      ...rule, state: 'satisfied', reasons: [], nextAction: 'Complete',
+    }));
+    const number = index ? 55849 : 124;
+    const repo = owner.item.description!.repository!;
+    owner.delivery = { localWorkComplete: true, requirements: [
+      { repo, number, condition: 'merge', outcome: 'satisfied', reason: 'Merged into main' },
+    ] };
+    return pr(owner.item.id, number, owner.item.title,
+      { repo, repoId: index ? '3' : '2', state: 'merged' });
+  });
+  return example([fix, bump], prs);
+}
+
 const parallel = example([
   task('contract', 'Agree on a storage format', { stage: 'Verified' }),
   task('reader', 'Read saved data', { needs: ['contract'], stage: 'Working' }),
@@ -162,7 +186,7 @@ function largeProject() {
   return example(entries);
 }
 
-export const sourceExamples: Record<string, Example> = { fix, reviewTools, parallel, stacked, onCall, releaseTrain, shared, mixed, large: largeProject() };
+export const sourceExamples: Record<string, Example> = { fix, reviewTools, completedTools: completedTools(), parallel, stacked, onCall, releaseTrain, shared, mixed, large: largeProject() };
 export const examples: Record<string, DisplayGraph> = Object.fromEntries(
   Object.entries(sourceExamples).map(([key, { cards, external }]) => [key, projectGraph(cards, external)]),
 );

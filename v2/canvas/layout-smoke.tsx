@@ -19,7 +19,7 @@ named.entry.item.description = { repository: 'org/repo', goal: '', context: '', 
 const cardHeight = (card: CardBox) => flowLayout([card], [], 536).cards[0].height;
 assert.equal(cardHeight(named), cardHeight(box('other')) + 22);
 named.height = 52;
-assert.equal(cardHeight(named), 76);
+assert.equal(cardHeight(named), 76 + 22); // Compact tasks keep the repository.
 
 // A terminal spike follows its prerequisite. A shared PR must not become a child of one tree.
 const spike = box('spike', 'siri', ['research']);

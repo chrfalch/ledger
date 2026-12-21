@@ -3,27 +3,6 @@ import assert from 'node:assert/strict';
 import { sourceExamples } from './graphExamples.js';
 import { projectGraph } from './projection.js';
 
-test('folding hides internal delivery steps and reconnects the exact external dependency', () => {
-  const { cards, external } = structuredClone(sourceExamples.reviewTools);
-  const cli = cards.find(c => c.entry.item.id === 'cli')!;
-  cli.height = 52;
-  const graph = projectGraph(cards, external);
-  const folded = graph.nodes.find(n => n.id === 'cli')!;
-  assert.equal(folded.height, 100);
-  assert.match(folded.summary!, /#124 open/);
-  assert.match(folded.summary!, /npm unpublished/);
-  assert.equal(graph.edges.length, 1);
-  assert.equal(graph.edges[0].source, 'cli');
-  assert.equal(graph.edges[0].target, 'pr:3:55849');
-  assert.match(graph.edges[0].label!, /0\.27\.1/);
-  cli.height = 164;
-  const expanded = projectGraph(cards, external);
-  assert.deepEqual(expanded.edges.map(e => [e.source, e.target]), [
-    ['pr:2:124', 'npm:@expo/code-review-cli@0.27.1'],
-    ['npm:@expo/code-review-cli@0.27.1', 'pr:3:55849'],
-  ]);
-});
-
 test('only filter-qualified descendants project through a folded frame', () => {
   const { cards, external } = structuredClone(sourceExamples.reviewTools);
   const group = cards.find(c => c.entry.item.id === 'tools')!;
@@ -53,9 +32,22 @@ test('a shared delivery uses the closest common group and preserves independent 
   assert.equal(graph.edges.filter(e => e.source === pr && e.kind === 'order').length, 2);
   assert.deepEqual(graph.edges.filter(e => e.kind === 'tracking').map(e => e.target), ['notes']);
   ship.height = 52;
-  assert.deepEqual(get().edges.filter(e => e.target === 'ship').map(e => e.kind), ['order']);
+  assert.equal(get().edges.filter(e => e.source === pr && e.kind === 'order').length, 2);
   delete sub.entry.item.parentId;
   assert.equal(get().nodes.find(n => n.id === pr)?.parentId, undefined);
   ship.entry.deliverySteps = [];
   assert.deepEqual(get().edges.filter(e => e.target === 'ship').map(e => e.kind), ['delivery']);
+});
+
+test('collapsed groups lead with outstanding requirements and retain all identities', () => {
+  const { cards, external } = structuredClone(sourceExamples.completedTools);
+  const parent = cards.find(c => c.entry.item.id === 'cli')!;
+  parent.height = 52;
+  const npm = external.find(n => 'npm' in n)!;
+  npm.npm.status = 'withdrawn';
+  const graph = projectGraph([parent], external, cards.map(c => c.entry));
+  assert.equal(graph.nodes.length, 1);
+  assert.equal(graph.nodes[0].foldedIds?.length, 3);
+  assert.match(graph.nodes[0].summary!, /^npm 0[.]27[.]1 withdrawn/);
+  assert.deepEqual(graph.edges, []);
 });

@@ -49,3 +49,15 @@ export function flowSummary({ item, updates, completion }: CardBox['entry']) {
   return [goal, context, oldWait ? undefined : report?.note].map(text => text?.trim())
     .find(text => text && text !== item.title) ?? '';
 }
+
+// The same PR can satisfy one owner but still block another (e.g. a
+// different base). Use that task's evaluation, never the badge alone.
+export function deliveryRole(node: ExternalNode, owner?: CardBox['entry']) {
+  const link = node.links.find(l => l.taskId === owner?.item.id);
+  if (!link || ('issue' in node && node.issue)) return;
+  if (!link.condition) return { label: 'Tracking only', satisfied: false };
+  const satisfied = 'npm' in node ? node.npm.status === 'published' :
+    owner?.delivery?.requirements.some(gate => gate.repo === node.repo && gate.number === node.number &&
+      gate.condition === link.condition && gate.outcome === 'satisfied') ?? false;
+  return { label: 'Requires ' + link.condition, satisfied };
+}

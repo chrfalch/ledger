@@ -146,6 +146,7 @@ try {
   prs[1].lastKnown = { state: 'merged', checks: 'SUCCESS' };
   await page.getByRole('button', { name: 'Refresh', exact: true }).click();
   await second.getByText(/Last check ·/).waitFor();
+  assert.ok(await second.getByText(/Last check ·/).evaluate(el => el.scrollWidth <= el.clientWidth));
   assert.equal(await badgeColor(second), await badgeColor(first));
   assert.match(await second.innerText(), /Last CI/);
   assert.doesNotMatch(await second.innerText(), /Stale/);
@@ -159,14 +160,35 @@ try {
   await second.waitFor({ state: 'hidden' });
   await first.waitFor();
   const contained = async (parent: typeof first, child: typeof first) => {
-    const box = (await parent.boundingBox())!;
-    const inner = (await child.boundingBox())!;
-    assert.ok(inner.x >= box.x && inner.y >= box.y && inner.x + inner.width <= box.x + box.width &&
-      inner.y + inner.height <= box.y + box.height, 'Expected the resource inside its visible owner');
+    // Sample both rectangles in one frame, after resize and camera updates.
+    await page.waitForFunction(([outer, inner]) => {
+      const box = outer.getBoundingClientRect();
+      const row = inner.getBoundingClientRect();
+      return row.width > 0 && row.height > 0 && row.x >= box.x && row.y >= box.y &&
+        row.right <= box.right && row.bottom <= box.bottom;
+    }, [await parent.elementHandle(), await child.elementHandle()]);
   };
   await merge.waitFor({ state: 'detached' });
   assert.equal(await edges.count(), 0);
   await contained(compile, first);
+  // This PR is now private and satisfied. Its condition remains available
+  // on inspection in both presentations without repeating it on the card.
+  assert.equal(await first.locator('.resource-role').count(), 0);
+  assert.equal(await summary.getAttribute('aria-description'), 'Requires merge');
+  await page.keyboard.press('Escape');
+  await compile.getByTitle('Fold', { exact: true }).click();
+  await page.locator('.pr-node[data-compact]').waitFor();
+  await contained(compile, first);
+  assert.equal(await first.locator('.pull-signals').count(), 0);
+  assert.equal(await first.locator('.resource-role').count(), 0);
+  assert.match(await first.innerText(), /Merged/);
+  await summary.tap();
+  await details.getByText('Requires merge').waitFor();
+  await details.getByText(/CI · pending/).waitFor();
+  await page.keyboard.press('Escape');
+  await compile.getByTitle('Unfold', { exact: true }).click();
+  await first.locator('.pull-signals').waitFor();
+  await filter.click();
   await page.getByRole('button', { name: 'Clear task state filter' }).click();
   await page.keyboard.press('Escape');
   await second.waitFor();
@@ -325,6 +347,8 @@ try {
   await parent.getByTitle('Fold', { exact: true }).click();
   await npm.waitFor({ state: 'hidden' });
   assert.equal(await page.locator('.npm-node').count(), 0);
+  await parent.locator('.resource-summary').waitFor();
+  await contained(parent.locator('.card'), parent.locator('.resource-summary'));
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

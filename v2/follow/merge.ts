@@ -48,6 +48,13 @@ export function evaluateMerge(record: Followed | undefined, expected: Key & { ba
   if (!record || record.repoId !== expected.repoId || record.number !== expected.number)
     return { state: 'unknown', fresh: false, outcome: 'unknown', reason: 'No matching repository and PR number' };
   const snapshot = prSnapshot(record, now);
+  // Age invalidates mutable checks and reviews, but cannot undo an observed
+  // merge. Revalidate the original observation, including gaps and identity,
+  // without making that snapshot fresh for registration or other gates.
+  if (!snapshot.fresh && Number.isSafeInteger(now) && snapshot.observedAt !== undefined &&
+      snapshot.observedAt < now && snapshot.base === expected.base &&
+      prSnapshot(record, snapshot.observedAt).state === 'merged')
+    return { ...snapshot, state: 'merged', outcome: 'satisfied', reason: 'PR merged into the required branch' };
   if (!snapshot.fresh)
     return { ...snapshot, outcome: 'unknown', reason: 'Refresh missing, incomplete or stale PR evidence' };
   if (snapshot.base !== expected.base)

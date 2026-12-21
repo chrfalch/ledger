@@ -208,7 +208,7 @@ export function reconcileNpmIncidents(db: DatabaseSync, now: number) {
   for (const row of links) {
     const { name, version, taskId, spaceId } = row as Record<string,string>;
     const source = 'npm:' + name + '@' + version;
-    const status = statuses.get(source) ?? readNpmObservation(db, name, version, now).status;
+    const status = statuses.get(source) ?? readNpmObservation(db, name, version, now, 'delivery').status;
     statuses.set(source, status);
     if (status !== 'published' && status !== 'withdrawn' && status !== 'changed') continue;
     if (!initialized) {

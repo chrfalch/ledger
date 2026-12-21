@@ -74,3 +74,26 @@ Qualify shared releases, mixed tasks, parallel joins and ordered deliveries
 in synthetic phone and desktop captures. Check automatic and manual folding,
 tracking, navigation, existing fixtures and large boards. No migration,
 new execution gates or changes to the source plan.
+
+## A.13 · Preserve completed delivery chains
+
+Keep the same endpoints at three levels of detail. Expanded tasks show
+checklists and full delivery evidence. Verified leaves start compact, with
+title, repository, status and short delivery rows inside the task. Keep
+those rows as real endpoints. A deliberate group collapse can hide the
+interior, retaining progress, outstanding requirements and crossing edges.
+Centre narrow contents in the available frame. Zoom never changes state.
+
+A satisfied row shows the outcome once. Keep conditions available on
+inspection. A confirmed merge into the required base survives ageing CI.
+An observed publication of the exact version remains satisfied until
+contrary evidence such as withdrawal or replacement. Never infer success
+from an unknown observation or carry it across identities. Reconcile and
+the graph must agree. This adds no polling or execution authority.
+
+For Review Tools, group the CLI fix and Expo adoption under a single
+outcome. The CLI merge (#124) gates publication of @expo/code-review-cli
+0.27.1. That exact version gates the Expo bump merge (#55849). Preparation
+can proceed early. Preserve the chain when the bump is compact and when
+the CLI task itself owns the bump as a child. Keep local checks inline.
+Do not invent a separate verification step for a predicted effect.

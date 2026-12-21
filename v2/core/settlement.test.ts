@@ -159,9 +159,10 @@ test('PR merge verifies handed-off work and its parent, leaving the downstream t
   assert.equal(f.store.settleCompletion(spaceId, observe('merged')), 0);
   assert.ok(f.store.handoffSnapshot(spaceId, 'child', observe('merged')).completion?.needsLocalWork);
   f.store.applyPrRequirement({ ...scope, operation: 'done', action: 'set-pr-handoff', localWorkComplete: true });
-  assert.equal(f.store.settleCompletion(spaceId, observe('merged', 0)), 0);
+  assert.equal(f.store.settleCompletion(spaceId, observe('open', 0)), 0);
   assert.equal(f.store.settleCompletion(spaceId, observe('open')), 0);
-  assert.equal(f.store.settleCompletion(spaceId, observe('merged')), 2);
+  assert.equal(f.store.settleCompletion(spaceId, observe('merged', 0)), 2);
+  assert.equal(f.store.settleCompletion(spaceId, observe('merged')), 0);
   assert.equal(f.store.handoffSnapshot(spaceId, 'next').completion?.stage, 'Planned');
   assert.deepEqual(f.store.attention().map(a => a.task), ['next']);
   f.restart();

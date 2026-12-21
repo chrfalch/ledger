@@ -79,6 +79,22 @@ export function packGraph(graph: DisplayGraph, available: number): Geometry[] {
     // The task renderer owns the left column. Reserve a separate delivery
     // lane inside the same card, below the header for a group.
     const rail = side && pack(side, 0);
+    // Stack compact rows inside a narrow card. Keep inbound gates at
+    // the top and outgoing gates at the bottom. A through-chain needs
+    // its own lane so the path never runs through the task title.
+    if (card.compact && side && rail && !group) {
+      const incoming = side.some(key => [...needs.get(key) ?? []].some(dep => !side.includes(dep)));
+      const outgoing = side.some(key => [...after.get(key) ?? []].some(dep => !side.includes(dep)));
+      if (!incoming || !outgoing) {
+        const width = Math.max(card.width, rail.width + 2 * deliveryInset);
+        const extra = rail.height + 2 * deliveryInset;
+        return { width, height: card.height + extra, place(x, y) {
+          result.push({ id, x, y, width, height: card.height + extra,
+            contentTop: incoming ? extra : 0 });
+          rail.place(x + (width - rail.width) / 2, y + deliveryInset + (incoming ? 0 : card.height));
+        } };
+      }
+    }
     // On a shared fork, put the receiving delivery above the task
     // content. The arrow lands directly on it and both branches stay
     // readable on a phone. Keep outgoing chains in the side lane.
@@ -104,7 +120,7 @@ export function packGraph(graph: DisplayGraph, available: number): Geometry[] {
       width, height,
       place(x, y) {
         result.push({ id, x, y, width, height });
-        inside?.place(x + inset, y + top);
+        if (inside) inside.place(x + (contentWidth - inside.width) / 2, y + top);
         rail?.place(x + contentWidth + deliveryInset, y + top + deliveryInset);
       },
     };

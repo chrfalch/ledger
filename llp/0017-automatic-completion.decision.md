@@ -43,7 +43,9 @@ The configured host evaluates local state using existing observer evidence.
 Record completion bottom-up, under the planning write lock. Recheck before
 writing. Signal newly actionable dependents once, keep routine success
 quiet and avoid retrospective alerts on upgrade. Never mark work complete
-from a dry run, a missing requirement or a stale delivery observation.
+from a dry run, a missing requirement or expired mutable evidence.
+A confirmed merge into the pinned base and a confirmed exact publication
+remain facts when checks age. See [LLP 0019](0019-display-graph.decision.md#a13--preserve-completed-delivery-chains).
 
 ## Qualification
 

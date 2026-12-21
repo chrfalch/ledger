@@ -778,6 +778,8 @@ main { --flow-line: light-dark(#46749d, #85b8e5); }
   font-size: 12px; line-height: 16px; font-weight: 400; flex: none;
 }
 .card[data-flow].task:not(.nest).folded .content { height: 100%; }
+.card[data-flow].task:not(.nest).folded:has(.resource-summary) .content { height: calc(100% - 24px); }
+.card[data-flow].task:not(.nest).folded[data-stacked] .content { height: calc(76px + var(--repo-height, 0px)); }
 .card[data-flow].task:not(.nest) .chips {
   order: -1; flex: none; margin: 0; width: auto; max-width: calc(100% - 66px);
 }

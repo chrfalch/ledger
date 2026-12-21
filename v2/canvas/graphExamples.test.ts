@@ -5,7 +5,7 @@ import { packGraph } from './packGraph.js';
 import { projectGraph } from './projection.js';
 
 test('every synthetic example survives a JSON round trip and has complete, unambiguous endpoints', () => {
-  assert.equal(Object.keys(examples).length, 9);
+  assert.equal(Object.keys(examples).length, 10);
   for (const [key, graph] of Object.entries(examples)) {
     const { cards, external } = JSON.parse(JSON.stringify(sourceExamples[key]));
     assert.deepEqual(projectGraph(cards, external), graph);
@@ -95,11 +95,28 @@ test('mixed prerequisites distinguish starting work from publishing it', () => {
   assert.ok(edges.some(e => e.kind === 'order' && e.source === 'pr:1:124' && e.target === 'npm:@acme/cli@0.27.1'));
 });
 
-test('folding a private delivery chain redirects its crossing gate to the summary', () => {
+test('compact leaves retain the same private delivery endpoints', () => {
   const { cards, external } = structuredClone(sourceExamples.reviewTools);
-  cards.find(c => c.entry.item.id === 'cli')!.height = 52;
+  for (const c of cards) if (c.entry.item.id !== 'tools') c.height = 52;
   const { nodes, edges } = projectGraph(cards, external);
-  assert.ok(nodes.find(n => n.id === 'cli')?.summary);
-  assert.equal(nodes.filter(n => n.sideOf === 'cli').length, 0);
-  assert.deepEqual(edges.map(e => [e.source, e.target]), [['cli', 'pr:3:55849']]);
+  assert.ok(nodes.filter(n => n.sideOf).every(n => n.compact));
+  assert.deepEqual(edges, examples.reviewTools.edges);
+  assert.deepEqual(edges.map(e => [e.source, e.target]), [
+    ['pr:2:124', 'npm:@expo/code-review-cli@0.27.1'],
+    ['npm:@expo/code-review-cli@0.27.1', 'pr:3:55849'],
+  ]);
+});
+
+test('nested adoption keeps all three deliveries centred with an exact compact target', () => {
+  const graph = examples.completedTools;
+  assert.deepEqual(graph.edges, examples.reviewTools.edges);
+  for (const width of [390, 1280]) {
+    const boxes = packGraph(graph, width);
+    const centre = (id: string) => {
+      const box = boxes.find(n => n.id === id)!;
+      return box.x + box.width / 2;
+    };
+    for (const box of boxes) assert.equal(centre(box.id), centre('cli'));
+    assert.ok(boxes.find(b => b.id === 'bump')!.contentTop);
+  }
 });

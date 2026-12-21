@@ -5,7 +5,7 @@ import { IssueReference, issueState } from './IssueReference';
 import { CiStatus, Icon, PrReference } from './ChangeVisual';
 import './pull-requests.css';
 
-import { externalId, type flowLayout, type ExternalNode } from './flow';
+import { deliveryRole, externalId, type flowLayout, type ExternalNode } from './flow';
 
 type Measure = (id: string, height: number) => void;
 const orderPorts = {
@@ -14,7 +14,7 @@ const orderPorts = {
   parent: ['target', Position.Top], below: ['target', Position.Bottom],
   waits: ['target', Position.Left], right: ['target', Position.Right],
 } as const;
-export type PullNode = Node<{ role?: string; pr: ExternalNode; measure?: Measure; }, 'pull'>;
+export type PullNode = Node<{ role?: ReturnType<typeof deliveryRole>; compact?: boolean; pr: ExternalNode; measure?: Measure; }, 'pull'>;
 
 export const reference = (node: ExternalNode) => 'npm' in node
   ? node.npm.name + '@' + node.npm.version : node.repo + '#' + node.number;
@@ -62,7 +62,7 @@ export function content(pr: ExternalNode) {
   };
 }
 
-export function PullRequest({ data: { pr, role, measure }, id }: NodeProps<PullNode>) {
+export function PullRequest({ data: { pr, role, measure, compact }, id }: NodeProps<PullNode>) {
   const { label, kind, title, header, signals, releaseStatus, fresh, cachedMerge, date: observedAt } = content(pr);
   const card = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
@@ -98,27 +98,29 @@ export function PullRequest({ data: { pr, role, measure }, id }: NodeProps<PullN
   const date = observedAt == null ? undefined : new Date(observedAt);
   const freshness = date ? (fresh ? 'Checked' : cachedMerge || kind === 'npm' ? 'Last check' : 'Stale') : 'Not checked';
   const checked = date ? freshness + ' · ' + date.toLocaleString() : freshness;
-  return <article data-stale={(!fresh && !cachedMerge) || undefined} ref={card} className={`pull-node nodrag nopan ${kind}-node`} aria-label={label}>
+  return <article data-compact={compact || undefined} data-stale={(!fresh && !cachedMerge) || undefined} ref={card} className={`pull-node nodrag nopan ${kind}-node`} aria-label={label}>
     {header}
-    {role && <span className="resource-role">{role}</span>}
-    <button type="button" className="pull-summary" aria-label={'Details for ' + label} aria-describedby={tip ? tipId : undefined}
+    {role && !role.satisfied && <span className="resource-role">{role.label}</span>}
+    <button type="button" className="pull-summary" aria-label={'Details for ' + label} aria-description={role?.label} aria-describedby={tip ? tipId : undefined}
       onPointerEnter={e => { if (e.pointerType === 'mouse') show(); }}
       onPointerLeave={e => { if (e.pointerType === 'mouse') setTip(undefined); }}
       onBlur={() => setTip(undefined)} onFocus={e => { if (e.currentTarget.matches(':focus-visible')) show(); }}
       onPointerDown={e => { touch.current = e.pointerType === 'touch'; }}
       onClick={e => { if (tip && (touch.current || !e.detail)) setTip(undefined); else show(); }}>
-      <strong>{title}</strong>
-      <span className="pull-signals">
+      <strong>{compact && 'npm' in pr ? reference(pr) : title}</strong>
+      {compact && kind === 'pr' && !fresh && !cachedMerge && <span>{freshness}</span>}
+      {compact && 'issue' in pr && pr.issue && <span>{issueState(pr.issue)} · Tracking only</span>}
+      {!compact && <span className="pull-signals">
         {signals}
         <span>{date ? freshness + ' · ' + date.toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' }) : freshness}</span>
-      </span>
+      </span>}
     </button>
     {tip && createPortal(<div role="tooltip" className="edge-tip pull-tip" id={tipId} style={{
       left: Math.max(8, Math.min(tip.left, window.innerWidth - 288)),
       ...(tip.top > window.innerHeight / 2 ? { bottom: window.innerHeight - tip.top + 8 } : { top: tip.bottom + 8 }),
     }}>
       <strong>{label}</strong>{kind !== 'npm' && title}
-      <small className="pull-tip-signals">{signals}{releaseStatus && <span>{releaseStatus}</span>}<span>{checked}</span></small>
+      <small className="pull-tip-signals">{role && <span>{role.label}</span>}{signals}{releaseStatus && <span>{releaseStatus}</span>}<span>{checked}</span></small>
     </div>, document.body)}
     {Object.entries(orderPorts).map(([port, [type, position]]) =>
       <Handle key={port} className="order-port" id={port} type={type} position={position} isConnectable={false} />)}
@@ -127,17 +129,17 @@ export function PullRequest({ data: { pr, role, measure }, id }: NodeProps<PullN
 
 export function resourceNodes(prs: ExternalNode[], layout: ReturnType<typeof flowLayout>, zIndex: number, measure: Measure) {
   const nodes: PullNode[] = [];
-  const owners = new Map(layout.graph.nodes.map(n => [n.id, n.sideOf]));
+  const display = new Map(layout.graph.nodes.map(n => [n.id, n]));
+  const entries = new Map(layout.cards.map(c => [c.entry.item.id, c.entry]));
   for (const pr of prs) {
     const id = externalId(pr);
     const box = layout.geometry.get(id);
     if (!box) continue;
     const { x, y, width, height } = box;
-    const link = pr.links.find(l => l.taskId === owners.get(id));
-    const role = !link || ('issue' in pr && pr.issue) ? undefined :
-      !link.condition ? 'Tracking only' : 'Requires ' + link.condition;
+    const { sideOf, compact } = display.get(id)!;
+    const role = deliveryRole(pr, sideOf ? entries.get(sideOf) : undefined);
     nodes.push({ id, zIndex, type: 'pull', draggable: false, selectable: false,
-      data: { pr, measure, role }, width, height, measured: { width, height }, position: { x, y } });
+      data: { pr, measure, role, compact }, width, height, measured: { width, height }, position: { x, y } });
   }
   return nodes;
 }

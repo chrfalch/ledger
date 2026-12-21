@@ -51,6 +51,8 @@ test('one bounded public request covers all versions and readers, including a re
   assert.equal(next.read(name, version).integrity, 'sha512-test');
   time += 60 * minute;
   assert.equal(next.read(name, version).status, 'stale');
+  assert.equal(readNpmObservation(reader, name, version, time, 'delivery').status, 'published');
+  assert.equal(readNpmObservation(reader, name, '1.2.3', time, 'delivery').status, 'stale');
 });
 
 test('distinguishes unpublished, outage, withdrawal, altered integrity and reappearance', async t => {
@@ -64,6 +66,8 @@ test('distinguishes unpublished, outage, withdrawal, altered integrity and reapp
     await observer.refresh(name);
     const evidence = observer.read(name, version);
     assert.equal(evidence.status, expected);
+    const durable = expected === 'unavailable' ? 'published' : expected;
+    assert.equal(readNpmObservation(db, name, version, time, 'delivery').status, durable);
     if (expected === 'unavailable') {
       assert.ok(evidence.checkedAt! < time);
       assert.equal(evidence.integrity, 'sha512-test');

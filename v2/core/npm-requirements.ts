@@ -66,7 +66,7 @@ export function readNpmRequirements(db: DatabaseSync, space: string, task?: stri
     AND (? IS NULL OR n.taskId=?) ORDER BY n.taskId,n.name,n.version`).all(space, task ?? null, task ?? null).map(row => {
       const { name, version } = row as { name: string; version: string };
       const key = name + '@' + version;
-      const info = cache.get(key) ?? readNpmObservation(db, name, version, now);
+      const info = cache.get(key) ?? readNpmObservation(db, name, version, now, 'delivery');
       cache.set(key, info);
       return { ...row, ...info, removed: !!row.removed } as NpmEvidence;
     });

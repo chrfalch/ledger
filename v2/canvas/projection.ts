@@ -1,6 +1,6 @@
 import type { Target } from '../core/delivery-order.js';
 import type { DisplayGraph, DisplayNode } from './displayGraph.js';
-import { cardLlps, cardRepository, externalHeight, externalId, flowSummary, pullSize, type ExternalNode } from './flowContent.js';
+import { cardLlps, cardRepository, deliveryRole, externalHeight, externalId, flowSummary, pullSize, type ExternalNode } from './flowContent.js';
 import { structure, type CardBox } from './groups.js';
 import { checklistHeight, width } from './layout.js';
 
@@ -10,7 +10,7 @@ export function nodeId(t: Target) {
 }
 
 function foldedStatus(resource: ExternalNode) {
-  if ('npm' in resource) return 'npm ' + (resource.npm.status === 'missing' ? 'unpublished' : resource.npm.status);
+  if ('npm' in resource) return 'npm ' + resource.npm.version + ' ' + (resource.npm.status === 'missing' ? 'unpublished' : resource.npm.status);
   const cachedMerge = !resource.issue && resource.lastKnown?.state === 'merged';
   const state = resource.fresh ? resource.state : cachedMerge ? 'merged' : 'stale';
   return (resource.issue ? 'Issue #' : '#') + resource.number + ' ' + state;
@@ -32,7 +32,7 @@ export function projectGraph(cards: CardBox[], external: ExternalNode[],
     const references = cardLlps(entry)?.length ? 32 : 0;
     const group = groups.has(id);
     const top = header(id);
-    const h = height === 52 ? 76 : kind === 'idea' ? height : 94 + references +
+    const h = height === 52 ? 76 + (cardRepository(entry) ? 22 : 0) : kind === 'idea' ? height : 94 + references +
       (cardRepository(entry) ? 22 : 0) + (flowSummary(entry) ? 54 : 0) + checklistHeight(top.rows);
     nodes.push({ id, parentId: owner.get(id), kind: group ? 'group' : kind,
       width: group ? 360 : width, height: h,
@@ -73,6 +73,7 @@ export function projectGraph(cards: CardBox[], external: ExternalNode[],
     while (owner.has(id)) path.push(id = owner.get(id)!);
     return path;
   }
+  const summaries = new Map<DisplayNode, { open: string[]; other: string[] }>();
   for (const resource of external) {
     const links = resource.links.filter(link => endpoint.has(link.taskId));
     if (!links.length) continue;
@@ -80,24 +81,36 @@ export function projectGraph(cards: CardBox[], external: ExternalNode[],
     const owners = new Set(links.map(link => endpoint.get(link.taskId)!));
     const first = endpoint.get(links[0].taskId)!;
     const task = tasks.get(first)!;
-    if (owners.size === 1 && task.compact) {
+    // A collapsed group represents its descendants. A compact leaf still
+    // has its own addressable deliveries, including cross-task gates.
+    const compact = owners.size === 1 && task.compact;
+    if (compact && records.get(first)?.rows?.some(row => row.childId)) {
       endpoint.set(id, first);
       (task.foldedIds ??= []).push(id);
-      if (!task.summary) task.height += 24;
-      const state = foldedStatus(resource);
-      task.summary = task.summary ? task.summary + ' · ' + state : state;
+      // A long group only has one line. Put unmet gates before historical
+      // outcomes and passive references, preserving full text for inspection.
+      const summary = summaries.get(task) ?? { open: [], other: [] };
+      const pending = links.some(link => link.condition && !deliveryRole(resource, records.get(link.taskId))?.satisfied);
+      (pending ? summary.open : summary.other).push(foldedStatus(resource));
+      summaries.set(task, summary);
       continue;
     }
     endpoint.set(id, id);
     const paths = Array.from(owners, ancestors);
     const parentId = paths[0].find(p => paths.every(path => path.includes(p)));
     nodes.push({ id, kind: 'npm' in resource ? 'npm' : resource.issue ? 'issue' : 'pr',
-      parentId, ...(owners.size === 1 && { sideOf: first }), width: pullSize.width, height: externalHeight(resource) });
+      parentId, ...(owners.size === 1 && { sideOf: first }), width: pullSize.width,
+      ...(compact && { compact: true }), height: compact ? resource.measuredHeight ?? 60 : externalHeight(resource) });
     if (owners.size === 1) continue;
     for (const { taskId, condition } of links) {
       const target = endpoint.get(taskId)!;
       edges.push({ id: id + ':' + taskId, source: id, target, kind: condition ? 'delivery' : 'tracking', taskId });
     }
+  }
+
+  for (const [task, { open, other }] of summaries) {
+    task.height += 24;
+    task.summary = [...open, ...other].join(' · ');
   }
 
   const indirect = new Set<string>();

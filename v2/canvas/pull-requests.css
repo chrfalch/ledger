@@ -1,6 +1,6 @@
 .pull-node {
   position: relative;
-  height: 100%;
+  height: auto;
   background: var(--surface);
   color: var(--text);
   border: 1px solid var(--border-strong);
@@ -51,7 +51,6 @@
 .pull-signals .ci-status { font: 600 12px/16px system-ui; gap: 0; }
 .edge-tip .pull-tip-signals { display: grid; }
 .pull-tip-signals svg { width: 13px; height: 13px; margin-right: 4px; }
-.pull-node.npm-node { height: auto; }
 .npm-node .pull-summary strong {
   display: block;
   height: auto;
@@ -84,7 +83,6 @@
    interactive nodes and attaches prerequisite lines to their true endpoints. */
 .card[data-lane]:not(.nest) { padding-right: calc(100% - 264px); }
 .card[data-lane]:not(.nest) .card-actions { right: auto; left: 194px; }
-.card[data-flow].task.folded:has(.resource-summary) .content { height: calc(100% - 24px); }
 .resource-summary {
   display: block;
   margin: 0 10px;
@@ -95,4 +93,14 @@
   text-overflow: ellipsis;
 }
 .resource-role { color: var(--muted); font: 11px/16px system-ui; display: block; }
-.pull-node:has(.resource-role) { height: auto; }
+/* Aged checks and long local date formats can exceed a single line. */
+.pull-signals > :last-child { white-space: normal; text-wrap: balance; }
+.pull-node.pr-node:not([data-compact]) { min-height: 130px; }
+.pull-node[data-compact] { min-height: 60px; }
+.pull-node[data-compact] .pull-summary strong {
+  height: auto;
+  margin: 3px 0 0;
+  font-size: 12px;
+  -webkit-line-clamp: 1;
+}
+.pull-node[data-compact].npm-node .pull-summary strong { font-size: 11px; }

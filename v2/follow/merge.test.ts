@@ -68,7 +68,7 @@ test('a stale, legacy, future, inactive or ambiguous record cannot establish a l
   store.observe(ref, { ...observation, at: 11, draft: false, state: 'merged', merged: true });
   for (const now of [10, 12 + mergeFreshnessMs, NaN]) {
     assert.throws(() => resolvePr(store, url, now), /refresh/);
-    assert.equal(evaluateMerge(store.get(ref), expected, now).outcome, 'unknown');
+    assert.equal(evaluateMerge(store.get(ref), expected, now).outcome, now > 11 ? 'satisfied' : 'unknown');
   }
   assert.deepEqual(resolvePr(store, url, 11 + mergeFreshnessMs), expected);
   store.follow({ ...ref, repoId: 'R_2' });

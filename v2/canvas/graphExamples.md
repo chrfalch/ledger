@@ -8,6 +8,7 @@ to start work. All observations and timestamps are invented.
 | --- | --- | --- |
 | `fix` | One owner can finish several small checks alongside a PR. | Rows increase the card height. Promote a row only if it needs its own state or dependency. |
 | `reviewTools` | A CLI change must merge before publication, then the bump PR can merge. | Group the two tasks. Gate the bump PR on the exact package version so the bump can be prepared early. |
+| `completedTools` | The CLI fix includes adoption in Expo. | The compact child keeps #55849 visible. Both arrows land on deliveries. |
 | `parallel` | Two independent implementations share a prerequisite. | Both can start after the contract. Require both for the round trip. |
 | `stacked` | One task delivers two ordered PRs. | Make the upper PR require the base merge. Keep both links on the task. |
 | `onCall` | Triage an issue alongside a related PR. | Both links track changes. Stale observations remain visibly historical. Neither link gates completion. |
@@ -37,5 +38,32 @@ Both sizes use the same presentation. Follow arrows from prerequisites to
 what waits. If the whole task must wait, point at its boundary. If a draft
 can proceed but its merge must wait, point at that PR. Keep private
 deliveries inside their task and draw shared deliveries once in their
-nearest common group. Tracking has no arrowhead. Fold a task to see its
-summary, then expand to inspect exact endpoints.
+nearest common group. Tracking has no arrowhead. Compact tasks keep delivery rows
+and their arrows. Collapsing a group hides its interior. Expand it to
+inspect the precise endpoints.
+
+## Review Tools delivery pipeline
+
+Start with the requested outcome. In the `reviewTools` fixture, the CLI
+fix and adoption in Expo are sibling tasks under one outcome. The CLI task
+can finish on publication. If the fix itself must include adoption, make
+the bump its child. The fix then waits for that child as well. Keep the
+same delivery order in both trees. A task-level dependency on the entire
+fix would delay draft work and, in the child model, create a cycle.
+
+| Delivery that waits (`source`) | Owner | Required event (`prerequisites`) |
+| --- | --- | --- |
+| Publish `@expo/code-review-cli@0.27.1` | CLI fix | Merge `expo/code-review-cli#124` |
+| Merge `expo/expo#55849` | Expo bump | Publish that exact version |
+
+An arrow starts at the required event and ends at the waiting delivery.
+Use `schema apply set-delivery-order` and copy real identities from the
+task links. Fixture repository IDs are synthetic. Reconcile each owner
+after editing. Keep local tests on its checklist. An expected bot run
+after the bump belongs in context unless it is an acceptance requirement.
+
+Read the completed chain from top to bottom as **Merged → Published →
+Merged**. Stale CI does not erase a confirmed merge. If the version is
+withdrawn or replaced, inspect the new evidence before acting. Expand a
+compact task for details such as checks and reviews. Neither presentation
+changes the conditions or authorises an action.

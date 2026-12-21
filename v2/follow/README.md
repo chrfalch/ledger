@@ -150,12 +150,14 @@ the next step from current-head review evidence, including requested
 changes or outstanding approval. This explanation adds no new gate.
 A confirmed close without merge blocks a
 merge requirement until the observed PR reopens or merges. Only a matching
-merged state and merge flag on the pinned destination satisfy it. Evidence
-over 15 minutes old, future observations, gaps, missing fields, a different
+merged state and merge flag on the pinned destination satisfy it. For an existing
+merge requirement, a complete confirmation remains valid when the observation
+ages. Registration, checks, review and approval still require fresh evidence
+within 15 minutes. Future observations, gaps, missing fields, a different
 repository or number, and base drift leave the outcome unknown. Refresh
 legacy follows explicitly before registration. The freshness limit does
 not start a timer or authorize a GitHub action. Review counts and check
-summaries are informational. No outcome verifies a task.
+summaries are informational. Completion follows LLP 0017.
 
 ### Review, approval and required checks
 

@@ -176,6 +176,16 @@ Follow [LLP 0019](0019-display-graph.decision.md#a12--show-what-has-to-wait).
 - **A.12.4** Exercise shared and mixed examples on phone and desktop.
 - **A.12.5** Qualify the integrated board and reconcile the task tree.
 
+#### A.13 · Preserve completed delivery chains
+
+Follow [LLP 0019](0019-display-graph.decision.md#a13--preserve-completed-delivery-chains).
+
+- **A.13.1** Keep exact delivery nodes and centre compact graphs.
+- **A.13.2** Render compact outcomes and preserve detailed evidence.
+- **A.13.3** Keep confirmed merges and publications consistent across reads.
+- **A.13.4** Teach the Review Tools delivery pipeline to agents.
+- **A.13.5** Verify the completed chain on phone and desktop and reconcile.
+
 ### B · Follow-up and waiting
 
 - **E9** follows one standalone PR and one linked PR through changed heads,

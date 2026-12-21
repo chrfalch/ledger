@@ -35,6 +35,7 @@ function fixture(t: TestContext) {
       draft:false, head:'a'.repeat(40), checks:'SUCCESS', comments:'none', reviews:'none', base:'main'} }];
   const snapshot = () => store.handoffSnapshot(spaceId,'fix',observe);
   return {
+    db, observe,
     get store() { return store; }, snapshot, step: () => snapshot().deliverySteps![0],
     restart() { store.close(); store = PlanningStore.open(path); },
     merge() { merged = true; },
@@ -147,4 +148,31 @@ test('losing evidence retires a prompt and refreshing it respects an acknowledge
   f.loseEvidence();
   f.tick();
   assert.deepEqual(f.store.attention(), []);
+});
+
+test('aged CLI merge, exact publication and bump merge stay complete across restart', async t => {
+  const f = fixture(t);
+  const bump = {...pr, repo:'team/app', repoId:'2', number:55849};
+  const scope = {spaceId:'s',taskId:'adopt',revision:0};
+  f.store.applyPrRequirement({...scope,action:'link-pr',operation:'bump',kind:'delivery',pr:bump,base:'main'});
+  f.store.applyPrRequirement({...scope,action:'set-pr-handoff',operation:'finish',localWorkComplete:true});
+  f.store.applyDeliveryOrder(order);
+  f.store.applyDeliveryOrder({...order,operation:'before-bump',prerequisites:[source],
+    source:{type:'pr',taskId:'adopt',repoId:bump.repoId,number:bump.number}});
+  f.merge();
+  await f.registry(true);
+  f.db.exec('UPDATE npm_cache SET checkedAt=1000, failures=1');
+  f.restart();
+  const observe = () => [pr,bump].map(ref => {
+    const [record] = f.observe();
+    return {...record,...ref,observation:{...record.observation,at:1000}};
+  });
+  for (const id of ['fix','adopt']) {
+    const read = f.store.handoffSnapshot('s',id,observe);
+    assert.equal(read.completion?.stage,'Verified');
+    assert.equal(read.deliverySteps![0].state,'satisfied');
+    assert.match(read.deliverySteps![0].nextAction,/^Complete/);
+  }
+  await f.registry(false);
+  assert.equal(f.store.handoffSnapshot('s','adopt',observe).deliverySteps![0].state,'blocked');
 });

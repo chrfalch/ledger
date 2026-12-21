@@ -56,7 +56,8 @@ function retryAfter(header: string | null, now: number) {
 }
 
 // Safe on read-only planning connections, including stores predating this observer.
-export function readNpmObservation(db: DatabaseSync, name: string, version: string, now: number): NpmObservation {
+export function readNpmObservation(db: DatabaseSync, name: string, version: string, now: number,
+  mode: 'observation' | 'delivery' = 'observation'): NpmObservation {
   name = normalizePackage(name);
   version = exactVersion(version);
   const initialized = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='npm_cache'").get();
@@ -64,9 +65,15 @@ export function readNpmObservation(db: DatabaseSync, name: string, version: stri
     FROM npm_cache c LEFT JOIN npm_versions v ON v.name=c.name AND v.version=? WHERE c.name=?`).get(version, name);
   const checkedAt = row?.checkedAt as number | null | undefined;
   let status: NpmObservation['status'];
-  if (row?.failures) status = 'unavailable';
+  // The observer still reports cache health. Delivery keeps the latest
+  // confirmed outcome for this exact version through outages and ageing.
+  // An old absence alone never makes publishing safe.
+  const confirmed = mode === 'delivery' && checkedAt != null && row?.present != null;
+  if (checkedAt != null && (!Number.isSafeInteger(now) || !Number.isSafeInteger(checkedAt) ||
+      checkedAt < 0 || checkedAt > now)) status = 'unknown';
+  else if (!confirmed && row?.failures) status = 'unavailable';
   else if (checkedAt == null) status = 'unknown';
-  else if (now - checkedAt >= hour || checkedAt > now) status = 'stale';
+  else if (!confirmed && now - checkedAt >= hour) status = 'stale';
   else if (row?.present == null) status = 'missing';
   else if (!row.present) status = 'withdrawn';
   else if (row.integrity !== row.original) status = 'changed';

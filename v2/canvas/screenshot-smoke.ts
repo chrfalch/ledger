@@ -36,8 +36,13 @@ try {
   const collapsed = structuredClone(view);
   collapsed.entries.find(e => e.item.id === 'fix')!.placement.folded = true;
   const folded = await capture(collapsed, ['fix','bump'], {});
-  assert.deepEqual(folded.nodes.map(n => n.id).sort(), ['bump','fix']);
-  assert.deepEqual(folded.edges, ['bump waits for fix']);
+  assert.deepEqual(folded.nodes.map(n => n.id).sort(), ['bump','fix',npm.id,pr.id]);
+  assert.deepEqual(folded.edges.sort(), [...single.edges, 'bump waits for fix'].sort());
+  const compact = folded.nodes.find(n => n.id === 'fix')!;
+  for (const node of folded.nodes.filter(n => n.id === npm.id || n.id === pr.id)) {
+    assert.ok(node.height < (node.id === pr.id ? pr.height : npm.height));
+    assert.ok(node.y >= compact.y + 76 && node.y + node.height < compact.y + compact.height);
+  }
   store.apply({action:'reparent', operation:'nest', id:'fix', parentId:'unrelated', rowId:'child', revision:store.get('fix')!.revision});
   const parent = await capture(store.canvasSnapshot(spaceId, () => [])!,['unrelated'],{cardsOnly:true});
   assert.deepEqual(parent.nodes.map(n => n.id).sort(), ['fix','unrelated']);

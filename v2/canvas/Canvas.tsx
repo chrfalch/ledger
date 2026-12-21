@@ -87,7 +87,7 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
   const { bookmarked } = placement;
   const folded = !data.focused && (placement.folded || !!data.autoFolded);
   const references = folded ? undefined : cardLlps(data);
-  const repository = !folded && !data.group && cardRepository(data);
+  const repository = !data.group && cardRepository(data);
   const summary = !folded && !data.group && flowSummary(data);
   const reason = data.reason;
   const progress = data.childrenProgress;
@@ -138,7 +138,7 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
   const showProgress = !data.group && checklist.length > 0 && (!folded || (!latest && !progress));
   const showNeeds = needs > 0 && (!folded || (!latest && rows.length === 0));
   return (
-    <article data-flow style={data.inset ? { paddingTop: data.inset } : undefined} data-lane={data.lane || undefined} data-running={worker ? true : undefined} data-agent-selected={agentSelected || undefined} className={`card${data.group ? ' nest' : ''} state-${state} ${item.kind}${folded ? ' folded' : ''}`} data-state={state} aria-label={cardLabel}>
+    <article data-flow data-stacked={data.inset !== undefined || undefined} style={data.inset ? { paddingTop: data.inset } : undefined} data-lane={data.lane || undefined} data-running={worker ? true : undefined} data-agent-selected={agentSelected || undefined} className={`card${data.group ? ' nest' : ''} state-${state} ${item.kind}${folded ? ' folded' : ''}`} data-state={state} aria-label={cardLabel}>
       {!!changed && <ChangeBadge space={placement.spaceId} tasks={folded ? affected! : [item.id]}
         titles={data.titles} />}
       <Handle id="up" type="source" position={Side.Top} isConnectable={false} />

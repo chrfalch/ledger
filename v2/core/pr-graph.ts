@@ -23,7 +23,7 @@ export function projectPrNodes(links: PrLink[], observations: Followed[], now = 
       node = { repoId: pr.repoId, repo: record?.repo ?? pr.repo, number: pr.number,
         title, state, checks, reviews, observedAt, fresh, links: [] };
       // Display aged results only if the original observation was complete.
-      // Delivery gates continue to use the current snapshot exclusively.
+      // Only the pinned merge condition can outlive the freshness window.
       if (!fresh && observedAt !== undefined && observedAt < now) {
         const past = prSnapshot(record, observedAt);
         if (past.fresh) node.lastKnown = { state: past.state, checks: past.checks, reviews: past.reviews };
