@@ -91,8 +91,10 @@ contrary evidence such as withdrawal or replacement. Never infer success
 from an unknown observation or carry it across identities. Reconcile and
 the graph must agree. This adds no polling or execution authority.
 
-For Review Tools, group the CLI fix and Expo adoption under a single
-outcome. The CLI merge (#124) gates publication of @expo/code-review-cli
+When several repositories contribute to one outcome, default to a separate
+coordination parent with sibling tasks. Each child owns its repository and
+completion conditions. For Review Tools, group the CLI fix and Expo adoption
+under “Surface provider errors in Expo reviews”. The CLI merge (#124) gates publication of @expo/code-review-cli
 0.27.1. That exact version gates the Expo bump merge (#55849). Preparation
 can proceed early. Preserve the chain when the bump is compact and when
 the CLI task itself owns the bump as a child. Keep local checks inline.

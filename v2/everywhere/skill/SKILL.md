@@ -199,10 +199,16 @@ missing targets before replacing the list. Preview with
 `apply --dry-run`, then apply and reconcile again. To clear, send an empty
 list and omit fulfilment. The cleared rule retains its revision.
 
-**Review Tools delivery pipeline (LLP 0019).** Group the CLI fix and Expo
-bump as siblings when each can finish independently. Make the bump a child
-of the fix only when adoption is part of finishing the fix. Keep local
-checks inline. Link PR #124 and `@expo/code-review-cli@0.27.1` to the fix,
+**Cross-repository outcomes (LLP 0019).** When several repositories
+contribute to one outcome, default to a separate parent named for the
+outcome. Use `set-container` with `containerOnly: true` for coordination
+only. Give each independently deliverable change a sibling task with its
+own repository and acceptance criteria. Keep local checks inline. Use a
+task as another's parent only when its acceptance requires the child.
+Check the parent rollup and preserve existing task IDs when reorganising.
+
+**Review Tools delivery pipeline.** Under “Surface provider errors in
+Expo reviews”, the CLI fix and Expo bump are siblings. Link PR #124 and `@expo/code-review-cli@0.27.1` to the fix,
 and Expo PR #55849 to the bump. Set two rules, each on the delivery that waits.
 
 - Publication requires the merge of #124.

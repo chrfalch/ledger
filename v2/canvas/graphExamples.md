@@ -44,7 +44,7 @@ inspect the precise endpoints.
 
 ## Review Tools delivery pipeline
 
-Start with the requested outcome. In the `reviewTools` fixture, the CLI
+For work spanning repositories, default to a separate coordination parent named for the outcome. In the `reviewTools` fixture, the CLI
 fix and adoption in Expo are sibling tasks under one outcome. The CLI task
 can finish on publication. If the fix itself must include adoption, make
 the bump its child. The fix then waits for that child as well. Keep the
