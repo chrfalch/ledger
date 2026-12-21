@@ -226,7 +226,12 @@ export function roundHistory(store: PlanningStore, operator: string, space: stri
   const alias = JSON.parse(store.roundCheckpoint(JSON.stringify([operator, space, q.repo])) ?? '{}');
   if (!alias.repoId) return { rounds: [] };
   const scope = stableScope(operator, space, alias.repoId);
-  if (store.roundCheckpoint(scope + ':alias') !== JSON.stringify(q.repo))
+  const registered = store.roundCheckpoint(scope + ':alias');
+  // A pre-journal checkpoint has no indexed history until its first writable open.
+  // Never migrate it, rotate a token or accept a conflicting alias on a read.
+  if (registered === undefined && (alias.active || alias.through !== undefined || alias.last)
+    && store.roundCheckpoint(scope) === undefined) return { rounds: [] };
+  if (registered !== JSON.stringify(q.repo))
     throw Error('Repository identity changed. Reconcile registration.');
   const page = store.roundLog().history(scope, q);
   if (!('events' in page) || !page.events) return page;

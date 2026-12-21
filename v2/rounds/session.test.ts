@@ -963,3 +963,16 @@ test('cancel during a recovered review preserves the same tree until handoff', a
   f.advance(70000);
   assert.equal((await f.run()).phase, 'finish');
 });
+
+test('history before first legacy resume is empty and preserves the checkpoint and identity guards', (t) => {
+  const { store } = setup(t).sources;
+  const alias = JSON.stringify([operator, space, repo]);
+  const scope = stableScope(operator, space, '123');
+  const legacy = JSON.stringify({ repoId: '123', active: { repo, token: 'unchanged' } });
+  store.writeBatch(() => store.roundCheckpoint(alias, legacy));
+  assert.deepEqual(roundHistory(store, operator, space, { repo }), { rounds: [] });
+  assert.equal(store.roundCheckpoint(alias), legacy);
+  assert.equal(store.roundCheckpoint(scope), undefined);
+  store.writeBatch(() => store.roundCheckpoint(scope + ':alias', JSON.stringify('different/name')));
+  assert.throws(() => roundHistory(store, operator, space, { repo }), /identity changed/);
+});
