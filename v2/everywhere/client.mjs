@@ -120,6 +120,14 @@ async function refusal(response, fallback, planning) {
       const safe = ['Stale round. Resume the round.', 'Expected a registered repository', 'Round scope changed',
         'Unexpected round step. Resume the round.', 'Round preview expired. Cancel and reopen.', 'Resolve pending links first',
         'Board links changed. Cancel and reopen.', 'PR changed. Cancel and reopen.', 'Finish decisions and links first',
+        'PR changed. Refresh and offer again.', 'Attempt changed. Refresh and offer again.',
+        'Refresh limit reached. Park or carry blocked items.', 'Incomplete refresh. Retry or park.',
+        'Resolve tracking links on the board first', 'Reconcile tracking links before starting.',
+        'Tracking links changed. Reconcile before starting.', 'Round event limit reached. Cancel and reopen.',
+        'Request re-review explicitly', 'Reconcile conflicting or missing review tasks',
+        'Reconcile previous repository identity before starting this review', 'Confirm adoption of the legacy review first',
+        'Round preview expired or changed. Refresh and reconfirm.', 'Revisit parked items first', 'No subjects to refresh',
+        'Reconcile missing registration or placement', 'Reconcile superseded review before resuming',
         'No saved SDK reviewer workflow', 'Round evidence incomplete', 'Workflow changed. Cancel and reopen.'];
       return Error(fallback + ' ' + (safe.includes(data?.error) ? data.error : 'Read the current round before retrying. See schema on-call-round.'));
     }
@@ -140,8 +148,18 @@ async function refusal(response, fallback, planning) {
         'Expected exact workflow inputs', 'Workflow reference cycle', 'Keep PR review workflows bound to their own target',
         'Invalid workflow decision', 'Expected a conditional workflow step', 'Unknown workflow task',
         'Finish prerequisites first', 'Workflow step already finished', 'Operator decision required', 'Decision unavailable',
+        'Invalid history page', 'Invalid history cursor', 'Invalid round history query', 'Invalid round scope',
+        'Repository identity changed. Reconcile registration.', 'Unknown run',
+        'Ambiguous reference. Specify repository or reconcile identity.',
+        'Reconcile conflicting or missing review tasks',
+        'Reconcile previous repository identity before starting this review',
+        'Reconcile tracking link and repository identity first',
+        'Reconcile superseded review before resuming',
+        'Refresh the tracked PR and confirm its current head first',
+        'Invalid pull request reference', 'Invalid GitHub repository', 'Unsafe pull request number',
         ...workflowSchema.fields.map(field => 'Invalid workflow input: ' + field)];
-      return Error(fallback + ' ' + (safe.includes(data?.error) ? data.error : 'Invalid workflow request. See schema workflow.'));
+      const resumeError = typeof data?.error === 'string' && /^Resume existing review [a-f0-9]{64} with an updated client$/.test(data.error);
+      return Error(fallback + ' ' + (safe.includes(data?.error) || resumeError ? data.error : 'Invalid workflow request. See schema workflow.'));
     }
     if (planning) {
       const label = planningLabel(planning, typeof data?.error === 'string' ? data.error : '');
@@ -227,11 +245,42 @@ function preference(root, origin, env) {
   return join(root, 'canvas-defaults', digest);
 }
 
+const repoPattern = /^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/i;
+function positiveInt(value, max = Number.MAX_SAFE_INTEGER) {
+  if (typeof value !== 'string' || !/^[1-9]\d*$/.test(value)) return;
+  const n = Number(value);
+  if (Number.isSafeInteger(n) && n >= 1 && n <= max) return n;
+}
+function pageCursor(value, max = 511) {
+  return typeof value === 'string' && value.length >= 1 && value.length <= max &&
+    !value.startsWith('--') && /^[A-Za-z0-9_-]+$/.test(value);
+}
+function parseSubjectRef(value, kind) {
+  if (typeof value !== 'string' || value.length > 256) return;
+  const bare = /^#?([1-9]\d*)$/.exec(value);
+  if (bare) {
+    const number = positiveInt(bare[1]);
+    return number ? { number } : undefined;
+  }
+  const short = /^([^/\s#]+)\/([^/\s#]+)#([1-9]\d*)$/.exec(value);
+  const url = short ? null : new RegExp(
+    '^https:\\/\\/github\\.com\\/([^/\\s]+)\\/([^/\\s#?]+)\\/' + (kind === 'pr' ? 'pull' : 'issues') + '\\/([1-9]\\d*)$',
+  ).exec(value);
+  const match = short ?? url;
+  if (!match) return;
+  const [, owner, name, digits] = match;
+  const number = positiveInt(digits);
+  if (!number || owner.length > 39 || !/^[a-zA-Z0-9](?:-?[a-zA-Z0-9])*$/.test(owner) ||
+      !/^[a-zA-Z0-9._-]{1,100}$/.test(name) || name === '.' || name === '..') return;
+  return { repo: (owner + '/' + name).toLowerCase(), number };
+}
+
 const roundSchema = {
-  usage: '--space SPACE on-call-round OWNER/REPO [--since ISO_UTC | ACTION TOKEN]',
+  usage: '--space SPACE on-call-round OWNER/REPO [--offset N | --since ISO_UTC | history [--pr REF | --issue REF] [--round ID] [--cursor CURSOR] [--limit N] | ACTION TOKEN]',
   round: 'Without a cutoff, open or resume the shared round. First window 24 hours, then since the last completed round started. All-spaces planning required.',
-  actions: 'add or decline the proposed batch, link pending references, offer the next PR, workflow or skip, done after handling, finish, or cancel. Pass the latest token each time. Workflow creates a task tree for the pinned reviewer. Resume current.runTaskId. Only finish advances the cutoff.',
-  consent: 'Confirm the exact additions before add. Offer Workflow or Skip once. No CI, GitHub actions or mark-seen permission.',
+  history: 'Read indexed round history for this registered repository without GitHub requests, discovery, token rotation or active-round changes. Filter by --pr or --issue (number, #number, owner/repo#number or exact GitHub URL) or --round ID for round events. Default 20 rows, cap 100. Pass --cursor to continue; restart from page one if membership changes. All-spaces planning required.',
+  actions: 'Pass the latest token with each action. Use continue for an incomplete scan, cancel to restart a stopped scan and --offset N for queue pages. Confirm add or decline per proposed batch, link pending references, reconcile corrected board links. Use offer only at next. At offered read priorWork.reports and choices before asking, including on resume. Follow approvalPolicy over guidance. Report issueHandoffs before finish. Use reoffer after resolving conflicts. Only adopt a matching legacy review after explicit confirmation of task, repository ID, PR and head. Use rereview only on explicit request after a terminal attempt. Refresh stale evidence with refresh, park for later, carry to the next window or repin a changed definition with consent. Use done to hand off current.runTaskId. Only finish advances the cutoff.',
+  consent: 'Confirm the exact additions before add. Offer Workflow or Resume as returned, with Skip. Re-review requires an explicit request. No CI, GitHub actions or mark-seen permission.',
   example: '--space trial on-call-round example/app --since 2026-12-20T08:00:00Z',
   read: 'With --since, read-only preview only. No board edits, acknowledgements, workflow decisions or GitHub writes.',
   coverage: 'If complete is false, report gaps. An empty partial queue cannot establish that nothing changed.',
@@ -239,18 +288,46 @@ const roundSchema = {
 
 export function roundArgs(args) {
   const [, repo, flag, stamp] = args;
-  if (typeof repo === 'string' && repo.length <= 256 && /^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/i.test(repo)) {
-    if (args.length === 2) return {repo:repo.toLowerCase(),action:'open'};
-    if (args.length === 4 && ['add','decline','link','offer','skip','workflow','done','finish','cancel'].includes(flag) &&
-        /^[a-f0-9-]{36}$/.test(stamp)) return {repo:repo.toLowerCase(),action:flag,token:stamp};
+  const fail = () => Error('Expected ' + roundSchema.usage + '. See schema on-call-round.');
+  if (typeof repo === 'string' && repo.length <= 256 && repoPattern.test(repo)) {
+    const lower = repo.toLowerCase();
+    if (args.length === 2) return {repo:lower,action:'open'};
+    if (flag === '--offset' && args.length === 4 && positiveInt(stamp))
+      return {repo:lower,action:'open',offset:Number(stamp)};
+    if (flag === 'history') {
+      const query = { action: 'round-history', repo: lower };
+      const rest = args.slice(3);
+      for (let i = 0; i < rest.length; i++) {
+        const option = rest[i];
+        if ((option === '--pr' || option === '--issue') && query.pr === undefined && query.issue === undefined) {
+          const key = option.slice(2);
+          const parsed = parseSubjectRef(rest[++i], key);
+          if (!parsed || (parsed.repo && parsed.repo !== lower)) throw fail();
+          query[key] = parsed.number;
+        } else if (option === '--round' && query.roundId === undefined && validId(rest[i + 1])) {
+          query.roundId = rest[++i];
+        } else if (option === '--cursor' && query.cursor === undefined && pageCursor(rest[i + 1], 1024)) {
+          query.cursor = rest[++i];
+        } else if (option === '--limit' && query.limit === undefined) {
+          const limit = positiveInt(rest[++i], 100);
+          if (limit === undefined) throw fail();
+          query.limit = limit;
+        } else {
+          throw fail();
+        }
+      }
+      return query;
+    }
+    if (args.length === 4 && ['add','decline','link','offer','skip','workflow','done','finish','cancel','continue','refresh','park','resume','adopt','reoffer','rereview','repin','carry','reconcile'].includes(flag) &&
+        /^[a-f0-9-]{36}$/.test(stamp)) return {repo:lower,action:flag,token:stamp};
   }
   const since = Date.parse(stamp);
   if (args.length !== 4 || flag !== '--since' || repo.length > 256 ||
-      !/^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/i.test(repo) ||
+      !repoPattern.test(repo) ||
       !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(stamp) ||
       !Number.isSafeInteger(since) || since < 0 || since > Date.now() ||
       new Date(since).toISOString() !== stamp.replace(/(T\d{2}:\d{2}:\d{2})Z$/, '$1.000Z'))
-    throw Error('Expected ' + roundSchema.usage + '. See schema on-call-round.');
+    throw fail();
   return { repo: repo.toLowerCase(), since };
 }
 
@@ -275,6 +352,7 @@ export async function dispatch(origin, defaultSpace, args, root, profile, env = 
   }
   const spaceOverride = args[0] === '--space';
   args = resolved.args;
+  if (round?.action === 'round-history') return signedWorkspace(origin, resolved.space, 'workflow', JSON.stringify(round), root, false);
   if (round?.action) return signedWorkspace(origin, resolved.space, 'round', JSON.stringify(round), root, false);
   if (round) {
     const path = '/api/spaces/' + resolved.space + '/on-call-round?repo=' +
@@ -813,10 +891,13 @@ export function publishPreferences(result, digest, env, local = false) {
 
 const workflowSchema = {
   usage: '--space SPACE workflow ACTION ...',
-  scope: 'Catalog includes inherited workflows. Copy one to edit it locally. Use runs ID for versions and history.',
+  scope: 'Catalog includes inherited workflows. Copy one to edit it locally. Use runs, run, versions and insights for bounded history reads.',
   actions: {
     catalog: 'catalog',
-    runs: 'runs ID',
+    runs: 'runs [ID] [--pr REF | --issue REF] [--open] [--cursor CURSOR] [--limit N]',
+    run: 'run RUN_ID',
+    versions: 'versions ID [--cursor CURSOR] [--limit N]',
+    insights: 'insights ID [--evidence KEY] [--cursor CURSOR] [--limit N]',
     propose: 'propose ID REVISION_JSON',
     revise: 'revise ID REVISION_JSON [--confirm DIGEST]',
     dismiss: 'dismiss ID VERSION DRAFT_DIGEST',
@@ -826,6 +907,7 @@ const workflowSchema = {
     start: 'start ID INPUTS_JSON',
     decide: 'decide TASK_ID REVISION apply|skip REASON [--confirm DIGEST]',
   },
+  history: 'runs returns indexed run summaries newest first (default 20, max 100) without loading plan bodies. Filter by workflow ID, --open, or exact --pr/--issue reference (number, #number, owner/repo#number or exact GitHub URL). Use run RUN_ID for one full run, versions ID for version history and pending proposals, and insights ID for recurring patterns and paged evidence. Pass --cursor to continue; restart from page one if membership changes.',
   stepRule,
   decisions: 'Use reconcile TASK_ID for stepState.revision. Decide only agent conditions on run tasks with a one-line reason (1–240 characters). Preview first, then confirm the same decision with its digest. Operator decisions and approvals require the canvas. Declining leaves the step waiting. Only an explicit skip satisfies a declined step without doing it. No decision grants execution authority.',
   options: 'Optional save object with id to update, fields as an array of input names and includes as an array of workflow IDs. For a new SDK reviewer tree set reviewerRepo to the registered owner/repo and fields to ["repo","pr","head"].',
@@ -835,7 +917,7 @@ const workflowSchema = {
     version: 'Positive integer matching the current local definition.',
     plan: 'Complete unbound plan from the current definition with your edits. Keep the root key, pinned inclusions, stable step keys, prerequisites and {{inputs}}. Never use run values.',
     rationale: 'Explain the improvement in 1–500 characters.',
-    'expected?': 'When a proposal exists, pass its digest from runs ID before replacing or revising it. This is distinct from a publication preview digest.',
+    'expected?': 'When a proposal exists, pass its digest from versions ID before replacing or revising it. This is distinct from a publication preview digest.',
     'evidence?': 'Up to 10 non-sensitive observations of 1–240 characters each.',
     'fields?': 'Array of declared inputs. Preserve repo, pr and head on SDK reviewer workflows.',
   },
@@ -843,8 +925,8 @@ const workflowSchema = {
     version: 2, plan: { key: 'measure', title: 'Measure {{machine}} before and after cleanup' },
     rationale: 'Make the comparison explicit', evidence: ['Operator requested both measurements'],
   },
-  improvements: 'Read runs ID for versions, proposals and insights. Prefer explicit feedback. Otherwise require recurring evidence from at least two distinct current-version runs. Propose stores a private draft only. Dismiss clears a pending draft. Neither accepts --confirm. Revise previews the new version without requiring a source task or run. Signed requests including the JSON envelope are limited to 16 KiB.',
-  consent: 'Save, revise, copy, retire and start preview first. Show the exact change and space, then repeat identical arguments with --confirm DIGEST only after explicit consent. Preview again if changed. Start creates tasks and grants no execution or GitHub authority.',
+  improvements: 'Read versions ID for versions and pending proposals, and insights ID for recurring patterns. Prefer explicit feedback. Otherwise require recurring evidence from at least two distinct current-version runs. Propose stores a private draft only. Dismiss clears a pending draft. Neither accepts --confirm. Revise previews the new version without requiring a source task or run. Signed requests including the JSON envelope are limited to 16 KiB.',
+  consent: 'Save, revise, copy, retire and start preview first. Show the exact change and space, then repeat identical arguments with --confirm DIGEST only after explicit consent. If a direct start preview returns an open matching run to resume, show it and confirm to resume that existing run without creating duplicate work. Preview again if changed. Start creates tasks and grants no execution or GitHub authority.',
 };
 
 export function workflowArgs([action, ...args]) {
@@ -865,7 +947,54 @@ export function workflowArgs([action, ...args]) {
   if (args.includes('--confirm')) fail();
   const [id, text] = args;
   if (action === 'catalog' && !args.length) return { action };
+  if (action === 'runs') {
+    const query = { action: 'history' };
+    let i = 0;
+    if (args[0] && !args[0].startsWith('-')) {
+      if (!validId(args[0])) fail();
+      query.id = args[i++];
+    }
+    for (; i < args.length; i++) {
+      const option = args[i];
+      if ((option === '--pr' || option === '--issue') && query.pr === undefined && query.issue === undefined) {
+        const key = option.slice(2);
+        const value = args[++i];
+        if (!parseSubjectRef(value, key)) fail();
+        query[key] = value;
+      } else if (option === '--open' && query.open === undefined) {
+        query.open = true;
+      } else if (option === '--cursor' && query.cursor === undefined && pageCursor(args[i + 1])) {
+        query.cursor = args[++i];
+      } else if (option === '--limit' && query.limit === undefined) {
+        const limit = positiveInt(args[++i], 100);
+        if (limit === undefined) fail();
+        query.limit = limit;
+      } else {
+        fail();
+      }
+    }
+    return query;
+  }
   if (!validId(id)) fail();
+  if (action === 'run' && args.length === 1) return { action, id };
+  if (action === 'versions' || action === 'insights') {
+    const query = { action, id };
+    for (let i = 1; i < args.length; i++) {
+      const option = args[i];
+      if (action === 'insights' && option === '--evidence' && query.evidence === undefined && validId(args[i + 1])) {
+        query.evidence = args[++i];
+      } else if (option === '--cursor' && query.cursor === undefined && pageCursor(args[i + 1])) {
+        query.cursor = args[++i];
+      } else if (option === '--limit' && query.limit === undefined) {
+        const limit = positiveInt(args[++i], 100);
+        if (limit === undefined) fail();
+        query.limit = limit;
+      } else {
+        fail();
+      }
+    }
+    return query;
+  }
   if (action === 'decide') {
     const [, revision, decision, reason] = args;
     if (args.length !== 4 || !/^(0|[1-9]\d*)$/.test(revision) || !Number.isSafeInteger(Number(revision)) ||
@@ -873,7 +1002,7 @@ export function workflowArgs([action, ...args]) {
         /[\u0000-\u001f\u007f-\u009f\u2028\u2029\ud800-\udfff]/u.test(reason)) fail();
     return { action, taskId: id, revision: Number(revision), decision, reason, ...confirmation };
   }
-  if (['runs', 'copy', 'retire'].includes(action) && args.length === 1) return { action, id, ...confirmation };
+  if (['copy', 'retire'].includes(action) && args.length === 1) return { action, id, ...confirmation };
   const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
   if (action === 'dismiss' && args.length === 3 && digest(args[2])) {
     if (!/^[1-9]\d*$/.test(text) || !Number.isSafeInteger(Number(text))) fail();
@@ -903,7 +1032,7 @@ export function workflowArgs([action, ...args]) {
   if (action === 'start' && args.length === 2) {
     const inputs = object(text, workflowSchema.fields);
     if (Object.values(inputs).some(value => typeof value !== 'string')) fail();
-    return { action, id, inputs, ...confirmation };
+    return { action, id, inputs, resumeAware: true, ...confirmation };
   }
   fail();
 }

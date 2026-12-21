@@ -23,6 +23,8 @@ async function snapshot(id: string, db?: string, origin?: string) {
     if (!response.ok) throw Error('Space read failed (HTTP ' + response.status + ')');
     const view = await response.json() as SpaceView;
     if (view.space?.id !== id) throw Error('Unexpected space in response');
+    // Requested tasks stay addressable, and review history stays private.
+    for (const entry of view.entries) delete entry.reviewSubject;
     return view;
   }
   const file = db ?? join(homedir(), 'Library/Application Support/Ledger-v2-canvas/data/planning.sqlite');

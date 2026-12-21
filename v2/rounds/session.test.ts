@@ -6,11 +6,13 @@ import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { generateKeyPairSync, createHash } from 'node:crypto';
 import { PlanningStore } from '../core/planning.js';
+import { issueEdit } from '../follow/issues.js';
 import { FollowStore } from '../follow/store.js';
 import { preference } from '../preferences/store.js';
 import { repeat } from '../procedures/repeat.js';
 import { startFixtureServer } from '../server/server.js';
 import { previewService } from './live.js';
+import { stableScope, roundHistory } from './journal.js';
 import { session } from './session.js';
 import type { DiscoveryItem } from './discovery.js';
 const { dispatch } = await import(new URL('../everywhere/client.mjs', import.meta.url).href);
@@ -38,14 +40,25 @@ function setup(t: TestContext) {
   });
   // A real 0.29.0 snapshot must work with the old database absent.
   const id = 'd'.repeat(64);
-  sources.store.writeBatch(() => sources.store.appendWorkflow(operator,'version',id,'1',{
-    id,spaceId:space,spaceTitle:'Sample',version:1,includes:[],fields:['repo','pr','head'],
-    legacy:{repo,role:'reviewer',context:'sdk-duty',version:1},
-    plan:{key:'review',title:'Review {{pr}}',children:[
-      {key:'triage',title:'Triage the PR'},
-      {key:'review-step',title:'Draft the review',dependsOn:['triage']},
-    ]},
-  }));
+  sources.store.writeBatch(() =>
+    sources.store.appendWorkflow(operator, 'version', id, '1', {
+      id,
+      spaceId: space,
+      spaceTitle: 'Sample',
+      version: 1,
+      includes: [],
+      fields: ['repo', 'pr', 'head'],
+      legacy: { repo, role: 'reviewer', context: 'sdk-duty', version: 1 },
+      plan: {
+        key: 'review',
+        title: 'Review {{pr}}',
+        children: [
+          { key: 'triage', title: 'Triage the PR' },
+          { key: 'review-step', title: 'Draft the review', dependsOn: ['triage'] },
+        ],
+      },
+    }),
+  );
   let now = Date.now(),
     gaps: string[] = [];
   const observations: DiscoveryItem[] = [1, 2].map((number) => ({
@@ -114,10 +127,10 @@ test('one queue across restarts, stale answer fencing, only finish moves frozen 
   const next = await f.run('decline', first.token);
   const offered = await f.run('offer', next.token);
   assert.deepEqual(offered.choices, ['Workflow', 'Skip']);
-  assert.equal((await f.run()).choices, undefined);
+  assert.deepEqual((await f.run()).choices, offered.choices);
   await assert.rejects(f.run('offer', next.token), /Stale/);
   const working = await f.run('workflow', offered.token);
-  assert.match(working.instructions[0], /Resume task tree/);
+  assert.match(working.instructions[0], /Use task tree/);
   await assert.rejects(f.run('skip', offered.token), /Stale/);
   const more = await f.run('done', working.token);
   assert.equal(more.current.number, 1);
@@ -383,11 +396,11 @@ test('round guidance follows approved scope changes without altering choices or 
   assert.deepEqual(after.instructions, working.instructions);
   assert.equal(after.authority, 'none');
   assert.equal(f.reads.length, 1);
-  const checkpoint = f.sources.store.roundCheckpoint(JSON.stringify([operator, space, repo]))!;
+  const checkpoint = f.sources.store.roundCheckpoint(stableScope(operator, space, '123'))!;
   assert.doesNotMatch(checkpoint, /guidance|triage-summary|full workflow|Show checks/);
 });
 
-test('a converted reviewer creates one pinned run only after Workflow and resumes it across restarts', async t => {
+test('a converted reviewer creates one pinned run only after Workflow and resumes it across restarts', async (t) => {
   const f = setup(t);
   const id = f.id;
   const opened = await f.run();
@@ -402,12 +415,14 @@ test('a converted reviewer creates one pinned run only after Workflow and resume
   assert.ok(work.current.runId);
   const entries = f.sources.store.planningStructure(space);
   assert.equal(entries.length, before + 3);
-  const root = entries.find(e => e.item.id === work.current.runTaskId)!;
+  const root = entries.find((e) => e.item.id === work.current.runTaskId)!;
   assert.ok(root.item.title.includes(work.current.url));
   assert.ok(root.item.description!.context.includes(work.current.head));
-  const children = entries.filter(e => e.item.parentId === root.item.id);
-  const triage = children.find(e => e.item.title === 'Triage the PR')!;
-  assert.deepEqual(children.find(e => e.item.title === 'Draft the review')!.dependencyIds, [triage.item.id]);
+  const children = entries.filter((e) => e.item.parentId === root.item.id);
+  const triage = children.find((e) => e.item.title === 'Triage the PR')!;
+  assert.deepEqual(children.find((e) => e.item.title === 'Draft the review')!.dependencyIds, [
+    triage.item.id,
+  ]);
   assert.equal(f.sources.store.readPrRequirements(space).links.length, 0);
   f.reopen();
   await assert.rejects(f.run('workflow', offered.token), /Stale round/);
@@ -421,28 +436,28 @@ test('a converted reviewer creates one pinned run only after Workflow and resume
   assert.equal(f.sources.store.planningStructure(space).length, entries.length);
 });
 
-test('a pre-tree offer requires a fresh decision and preserves the original queue on resume', async t => {
+test('a pre-tree offer requires a fresh decision and preserves the original queue on resume', async (t) => {
   const f = setup(t);
   const offered = await f.run('offer', (await f.run('decline', (await f.run()).token)).token);
-  const scope = JSON.stringify([operator,space,repo]);
-  f.sources.store.writeBatch(()=>{
-    const journal=JSON.parse(f.sources.store.roundCheckpoint(scope)!);
-    journal.active.plan={version:1,steps:['triage','review']};
-    f.sources.store.roundCheckpoint(scope,JSON.stringify(journal));
+  const scope = stableScope(operator, space, '123');
+  f.sources.store.writeBatch(() => {
+    const journal = JSON.parse(f.sources.store.roundCheckpoint(scope)!);
+    journal.active.plan = { version: 1, steps: ['triage', 'review'] };
+    f.sources.store.roundCheckpoint(scope, JSON.stringify(journal));
   });
-  await assert.rejects(f.run('workflow',offered.token), /Stale round/);
+  await assert.rejects(f.run('workflow', offered.token), /Stale round/);
   const resumed = await f.run();
-  assert.equal(resumed.phase,'next');
-  assert.equal(resumed.requests,0);
-  assert.deepEqual(resumed.queue,offered.queue);
-  assert.notEqual(resumed.token,offered.token);
-  await assert.rejects(f.run('workflow',offered.token), /Stale round/);
-  assert.equal(f.sources.store.planningStructure(space).length,0);
-  const next = await f.run('offer',resumed.token);
-  assert.ok((await f.run('workflow',next.token)).current.runTaskId);
+  assert.equal(resumed.phase, 'next');
+  assert.equal(resumed.requests, 0);
+  assert.deepEqual(resumed.queue, offered.queue);
+  assert.notEqual(resumed.token, offered.token);
+  await assert.rejects(f.run('workflow', offered.token), /Stale round/);
+  assert.equal(f.sources.store.planningStructure(space).length, 0);
+  const next = await f.run('offer', resumed.token);
+  assert.ok((await f.run('workflow', next.token)).current.runTaskId);
 });
 
-test('retirement invalidates pending offers and prevents fallback to a superseded private plan', async t => {
+test('retirement invalidates pending offers and prevents fallback to a superseded private plan', async (t) => {
   const f = setup(t);
   const id = f.id;
   const offered = await f.run('offer', (await f.run('decline', (await f.run()).token)).token);
@@ -455,11 +470,496 @@ test('retirement invalidates pending offers and prevents fallback to a supersede
   await assert.rejects(f.run('workflow', again.token), /No saved SDK reviewer workflow/);
 });
 
-test('an expired snapshot never creates a reviewer tree', async t => {
+test('an expired snapshot never creates a reviewer tree', async (t) => {
   const f = setup(t);
   const offered = await f.run('offer', (await f.run('decline', (await f.run()).token)).token);
   const before = f.sources.store.planningStructure(space);
   f.advance(16 * 60_000);
   await assert.rejects(f.run('workflow', offered.token), /PR changed/);
   assert.deepEqual(f.sources.store.planningStructure(space), before);
+});
+
+test('cancelled registration survives a restart even if the next scan omits it', async (t) => {
+  const f = setup(t);
+  f.observations.splice(1);
+  const opened = await f.run();
+  const added = await f.run('add', opened.token);
+  const id = added.current.taskId;
+  await f.run('cancel', added.token);
+  f.reopen();
+  f.observations.splice(0);
+  f.advance(70000);
+  const next = await f.run();
+  assert.equal(next.current.taskId, id);
+  assert.equal(next.pendingCount, 1);
+  assert.deepEqual(next.additions, []);
+  const retry = await f.run('link', next.token);
+  assert.equal(retry.pendingCount, 1);
+  assert.equal(f.sources.store.view(space)!.entries.length, 1);
+});
+
+test('history pages are scoped, bounded, stable across later rounds and omit transient fields', async (t) => {
+  const f = setup(t);
+  for (let n = 0; n < 3; n++) {
+    const active = await f.run();
+    await f.run('cancel', active.token);
+    f.advance(70000);
+  }
+  const history = (q: Record<string, unknown> = {}) =>
+    roundHistory(f.sources.store, operator, space, { repo, ...q });
+  const first = history({ limit: 1, pr: 1 });
+  assert.equal(first.rounds.length, 1);
+  assert.ok(first.next);
+  const active = await f.run();
+  const calls = f.reads.length;
+  const rest = history({ cursor: first.next, pr: 1 });
+  assert.equal(rest.rounds.length, 2);
+  assert.throws(() => history({ cursor: first.next, pr: 2 }));
+  assert.equal(history({ pr: 11 }).rounds.length, 0);
+  assert.equal(history({ issue: 1 }).rounds.length, 0);
+  assert.equal(roundHistory(f.sources.store, 'elsewhere', space, { repo }).rounds.length, 0);
+  const detail = history({ roundId: active.roundId });
+  assert.ok('events' in detail && detail.events?.length === 3);
+  assert.doesNotMatch(
+    JSON.stringify(detail),
+    new RegExp(active.token + '|Example|juliusmarminge|Triage the PR'),
+  );
+  assert.equal((await f.run()).token, active.token);
+  assert.equal(f.reads.length, calls);
+});
+
+test('batch size, stale refresh, retry cap, park and carry preserve the remaining queue', async (t) => {
+  const f = setup(t);
+  for (let n = 3; n <= 23; n++)
+    f.observations.push({ ...f.observations[0], number: n, title: 'x'.repeat(300) });
+  const first = await f.run();
+  assert.equal(first.queue.length, 20);
+  assert.equal(first.queue.at(-1).title.length, 200);
+  assert.equal(first.additions.length, 20);
+  f.advance(16 * 60_000);
+  await assert.rejects(f.run('add', first.token), /expired/);
+  let next = first;
+  for (let n = 0; n < 6; n++) next = await f.run('refresh', next.token);
+  assert.equal(next.refreshRemaining, 0);
+  await assert.rejects(f.run('refresh', next.token), /limit/);
+  const declined = await f.run('decline', next.token);
+  assert.equal(declined.additions.length, 3);
+  const parked = await f.run('park', declined.token);
+  assert.equal(parked.additions.length, 2);
+  const carried = await f.run('carry', parked.token);
+  assert.equal(carried.additions.length, 1);
+});
+
+test('skip recovery applies only to the exact observation and carry survives finish', async (t) => {
+  const f = setup(t);
+  const next = await f.run('decline', (await f.run()).token);
+  const skipped = await f.run('skip', (await f.run('offer', next.token)).token);
+  await f.run('cancel', skipped.token);
+  const resumed = await f.run();
+  assert.equal(resumed.current.number, 1);
+  await f.run('cancel', resumed.token);
+  f.observations[1].head = 'b'.repeat(40);
+  f.advance(70000);
+  const reopened = await f.run();
+  assert.equal(reopened.current.number, 2);
+  const one = await f.run('carry', (await f.run('decline', reopened.token)).token);
+  const done = await f.run('skip', (await f.run('offer', one.token)).token);
+  await f.run('finish', done.token);
+  f.advance(70000);
+  f.observations.splice(0);
+  const recovered = await f.run();
+  assert.equal(recovered.current.number, 2);
+  assert.equal(recovered.current.requiresRefresh, true);
+  await f.run('cancel', recovered.token);
+  f.reopen();
+  assert.equal((await f.run()).current.number, 2);
+});
+
+test('cancelled review resumes the same run, handoff is distinct from a terminal outcome', async (t) => {
+  const f = setup(t);
+  f.observations.splice(1);
+  const offer = async () => f.run('offer', (await f.run('decline', (await f.run()).token)).token);
+  const first = await f.run('workflow', (await offer()).token);
+  await f.run('cancel', first.token);
+  f.reopen();
+  const second = await offer();
+  assert.deepEqual(second.choices, ['Resume', 'Skip']);
+  await assert.rejects(f.run('workflow', second.token), /Resume existing/);
+  const resumed = await f.run('resume', second.token);
+  assert.equal(resumed.current.runId, first.current.runId);
+  assert.equal(resumed.current.runTaskId, first.current.runTaskId);
+  const handed = await f.run('done', resumed.token);
+  await f.run('finish', handed.token);
+  const history = () => roundHistory(f.sources.store, operator, space, { repo, roundId: resumed.roundId });
+  assert.equal(history().rounds[0].handoffs, 1);
+  f.sources.store.report({
+    spaceId: space,
+    itemId: first.current.runTaskId,
+    agent: 'Operator',
+    stage: 'Abandoned',
+    note: 'No longer needed',
+    revision: 0,
+  });
+  assert.equal(history().rounds[0].handoffs, 0);
+  f.advance(70000);
+  f.observations[0].at = f.now + 69000;
+  const terminal = await offer();
+  assert.equal(terminal.current.offer.stage, 'Abandoned');
+  assert.deepEqual(terminal.choices, ['Skip', 'Rereview']);
+  await assert.rejects(f.run('workflow', terminal.token), /re-review/);
+  const reviewed = await f.run('rereview', terminal.token);
+  assert.notEqual(reviewed.current.runId, first.current.runId);
+});
+
+test('changed head starts independently and force-push back blocks a superseded resume', async (t) => {
+  const f = setup(t);
+  f.observations.splice(1);
+  const offer = async () => f.run('offer', (await f.run('decline', (await f.run()).token)).token);
+  const first = await f.run('workflow', (await offer()).token);
+  await f.run('cancel', first.token);
+  f.advance(70000);
+  f.observations[0].head = 'b'.repeat(40);
+  const second = await f.run('workflow', (await offer()).token);
+  assert.notEqual(second.current.runId, first.current.runId);
+  await f.run('cancel', second.token);
+  f.advance(70000);
+  f.observations[0].head = 'a'.repeat(40);
+  const back = await offer();
+  assert.equal(back.current.offer.superseded, true);
+  await assert.rejects(f.run('resume', back.token), /Attempt changed/);
+  for (const r of [first, second])
+    f.sources.store.report({
+      spaceId: space,
+      itemId: r.current.runTaskId,
+      agent: 'Operator',
+      stage: 'Abandoned',
+      note: 'Stopped',
+      revision: 0,
+    });
+  const terminal = await f.run('reoffer', back.token);
+  assert.deepEqual(terminal.choices, ['Skip', 'Rereview']);
+  assert.notEqual((await f.run('rereview', terminal.token)).current.runId, first.current.runId);
+});
+
+test('event limit reserves cancellation and fences old checkpoint writers', async (t) => {
+  const f = setup(t);
+  const opened = await f.run();
+  const db = new DatabaseSync(join(f.dir, 'planning.sqlite'));
+  try {
+    assert.throws(
+      () => db.exec("INSERT OR REPLACE INTO on_call_rounds VALUES('test','{}')"),
+      /ledger_review_writer/,
+    );
+    db.prepare('UPDATE round_sessions SET events=9999 WHERE roundId=?').run(opened.roundId);
+    await assert.rejects(f.run('add', opened.token), /event limit/);
+    assert.equal(f.sources.store.planningStructure(space).length, 0);
+    assert.equal((await f.run('cancel', opened.token)).phase, 'cancelled');
+    assert.equal(db.prepare('SELECT events FROM round_sessions').get()?.events, 10000);
+  } finally {
+    db.close();
+  }
+});
+
+test('read-only history preserves the writer and direct starts after cancellation resume by ID', async (t) => {
+  const f = setup(t);
+  const { store } = f.sources;
+  const offer = await f.run('offer', (await f.run('decline', (await f.run()).token)).token);
+  const active = await f.run('workflow', offer.token);
+  const subject = active.current;
+  const reads = f.reads.length;
+  const call = (command: object) => repeat(store, operator, space, command);
+  const before = store.roundCheckpoint(stableScope(operator, space, '123'));
+  const history = call({ action: 'round-history', repo, roundId: active.roundId, pr: subject.number });
+  assert.ok('events' in history && history.events);
+  assert.equal(history.events[0].runId, subject.runId);
+  assert.equal(store.roundCheckpoint(stableScope(operator, space, '123')), before);
+  assert.equal((await f.run()).token, active.token);
+  assert.equal(f.reads.length, reads);
+  await f.run('cancel', active.token);
+  const request = { action: 'start', id: f.id, inputs: { repo, pr: subject.url, head: subject.head } };
+  assert.throws(() => call(request), new RegExp(subject.runId));
+  const command = { ...request, resumeAware: true };
+  const preview = call(command) as { resume: { runId: string }; digest: string };
+  assert.equal(preview.resume.runId, subject.runId);
+  const confirm = { ...command, confirm: preview.digest };
+  const accepted = call(confirm) as { run: { id: string; taskId: string } };
+  assert.equal(accepted.run.id, subject.runId);
+  assert.equal(accepted.run.taskId, subject.runTaskId);
+  assert.equal((call(confirm) as typeof accepted).run.id, subject.runId);
+  assert.equal(store.planningStructure(space).length, 3);
+});
+
+test('legacy round restores typed cards, prior decisions and issue handoff without discovery', async (t) => {
+  const f = setup(t);
+  f.observations.push({ ...f.observations[0], kind: 'issue', number: 3, head: undefined });
+  const added = await f.run('add', (await f.run()).token);
+  const store = f.sources.store;
+  const issue = added.queue.find((i: DiscoveryItem) => i.kind === 'issue');
+  const pr = added.current;
+  const link = {
+    action: 'link-issue',
+    operation: 'issue',
+    taskId: issue.taskId,
+    revision: 0,
+    repo,
+    number: 3,
+  } as const;
+  issueEdit(f.db, link, false);
+  f.db
+    .prepare('UPDATE issue_sources SET repoId=?, snapshot=?')
+    .run(
+      '123',
+      JSON.stringify({ at: f.now, title: 'Test', state: 'open', labels: [], assignees: [], comments: '' }),
+    );
+  assert.equal(issueEdit(f.db, link, false).status, 'linked');
+  for (const i of added.queue) {
+    if (i.kind === 'pr') {
+      store.applyPrRequirement({
+        spaceId: space,
+        taskId: i.taskId,
+        action: 'link-pr',
+        kind: 'tracking',
+        pr: { repo, repoId: '123', number: i.number, forge: 'github.com' },
+        revision: 0,
+        operation: 'track-' + i.number,
+      });
+    }
+  }
+  const waiting = await f.run('link', added.token);
+  const scope = stableScope(operator, space, '123');
+  const checkpoint = JSON.parse(store.roundCheckpoint(scope)!);
+  await f.run('cancel', waiting.token);
+  const active = checkpoint.active;
+  delete active.roundId;
+  active.phase = 'offered';
+  for (const i of active.queue) {
+    i.linked = [i.taskId];
+    i.reconciliation = 'existing';
+    delete i.pending;
+    delete i.addition;
+    if (i.number === 1) i.decision = 'done';
+    delete i.taskId;
+  }
+  store.writeBatch(() => store.roundCheckpoint(scope, JSON.stringify(checkpoint)));
+  const card = store.get(pr.taskId)!;
+  const context = 'Bug fix 93%, severity medium.';
+  store.apply({
+    action: 'set-description',
+    operation: 'record-triage',
+    id: card.id,
+    revision: card.revision,
+    description: { ...card.description!, context },
+  });
+  const note = 'Bot requested earlier. Check the result before repeating.';
+  store.report({ itemId: pr.taskId, spaceId: space, agent: 'test', revision: 0, stage: 'Waiting', note });
+  const resumed = await f.run();
+  assert.equal(resumed.current.taskId, pr.taskId);
+  assert.equal(resumed.current.addition, undefined);
+  const offered = await f.run('offer', resumed.token);
+  assert.equal(offered.requests, 0);
+  assert.equal(offered.priorWork.context, context);
+  assert.equal(offered.priorWork.reports[0].note, note);
+  assert.equal(store.roundCheckpoint(scope)!.includes(context), false);
+  assert.match(offered.approvalPolicy, /separately/);
+  assert.equal(store.roundCheckpoint(scope)!.includes(note), false);
+  assert.equal(f.reads.length, 1);
+  const started = await f.run('workflow', offered.token);
+  const end = await f.run('done', started.token);
+  assert.equal(end.issueHandoffs[0].taskId, issue.taskId);
+  const receipt = await f.run('finish', end.token);
+  assert.equal(receipt.issueHandoffs[0].taskId, issue.taskId);
+  const history = roundHistory(store, operator, space, { repo, roundId: resumed.roundId });
+  assert.equal(history.rounds[0].issueHandoffs, 1);
+  assert.ok('importedAt' in history.rounds[0]);
+  assert.ok(!('startedAt' in history.rounds[0]));
+  const lookup = roundHistory(store, operator, space, { repo, pr: pr.number });
+  const imported = lookup.rounds.find((r) => r.id === resumed.roundId)!;
+  assert.equal(imported.decision.runId, started.current.runId);
+  assert.equal(imported.decision.outcome, 'handoff');
+  assert.equal(
+    roundHistory(store, operator, space, { repo, issue: 3 }).rounds.find((r) => r.id === resumed.roundId)!
+      .decision.taskId,
+    issue.taskId,
+  );
+  assert.ok(history.events);
+  assert.equal(history.events.filter((e) => e.kind === 'done' && e.outcome === 'legacy').length, 1);
+  assert.ok(history.events.some((e) => e.kind === 'handoff' && e.taskId === issue.taskId));
+});
+
+test('the legacy bot request sentence is superseded only in the response', async (t) => {
+  const f = setup(t);
+  const file = join(f.dir, 'operator-preferences.sqlite');
+  const prefs = (input: object) =>
+    preference(file, operator, [repo], {
+      guidance: true,
+      repo,
+      role: 'reviewer',
+      context: 'sdk-duty',
+      ...input,
+    });
+  const key = 'triage-question';
+  const value =
+    'Show checks. Workflow records the plan and requests expo-bot as reviewer unless requested. Show size.';
+  const { ticket } = prefs({ action: 'propose', key, value });
+  prefs({ action: 'decide', ticket, answer: 'OK' });
+  const round = await f.run();
+  assert.match(round.guidance[key], /^Show checks.*ask separately.*Show size\.$/);
+  assert.equal(prefs({ action: 'effective' }).effective?.[key], value);
+});
+
+function oldReviewer(t: TestContext) {
+  const f = setup(t);
+  f.observations.splice(1);
+  const taskId = 'old-review',
+    id = 'e'.repeat(64);
+  f.sources.store.createAndPlace(
+    { action: 'create', operation: 'legacy-root', kind: 'task', id: taskId, title: 'Old review' },
+    space,
+    'place-old',
+  );
+  const db = new DatabaseSync(join(f.dir, 'planning.sqlite'));
+  const run = {
+    id,
+    taskId,
+    spaceId: space,
+    definitionId: f.id,
+    version: 1,
+    startedAt: 1,
+    keys: { [taskId]: 'review' },
+    plan: { key: 'review', title: 'Old review' },
+    inputs: { pr: 'https://github.com/expo/expo/pull/1', repo, head: 'a'.repeat(40) },
+  };
+  db.prepare("INSERT INTO repeatable_records VALUES(?,'run',?,?,?)").run(
+    operator,
+    f.id,
+    id,
+    JSON.stringify(run),
+  );
+  db.close();
+  f.reopen();
+  const offer = async () => f.run('offer', (await f.run('decline', (await f.run()).token)).token);
+  return { f, run, offer };
+}
+
+test('explicit adoption keeps the legacy tree and claim across restart and never grants a new start', async (t) => {
+  const { f, run, offer } = oldReviewer(t);
+  const o = await offer();
+  assert.deepEqual(o.choices, ['Adopt', 'Park', 'Skip']);
+  assert.equal(o.current.offer.taskId, run.taskId);
+  assert.equal(o.current.offer.unverified, true);
+  await assert.rejects(f.run('workflow', o.token), /Confirm adoption/);
+  await assert.rejects(f.run('resume', o.token), /Confirm adoption/);
+  const adopted = await f.run('adopt', o.token);
+  assert.equal(adopted.current.decision, 'adopt');
+  assert.equal(adopted.current.runId, run.id);
+  assert.equal(adopted.current.runTaskId, run.taskId);
+  await assert.rejects(f.run('adopt', o.token), /Stale round/);
+  await f.run('cancel', adopted.token);
+  f.reopen();
+  const next = await offer();
+  assert.deepEqual(next.choices, ['Resume', 'Skip']);
+  assert.equal((await f.run('resume', next.token)).current.runId, run.id);
+  assert.equal(f.sources.store.planningStructure(space).length, 1);
+  assert.equal(f.sources.store.runIndex().run(operator, space, run.id).subject?.repoId, '123');
+});
+
+test('legacy and indexed runs for the same name are searchable without trusting the legacy row', async (t) => {
+  const { f, run, offer } = oldReviewer(t);
+  const o = await offer();
+  const store = f.sources.store;
+  store.report({
+    spaceId: space,
+    itemId: run.taskId,
+    agent: 'Operator',
+    stage: 'Abandoned',
+    note: 'Stopped',
+    revision: 0,
+  });
+  await assert.rejects(f.run('adopt', o.token), /Attempt changed/);
+  const renewed = await f.run('reoffer', o.token);
+  assert.equal(renewed.refreshRemaining, o.refreshRemaining);
+  await f.run('workflow', renewed.token);
+  for (const pr of ['#1', 'expo/expo#1', run.inputs.pr]) {
+    const rows = store.runIndex().history(operator, space, { action: 'history', pr }, [repo]).runs;
+    assert.deepEqual(
+      rows.map((r) => r.unverified),
+      [false, true],
+    );
+  }
+});
+
+test('changed legacy head cannot be adopted or silently replaced', async (t) => {
+  const { f, offer } = oldReviewer(t);
+  f.observations[0].head = 'b'.repeat(40);
+  const o = await offer();
+  assert.deepEqual(o.choices, ['Park', 'Skip']);
+  await assert.rejects(f.run('adopt', o.token), /Attempt changed/);
+  assert.equal((await f.run('skip', o.token)).phase, 'finish');
+});
+
+test('removed root offers a safe skip with the original task identity', async (t) => {
+  const f = setup(t);
+  f.observations.splice(1);
+  const offer = async () => f.run('offer', (await f.run('decline', (await f.run()).token)).token);
+  const first = await f.run('workflow', (await offer()).token);
+  await f.run('cancel', first.token);
+  const itemId = first.current.runTaskId,
+    store = f.sources.store;
+  store.apply({
+    action: 'remove-placement',
+    operation: 'remove',
+    spaceId: space,
+    itemId,
+    revision: store.getPlacement(space, itemId)!.revision,
+  });
+  const again = await offer();
+  assert.equal(again.current.offer.taskId, itemId);
+  assert.match(again.current.conflict, /Restore/);
+  assert.deepEqual(again.choices, ['Park', 'Skip']);
+  assert.equal((await f.run('skip', again.token)).phase, 'finish');
+});
+
+test('legacy round can be opened and cancelled while the observation journal is missing', async (t) => {
+  const f = setup(t);
+  const opened = await f.run();
+  const scope = stableScope(operator, space, '123'),
+    store = f.sources.store;
+  const j = JSON.parse(store.roundCheckpoint(scope)!);
+  await f.run('cancel', opened.token);
+  delete j.active.roundId;
+  store.writeBatch(() => store.roundCheckpoint(scope, JSON.stringify(j)));
+  f.sources.inboxFile = join(f.dir, 'absent.sqlite');
+  const migrated = await f.run();
+  assert.equal(migrated.current.reconciliation, 'unresolved');
+  assert.equal((await f.run('cancel', migrated.token)).phase, 'cancelled');
+});
+
+test('cancel during a recovered review preserves the same tree until handoff', async (t) => {
+  const f = setup(t);
+  const subject = f.observations[0];
+  f.observations.splice(1);
+  const first = await f.run('decline', (await f.run()).token);
+  await f.run('finish', (await f.run('carry', first.token)).token);
+  async function recover() {
+    f.observations.splice(0);
+    f.advance(70000);
+    const recovered = await f.run();
+    assert.equal(recovered.current?.number, subject.number);
+    f.observations.push(subject);
+    const refreshed = await f.run('refresh', recovered.token);
+    const next = await f.run('decline', refreshed.token);
+    return f.run('offer', next.token);
+  }
+  const started = await f.run('workflow', (await recover()).token);
+  await f.run('cancel', started.token);
+  f.reopen();
+  const offer = await recover();
+  assert.deepEqual(offer.choices, ['Resume', 'Skip']);
+  const resumed = await f.run('resume', offer.token);
+  assert.equal(resumed.current.runId, started.current.runId);
+  assert.equal(resumed.current.runTaskId, started.current.runTaskId);
+  await f.run('cancel', (await f.run('done', resumed.token)).token);
+  f.observations.splice(0);
+  f.advance(70000);
+  assert.equal((await f.run()).phase, 'finish');
 });

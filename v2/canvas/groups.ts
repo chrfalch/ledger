@@ -1,8 +1,9 @@
 import type { SpaceView, Position } from '../core/planning.js';
+import type { DisplayEntry } from './reviewGroups.js';
 import { checklistHeight } from './layout.js';
 
 type Entry = SpaceView['entries'][number];
-export type CardBox = { entry: Entry; position: Position; height: number };
+export type CardBox = { entry: DisplayEntry; position: Position; height: number };
 export type Frame = { width: number; height: number; rows: Entry['rows']; count: number };
 
 export function structure(cards: CardBox[]) {

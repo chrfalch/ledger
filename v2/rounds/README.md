@@ -12,7 +12,34 @@ does not mark the task tree verified or grant permission for GitHub actions.
 
 An offer from before the migration requires a fresh decision on resume.
 The queue, discovery window and previous decisions are preserved. Retiring
-the reviewer disables new starts.
+the reviewer disables new starts. On upgrade, Ledger matches typed tracking
+links once and labels imported decisions `legacy`. It does not infer a run
+from old notes. After upgrade, reopening an outstanding offer returns its
+choices. Use the same offer after reconciliation.
+
+Read `priorWork.reports` and `evidence` before asking. Reports are the
+latest five visible notes on the current card. Evidence is a fresh local
+observation for that head. A newer observation may validate an older
+discovery row. Follow `approvalPolicy` even when an old prompt implies that
+accepting requests a bot review. The saved preference is unchanged.
+
+A subject-filtered history page includes each round's latest recorded
+decision for that subject when available. `handoffs` counts outstanding
+review handoffs. `issueHandoffs` counts issue referrals separately.
+
+### Recovering a review
+
+When an unfinished pre-upgrade run matches the repository name, number
+and head, inspect the offered run ID and root. Confirm that the original
+repository is the current stable repository ID before using `adopt TOKEN`.
+This binds and resumes the same tree. It grants no GitHub permission.
+Conflicting identities, multiple roots or a missing root allow Park or
+Skip. Restore a removed placement on the board before `reoffer TOKEN`.
+Re-offering rechecks local state, rotates the token and costs no discovery
+requests. A superseded attempt must be terminal before explicit re-review.
+For a review started without a tracking card, link the PR in this space.
+A signal requires a single matching typed link and fresh evidence on the
+pinned head. An existing tracking binding stays pinned to its card.
 
 ## Shared rounds
 
@@ -32,7 +59,9 @@ Append an action and the latest token to the command. Confirm the proposed
 URLs before `add`, or use `decline`. Each `link` attempts one approved task,
 giving untried links priority. The observer may need time to resolve a new
 reference. Return later for pending links. For each PR, `offer` yields a
-single Workflow or Skip question. Use `skip` or `workflow` as answered,
+single decision. Choose `workflow` for a new attempt, `resume` for an open
+attempt on that head or `skip` for this observation. Re-review after a
+terminal outcome requires an explicit request. Confirm the choice,
 then `done` after handling the saved workflow. Existing tracked external
 PRs updated during the window join new arrivals. Issues have no PR prompts.
 
@@ -49,9 +78,32 @@ Never create a second tree to resume an existing run.
 Only `finish` advances coverage after decisions and links are complete.
 An incomplete scan preserves the lower bound. Use `cancel` to abandon a
 queue. It reports unresolved links and retains created tasks and the previous
-cutoff. Reopen after a stale answer or missing reply. A changed PR or
-expired addition preview requires a fresh scan before acting. No action
+cutoff. Reopen after a stale answer or missing reply. Use `continue TOKEN` on a resumable scan and `--offset N` to read the
+next queue page. A stopped scan needs a fresh window. Refresh stale
+evidence with `refresh TOKEN` and review any changed batch again. The
+host caps refreshes at six calls across the round. Use `park` to revisit
+an item or `carry` to defer it. Use `reconcile` after correcting tracking
+links and `repin` after approving a new version for future attempts. No action
 marks notifications seen, triggers CI or writes to GitHub.
+
+## Round history
+
+With all-spaces planning (or the trusted host planner), read indexed round
+history for a registered repository without GitHub requests, discovery, token
+rotation or active-round changes:
+
+```sh
+ledger-v2 --space sdk-on-call on-call-round expo/expo history
+ledger-v2 --space sdk-on-call on-call-round expo/expo history --pr 55849 --limit 20
+ledger-v2 --space sdk-on-call on-call-round expo/expo history --round ROUND_ID
+```
+
+`--pr` and `--issue` accept a bare number, `#number`, `owner/repo#number` or
+exact GitHub URL matching the target repository. Pass `--round ID` to page
+recorded events for one round. Pages default to 20 rows (cap 100); pass
+`--cursor CURSOR` to continue and restart from page one if membership changes.
+“Round finished” is distinct from “review verified”: a round records decisions
+and handoffs and never owns review task completion.
 
 ## Read-only preview in Ledger Everywhere 0.18.0
 

@@ -30,8 +30,18 @@ host instead of `ledger-v2` if appropriate.
 ```sh
 ledger-v2 schema workflow
 ledger-v2 --space ledger workflow catalog
-ledger-v2 --space ledger workflow runs ID
+ledger-v2 --space ledger workflow runs ID --pr 55849 --open --limit 20
+ledger-v2 --space ledger workflow run RUN_ID
+ledger-v2 --space ledger workflow versions ID
+ledger-v2 --space ledger workflow insights ID
 ```
+
+`workflow runs` returns bounded indexed run summaries newest first (default 20,
+cap 100) without parsing full plan bodies. Omit `ID` to search across workflows
+in the space. Filter with `--open`, `--pr REF` or `--issue REF` (number,
+`#number`, `owner/repo#number` or exact GitHub URL), and page with `--cursor`
+and `--limit`. Restart from page one if membership changes. Load one full run
+on demand with `workflow run RUN_ID`.
 
 Resolve names by origin and ID. A space can discover its operator's
 workflows in ancestor spaces. Inheritance gives no execution privileges.
@@ -47,7 +57,9 @@ revision increments the version and preserves previous runs, including
 their original instructions. SDK reviewer bindings and pinned inclusions
 stay intact.
 
-Inspect `workflow runs ID` for versions, pending proposals and insights.
+Inspect `workflow versions ID` for versions and pending proposals, and
+`workflow insights ID` (with optional `--evidence KEY`, `--cursor CURSOR`,
+`--limit N`) for recurring patterns.
 Explicit feedback can justify a draft immediately. Otherwise look for
 recurrence in at least two distinct runs of this version. Avoid unsolicited
 prompts and duplicate proposals. Check the context before changing a step.
@@ -71,7 +83,7 @@ the changed steps, rationale and evidence before confirming publication.
 
 To save a private draft for later, use `workflow propose ID "$edit"`.
 This writes one proposal without publishing a version. To replace or
-publish it, read `workflow runs ID` and include the current proposal’s
+publish it, read `workflow versions ID` and include the current proposal’s
 `digest` as `expected` in the revision JSON. Preview with `workflow revise`.
 Only the resulting **preview digest** can confirm publication. To discard a
 draft on request, use `workflow dismiss ID VERSION DRAFT_DIGEST`. Propose
@@ -166,7 +178,12 @@ waiting. Approval alone grants no permission to delete anything.
 ## PR reviews
 
 A reviewer is an ordinary workflow with a repository binding. Find it
-using `workflow catalog`. Use `workflow runs ID` for runs and versions.
+using `workflow catalog`. Use `workflow runs ID --pr 55849` (or `--issue REF`,
+`--open`) for indexed attempts, `workflow run RUN_ID` for one full run, and
+`workflow versions ID` for versions and drafts. Direct `workflow start` previews
+detect an open matching attempt and return `resume` so confirmation resumes the
+existing run without creating duplicate work. Older clients that cannot handle
+resume previews receive an actionable refusal naming the existing run ID.
 If a registered repository has no SDK reviewer, preview a new binding
 from an ordinary task tree in the intended space.
 

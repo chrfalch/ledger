@@ -5,6 +5,7 @@ import { Guidance } from './Guidance';
 import { operatorPreferencesRequest, workflowRequest } from './api';
 import { Icon } from './icons';
 import type { Catalog, Scope as WorkflowScope } from '../procedures/types.js';
+import type { SubjectRef } from '../search/reference.js';
 import { Workflows } from './Workflows';
 import './learning.css';
 
@@ -301,7 +302,7 @@ function Preferences({ spaceId, repositories, guidance }: Omit<Props, 'close'> &
   );
 }
 
-export function Learning({ spaceId, repositories, close, source, workflows = !!source }: Props & { workflows?: boolean; source?: { id:string; title:string } }) {
+export function Learning({ spaceId, repositories, close, source, subject, workflows = !!source }: Props & { workflows?: boolean; subject?: SubjectRef; source?: { id:string; title:string } }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const changed = useRef(false);
   const destination = useRef<string>(undefined);
@@ -327,7 +328,7 @@ export function Learning({ spaceId, repositories, close, source, workflows = !!s
         ))}
       </div>}
       {workflows ? (
-        <Workflows key={spaceId} spaceId={spaceId} source={source} changed={() => { changed.current = true; }} close={task => { destination.current = task; dialog.current?.close(); }} />
+        <Workflows key={spaceId} spaceId={spaceId} repositories={repositories} source={source} subject={subject} changed={() => { changed.current = true; }} close={task => { destination.current = task; dialog.current?.close(); }} />
       ) : (
         <Preferences
           guidance={view === 'Guidance'}

@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { chromium } from 'playwright';
+import { FollowStore } from '../follow/store.js';
 import { preference } from '../preferences/store.js';
 import { openFixture } from '../server/fixture.js';
 import { startFixtureServer } from '../server/server.js';
@@ -48,6 +50,16 @@ store.writeBatch(() => store.appendWorkflow('operator', 'version', 'b'.repeat(64
     ...(i > 0 && i < 8 && { step: { when: 'Eligible items exist', decider: 'agent', approvalRequired: [1,5,7].includes(i) } }),
   })) },
 }));
+// Reviewer starts need one tracked PR with fresh evidence for the exact head.
+const inbox = join(dir, 'pr-inbox.sqlite');
+const db = new DatabaseSync(inbox);
+const follow = new FollowStore(db);
+const tracked = { repo, repoId: '1', number: 123 };
+follow.follow(tracked);
+follow.observe(tracked, { at: Date.now() - 100, state: 'open', merged: false, head: 'a'.repeat(40), base: 'main', draft: false,
+  checks: 'SUCCESS', reviews: 'r', comments: 'c', title: 'Tracked PR' });
+store.applyPrRequirement({ action: 'link-pr', operation: 'track-123', spaceId: 'canvas', taskId: 'shared-layout',
+  kind: 'tracking', revision: 0, pr: { forge: 'github.com', ...tracked } });
 const { server, url } = await startFixtureServer(
   store,
   resolve(process.env.CANVAS_DIST ?? 'v2/canvas/dist'),
@@ -58,7 +70,7 @@ const { server, url } = await startFixtureServer(
   undefined,
   undefined,
   undefined,
-  undefined,
+  inbox,
   undefined,
   undefined,
   join(dir, 'planning-grants.json'),
@@ -70,8 +82,10 @@ try {
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
   let calls = 0;
+  const actions: string[] = [];
   page.on('request', (r) => {
     if (/\/(workflows|operator-preferences)$/.test(r.url())) calls++;
+    if (/\/workflows$/.test(r.url())) actions.push(r.postDataJSON().action);
   });
   const workflows = page.getByRole('dialog', { name: 'Workflows', exact: true });
   const preferences = page.getByRole('dialog', { name: 'Preferences & guidance', exact: true });
@@ -174,7 +188,8 @@ try {
   await bot.tap();
   await instructions.waitFor();
   await instructions.getByRole('button', {name:'Close instructions'}).tap();
-  assert.equal(calls, atInspect, 'Browsing graph instructions and versions must stay local');
+  assert.equal(calls, atInspect + 1, 'Only opening version history reads the older plans');
+  assert.equal(actions.at(-1), 'versions');
   assert.ok(await dialog.locator('.workflow-body').evaluate(el => el.scrollWidth <= el.clientWidth));
   await button('Run setup').tap();
   await dialog.locator('form:focus').waitFor();
@@ -315,8 +330,10 @@ try {
   await branches.nth(1).waitFor();
   assert.equal(await branches.locator('[data-part=approval]').count(), 2);
   await button('Cancel').click();
-  const runRow = dialog.locator('.workflow-row').filter({hasText:'mini-m4'});
-  await runRow.click();
+  const runRow = dialog.locator('.run-row');
+  await runRow.getByText('Run details').click();
+  await runRow.getByText(/mini-m4/).waitFor();
+  await runRow.locator('.workflow-row').click();
   await page.locator('.item-sheet').waitFor();
   assert.equal(store.view('canvas')!.entries.length, before + 1);
   await page.keyboard.press('Escape');
@@ -422,10 +439,48 @@ try {
   assert.equal(await dialog.locator('.guidance-text').textContent(),text);
   await button('Close preferences').click();
   await dialog.waitFor({ state: 'hidden' });
+  // A second start of the same head finds the open review and resumes it.
+  await page.goto('about:blank');
+  await page.goto(url + '/#canvas');
+  await more.waitFor();
+  async function startReview(confirm: string) {
+    await open();
+    await dialog.locator('.workflow-row').filter({hasText:'sdk-duty'}).click();
+    await dialog.getByLabel('Pull request URL').fill(pr);
+    await dialog.getByLabel('Head SHA').fill(head);
+    await button('Preview run').click();
+    await button(confirm).waitFor();
+  }
+  await startReview('Start run');
+  await button('Start run').click();
+  await dialog.waitFor({state:'hidden'});
+  const reviewRuns = () => store.workflowRecords('operator','run',reviewer);
+  assert.equal(reviewRuns().length, 1);
+  const root = JSON.parse(reviewRuns()[0]).taskId;
+  await page.waitForFunction(id => location.hash.includes('?task=' + id), root);
+  await page.keyboard.press('Escape');
+  await page.locator('.item-sheet').waitFor({state:'hidden'});
+  const tasks = store.view('canvas')!.entries.length;
+  // The real private view puts the review inside its tracking card.
+  const card = (id: string) => page.locator('.react-flow__node[data-id="' + id + '"]');
+  await card(root).locator('.review-head').waitFor({state:'attached'});
+  const outer = (await card('shared-layout').boundingBox())!;
+  const innerBox = (await card(root).boundingBox())!;
+  assert.ok(innerBox.y > outer.y && innerBox.y + innerBox.height <= outer.y + outer.height + 1);
+  assert.equal(store.view('canvas')!.entries.find(e => e.item.id === root)!.item.parentId, undefined);
+  await startReview('Resume review');
+  await dialog.getByText(/No tasks will be created/).waitFor();
+  await button('Resume review').click();
+  await dialog.waitFor({state:'hidden'});
+  await page.waitForFunction(id => location.hash.includes('?task=' + id), root);
+  assert.equal(store.view('canvas')!.entries.length, tasks);
+  assert.equal(reviewRuns().length, 1);
+  assert.ok(!actions.includes('runs'), 'The canvas must not request unbounded history');
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();
   server.close();
+  db.close();
   store.close();
   rmSync(dir, { recursive: true, force: true });
 }

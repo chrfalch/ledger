@@ -166,3 +166,173 @@ test('stop before starting another request after the 25 second window', async ()
   assert.equal(result.requests, 1);
   assert.deepEqual(result.gaps, ['prs:timeout']);
 });
+
+function resumable(responses: string[]) {
+  const state: Budget = { calls: [], pause: 0, failures: 0 };
+  const calls: string[][] = [];
+  const read = (options: import('./discovery.js').ReadOptions = {}, budget = 1) =>
+    discoverWithBudget(
+      'example/app',
+      1000,
+      2999,
+      budget,
+      state,
+      () => {},
+      async (args) => {
+        calls.push(args);
+        return responses.shift()!;
+      },
+      undefined,
+      JSON.parse(JSON.stringify(options)),
+      () => 5000 + calls.length * 100,
+    );
+  return { calls, state, read };
+}
+
+test('resumed overlap captures moved PRs and issues through every tie, without inventing an old head', async () => {
+  const arrival = (number: number, at: number, extra = {}) =>
+    node(number, { createdAt: iso(1000), updatedAt: iso(at), ...extra });
+  const initial = arrival(1, 2000);
+  const first = page([initial], 'scan');
+  const ready = arrival(4, 4000, {
+    createdAt: iso(500),
+    timelineItems: { nodes: [{ createdAt: iso(1800) }] },
+  });
+  const later = arrival(5, 4000, { createdAt: iso(3000) });
+  const { read, calls } = resumable([
+    reply({ prs: first, issues: page([arrival(2, 2000)], 'issues') }),
+    reply({ prs: page([arrival(6, 1500)]), issues: page() }),
+    reply({
+      prs: page([later, ready, arrival(1, 3500, { headRefOid: 'b'.repeat(40) })], 'above'),
+      issues: page([arrival(3, 3500), arrival(2, 2000)], 'ties'),
+    }),
+    reply({ prs: page([arrival(7, 2000)], 'ties'), issues: page([arrival(8, 2000)]) }),
+    reply({ prs: page([arrival(9, 2000), arrival(6, 1500)], 'older') }),
+  ]);
+  const firstRead = await read();
+  const main = await read({ scan: firstRead.scan });
+  assert.equal(main.scan?.positions.prs.phase, 'overlap');
+  const overlap = await read({ scan: main.scan });
+  assert.equal(overlap.scan?.positions.prs.after, 'above');
+  const ties = await read({ scan: overlap.scan });
+  assert.equal(ties.scan?.positions.issues.phase, 'done');
+  const result = await read({ scan: ties.scan });
+  assert.equal(result.scan, undefined);
+  assert.deepEqual(result.gaps, []);
+  assert.deepEqual(
+    result.prs.map((i) => i.number),
+    [1, 6, 4, 7, 9],
+  );
+  assert.deepEqual(
+    result.issues.map((i) => i.number),
+    [2, 3, 8],
+  );
+  assert.equal(result.prs[0].head, 'b'.repeat(40));
+  assert.equal(result.prs[0].fetchedAt, 5200);
+  assert.equal(result.prs[2].event, 'ready-1800');
+  assert.equal(result.prs[2].at, 4000);
+  assert.equal(result.prs[2].arrivalAt, 1800);
+  assert.ok(calls[1].includes('prs=scan'));
+  assert.ok(!calls[2].includes('prs=scan'));
+  assert.ok(calls[3].includes('issues=ties'));
+  assert.doesNotMatch(calls[4].join(' '), /issues: issues/);
+});
+
+test('bounded restart after cursor loop, missing readiness stops that feed until a fresh scan', async () => {
+  const pr = node(1, { createdAt: iso(1000), updatedAt: iso(2000) });
+  const { read, calls } = resumable([
+    reply({ prs: page([pr], 'loop'), issues: page() }),
+    reply({ prs: page([pr], 'loop') }),
+    reply({ prs: page([{ ...pr, createdAt: iso(5), timelineItems: null }]) }),
+  ]);
+  const bad = await read({}, 6);
+  assert.equal(bad.scan?.stopped, false);
+  assert.equal(bad.requests, 2);
+  const failed = await read({ scan: bad.scan });
+  assert.equal(failed.scan?.stopped, true);
+  assert.deepEqual(failed.gaps, ['prs:fresh-scan-required']);
+  assert.equal(failed.prs.length, 1);
+  assert.ok(!calls[2].includes('prs=loop'));
+  await assert.rejects(read({ scan: failed.scan }));
+  assert.equal(calls.length, 3);
+});
+
+test('six discovery requests per continuation, refresh is a single budgeted typed lookup', async () => {
+  const responses = Array.from({ length: 7 }, (_, i) =>
+    reply({
+      prs: page([node(i + 1, { createdAt: iso(1500), updatedAt: iso(2000) })], String(i)),
+      issues: page(),
+    }),
+  );
+  const { read, state } = resumable(responses);
+  const scan = await read({}, 30);
+  assert.equal(scan.requests, 6);
+  assert.deepEqual(scan.gaps, ['prs:budget']);
+  assert.equal((await read({ scan: scan.scan })).requests, 1);
+  assert.equal(state.calls.length, 7);
+  const refresh = [
+    { kind: 'pr' as const, number: 10 },
+    { kind: 'issue' as const, number: 2 },
+  ];
+  const batch = resumable([
+    reply({ item0: node(10, { state: 'CLOSED' }), item1: node(2, { state: 'OPEN' }) }),
+  ]);
+  const data = await batch.read({ refresh });
+  assert.equal(data.requests, 1);
+  assert.equal(data.prs[0].open, false);
+  assert.equal(data.issues[0].open, true);
+  assert.equal(data.issues[0].fetchedAt, 5000);
+  assert.match(batch.calls[0].join(' '), /pullRequest\(number:10\).*issue\(number:2\)/s);
+  await assert.rejects(batch.read({ refresh: Array(51).fill(refresh[0]) }));
+  assert.equal(batch.calls.length, 1);
+});
+
+test('a second ready transition after cutoff cannot hide an earlier ready arrival', async () => {
+  const old = (times: number[]) =>
+    node(3, {
+      createdAt: iso(100),
+      updatedAt: iso(8000),
+      timelineItems: {
+        pageInfo: { hasPreviousPage: true },
+        nodes: times.map((t) => ({ createdAt: iso(t) })),
+      },
+    });
+  const result = await resumable([reply({ prs: page([old([1800, 3100])]), issues: page() })]).read();
+  assert.equal(result.prs[0].event, 'ready-1800');
+  const missing = await resumable([reply({ prs: page([old([3100, 3300])]), issues: page() })]).read();
+  assert.deepEqual(missing.gaps, ['prs:incomplete']);
+});
+
+test('contradictory creation evidence in overlap cannot replace a known arrival', async () => {
+  const first = node(4, { createdAt: iso(1200), updatedAt: iso(2000) });
+  const { read } = resumable([
+    reply({ prs: page([first], 'more'), issues: page() }),
+    reply({ prs: page() }),
+    reply({ prs: page([{ ...first, createdAt: iso(1300), updatedAt: iso(3000) }]) }),
+  ]);
+  const result = await read({}, 6);
+  assert.deepEqual(result.gaps, ['prs:incomplete']);
+  assert.equal(result.scan?.rows[0].event, 'created-1200');
+});
+
+test('301 items per feed with tied seconds survive a checkpoint and complete the overlap pass', async () => {
+  const responses = Array.from({ length: 7 }, (_, i) => {
+    const rows = (offset: number) =>
+      page(
+        Array.from({ length: i === 6 ? 1 : 50 }, (_, j) =>
+          node(offset + i * 50 + j + 1, { createdAt: iso(1100), updatedAt: iso(1700) }),
+        ),
+        i === 6 ? null : 'p' + i,
+      );
+    return reply({ prs: rows(0), issues: rows(400) });
+  });
+  const { read } = resumable([...responses, responses[0]]);
+  const first = await read({}, 6);
+  assert.ok(first.scan);
+  assert.equal(first.requests, 6);
+  const next = await read({ scan: first.scan }, 6);
+  assert.deepEqual(next.gaps, []);
+  assert.equal(new Set(next.prs.map((i) => i.number)).size, 301);
+  assert.equal(new Set(next.issues.map((i) => i.number)).size, 301);
+  assert.equal(next.requests, 2);
+});

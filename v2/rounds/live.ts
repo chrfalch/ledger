@@ -1,16 +1,16 @@
 import { withObserverState } from '../follow/observer-state.js';
 import type { Sources } from '../server/changes.js';
-import { discoverWithBudget, type Discovery } from './discovery.js';
+import { discoverWithBudget, type Discovery, type ReadOptions, type Scan } from './discovery.js';
 import { inventory } from './inventory.js';
 
-type Discover = (repo: string, since: number, until: number) => Promise<Discovery>;
+type Discover = (repo: string, since: number, until: number, options?: ReadOptions) => Promise<Discovery>;
 
 // Budget bookkeeping is the only durable side effect. No round checkpoint,
 // follow registration, workflow save or change receipt is created here.
 export function hostDiscovery(inbox: string, transport?: (args: string[]) => Promise<string>): Discover {
-  return (repo, since, until) =>
+  return (repo, since, until, options) =>
     withObserverState(inbox, ({ budget }, persist) =>
-      discoverWithBudget(repo, since, until, 6, budget, persist, transport),
+      discoverWithBudget(repo, since, until, 6, budget, persist, transport, undefined, options),
     );
 }
 
@@ -33,7 +33,7 @@ export function previewService(sources: Sources, discover: Discover, clock = Dat
       .find((s) => s.id === space)
       ?.repositories?.some((r) => r.toLowerCase() === repo);
 
-  return async (space: string, query: string, includeUpdates = false) => {
+  return async (space: string, query: string, includeUpdates = false, options?: ReadOptions) => {
     const params = new URLSearchParams(query);
     const repo = params.get('repo')?.toLowerCase();
     const start = params.get('since') ?? '';
@@ -52,12 +52,15 @@ export function previewService(sources: Sources, discover: Discover, clock = Dat
     if (!registered(space, repo)) throw new PreviewError(404, 'Repository is not registered in this space');
     const key = repo + ':' + since;
     for (const [k, v] of cache) if (v.until > now || now - v.until >= 60_000) cache.delete(k);
-    let entry = cache.get(key);
+    let entry = includeUpdates ? undefined : cache.get(key);
     const cached = !!entry;
     if (!entry) {
-      if (cache.size >= 32) throw new PreviewError(429, 'Preview capacity reached. Try again in a minute.');
-      entry = { until: now, read: discover(repo, since, now) };
-      cache.set(key, entry);
+      if (!includeUpdates && cache.size >= 32)
+        throw new PreviewError(429, 'Preview capacity reached. Try again in a minute.');
+      const until = options?.scan?.until ?? now;
+      if (until > now) throw new PreviewError(409, 'Round cutoff is in the future');
+      entry = { until, read: discover(repo, since, until, includeUpdates ? (options ?? {}) : undefined) };
+      if (!includeUpdates) cache.set(key, entry);
     }
     let data: Discovery;
     try {
@@ -85,15 +88,18 @@ export function previewService(sources: Sources, discover: Discover, clock = Dat
       unknownAuthor: data.prs.filter((item) => !item.draft && item.external === null).length,
     };
     // Only a shared round includes older, already tracked PRs with a new update.
-    const updates = includeUpdates ? (data.updated ?? []).filter(i =>
-      links.get('pr:' + i.number)?.some(l => !l.passive)) : [];
-    const queue = [...data.prs, ...updates, ...data.issues]
-      .filter(
-        (item) =>
-          item.at >= since &&
-          item.at <= until &&
-          item.open &&
-          (item.kind === 'issue' || (item.external === true && item.draft === false)),
+    const updates = includeUpdates
+      ? (data.updated ?? []).filter((i) => links.get('pr:' + i.number)?.some((l) => !l.passive))
+      : [];
+    const targets = options?.refresh;
+    const queue = [...data.prs, ...(targets ? (data.updated ?? []) : updates), ...data.issues]
+      .filter((item) =>
+        targets
+          ? targets.some((t) => t.kind === item.kind && t.number === item.number)
+          : (item.arrivalAt ?? item.at) >= since &&
+            (item.arrivalAt ?? item.at) <= until &&
+            item.open &&
+            (item.kind === 'issue' || (item.external === true && item.draft === false)),
       )
       .sort((a, b) => a.at - b.at || a.number - b.number || a.kind.localeCompare(b.kind))
       .map((item) => {
@@ -114,6 +120,7 @@ export function previewService(sources: Sources, discover: Discover, clock = Dat
                   : 'new';
         return {
           ...item,
+          fetchedAt: item.fetchedAt ?? until,
           linked,
           references,
           reconciliation,
@@ -121,7 +128,24 @@ export function previewService(sources: Sources, discover: Discover, clock = Dat
           url: 'https://github.com/' + repo + (item.kind === 'pr' ? '/pull/' : '/issues/') + item.number,
         };
       });
+    // A board-only gap must not force a second traversal or lose the
+    // final page. Resume with the same observations and rejoin locally.
+    let scan: Scan | undefined = data.scan;
+    if (includeUpdates && !targets && gaps.size && !data.gaps.length && data.repoId) {
+      const done = { phase: 'done' as const, oldest: since, cursors: [], restarted: false };
+      scan = {
+        repo,
+        repoId: data.repoId,
+        since,
+        until,
+        gaps: [...gaps],
+        stopped: false,
+        positions: { prs: done, issues: done },
+        rows: [...data.prs, ...data.issues, ...(data.updated ?? [])],
+      };
+    }
     return {
+      ...(scan ? { scan } : {}),
       authority: 'none',
       space,
       repo,

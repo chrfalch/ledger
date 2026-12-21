@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import type { Blueprint, Definition, Field, Revision } from '../procedures/types.js';
 import type { StepRule } from '../core/step.js';
 import { WorkflowGraph } from './WorkflowGraph';
@@ -87,12 +87,18 @@ export function WorkflowEditor({draft, definition, fields, busy, change, review}
     mutate(entry.step, entry.parent);
     change({...draft, plan});
   }
+  // Focus the new step in the same paint. A delayed frame can steal
+  // focus from the condition field when editing quickly on a phone.
+  const focusTitle = useRef(false);
+  useLayoutEffect(() => {
+    if (!focusTitle.current) return;
+    focusTitle.current = false;
+    field.current?.scrollIntoView({block:'center'});
+    field.current?.select();
+  }, [key]);
   function pick(next:string) {
+    focusTitle.current = next !== key;
     select(next);
-    requestAnimationFrame(() => {
-      field.current?.scrollIntoView({block:'center'});
-      field.current?.select();
-    });
   }
   function move(delta:number) {
     edit((_,group) => {

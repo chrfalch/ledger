@@ -1,16 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { SpaceView } from '../core/planning.js';
+import { findSubjects, subjectName, type SubjectRef } from '../search/reference.js';
 import { searchEntries } from '../search/search.js';
 import { Icon } from './icons';
 import './search.css';
 
 type SearchProps = {
   entries: SpaceView['entries'];
+  repositories: readonly string[];
   onPick: (id: string) => void;
+  onSubject: (subject: SubjectRef) => void;
   disabled: boolean;
 };
 
-export function Search({ entries, onPick, disabled }: SearchProps) {
+export function Search({ entries, repositories, onPick, onSubject, disabled }: SearchProps) {
   const [open, setOpen] = useState(false);
 
   useEffect(() => {
@@ -38,52 +41,63 @@ export function Search({ entries, onPick, disabled }: SearchProps) {
         <circle cx="10" cy="10" r="7" /><path d="m15 15 6 6" />
       </svg>
     </button>
-    {open && !disabled && <SearchDialog entries={entries} close={() => setOpen(false)} onPick={onPick} />}
+    {open && !disabled && <SearchDialog entries={entries} repositories={repositories} close={() => setOpen(false)}
+      onPick={onPick} onSubject={onSubject} />}
   </>;
 }
 
-function SearchDialog({ entries, close, onPick }: Omit<SearchProps, 'disabled'> & { close: () => void }) {
+function SearchDialog({ entries, repositories, close, onPick, onSubject }: Omit<SearchProps, 'disabled'> & { close: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [query, setQuery] = useState('');
   const [index, setIndex] = useState(0);
   const cards = useMemo(() => new Map(entries.map(({ item }) => [item.id, item])), [entries]);
   const results = useMemo(() => searchEntries(entries, query), [entries, query]);
-  const active = Math.min(index, results.length - 1);
+  // Exact references lead. Matching cards stay available below them.
+  const { subjects, unregistered } = useMemo(() => findSubjects(query, repositories), [query, repositories]);
+  const count = subjects.length + results.length;
+  const active = Math.min(index, count - 1);
 
   useEffect(() => { dialog.current?.showModal(); }, []);
   useEffect(() => {
     dialog.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
-  }, [active, results]);
+  }, [active, results, subjects]);
 
-  function pick(id: string) {
+  function pick(at: number) {
     dialog.current?.close();
     close();
-    onPick(id);
+    if (at < subjects.length) onSubject(subjects[at]);
+    else onPick(results[at - subjects.length].id);
   }
 
   return <dialog ref={dialog} className="task-search" aria-label="Search tasks and ideas" onClose={close}>
     <div className="search-bar">
-      <input role="combobox" aria-label="Search tasks and ideas" placeholder="Search by title, ID or subtask"
+      <input role="combobox" aria-label="Search tasks and ideas" placeholder="Search by title, ID, subtask or PR"
         autoComplete="off" aria-controls="search-results" aria-expanded="true" aria-autocomplete="list"
         aria-activedescendant={active >= 0 ? 'result-' + active : undefined}
         value={query} onChange={event => { setQuery(event.target.value); setIndex(0); }}
         onKeyDown={event => {
-          if (!results.length || event.nativeEvent.isComposing) return;
+          if (!count || event.nativeEvent.isComposing) return;
           if (event.key === 'Enter') {
             event.preventDefault();
-            pick(results[active].id);
+            pick(active);
           } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
             event.preventDefault();
-            setIndex((active + (event.key === 'ArrowDown' ? 1 : -1) + results.length) % results.length);
+            setIndex((active + (event.key === 'ArrowDown' ? 1 : -1) + count) % count);
           }
         }} />
       <button aria-label="Close search" onClick={() => dialog.current?.close()}><Icon name="close" /></button>
     </div>
     <div id="search-results" role="listbox" aria-label="Search results">
-      {results.map(({ id, rowTitle }, i) => {
+      {subjects.map((subject, i) => <div role="option" key={subject.repo} id={'result-' + i}
+        aria-selected={active === i} onClick={() => pick(i)}>
+        <Icon name="activity" />
+        <div><strong>{subjectName(subject)}</strong><small>Reviews and on-call rounds</small></div>
+      </div>)}
+      {results.map(({ id, rowTitle }, index) => {
+        const i = subjects.length + index;
         const item = cards.get(id)!;
         return <div role="option" key={id} id={'result-' + i} className={item.kind}
-          aria-selected={active === i} onClick={() => pick(id)}>
+          aria-selected={active === i} onClick={() => pick(i)}>
           <Icon name={item.kind} />
           <div><strong>{item.title}</strong>
             {rowTitle && <p>Subtask · {rowTitle}</p>}
@@ -92,6 +106,6 @@ function SearchDialog({ entries, close, onPick }: Omit<SearchProps, 'disabled'> 
         </div>;
       })}
     </div>
-    {query.trim() && !results.length && <p role="status">No results found</p>}
+    {query.trim() && !count && <p role="status">{unregistered ? unregistered + ' is not registered in this space' : 'No results found'}</p>}
   </dialog>;
 }

@@ -361,6 +361,14 @@ function parsePositiveInt(raw: string, flag: string, max = Number.MAX_SAFE_INTEG
 
 export type LocalRunResult = { help: string } | { data: unknown };
 
+export function workflowOperator(env:NodeJS.ProcessEnv){
+  const operator=env.LEDGER_V2_WORKFLOW_OPERATOR;
+  if(operator && /^[0-9a-f]{64}$/.test(operator))return operator;
+  // Only disposable test callers inject an empty environment.
+  if(env!==process.env && Object.keys(env).length===0)return 'operator';
+  throw Error('Configure LEDGER_V2_WORKFLOW_OPERATOR in the trusted host wrapper');
+}
+
 export function runLocal(
   argv: string[],
   env: NodeJS.ProcessEnv = process.env,
@@ -433,6 +441,10 @@ export function runLocal(
       canvasUrlFlag = value;
       continue;
     }
+    if (!stopFlags && positionals[0]==='workflow' && ['--open','--limit','--cursor','--pr','--issue','--evidence'].includes(token)) {
+      positionals.push(token);
+      continue;
+    }
     if (!stopFlags && (token === '--limit' || token.startsWith('--limit='))) {
       if (limit !== undefined) throw Error('Duplicate --limit option');
       const value = token.startsWith('--limit=') ? token.slice('--limit='.length) : rest[++i];
@@ -486,7 +498,7 @@ export function runLocal(
     const store = PlanningStore.open(file);
     try {
       const space = resolveSpace(store, spaceOverride);
-      return { data: repeat(store, env.LEDGER_V2_WORKFLOW_OPERATOR ?? 'operator', space.id, input,
+      return { data: repeat(store, workflowOperator(env), space.id, input,
         'agent', links => observedPrs(join(dirname(file), 'pr-inbox.sqlite'), links)) };
     } finally { store.close(); }
   }

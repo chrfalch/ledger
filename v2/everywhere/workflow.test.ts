@@ -23,7 +23,37 @@ test('workflow discovery and preview parsing are offline and reject hidden confi
   assert.deepEqual(workflowArgs(['save', 'base']), { action: 'save', taskId: 'base' });
   const options = { id, includes: [confirm], fields: ['machine'] };
   assert.deepEqual(workflowArgs(['save', 'base', JSON.stringify(options)]), { action: 'save', taskId: 'base', ...options });
-  assert.deepEqual(workflowArgs(['start', id, '{}']), { action: 'start', id, inputs: {} });
+  assert.deepEqual(workflowArgs(['start', id, '{}']), { action: 'start', id, inputs: {}, resumeAware: true });
+  assert.deepEqual(workflowArgs(['start', id, '{}', '--confirm', confirm]), {
+    action: 'start', id, inputs: {}, resumeAware: true, confirm,
+  });
+  assert.deepEqual(workflowArgs(['runs']), { action: 'history' });
+  assert.deepEqual(workflowArgs(['runs', id]), { action: 'history', id });
+  assert.deepEqual(
+    workflowArgs(['runs', id, '--pr', '55849', '--open', '--cursor', 'eyJ0IjoxfQ', '--limit', '20']),
+    { action: 'history', id, pr: '55849', open: true, cursor: 'eyJ0IjoxfQ', limit: 20 },
+  );
+  assert.deepEqual(
+    workflowArgs(['runs', '--pr', 'https://github.com/expo/expo/pull/55849', '--limit', '100']),
+    { action: 'history', pr: 'https://github.com/expo/expo/pull/55849', limit: 100 },
+  );
+  assert.deepEqual(
+    workflowArgs(['runs', '--issue', 'expo/expo#42', '--open']),
+    { action: 'history', issue: 'expo/expo#42', open: true },
+  );
+  assert.deepEqual(
+    workflowArgs(['runs', '--issue', 'https://github.com/expo/expo/issues/42']),
+    { action: 'history', issue: 'https://github.com/expo/expo/issues/42' },
+  );
+  assert.deepEqual(workflowArgs(['run', id]), { action: 'run', id });
+  assert.deepEqual(workflowArgs(['versions', id]), { action: 'versions', id });
+  assert.deepEqual(workflowArgs(['versions', id, '--cursor', 'cur1', '--limit', '10']), {
+    action: 'versions', id, cursor: 'cur1', limit: 10,
+  });
+  assert.deepEqual(workflowArgs(['insights', id]), { action: 'insights', id });
+  assert.deepEqual(workflowArgs(['insights', id, '--evidence', confirm, '--cursor', 'cur2', '--limit', '5']), {
+    action: 'insights', id, evidence: confirm, cursor: 'cur2', limit: 5,
+  });
   const edit = { version: 2, plan: { key: 'base', title: 'Clean' }, rationale: 'Clarify', evidence: ['Request'], fields: [], expected: id };
   for (const action of ['propose', 'revise']) {
     assert.deepEqual(workflowArgs([action,id,JSON.stringify(edit)]), { action, id, ...edit });
@@ -44,6 +74,14 @@ test('workflow discovery and preview parsing are offline and reject hidden confi
     ['decide','task','-1','skip','Missing'], ['decide','task','1','apply',''],
     ['decide','task','0','apply','line\nbreak'], [...decision,'operator'],
     ['list'], ['history','a/b','a','b'], ['convert','a/b','a','b'], ['catalog', '--confirm', confirm], ['runs', id, '--confirm', confirm],
+    ['run'], ['run', id, 'extra'], ['run', id, '--confirm', confirm],
+    ['runs', id, '--pr', '1', '--issue', '2'], ['runs', id, '--pr', '0'],
+    ['runs', id, '--pr', 'https://github.com/expo/expo/issues/1'],
+    ['runs', id, '--issue', 'https://github.com/expo/expo/pull/1'],
+    ['runs', id, '--open', '--open'], ['runs', id, '--limit', '0'], ['runs', id, '--limit', '101'],
+    ['runs', id, '--cursor', '--limit'], ['runs', id, '--bogus'],
+    ['versions'], ['versions', id, '--confirm', confirm], ['versions', id, '--evidence', id], ['versions', id, '--limit', '0'],
+    ['insights'], ['insights', id, '--confirm', confirm], ['insights', id, '--open'], ['insights', id, '--limit', '101'],
     ['propose', 'a/b', 'a', 'b', 'review'], ['suggest', 'a/b', 'a', 'b', 'a/b#1', 'a'.repeat(40)],
     ['rollback', 'a/b', 'a', 'b', '0'], ['decide', 'a/b', 'a', 'b', 'ticket', 'OK'],
     ['save', 'base', JSON.stringify({ confirm })], ['save', 'base', '{"action":"retire"}'],
@@ -167,7 +205,16 @@ test('two signed installations share save and start previews with the host', asy
   const history = await two('runs', definition.id);
   assert.equal(history.runs.length, 1);
   assert.equal(history.runs[0].taskId, run.taskId);
-  assert.equal(history.versions.length, 1);
+  assert.equal(history.runs[0].runId, run.id);
+  assert.equal(history.versions, undefined);
+  assert.equal((await two('run', run.id)).run.plan.title, 'Clean mini');
+  assert.equal((await two('versions', definition.id)).versions.length, 1);
+  assert.deepEqual((await two('insights', definition.id)).insights, []);
+  const legacyRuns = await rawClients.get('one')!({ action: 'runs', id: definition.id });
+  assert.equal(legacyRuns.status, 200);
+  const legacyBody = await legacyRuns.json();
+  assert.equal(legacyBody.runs.length, 1);
+  assert.equal(legacyBody.versions.length, 1);
   const read = (id:string) => prefs('two','--space','sdk','reconcile',id);
   const original = await read(run.taskId);
   assert.deepEqual(original.step,rule);
@@ -192,6 +239,21 @@ test('two signed installations share save and start previews with the host', asy
   const fresh = await two('start',definition.id,inputs);
   const next = await one('start',definition.id,inputs,'--confirm',fresh.digest);
   assert.equal((await read(next.run.taskId)).stepState.status,'pending');
+  const page1 = await two('runs', definition.id, '--limit', '1');
+  assert.equal(page1.runs.length, 1);
+  assert.equal(page1.runs[0].runId, next.run.id);
+  assert.ok(page1.next);
+  const page2 = await two('runs', definition.id, '--limit', '1', '--cursor', page1.next);
+  assert.equal(page2.runs.length, 1);
+  assert.equal(page2.runs[0].runId, run.id);
+  const openOnly = await two('runs', definition.id, '--open');
+  assert.deepEqual(openOnly.runs.map((r: { runId: string }) => r.runId), [next.run.id]);
+  const localPage = runLocal([file, '--space', 'sdk', 'workflow', 'runs', definition.id, '--open', '--limit', '1'], {});
+  assert.ok('data' in localPage);
+  assert.deepEqual(
+    (localPage.data as { runs: { runId: string }[] }).runs.map(r => r.runId),
+    [next.run.id],
+  );
   const reviewer = JSON.stringify({reviewerRepo:'team/project',fields:['repo','pr','head']});
   store.createAndPlace(
     { action: 'create', operation: 'create-review', id: 'review', kind: 'task', title: 'Inspect {{pr}}' },
@@ -210,23 +272,36 @@ test('two signed installations share save and start previews with the host', asy
     rationale: 'Clarify the first step', evidence: ['Operator feedback'],
   };
   await one('propose', reviewerId, JSON.stringify(revision));
-  const pending = await two('runs', reviewerId);
+  const pending = await two('versions', reviewerId);
   assert.equal(pending.proposals.length, 1);
   assert.equal(pending.versions.length, 1);
-  assert.deepEqual(pending.insights, []);
+  assert.deepEqual((await two('insights', reviewerId)).insights, []);
   await assert.rejects(two('dismiss', reviewerId, '1', '0'.repeat(64)), /draft changed/);
   await two('dismiss', reviewerId, '1', pending.proposals[0].digest);
-  assert.deepEqual((await one('runs', reviewerId)).proposals, []);
+  assert.deepEqual((await one('versions', reviewerId)).proposals, []);
   const changes = ['revise', reviewerId, JSON.stringify(revision)];
   const revised = await one(...changes);
   assert.deepEqual(runLocal([file,'--space','sdk','workflow',...changes],{}), {data:revised});
-  assert.equal((await two('runs', reviewerId)).versions.length, 1);
+  assert.equal((await two('versions', reviewerId)).versions.length, 1);
   await two(...changes, '--confirm', revised.digest);
-  const updated = await one('runs', reviewerId);
+  const updated = await one('versions', reviewerId);
   assert.equal(updated.versions[0].version, 2);
   assert.equal(updated.versions[0].reviewer.repo, 'team/project');
   assert.equal(updated.versions[0].plan.title, revision.plan.title);
-  assert.deepEqual(updated.runs, []);
+  assert.deepEqual((await one('runs', reviewerId)).runs, []);
+  assert.deepEqual(
+    await prefs('one', '--space', 'sdk', 'on-call-round', 'team/project', 'history', '--pr', '55849', '--limit', '20'),
+    { rounds: [] },
+  );
+  await assert.rejects(two('run', '0'.repeat(64)), /404/);
+  await assert.rejects(
+    two('runs', definition.id, '--cursor', Buffer.from('["wrong",0,0,0]').toString('base64url')),
+    /Invalid history page/,
+  );
+  await assert.rejects(
+    prefs('one', '--space', 'sdk', 'on-call-round', 'other/repo', 'history'),
+    /Invalid round scope/,
+  );
   writeFileSync(grant, '{}');
   await assert.rejects(two('catalog'), /403/);
   await assert.rejects(prefs('two', 'prefs', 'global', 'history'), /403/);

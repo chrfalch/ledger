@@ -25,14 +25,18 @@ deadline. New cards never expand scope automatically.
 ## Resume a repeatable run
 
 Use the authorised run root as the boundary. Check `--space SPACE workflow
-runs ID` for the pinned version, inputs and existing run task ID. For an
-on-call round honour `current.runTaskId`. Inspect that tree, reconcile
-unfinished steps and verify the live target before delegation. The source
-tree and later versions do not override the approved run. Never restart
-from the template to resume. An on-call `done` advances the queue only.
+runs [ID] --open` (or `--pr REF` / `--issue REF`) for active run summaries and
+`workflow run RUN_ID` for the pinned version, inputs and existing run task ID.
+For an on-call round honour `current.runTaskId`, or inspect past rounds with
+`on-call-round OWNER/REPO history` without disturbing an active round. Inspect
+that tree, reconcile unfinished steps and verify the live target before
+delegation. The source tree and later versions do not override the approved
+run. Never restart from the template to resume. An on-call `done` advances the
+queue only.
 
-At run handoff or when asked to improve a workflow, consult `schema workflow` and
-`workflow runs ID`. Use explicit feedback or recurring evidence from at
+At run handoff or when asked to improve a workflow, consult `schema workflow`,
+`workflow versions ID` (versions and pending drafts) and `workflow insights ID`
+(recurring patterns). Use explicit feedback or recurring evidence from at
 least two distinct current-version runs. Avoid repeated prompts. Preserve
 run boundaries and stage only private drafts via `workflow propose`.
 Show the exact `workflow revise` preview and obtain explicit approval

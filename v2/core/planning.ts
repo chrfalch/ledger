@@ -1,3 +1,5 @@
+import { RoundLog } from '../rounds/journal.js';
+import { RunIndex } from '../procedures/history.js';
 import { assertStepEditable, assertStepReport, decideStep, projectSteps, hasNewSkip, settleSkips, registerRun, validateStep, type StepRule, type StepState } from './step.js';
 import { applyOrder, readOrders, targetKey, validateOrders, type OrderCommand, type DeliveryStep } from './delivery-order.js';
 import { deliveryResolver } from './delivery-steps.js';
@@ -48,6 +50,7 @@ export type Dependency = DependencyEdge & { revision: number; removed?: never };
 export type RemovedDependency = DependencyEdge & { revision: number; removed: true };
 type SpaceEntry = {
   repeatableId?: string;
+  reviewSubject?: {trackingTaskId:string; runId:string; head:string; terminal:boolean; superseded:boolean};
   workflowRun?: boolean;
   stepState?: StepState;
   missingDependency?: boolean;
@@ -378,7 +381,21 @@ export class PlanningStore {
           this.#db.prepare('PRAGMA journal_mode=WAL').get()?.journal_mode !== 'wal')
         throw Error('Planning fixtures require SQLite WAL on local disk');
       this.#db.exec('PRAGMA synchronous=FULL');
-      if (!create) return;
+      this.#db.function('ledger_review_writer', () => 1);
+      if (!create) {
+        const index = this.runIndex();
+        if (!index.exists() && index.exists('repeatable_records')) this.#transaction(() => {
+          if (index.exists()) return;
+          // Runs from before conditional steps may predate the membership index.
+          const hasTasks=index.exists('workflow_run_tasks');
+          for (const row of this.#db.prepare("SELECT operator,id,body FROM repeatable_records WHERE kind='run'").all()) {
+            if (!hasTasks || !this.#db.prepare('SELECT 1 FROM workflow_run_tasks WHERE run=?').get(row.id))
+              registerRun(this.#db, String(row.operator), JSON.parse(String(row.body)));
+          }
+          index.migrate();
+        });
+        return;
+      }
       this.#transaction(() => {
         this.#db.exec(`
           PRAGMA application_id = 0x4c563250;
@@ -448,6 +465,12 @@ export class PlanningStore {
   // Scope every query to the authenticated operator. No definition or run
   // metadata is part of an ordinary board or cross-operator task read.
   // Board refreshes only need the current source markers, never whole trees.
+  roundLog() { return new RoundLog(this.#db); }
+  runIndex() { return new RunIndex(this.#db); }
+  workflowEntries(space: string, roots: string[], observe?: (links: PrLink[]) => Followed[]) {
+    return this.#view(space, false, observe, 'all', roots)?.entries ?? [];
+  }
+
   workflowSources(operator: string, space: string) {
     const sources = new Map<string, string>();
     if (!this.#db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='repeatable_records'").get()) return sources;
@@ -484,7 +507,11 @@ export class PlanningStore {
       operator TEXT NOT NULL, kind TEXT NOT NULL, owner TEXT NOT NULL, id TEXT NOT NULL, body TEXT NOT NULL,
       PRIMARY KEY(operator,kind,owner,id)) STRICT`);
     this.#db.prepare('INSERT INTO repeatable_records VALUES(?,?,?,?,?)').run(operator, kind, owner, id, JSON.stringify(value));
-    if (kind === 'run') registerRun(this.#db, operator, value as import('../procedures/types.js').Run);
+    if (kind === 'run') {
+      const run = value as import('../procedures/types.js').Run;
+      registerRun(this.#db, operator, run);
+      this.runIndex().insert(operator, run);
+    }
   }
 
   // Checkpoints share the planning transaction with approved task creation.
@@ -529,6 +556,7 @@ export class PlanningStore {
     this.#inTransaction = true;
     try {
       const result = execute();
+      if (!nested && mode === 'write') this.runIndex().flush(this);
       if (mode === 'preview') this.#db.exec(nested ? 'ROLLBACK TO command; RELEASE command' : 'ROLLBACK');
       else this.#db.exec(nested ? 'RELEASE command' : 'COMMIT');
       return result;
@@ -560,6 +588,7 @@ export class PlanningStore {
   applyNpmRequirement(command: NpmCommand) {
     return this.#transaction(() => {
       const result = applyNpmRequirement(this.#db, command);
+      this.runIndex().dirty(command.taskId);
       validateOrders(this.#db);
       graph.reconcileEdits(this.#db, null, id => this.#gates(id));
       return result;
@@ -573,6 +602,7 @@ export class PlanningStore {
   applyPrRequirement(command: PrCommand, verify?: Parameters<typeof applyPrRequirement>[2]) {
     return this.#transaction(() => {
       const receipt = applyPrRequirement(this.#db, command, verify);
+      this.runIndex().dirty(command.taskId);
       validateOrders(this.#db);
       graph.reconcileEdits(this.#db, null, id => this.#gates(id));
       return receipt;
@@ -1220,6 +1250,17 @@ export class PlanningStore {
       .map(row => ({ ...row, ...this.#spaceMetadata(row.id as string) }) as Space), 'read');
   }
 
+  trackingContext(spaceId: string, itemId: string) {
+    return this.#transaction(() => {
+      const placement = this.getPlacement(spaceId, itemId);
+      if (!placement || 'removed' in placement) return;
+      const context = this.get(itemId)?.description?.context;
+      const reports = (recent(this.#db, spaceId, new Set([itemId])).get(itemId) ?? [])
+        .map(({ stage, note, at }) => ({ stage, note, at }));
+      return { context: context?.slice(0, 1000), reports };
+    }, 'read');
+  }
+
   reportHistory(spaceId: string, itemId: string) {
     return this.#transaction(() => {
       if (this.#archived(spaceId)) throw Error('Space removed');
@@ -1256,6 +1297,7 @@ export class PlanningStore {
       const before = this.#gates(spaceId);
       settleSkips(this.#db, view);
       writeCompletions(this.#db, changes);
+      for (const change of changes) this.runIndex().dirty(change.input.itemId);
       const after = graph.gates(this.#db, spaceId, () => view);
       graph.reportBatch(this.#db, spaceId, changes.map(change => change.input), before, after);
       return changes.length;
@@ -1298,6 +1340,7 @@ export class PlanningStore {
         (input.stage === 'Blocked' && input.note !== previous.note);
       const before = changed ? this.#gates(input.spaceId) : undefined;
       const revision = report(this.#db, input);
+      this.runIndex().dirty(input.itemId);
       if (before && revision !== previous?.revision)
         graph.reported(this.#db, input, before, this.#gates(input.spaceId));
       return revision;
@@ -1346,7 +1389,7 @@ export class PlanningStore {
     return this.#transaction(() => this.#view(spaceId, true), 'read');
   }
 
-  #view(spaceId: string, pending = false, observe?: (links: PrLink[]) => Followed[], projection: 'canvas' | 'planning' | 'all' | 'journal' | 'structure' = 'canvas'): SpaceView | undefined {
+  #view(spaceId: string, pending = false, observe?: (links: PrLink[]) => Followed[], projection: 'canvas' | 'planning' | 'all' | 'journal' | 'structure' = 'canvas', roots?: string[]): SpaceView | undefined {
     if (this.#archived(spaceId)) return undefined;
     const activeRowFilter = this.#hasDetachedRows() ? ' AND r.id NOT IN (SELECT rowId FROM detached_rows)' : '';
     const rows = this.#db.prepare(`
@@ -1368,13 +1411,17 @@ export class PlanningStore {
               WHERE d.taskId=i.id AND (target.itemId IS NOT NULL OR d.removed=0)) AS dependencies
       FROM spaces s
       LEFT JOIN placements p ON p.spaceId=s.id AND p.removed=0
+        ${roots ? `AND p.itemId IN (WITH RECURSIVE selected(id) AS (
+          SELECT value FROM json_each(?) UNION SELECT childId FROM inline_rows JOIN selected ON parentId=selected.id WHERE childId IS NOT NULL
+          UNION SELECT dependsOn FROM dependencies JOIN selected ON taskId=selected.id WHERE removed=0
+        ) SELECT id FROM selected)` : ''}
       LEFT JOIN items i ON i.id=p.itemId
       LEFT JOIN inline_rows r ON r.parentId=i.id${activeRowFilter}
       LEFT JOIN inline_rows origin ON origin.childId=i.id
       LEFT JOIN placements child ON child.spaceId=s.id AND child.itemId=r.childId AND child.removed=0
       LEFT JOIN placements parent ON parent.spaceId=s.id AND parent.itemId=origin.parentId AND parent.removed=0
       WHERE s.id=? ORDER BY i.id, r.position
-    `).all(spaceId);
+    `).all(...(roots ? [JSON.stringify(roots), spaceId] : [spaceId]));
     const first = rows[0];
     if (!first) return undefined;
     const space: Space = { ...this.#spaceMetadata(spaceId), id: spaceId, title: first.spaceTitle as string, revision: first.spaceRevision as number };
@@ -1407,8 +1454,12 @@ export class PlanningStore {
       if (projection !== 'planning' && item.kind === 'task' && !visible.has(item.id)) delete item.description;
     }
     const reports = recent(this.#db, spaceId, new Set(entries.keys()));
-    const npm = hasNpmLinks(this.#db) ? readNpmRequirements(this.#db, spaceId).filter(link => !link.removed) : [];
+    const npm = hasNpmLinks(this.#db) ? readNpmRequirements(this.#db, spaceId).filter(link => !link.removed && entries.has(link.taskId)) : [];
     const requirements = readPrRequirements(this.#db, spaceId);
+    if (roots) {
+      requirements.links = requirements.links.filter(l => entries.has(l.taskId));
+      requirements.handoffs = requirements.handoffs.filter(l => entries.has(l.taskId));
+    }
     const hasDelivery = requirements.links.length || requirements.handoffs.length || npm.length;
     const records = hasDelivery ? observe?.(requirements.links) ?? [] : [];
     if (hasDelivery) {

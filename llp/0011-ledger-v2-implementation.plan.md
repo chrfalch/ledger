@@ -503,6 +503,20 @@ Follow [LLP 0018](0018-delivery-prerequisites.decision.md).
 4. Draw the relationships and show the next action on the canvas.
 5. Qualify the end-to-end release sequence, regressions and replay.
 
+#### B.21 · On-call rounds and review history
+
+Follow [LLP 0021](0021-on-call-rounds.plan.md). Extend B.15 and C.12–16.
+Deliver A–D first. Start C and B1 in parallel after A1. Review the grouping mockups before changing the board.
+
+- **B.21.A1** Index subjects and guard every reviewer launch.
+- **B.21.A2** Offer resume across rounds after A1 and B1.
+- **B.21.B1** Preserve decisions and pending links across cancellation.
+- **B.21.B2** Qualify resumable discovery against changing feeds.
+- **B.21.C** Page history and find exact PRs and issues from canvas and CLI.
+- **B.21.D** Group review attempts beneath their persistent tracking card.
+- **B.21.E** Design controlled iteration over discovered subjects.
+- **B.21.F** Distinguish expected skips from actionable feedback.
+
 ### C · Metering and workflow improvement
 
 - **C.1** collects real worker usage, including delegates and failed

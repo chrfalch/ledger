@@ -29,7 +29,35 @@ export type Definition = {
   retired?: boolean;
   includes: { id: string; version: number; title: string }[];
 };
+export type Subject = { repoId: string; number: number; trackingTaskId?: string; roundId?: string };
+export type RunSummary = {
+  runId: string;
+  taskId: string;
+  definitionId: string;
+  version: number;
+  startedAt: string;
+  stage: string;
+  title: string;
+  terminal: boolean;
+  superseded: boolean;
+  updatedAt: string;
+  repo?: string;
+  number?: number;
+  head?: string;
+  roundId?: string;
+  trackingTaskId?: string;
+  unverified?: boolean;
+};
+export type Page = { cursor?: string; limit?: number };
+export type HistoryRequest = Page & {
+  action: 'history';
+  id?: string;
+  pr?: string;
+  issue?: string;
+  open?: boolean;
+};
 export type Run = {
+  subject?: Subject;
   id: string;
   definitionId: string;
   version: number;
@@ -41,7 +69,7 @@ export type Run = {
   stage?: string;
   plan: Blueprint;
 };
-export type Insight = { key: string; summary: string; runIds: string[] };
+export type Insight = { evidence?: string; count?: number; key: string; summary: string; runIds: string[] };
 export type Revision = {
   id: string;
   version: number;
@@ -54,16 +82,29 @@ export type Revision = {
 export type Proposal = Omit<Revision, 'expected'> & { digest: string };
 export type Change =
   | ({ action: 'revise' } & Revision)
-  | { action: 'save'; taskId: string; id?: string; fields?: Field[]; includes?: string[]; reviewerRepo?: string }
+  | {
+      action: 'save';
+      taskId: string;
+      id?: string;
+      fields?: Field[];
+      includes?: string[];
+      reviewerRepo?: string;
+    }
   | { action: 'copy' | 'retire'; id: string }
-  | { action: 'start'; id: string; inputs: Binding };
+  | { action: 'start'; id: string; inputs: Binding; resumeAware?: boolean };
 export type RepeatRequest =
+  | HistoryRequest
+  | { action: 'run'; id: string }
+  | ({ action: 'versions'; id: string } & Page)
+  | ({ action: 'insights'; id: string; evidence?: string } & Page)
+  | ({ action: 'round-history'; repo: string; pr?: number; issue?: number; roundId?: string } & Page)
   | ({ action: 'propose' } & Revision)
   | { action: 'dismiss'; id: string; version: number; expected: string }
   | { action: 'catalog' }
   | { action: 'runs'; id: string }
   | (Change & { confirm?: string });
 export type Preview = {
+  resume?: RunSummary;
   digest: string;
   definition: Definition;
   previous?: Definition;

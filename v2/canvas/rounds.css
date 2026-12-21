@@ -1,0 +1,32 @@
+.workflows .run-row { padding: 0; gap: 0; }
+.workflows .run-row > .workflow-row { border: none; background: none; width: 100%; justify-content: stretch; }
+.workflows .run-row > p { padding: 0 14px 8px; }
+.run-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 4px 8px;
+  padding: 0 14px 8px;
+}
+.run-actions > details { flex: 1 1 140px; min-width: 0; }
+.run-actions > details[open] { flex-basis: 100%; }
+.run-actions > small { align-self: center; }
+.workflows code { overflow-wrap: anywhere; font-size: 12px; }
+.workflows h4 { margin: 0; font-size: 13px; color: var(--muted); }
+.history-pager { display: grid; gap: 8px; justify-items: start; }
+.history-lookup label { display: grid; gap: 4px; }
+
+.round-row {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-muted);
+  padding: 4px 14px;
+}
+.round-row > summary { min-height: 44px; }
+.round-row > summary > span { display: block; color: var(--muted); font-size: 13px; font-weight: 450; }
+.round-row > summary strong { color: var(--text); }
+.workflows ol.round-events { list-style: none; padding: 0; line-height: 1.4; }
+.round-events li { display: flex; align-items: center; gap: 4px; padding: 8px 0; border-top: 1px solid var(--border); }
+.round-events li > span { flex: 1; min-width: 0; }
+.round-events small { display: block; }
+.run-examples { display: flex; flex-wrap: wrap; gap: 4px; }

@@ -1,6 +1,7 @@
 import type { Target } from '../core/delivery-order.js';
 import type { DisplayGraph, DisplayNode } from './displayGraph.js';
 import { cardLlps, cardRepository, deliveryRole, externalHeight, externalId, flowSummary, pullSize, type ExternalNode } from './flowContent.js';
+import { historyHeight } from './reviewGroups.js';
 import { structure, type CardBox } from './groups.js';
 import { checklistHeight, width } from './layout.js';
 
@@ -29,7 +30,7 @@ export function projectGraph(cards: CardBox[], external: ExternalNode[],
     const { id, parentId, kind } = entry.item;
     if (parentId && byId.has(parentId)) owner.set(id, parentId);
     entry.rows?.forEach((row, index) => { if (row.childId) order.set(row.childId, index); });
-    const references = cardLlps(entry)?.length ? 32 : 0;
+    const references = (cardLlps(entry)?.length ? 32 : 0) + historyHeight(entry);
     const group = groups.has(id);
     const top = header(id);
     const h = height === 52 ? 76 + (cardRepository(entry) ? 22 : 0) : kind === 'idea' ? height : 94 + references +

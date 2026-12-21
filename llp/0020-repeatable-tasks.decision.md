@@ -19,7 +19,9 @@ confers no access or authority. Copy locally before customising an inherited
 definition. A move changes discovery, never the contents of an old run.
 Retire a definition without erasing its history.
 
-Start creates a fresh ordinary tree in the caller's space. Reset progress,
+For a new attempt, create a fresh ordinary tree in the caller’s space.
+Check for a resumable reviewer attempt first under the proposed SDK
+review lifecycle below. For fresh tasks reset progress,
 approvals, worker state and live external links. Remap internal prerequisites
 and checklists. Refuse ambiguous external dependencies. Pin inputs and the
 expanded plan, including referenced workflow versions, at creation. Reject
@@ -156,3 +158,9 @@ of the current definition version. Surface evidence in workflow history,
 without polling, startup reads or interrupting the operator. Keep evidence
 separate from instructions. A repeated skip does not mean a safety check
 can be removed. Avoid repeating a dismissed suggestion without new evidence.
+
+## SDK review lifecycle
+
+[LLP 0021](0021-on-call-rounds.plan.md) proposes a scoped resume check for
+SDK reviews, durable round history and bounded evidence reads. Only workflows without a reviewer
+binding always start fresh. Direct reviewer starts share the round guard. A review may span several rounds.

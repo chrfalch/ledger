@@ -1,0 +1,242 @@
+import type { DatabaseSync } from 'node:sqlite';
+import type { PlanningStore } from '../core/planning.js';
+import { digest } from './preview.js';
+
+type Subject = {
+  kind: 'pr' | 'issue';
+  number: number;
+  taskId?: string;
+  runTaskId?: string;
+  runId?: string;
+  head?: string;
+};
+type Header = {
+  roundId: string;
+  repoId: string;
+  since: number;
+  until: number;
+  plan: { definitionId: string | null; version: number };
+  queue: Subject[];
+};
+export const stableScope = (operator: string, space: string, id: string) =>
+  JSON.stringify([operator, space, 'github.com', id]);
+const iso = (at: number) => new Date(at).toISOString();
+type Query = { repo: string; pr?: number; issue?: number; roundId?: string; limit?: number; cursor?: string };
+
+// Call mutators from the same planning transaction as the checkpoint and
+// any task writes. Reads also work on unmigrated, read-only stores.
+export class RoundLog {
+  constructor(private db: DatabaseSync) {}
+  private exists() {
+    return !!this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='round_sessions'").get();
+  }
+  open(scope: string, r: Header, at: number, origin: 'open' | 'import' = 'open') {
+    this.db.exec(`
+ CREATE TRIGGER IF NOT EXISTS guard_round_writer BEFORE INSERT ON on_call_rounds
+ BEGIN SELECT ledger_review_writer(); END;
+ CREATE TABLE IF NOT EXISTS round_sessions (
+ seq INTEGER PRIMARY KEY, scope TEXT NOT NULL, roundId TEXT UNIQUE NOT NULL, repoId TEXT NOT NULL,
+ since INTEGER NOT NULL, until INTEGER NOT NULL, startedAt INTEGER NOT NULL,
+ definitionId TEXT, version INTEGER NOT NULL, status TEXT NOT NULL,
+ prs INTEGER NOT NULL, issues INTEGER NOT NULL, handoffs INTEGER DEFAULT 0, events INTEGER DEFAULT 0
+ ) STRICT;
+ CREATE INDEX IF NOT EXISTS round_scope ON round_sessions(scope,startedAt DESC,roundId DESC);
+ CREATE UNIQUE INDEX IF NOT EXISTS round_active ON round_sessions(scope) WHERE status='active';
+ CREATE TABLE IF NOT EXISTS round_events (
+ id INTEGER PRIMARY KEY, roundId TEXT NOT NULL, at INTEGER NOT NULL, kind TEXT NOT NULL,
+ subjectKind TEXT, number INTEGER, taskId TEXT, runId TEXT, head TEXT, outcome TEXT
+ ) STRICT;
+ CREATE INDEX IF NOT EXISTS round_event_page ON round_events(roundId,id);
+ CREATE INDEX IF NOT EXISTS round_subject ON round_events(subjectKind,number,roundId);
+ `);
+    const prs = r.queue.filter((i) => i.kind === 'pr').length;
+    this.db
+      .prepare(
+        "INSERT INTO round_sessions(scope,roundId,repoId,since,until,startedAt,definitionId,version,status,prs,issues) VALUES(?,?,?,?,?,?,?,?,'active',?,?)",
+      )
+      .run(
+        scope,
+        r.roundId,
+        r.repoId,
+        r.since,
+        r.until,
+        at,
+        r.plan.definitionId,
+        r.plan.version,
+        prs,
+        r.queue.length - prs,
+      );
+    this.append(r.roundId, at, origin);
+    for (const i of r.queue) this.append(r.roundId, at, 'discover', i);
+  }
+  append(roundId: string, at: number, kind: string, i?: Subject, outcome?: string) {
+    const closure = kind === 'cancel' || kind === 'finish';
+    const fields = [
+      roundId,
+      at,
+      kind,
+      i?.kind ?? null,
+      i?.number ?? null,
+      i?.runTaskId ?? i?.taskId ?? null,
+      i?.runId ?? null,
+      i?.head ?? null,
+      outcome ?? null,
+    ];
+    if (Buffer.byteLength(JSON.stringify(fields)) > 1900) throw Error('Round event too large');
+    const result = this.db
+      .prepare(
+        "UPDATE round_sessions SET events=events+1,status=?,handoffs=handoffs+? WHERE roundId=? AND status='active' AND events<?",
+      )
+      .run(
+        closure ? (kind === 'cancel' ? 'cancelled' : 'finished') : 'active',
+        Number(kind === 'done' && outcome === 'handoff'),
+        roundId,
+        closure ? 10000 : 9999,
+      );
+    if (!result.changes) throw Error('Round event limit reached. Cancel and reopen.');
+    this.db
+      .prepare(
+        'INSERT INTO round_events(roundId,at,kind,subjectKind,number,taskId,runId,head,outcome) VALUES(?,?,?,?,?,?,?,?,?)',
+      )
+      .run(...fields);
+  }
+  history(scope: string, q: Query) {
+    const { limit = 20, pr, issue, roundId, cursor } = q;
+    if (
+      !Number.isSafeInteger(limit) ||
+      limit < 1 ||
+      limit > 100 ||
+      (pr !== undefined && issue !== undefined) ||
+      [pr, issue].some((n) => n !== undefined && (!Number.isSafeInteger(n) || n < 1)) ||
+      (roundId !== undefined && (typeof roundId !== 'string' || !roundId)) ||
+      (cursor !== undefined && (typeof cursor !== 'string' || !cursor || cursor.length > 1024))
+    )
+      throw Error('Invalid round history query');
+    if (!this.exists()) return { rounds: [] };
+    const binding = digest([scope, q.repo, pr, issue, roundId]);
+    let high = Number(
+      this.db
+        .prepare(roundId ? 'SELECT max(id) n FROM round_events' : 'SELECT max(seq) n FROM round_sessions')
+        .get()?.n,
+    );
+    let time = Number.MAX_SAFE_INTEGER,
+      key = '';
+    if (cursor) {
+      const page = JSON.parse(Buffer.from(cursor, 'base64url').toString());
+      if (
+        page.binding !== binding ||
+        !Number.isSafeInteger(page.high) ||
+        !Number.isSafeInteger(page.time) ||
+        typeof page.key !== 'string' ||
+        page.high > high
+      )
+        throw Error('Invalid history cursor');
+      ({ high, time, key } = page);
+    }
+    const encode = (time: number, key: string) =>
+      Buffer.from(JSON.stringify({ binding, high, time, key })).toString('base64url');
+    const kind = pr ? 'pr' : issue ? 'issue' : null;
+    const runs = this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='run_summary'").get();
+    const outstanding = runs
+      ? `(SELECT count(*) FROM round_events h LEFT JOIN run_summary r ON h.runId=r.run
+      WHERE h.roundId=s.roundId AND h.kind='done' AND h.outcome='handoff' AND coalesce(r.terminal,0)=0)`
+      : 'handoffs';
+    const decision =
+      kind && !roundId
+        ? `(SELECT json_object('kind',e.kind,'outcome',e.outcome,'head',e.head,'taskId',e.taskId,'runId',e.runId)
+          FROM round_events e WHERE e.roundId=s.roundId AND e.subjectKind=? AND e.number=?
+          AND e.kind IN ('workflow','resume','adopt','rereview','skip','done','handoff','decline','carry','park')
+          ORDER BY e.id DESC LIMIT 1)`
+        : 'NULL';
+    const rows = this.db
+      .prepare(
+        `SELECT ${decision} AS decision,
+ EXISTS(SELECT 1 FROM round_events e WHERE e.roundId=s.roundId AND e.kind='import') AS imported,
+ (SELECT count(*) FROM round_events e WHERE e.roundId=s.roundId AND e.kind='handoff' AND e.subjectKind='issue') AS issueHandoffs,
+ roundId,repoId,since,until,startedAt,status,prs,issues,${outstanding} AS handoffs,definitionId,version
+ FROM round_sessions s WHERE scope=? AND ${roundId ? 'roundId=?' : 'seq<=? AND (startedAt,roundId)<(?,?)'}
+ ${kind ? 'AND EXISTS(SELECT 1 FROM round_events e WHERE e.roundId=s.roundId AND subjectKind=? AND number=?)' : ''}
+ ORDER BY startedAt DESC,roundId DESC LIMIT ?`,
+      )
+      .all(
+        ...(kind && !roundId ? [kind, (pr ?? issue)!] : []),
+        scope,
+        ...(roundId ? [roundId] : [high, time, key]),
+        ...(kind ? [kind, (pr ?? issue)!] : []),
+        limit + 1,
+      );
+    const rounds = rows.slice(0, limit).map((r) => ({
+      id: String(r.roundId),
+      roundId: String(r.roundId),
+      repoId: String(r.repoId),
+      status: String(r.status),
+      prs: Number(r.prs),
+      issues: Number(r.issues),
+      handoffs: Number(r.handoffs),
+      issueHandoffs: Number(r.issueHandoffs),
+      ...(r.decision ? { decision: JSON.parse(String(r.decision)) } : {}),
+      definitionId: r.definitionId,
+      version: Number(r.version),
+      since: iso(Number(r.since)),
+      until: iso(Number(r.until)),
+      ...(r.imported ? { importedAt: iso(Number(r.startedAt)) } : { startedAt: iso(Number(r.startedAt)) }),
+    }));
+    if (roundId && rows.length) {
+      const events = this.db
+        .prepare(
+          `SELECT id,at,kind,subjectKind,number,taskId,runId,head,outcome FROM round_events WHERE roundId=? AND id<=? AND id<? ${kind ? 'AND subjectKind=? AND number=?' : ''} ORDER BY id DESC LIMIT ?`,
+        )
+        .all(roundId, high, time, ...(kind ? [kind, (pr ?? issue)!] : []), limit + 1);
+      return {
+        rounds,
+        events: events.slice(0, limit).map((e) => ({
+          id: e.id,
+          kind: e.kind,
+          subjectKind: e.subjectKind,
+          number: e.number,
+          taskId: e.taskId,
+          runId: e.runId,
+          head: e.head,
+          outcome: e.outcome,
+          at: iso(Number(e.at)),
+        })),
+        next: events.length > limit ? encode(Number(events[limit - 1].id), '') : undefined,
+      };
+    }
+    return {
+      rounds,
+      next:
+        rows.length > limit
+          ? encode(Number(rows[limit - 1].startedAt), String(rows[limit - 1].roundId))
+          : undefined,
+    };
+  }
+}
+export function roundHistory(store: PlanningStore, operator: string, space: string, q: Query) {
+  if (
+    !operator ||
+    !q ||
+    !store
+      .listSpaces()
+      .find((s) => s.id === space)
+      ?.repositories?.some((r) => r.toLowerCase() === q.repo) ||
+    Object.keys(q).some((k) => !['repo', 'pr', 'issue', 'roundId', 'limit', 'cursor'].includes(k))
+  )
+    throw Error('Invalid round scope');
+  const alias = JSON.parse(store.roundCheckpoint(JSON.stringify([operator, space, q.repo])) ?? '{}');
+  if (!alias.repoId) return { rounds: [] };
+  const scope = stableScope(operator, space, alias.repoId);
+  if (store.roundCheckpoint(scope + ':alias') !== JSON.stringify(q.repo))
+    throw Error('Repository identity changed. Reconcile registration.');
+  const page = store.roundLog().history(scope, q);
+  if (!('events' in page) || !page.events) return page;
+  return {
+    ...page,
+    events: page.events.map((e) => {
+      const id = e.taskId;
+      if (typeof id !== 'string') return e;
+      const placement = store.getPlacement(space, id);
+      return placement && !('removed' in placement) ? { ...e, title: store.get(id)?.title.slice(0, 200) } : e;
+    }),
+  };
+}

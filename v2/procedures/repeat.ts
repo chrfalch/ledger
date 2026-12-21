@@ -1,3 +1,7 @@
+import { roundHistory } from '../rounds/journal.js';
+import { parseReference } from '../follow/reference.js';
+import { prSnapshot } from '../follow/merge.js';
+import type { Subject } from './types.js';
 import { insights, editedKeys } from './insights.js';
 import { revised, checkBase } from './revision.js';
 import type { Proposal } from './types.js';
@@ -39,8 +43,19 @@ function discover(store: PlanningStore, operator: string, space: string) {
 }
 
 export function markRepeatable(store: PlanningStore, operator: string, view: SpaceView) {
+  const roots = new Map(
+    store
+      .runIndex()
+      .groups(operator, view.space.id)
+      .map((r) => [r.taskId, r]),
+  );
   const sources = store.workflowSources(operator, view.space.id);
   for (const entry of view.entries) {
+    const review = roots.get(entry.item.id);
+    if (review?.trackingTaskId && review.head) {
+      const { trackingTaskId, runId, head, terminal, superseded } = review;
+      entry.reviewSubject = { trackingTaskId, runId, head, terminal, superseded };
+    }
     const id = sources.get(entry.item.id);
     if (id) entry.repeatableId = id;
   }
@@ -57,6 +72,15 @@ export function reviewerDefinition(store: PlanningStore, operator: string, space
   return matches.find((d) => d.spaceId === matches[0].spaceId && !d.retired) ?? matches[0];
 }
 
+export function lookupAttempt(
+  store: PlanningStore,
+  operator: string,
+  space: string,
+  key: { repoId: string; number: number; head: string },
+) {
+  return store.runIndex().match(operator, space, key.repoId, key.number, key.head);
+}
+
 function launch(
   store: PlanningStore,
   operator: string,
@@ -64,8 +88,19 @@ function launch(
   d: Definition,
   inputs: Binding,
   operation: string,
+  subject?: Subject,
 ) {
   const plan = bind(d, inputs);
+  if (d.reviewer) {
+    check(
+      subject && subject.repoId && subject.number === parseReference(inputs.pr!).number,
+      'Resolve PR identity first',
+    );
+    store.runIndex().assertResolved(operator, space, d.reviewer.repo, subject.repoId, subject.number);
+    const prior = lookupAttempt(store, operator, space, { ...subject, head: inputs.head! });
+    check(!prior?.superseded || prior.terminal, 'Reconcile superseded review before resuming');
+    if (prior && !prior.terminal) return store.runIndex().run(operator, space, prior.runId);
+  }
   const id = hash([operator, space, d.id, operation]);
   const keys: Record<string, string> = {};
   const taskId = instantiate(store, space, plan, 'run-' + id, keys);
@@ -78,6 +113,7 @@ function launch(
     keys,
     inputs,
     startedAt: Date.now(),
+    ...(subject && { subject }),
     plan,
   };
   store.appendWorkflow(operator, 'run', d.id, id, run);
@@ -94,21 +130,27 @@ export function startReviewer(
   version: number,
   inputs: { repo: string; pr: string; head: string },
   operation: string,
+  subject?: Subject,
 ) {
   const d = reviewerDefinition(store, operator, space, inputs.repo);
   check(d && !d.retired && d.id === id && d.version === version, 'Workflow changed. Cancel and reopen.');
-  return launch(store, operator, space, d, inputs, operation);
+  return launch(store, operator, space, d, inputs, operation, subject);
 }
 
-const revisionKeys = ['id','version','plan','fields','rationale','evidence','expected'];
+const revisionKeys = ['id', 'version', 'plan', 'fields', 'rationale', 'evidence', 'expected'];
 const allowed = {
   revise: revisionKeys,
   propose: revisionKeys,
-  dismiss: ['id','version','expected'],
+  dismiss: ['id', 'version', 'expected'],
   catalog: [],
   runs: ['id'],
+  history: ['id', 'pr', 'issue', 'open', 'cursor', 'limit'],
+  run: ['id'],
+  versions: ['id', 'cursor', 'limit'],
+  insights: ['id', 'cursor', 'limit', 'evidence'],
+  'round-history': ['repo', 'pr', 'issue', 'roundId', 'cursor', 'limit'],
   save: ['taskId', 'id', 'fields', 'includes', 'reviewerRepo'],
-  start: ['id', 'inputs'],
+  start: ['id', 'inputs', 'resumeAware'],
   copy: ['id'],
   retire: ['id'],
 };
@@ -117,10 +159,15 @@ function request(raw: unknown): RepeatRequest {
   const r = raw as RepeatRequest;
   check(typeof r.action === 'string' && Object.hasOwn(allowed, r.action));
   const keys: string[] = ['action', ...allowed[r.action]];
-  if (['save','revise','copy','retire','start'].includes(r.action)) keys.push('confirm');
+  if (['save', 'revise', 'copy', 'retire', 'start'].includes(r.action)) keys.push('confirm');
   check(Object.keys(r).every((k) => keys.includes(k)));
   if ('confirm' in r) check(typeof r.confirm === 'string' && /^[a-f0-9]{64}$/.test(r.confirm));
-  if (r.action !== 'catalog' && (r.action !== 'save' || 'id' in r))
+  if (r.action === 'start') check(r.resumeAware === undefined || r.resumeAware === true);
+  if (
+    r.action !== 'catalog' &&
+    r.action !== 'round-history' &&
+    ((r.action !== 'save' && r.action !== 'history') || 'id' in r)
+  )
     check(typeof r.id === 'string' && /^[a-f0-9]{64}$/.test(r.id));
   return r;
 }
@@ -152,9 +199,34 @@ export function repeat(
       if (raw) return JSON.parse(raw);
     }
     function findings(d: Definition, runs: Run[], entries: SpaceView['entries']) {
-      const hidden = new Set(store.workflowRecords(operator, 'dismissed', d.id + '/' + d.version)
-        .flatMap(body => JSON.parse(body) as string[]));
-      return insights(d, runs, entries).filter(finding => !hidden.has(hash(finding)));
+      const hidden = new Set(
+        store
+          .workflowRecords(operator, 'dismissed', d.id + '/' + d.version)
+          .flatMap((body) => JSON.parse(body) as string[]),
+      );
+      return insights(d, runs, entries).filter((finding) => !hidden.has(hash(finding)));
+    }
+    const index = store.runIndex();
+    if (r.action === 'round-history') {
+      const { action, ...query } = r;
+      return roundHistory(store, operator, space, query);
+    }
+    if (r.action === 'history') return index.history(operator, space, r, repos);
+    if (r.action === 'run') return { run: index.run(operator, space, r.id) };
+    if (r.action === 'versions') {
+      check(selected, 'Unknown workflow');
+      const draft = pending();
+      return { ...index.versions(operator, space, selected, r), draft, proposals: draft ? [draft] : [] };
+    }
+    if (r.action === 'insights') {
+      check(selected, 'Unknown workflow');
+      if (selected.spaceId !== space) return { insights: [] };
+      const hidden = new Set(
+        store
+          .workflowRecords(operator, 'dismissed', selected.id + '/' + selected.version)
+          .flatMap((b) => JSON.parse(b) as string[]),
+      );
+      return index.findings(operator, selected, r, hidden);
     }
     if (r.action === 'runs') {
       const local = history(r.id);
@@ -168,9 +240,14 @@ export function repeat(
         };
       });
       const draft = pending();
-      return { runs, ...(selected?.spaceId === space && {
-        insights: findings(selected, runs, [...live.values()]), proposals: draft ? [draft] : [],
-      }), versions: selected ? records<Definition>(store, operator, 'version', r.id).reverse() : [] };
+      return {
+        runs,
+        ...(selected?.spaceId === space && {
+          insights: findings(selected, runs, [...live.values()]),
+          proposals: draft ? [draft] : [],
+        }),
+        versions: selected ? records<Definition>(store, operator, 'version', r.id).reverse() : [],
+      };
     }
     if (r.action === 'propose' || r.action === 'dismiss') {
       check(selected && !selected.retired, 'Unknown workflow');
@@ -180,15 +257,32 @@ export function repeat(
       if (r.action === 'dismiss') {
         check(draft, 'Workflow draft changed. Reload history.');
         const changed = editedKeys(selected.plan, draft.plan);
-        const results = findings(selected, history(selected.id).reverse(), store.planningSnapshot(space, observe)!.entries);
-        const hidden = results.filter(i => changed.has(i.key)).map(hash);
-        if (hidden.length) store.appendWorkflow(operator, 'dismissed', selected.id + '/' + selected.version, draft.digest, hidden);
+        const results = findings(
+          selected,
+          history(selected.id).reverse(),
+          store.planningSnapshot(space, observe)!.entries,
+        );
+        const hidden = results.filter((i) => changed.has(i.key)).map(hash);
+        if (hidden.length)
+          store.appendWorkflow(
+            operator,
+            'dismissed',
+            selected.id + '/' + selected.version,
+            draft.digest,
+            hidden,
+          );
         store.setWorkflowDraft(operator, selected.id);
-        return { proposals: [], insights: results.filter(i => !changed.has(i.key)) };
+        return { proposals: [], insights: results.filter((i) => !changed.has(i.key)) };
       }
       const d = revised(store, selected, r);
-      const candidate: Proposal = { id: d.id, version: selected.version, plan: d.plan,
-        fields: d.fields, ...d.improvement!, digest: hash([randomUUID(), d]) };
+      const candidate: Proposal = {
+        id: d.id,
+        version: selected.version,
+        plan: d.plan,
+        fields: d.fields,
+        ...d.improvement!,
+        digest: hash([randomUUID(), d]),
+      };
       store.setWorkflowDraft(operator, selected.id, candidate);
       return { proposals: [candidate] };
     }
@@ -205,7 +299,7 @@ export function repeat(
         check((definition && selected !== undefined) || definition?.spaceId === space, 'Unknown workflow');
         return {
           definition,
-          run: receipt.run ? history(receipt.id).find((x) => x.id === receipt.run) : undefined,
+          run: receipt.run ? index.run(operator, space, receipt.run) : undefined,
         };
       }
     }
@@ -272,7 +366,10 @@ export function repeat(
       check(selected && selected.spaceId !== space, 'Expected an inherited workflow');
       if (selected.reviewer) {
         const scope = selected.reviewer;
-        check(!items.some((d) => d.spaceId === space && same(d.reviewer, scope)), 'Local reviewer already exists');
+        check(
+          !items.some((d) => d.spaceId === space && same(d.reviewer, scope)),
+          'Local reviewer already exists',
+        );
       }
       d = { ...selected, spaceId: space, spaceTitle: current.title, id: newId, version: 1 };
       delete d.sourceId;
@@ -291,20 +388,66 @@ export function repeat(
     }
     validateTemplate(d);
     const start = r.action === 'start';
-    const shown = start ? { ...d, plan: bind(d, r.inputs) } : d;
-    const last = start ? history(d.id).at(-1)?.id : undefined;
-    const digest = hash([intent, current.revision, shown, previous, last]);
+    let shown = start ? { ...d, plan: bind(d, r.inputs) } : d;
+    let subject: Subject | undefined;
+    let resume: ReturnType<typeof lookupAttempt>;
+    if (start && d.reviewer) {
+      const { repo, number } = parseReference(r.inputs.pr!);
+      const links = store
+        .readPrRequirements(space)
+        .links.filter((l) => !l.removed && l.pr.repo.toLowerCase() === repo && l.pr.number === number);
+      const alias = JSON.parse(store.roundCheckpoint(JSON.stringify([operator, space, repo])) ?? '{}').repoId;
+      const repoId = links[0]?.pr.repoId ?? alias;
+      check(
+        repoId && links.length <= 1 && (!alias || alias === repoId),
+        'Reconcile tracking link and repository identity first',
+      );
+      index.assertResolved(operator, space, repo, repoId, number);
+      const prior = lookupAttempt(store, operator, space, { repoId, number, head: r.inputs.head! });
+      check(!prior?.superseded || prior.terminal, 'Reconcile superseded review before resuming');
+      if (prior && !prior.terminal) {
+        check(r.resumeAware, 'Resume existing review ' + prior.runId + ' with an updated client');
+        resume = prior;
+        const original = index.run(operator, space, prior.runId);
+        shown = { ...d, id: original.definitionId, version: original.version, plan: original.plan };
+      } else {
+        const record = observe?.(links)?.find((rec) => rec.repoId === repoId && rec.number === number);
+        const snap = prSnapshot(record);
+        check(
+          snap.fresh && snap.state === 'open' && snap.head === r.inputs.head,
+          'Refresh the tracked PR and confirm its current head first',
+        );
+      }
+      subject = { repoId, number, trackingTaskId: links[0]?.taskId };
+    }
+    const last = start
+      ? index.history(operator, space, { action: 'history', id: d.id, limit: 1 }, repos).runs[0]?.runId
+      : undefined;
+    const digest = hash([intent, current.revision, shown, previous, last, subject, resume?.runId]);
     if (!confirm) {
-      if (start) store.preview(() => instantiate(store, space, shown.plan, 'preview-' + digest));
-      const notice = start
-        ? 'Creates fresh ordinary tasks in ' +
-          current.title +
-          '. Anyone with board access can read them. No execution or external actions are authorised.'
-        : 'Changes the private workflow library only. Existing tasks and runs stay unchanged. Live links, reports and permissions are never copied.';
-      return { digest, definition: shown, previous, notice, ...(start && { inputs: r.inputs }) } satisfies Preview;
+      if (start && !resume) store.preview(() => instantiate(store, space, shown.plan, 'preview-' + digest));
+      const notice = resume
+        ? 'Resume existing review ' +
+          resume.runId +
+          ' at version ' +
+          resume.version +
+          '. No new tasks or approvals.'
+        : start
+          ? 'Creates fresh ordinary tasks in ' +
+            current.title +
+            '. Anyone with board access can read them. No execution or external actions are authorised.'
+          : 'Changes the private workflow library only. Existing tasks and runs stay unchanged. Live links, reports and permissions are never copied.';
+      return {
+        digest,
+        definition: shown,
+        previous,
+        notice,
+        ...(resume && { resume }),
+        ...(start && { inputs: r.inputs }),
+      } satisfies Preview;
     }
     check(confirm === digest, 'Workflow changed. Preview again.');
-    const run = start ? launch(store, operator, space, d, r.inputs, digest) : undefined;
+    const run = start ? launch(store, operator, space, d, r.inputs, digest, subject) : undefined;
     if (!start) {
       store.appendWorkflow(operator, 'version', d.id, String(d.version), d);
       if (previous) store.setWorkflowDraft(operator, d.id);

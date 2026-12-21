@@ -9,8 +9,11 @@ import { Icon } from './icons';
 import { spaceChoices } from './spaceTree';
 import { Learning } from './Learning';
 import { Search } from './Search';
+import type { SubjectRef } from '../search/reference.js';
 import { SpaceUpdates, useChanges } from './Changes';
 import './topbar.css';
+
+const noRepositories: string[] = [];
 
 type Menu = 'spaces' | 'bookmarks' | 'state' | 'overflow' | 'add';
 
@@ -437,7 +440,7 @@ export function TopBar({
 }: TopBarProps) {
   const theme = useTheme();
   const activePath = space?.parentSpaceId ? spaceChoices(spaces).find(row => row.space.id === space.id)?.label : undefined;
-  const [learning, setLearning] = useState<{ space: string; workflows: boolean }>();
+  const [learning, setLearning] = useState<{ space: string; workflows: boolean; subject?: SubjectRef }>();
   const phone = useMediaQuery('(max-width: 680px)');
   const compact = useMediaQuery('(max-width: 820px)');
   const [openMenu, setOpenMenu] = useState<Menu | null>(null);
@@ -571,7 +574,9 @@ export function TopBar({
             <Search
               key={space.id}
               entries={entries}
+              repositories={space.repositories ?? noRepositories}
               onPick={onVisit}
+              onSubject={subject => setLearning({ space: space.id, workflows: true, subject })}
               disabled={disabled || gesturing || panelOpen}
             />
           </div>
@@ -887,7 +892,7 @@ export function TopBar({
           </div>
         </TopBarOverlay>
       )}
-      {space && learning?.space === space.id && <Learning workflows={learning.workflows} spaceId={space.id} repositories={space.repositories ?? []} close={(id, changed) => {
+      {space && learning?.space === space.id && <Learning workflows={learning.workflows} subject={learning.subject} spaceId={space.id} repositories={space.repositories ?? []} close={(id, changed) => {
         setLearning(undefined);
         if (id || changed) onWorkflow(id);
         overflowButton.current?.focus({ preventScroll: true });

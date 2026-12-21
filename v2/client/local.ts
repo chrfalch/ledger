@@ -1,6 +1,7 @@
 import { session } from '../rounds/session.js';
 import { dirname, join } from 'node:path';
-import { runLocal, resolveSpace } from './workspace.js';
+import { repeat } from '../procedures/repeat.js';
+import { runLocal, resolveSpace, workflowOperator } from './workspace.js';
 import { PlanningStore } from '../core/planning.js';
 import { roundArgs } from '../everywhere/client.mjs';
 import { hostDiscovery, previewService } from '../rounds/live.js';
@@ -14,10 +15,12 @@ async function localPreview(argv: string[]) {
   const store = 'action' in request ? PlanningStore.open(file) : PlanningStore.openReadOnly(file);
   try {
     const space = resolveSpace(store, target);
+    if ('action' in request && request.action==='round-history')
+      return {data:repeat(store,workflowOperator(process.env),space.id,request)};
     const sources = {store, inboxFile, workFile: join(dir, 'work-inbox.sqlite')};
     const preview = previewService(sources, hostDiscovery(inboxFile));
     if ('action' in request) return {data: await session(sources, preview,
-      process.env.LEDGER_V2_WORKFLOW_OPERATOR ?? 'operator', dir, space.id, request)};
+      workflowOperator(process.env), dir, space.id, request)};
     const {repo, since} = request;
     return { data: await preview(space.id, new URLSearchParams({repo, since: String(since)}).toString()) };
   } finally { store.close(); }

@@ -116,15 +116,30 @@ function evidence(db: DatabaseSync, entry: Entry, links: PrLink[], records: Foll
       identity: [l.name, l.version, l.integrity, l.revision],
     };
   }
-  const active = links.filter((l) => l.taskId === entry.item.id && !l.removed);
+  // A reviewer signal consumes the tracking card's evidence. It is not a
+  // delivery requirement and can never follow another head by accident.
+  const binding = db.prepare("SELECT 1 FROM sqlite_schema WHERE name='run_summary'").get()
+    ? db.prepare(`SELECT s.repoId,s.num,s.head,s.tracking,s.superseded FROM workflow_run_tasks t
+      JOIN run_summary s ON s.run=t.run WHERE t.task=? AND s.repoId IS NOT NULL`).get(entry.item.id)
+    : undefined;
+  let active = links.filter((l) => l.taskId === entry.item.id && !l.removed);
+  if (binding) {
+    if (binding.superseded || active.some(l => l.pr.repoId !== binding.repoId || l.pr.number !== binding.num))
+      return pending;
+    // A run launched before registration can use one later, unambiguous
+    // link in this space. Never substitute another card for a pinned one.
+    active = links.filter(l => !l.removed && (!binding.tracking || l.taskId === binding.tracking)
+      && l.pr.repoId === binding.repoId && l.pr.number === binding.num);
+  }
   if (active.length !== 1) return pending;
   const { pr, base, revision } = active[0];
   const matching = records.filter((r) => r.repoId === pr.repoId && r.number === pr.number);
   if (matching.length !== 1) return pending;
   const record = matching[0];
   const snap = prSnapshot(record);
-  if (!snap.fresh || !snap.base || (base && base !== snap.base)) return pending;
+  if (!snap.fresh || !snap.base || (binding && binding.head!==snap.head) || (base && base !== snap.base)) return pending;
   const identity = [pr.repoId, pr.number, snap.base, snap.head, revision];
+  if (binding && !binding.tracking) identity.push(active[0].taskId);
   const label = pr.repo + '#' + pr.number;
   if (signal === 'pr-merged' && snap.state === 'merged')
     return { decision: 'apply', reason: label + ' merged', identity };

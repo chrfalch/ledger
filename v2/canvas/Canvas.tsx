@@ -11,6 +11,7 @@ import {
   useReactFlow, useUpdateNodeInternals, useViewport, type Viewport, type Edge, type EdgeProps, type Node, type NodeProps,
 } from '@xyflow/react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { groupReviews, type DisplayEntry } from './reviewGroups';
 import { cardStates } from '../core/preferences.js';
 import { parallelActivity } from './parallel';
 import type { SpaceView, WorkerActivity } from '../core/planning.js';
@@ -30,7 +31,7 @@ type Actions = {
   visit: (id: string) => void;
   save: (commands: FixtureCommand[]) => Promise<boolean>;
 };
-type CardNode = Node<Entry & Actions & { lane?: boolean; stacked?: boolean; resourceSummary?: { text: string; ids: string[] }; reason?: ReturnType<typeof taskReason>; worker?: WorkerActivity; parallel?: string; titles: Map<string, string>; group?: number; hiddenChildren?: { count: number; tooltip: string }; rollup?: string; autoFolded?: boolean; expand?: () => void; focused?: boolean }, 'card'>;
+type CardNode = Node<DisplayEntry & Actions & { toggleHistory?: () => void; lane?: boolean; stacked?: boolean; resourceSummary?: { text: string; ids: string[] }; reason?: ReturnType<typeof taskReason>; worker?: WorkerActivity; parallel?: string; titles: Map<string, string>; group?: number; hiddenChildren?: { count: number; tooltip: string }; rollup?: string; autoFolded?: boolean; expand?: () => void; focused?: boolean }, 'card'>;
 
 export { cardStates };
 type CardState = typeof cardStates[number];
@@ -142,6 +143,11 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
   if (actor) summaryParts.push(actor);
   if (data.parallel) summaryParts.push(data.parallel);
   if (data.resourceSummary) summaryParts.push(data.resourceSummary.text);
+  const review = data.reviewSubject;
+  const history = data.reviewHistory;
+  const earlier = history && history.reviews.length + (history.reviews.length === 1 ? ' earlier review' : ' earlier reviews');
+  if (review) summaryParts.push('Review of head ' + review.head.slice(0, 8) + (review.superseded ? ' · Superseded' : ''));
+  if (earlier) summaryParts.push(earlier);
   const cardLabel = summaryParts.join(' · ');
   const showProgress = !data.group && checklist.length > 0 && (!folded || (!latest && !progress));
   const showNeeds = needs > 0 && (!folded || (!latest && rows.length === 0));
@@ -181,6 +187,10 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
           {progress && <span className="progress child-progress" title={count}>
             {count}
           </span>}
+          {review && <span className="review-head" title={'Reviewed head ' + review.head}>
+            {review.superseded && 'Superseded · '}<code>{review.head.slice(0, 8)}</code>
+          </span>}
+          {folded && earlier && <span className="review-head">{earlier}</span>}
           {!!data.hiddenChildren && <span className="hidden-count" title={data.hiddenChildren.tooltip}>
             {data.hiddenChildren.count} hidden
           </span>}
@@ -201,6 +211,15 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
         {references.slice(0, 2).map(ref => <LlpLink key={ref.url} reference={ref} compact />)}
         {references.length > 2 && <button type="button" disabled={busy} onClick={() => open(item.id)}
           aria-label="Show all LLP references in task details">+{references.length - 2}</button>}
+      </div>}
+      {!folded && history && <div className="review-history nodrag">
+        <button type="button" aria-expanded={history.open} onClick={data.toggleHistory}>
+          <Icon name={history.open ? 'fold' : 'unfold'} />{earlier}</button>
+        {history.open && <div className="rows nowheel">{history.reviews.map(past =>
+          <button type="button" className="row" key={past.id} disabled={busy} onClick={() => open(past.id)}
+            title={past.title + ' · ' + past.head} aria-label={'Open review of ' + past.head.slice(0, 8) + ' · ' + past.stage}>
+            <code>{past.head.slice(0, 8)}</code><span>{past.stage}</span></button>)}
+        </div>}
       </div>}
       {!folded && item.kind === 'task' && rows.length > 0 && <Subtasks {...data} />}
       {data.resourceSummary && <span className="resource-summary" data-folded-ids={JSON.stringify(data.resourceSummary.ids)} title={data.resourceSummary.text}>{data.resourceSummary.text}</span>}
@@ -386,7 +405,7 @@ function Camera({ dockedTask, recordCamera, restored, readFromTop, related, clea
   </div>;
 }
 
-export function Canvas({ dockedTask, workers, prNodes, issueNodes, camera, recordCamera, cue, related, clearRelated, board, entries, filter, jump, setGesturing, ...actions }: Actions & {
+export function Canvas({ dockedTask, workers, prNodes, issueNodes, camera, recordCamera, cue, related, clearRelated, board, entries: saved, filter, jump, setGesturing, ...actions }: Actions & {
   dockedTask?: string; related?: string; clearRelated: () => void;
   board: RefObject<HTMLDivElement | null>;
   camera?: Viewport; recordCamera: (camera: Viewport) => void;
@@ -420,14 +439,19 @@ export function Canvas({ dockedTask, workers, prNodes, issueNodes, camera, recor
       document.removeEventListener('keydown', escape);
     };
   }, [selectedEdge, hoverEdge]);
+  const [histories, setHistories] = useState<ReadonlySet<string>>(() => new Set());
+  const entries = useMemo(() => groupReviews(saved, externalNodes(prNodes, issueNodes, saved), { open: histories, keep: related }),
+    [saved, prNodes, issueNodes, histories, related]);
+  // A tracking card that holds a review is a frame, even when it is verified.
+  const frames = useMemo(() => new Set(entries.flatMap(e => e.item.parentId ?? [])), [entries]);
   const focusCard = useRef<((id: string, reduced: boolean) => void) | null>(null);
   useAttention(entries, cue, board, focusCard);
   // Only fold verified leaves present on entry. Keep saved placements intact.
   const [initiallyFolded, setInitiallyFolded] = useState(() => new Set(entries
-    .filter(e => cardState(e) === 'verified' && !e.placement.folded && !e.rows?.some(r => r.childId))
+    .filter(e => cardState(e) === 'verified' && !e.placement.folded && !frames.has(e.item.id) && !e.rows?.some(r => r.childId))
     .map(e => e.item.id)));
   const autoFold = (e: Entry) => initiallyFolded.has(e.item.id) && cardState(e) === 'verified'
-    && !e.placement.folded && !e.rows?.some(r => r.childId);
+    && !e.placement.folded && !frames.has(e.item.id) && !e.rows?.some(r => r.childId);
   // The server sorts by ID. Append arrivals within a rank so an unrelated
   // new ID cannot push existing cards sideways during a live refresh.
   const previousOrder = useRef(new Map<string, number>());
@@ -435,12 +459,12 @@ export function Canvas({ dockedTask, workers, prNodes, issueNodes, camera, recor
     const order = previousOrder.current;
     return layout(entries).map(c => autoFold(c.entry) ? { ...c, height: 52 } : c)
       .sort((a, b) => (order.get(a.entry.item.id) ?? order.size) - (order.get(b.entry.item.id) ?? order.size));
-  }, [entries, initiallyFolded]);
+  }, [entries, frames, initiallyFolded]);
   useLayoutEffect(() => {
     previousOrder.current = new Map(allCards.map((c, index) => [c.entry.item.id, index]));
   }, [allCards]);
   const byId = useMemo(() => new Map(entries.map(e => [e.item.id, e])), [entries]);
-  const titles = useMemo(() => new Map(entries.map(({ item }) => [item.id, item.title])), [entries]);
+  const titles = useMemo(() => new Map(saved.map(({ item }) => [item.id, item.title])), [saved]);
   const filtered = filter.length !== cardStates.length;
   const focus = related ? entries.find(e => e.item.id === related) : undefined;
   const { marked } = useChanges();
@@ -507,7 +531,7 @@ export function Canvas({ dockedTask, workers, prNodes, issueNodes, camera, recor
     [subset, resources, flowWidth, focus, entries, hidden]);
   const { cards, boxes, owner } = vertical;
   const [tick, setTick] = useState(0);
-  const { active, summaries } = useMemo(() => parallelActivity(entries, workers), [entries, workers, tick]);
+  const { active, summaries } = useMemo(() => parallelActivity(saved, workers), [saved, workers, tick]);
   useEffect(() => {
     if (!active.size) return;
     // Expire stale highlights even while polling is paused or disconnected.
@@ -530,6 +554,11 @@ export function Canvas({ dockedTask, workers, prNodes, issueNodes, camera, recor
         autoFolded: autoFold(entry), expand: () => setInitiallyFolded(ids => {
           const next = new Set(ids);
           next.delete(id);
+          return next;
+        }),
+        toggleHistory: () => setHistories(ids => {
+          const next = new Set(ids);
+          if (!next.delete(id)) next.add(id);
           return next;
         }),
         rows: frame ? frame.rows : entry.rows },

@@ -127,8 +127,12 @@ test('Everywhere preview joins real fixture stores through HTTP, coalesces disco
     assert.deepEqual(dbChanges(), original);
     follow.follow({ repo, repoId: '123', number: 1 }, 'keyboard');
     store.report({
-      spaceId: 'canvas', itemId: 'keyboard', agent: 'Codex', revision: 0,
-      stage: 'Blocked', note: 'Waiting for access',
+      spaceId: 'canvas',
+      itemId: 'keyboard',
+      agent: 'Codex',
+      revision: 0,
+      stage: 'Blocked',
+      note: 'Waiting for access',
     });
     const again = await run();
     assert.equal(again.changes.length, 1);
@@ -212,4 +216,213 @@ test('a paused observer still reports coverage gaps with no external calls or fa
   assert.ok(result.gaps.includes('prs:rate-limit'));
   assert.ok(result.gaps.includes('repository-identity'));
   assert.equal(result.requests, 0);
+});
+
+test('shared discovery freezes cutoff across calls, bypasses preview cache, and refreshes only requested subjects', async (t) => {
+  const sources = setup(t);
+  let now = since + 1000;
+  const row = {
+    kind: 'issue' as const,
+    number: 10,
+    open: true,
+    title: 'New issue',
+    at: now + 2000,
+    event: 'created-' + since,
+    arrivalAt: since,
+    author: 'helper',
+    external: true,
+  };
+  const calls: number[] = [];
+  const preview = previewService(
+    sources,
+    async (_repo, _since, until, options) => {
+      calls.push(until);
+      return {
+        requests: 1,
+        repoId: '123',
+        gaps: [],
+        prs: [],
+        issues: options?.refresh ? [{ ...row, number: 7, open: false }, row] : [row],
+      };
+    },
+    () => now,
+  );
+  const query = path.split('?')[1];
+  await preview('canvas', query);
+  now += 2000;
+  const snapshot = await preview('canvas', query, true);
+  assert.equal(snapshot.cached, false);
+  assert.equal(snapshot.queue[0].number, 10);
+  const position = { phase: 'overlap' as const, oldest: now, cursors: [], restarted: false };
+  const scan = {
+    repo,
+    repoId: '123',
+    since,
+    until: now,
+    positions: { prs: position, issues: position },
+    rows: [],
+    gaps: [],
+    stopped: false,
+  };
+  now += 2000;
+  const continued = await preview('canvas', query, true, { scan });
+  assert.equal(continued.until, snapshot.until);
+  const refresh = await preview('canvas', query, true, { refresh: [{ kind: 'issue', number: 7 }] });
+  assert.deepEqual(
+    refresh.queue.map((i) => [i.number, i.open, i.fetchedAt]),
+    [[7, false, now]],
+  );
+  assert.deepEqual(calls, [since + 1000, since + 3000, since + 3000, now]);
+});
+
+test('a shared session persists a capped scan and only an explicit continuation can complete overlap', async (t) => {
+  const { session } = await import('./session.js');
+  const sources = setup(t);
+  let now = since + 2000;
+  const calls: string[][] = [];
+  const discover = hostDiscovery(sources.inboxFile, async (args) => {
+    calls.push(args);
+    const n = calls.length;
+    const pageInfo = { hasNextPage: n <= 6, endCursor: 'page' + n };
+    const row = {
+      number: n,
+      title: 'Issue ' + n,
+      createdAt: cutoff,
+      updatedAt: n === 8 ? new Date(since + 3000).toISOString() : cutoff,
+    };
+    return (
+      'HTTP/2 200 OK\r\n\r\n' +
+      JSON.stringify({
+        data: {
+          ledgerCost: { cost: 1, remaining: 4000, resetAt: new Date().toISOString() },
+          repository: {
+            nameWithOwner: repo,
+            databaseId: 123,
+            prs: { pageInfo: { hasNextPage: false }, nodes: [] },
+            issues: { pageInfo, nodes: [row] },
+          },
+        },
+      })
+    );
+  });
+  const run = async (action: string, token?: string) => {
+    const preview = previewService(sources, discover, () => now);
+    return JSON.parse(
+      JSON.stringify(
+        await session(
+          sources,
+          preview,
+          'operator',
+          sources.dir,
+          'canvas',
+          { repo, action, token },
+          () => {},
+          () => now,
+        ),
+      ),
+    );
+  };
+  const start = await run('open');
+  assert.equal(start.phase, 'incomplete');
+  assert.equal(start.requests, 6);
+  now += 40 * 60000;
+  assert.equal((await run('open')).token, start.token);
+  await assert.rejects(run('continue', 'wrong'), /Stale round/);
+  assert.equal(calls.length, 6);
+  const result = await run('continue', start.token);
+  assert.equal(result.until, start.until);
+  assert.equal(result.requests, 2);
+  assert.equal(result.complete, true);
+  assert.equal(result.refreshRemaining, 6);
+  assert.deepEqual(
+    result.queue.map((item: { number: number }) => item.number),
+    [1, 2, 3, 4, 5, 6, 7, 8],
+  );
+  assert.ok(calls[6].includes('issues=page6'));
+  assert.ok(!calls[7].includes('issues=page6'));
+  await assert.rejects(run('continue', start.token), /Stale round/);
+  assert.equal(calls.length, 8);
+});
+
+test('a failed independent restart requires a fresh scan and preserves the lower bound', async (t) => {
+  const { session } = await import('./session.js');
+  const sources = setup(t);
+  let now = since + 2000,
+    calls = 0;
+  const discover = hostDiscovery(sources.inboxFile, async () => {
+    const page = { pageInfo: { hasNextPage: false }, nodes: [] };
+    return (
+      'HTTP/2 200 OK\r\n\r\n' +
+      JSON.stringify({
+        data: {
+          ledgerCost: { cost: 1, remaining: 4000, resetAt: new Date().toISOString() },
+          repository: { nameWithOwner: repo, databaseId: 123, prs: page, issues: ++calls < 3 ? null : page },
+        },
+      })
+    );
+  });
+  const preview = previewService(sources, discover, () => now);
+  const run = async (action: string, token?: string) =>
+    JSON.parse(
+      JSON.stringify(
+        await session(
+          sources,
+          preview,
+          'operator',
+          sources.dir,
+          'canvas',
+          { repo, action, token },
+          () => {},
+          () => now,
+        ),
+      ),
+    );
+  const start = await run('open');
+  assert.equal(start.stopped, false);
+  const stopped = await run('continue', start.token);
+  assert.equal(stopped.stopped, true);
+  assert.equal(stopped.complete, false);
+  assert.equal(calls, 2);
+  now += 120000;
+  const result = await run('continue', stopped.token);
+  assert.equal(result.complete, true);
+  assert.equal(result.since, start.since);
+  assert.equal(result.until, now);
+  assert.equal(calls, 3);
+});
+
+test('a board identity gap preserves final observations without another forge read', async (t) => {
+  const sources = setup(t);
+  sources.follow.follow({ repo, repoId: '999', number: 11 }, 'keyboard');
+  let calls = 0;
+  const preview = previewService(
+    sources,
+    hostDiscovery(sources.inboxFile, async () => {
+      calls++;
+      const pageInfo = { hasNextPage: false };
+      const issue = { number: 5, title: 'First', createdAt: cutoff, updatedAt: cutoff };
+      return (
+        'HTTP/2 200 OK\r\n\r\n' +
+        JSON.stringify({
+          data: {
+            ledgerCost: { cost: 1, remaining: 4000, resetAt: new Date().toISOString() },
+            repository: {
+              nameWithOwner: repo,
+              databaseId: 123,
+              prs: { pageInfo, nodes: [] },
+              issues: { pageInfo, nodes: [issue] },
+            },
+          },
+        })
+      );
+    }),
+  );
+  const query = path.split('?')[1];
+  const result = await preview('canvas', query, true);
+  assert.equal(result.complete, false);
+  assert.equal(result.scan?.rows[0].number, 5);
+  const again = await preview('canvas', query, true, { scan: result.scan });
+  assert.equal(again.queue[0].number, 5);
+  assert.equal(again.requests, 0);
+  assert.equal(calls, 1);
 });

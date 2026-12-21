@@ -4,7 +4,10 @@ export function workflowArgs(args:string[]): import('../procedures/types.js').Re
   | import('../procedures/types.js').StepRequest;
 export function preferenceArgs(args:string[],explicitSpace:boolean): { input:Record<string,unknown>; publish?:string };
 export function publishPreferences(result:unknown,digest:string,env:NodeJS.ProcessEnv,local?:boolean):unknown;
-export function roundArgs(args:string[]): { repo:string; since:number } | {repo:string;action:string;token?:string};
+export function roundArgs(args:string[]):
+  | { repo:string; since:number }
+  | Extract<import('../procedures/types.js').RepeatRequest, { action: 'round-history' }>
+  | { repo:string; action:'open'|'add'|'decline'|'link'|'offer'|'skip'|'workflow'|'done'|'finish'|'cancel'|'continue'|'refresh'|'park'|'resume'|'adopt'|'reoffer'|'rereview'|'repin'|'carry'|'reconcile'; offset?:number; token?:string };
 export const GITHUB_WAIT_MS: number;
 export function githubWait(args: string[], dryRun: boolean): { args: string[]; wait: boolean };
 export function githubRetry(input: {action: string; operation?: string}, result: unknown): { action: 'link-status'; operation: string } | undefined;

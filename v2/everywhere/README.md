@@ -1,4 +1,4 @@
-# Ledger Everywhere 0.32.0
+# Ledger Everywhere 0.33.0
 
 Before creating or updating a tree, compare the [six planning examples](../canvas/graphExamples.md)
 with the requested outcome. Use `create-tree --dry-run` or `update-tree --dry-run`.
@@ -30,6 +30,10 @@ Use `schema stage-v1` for selection, `schema import-v1` for approval and `schema
 With all-spaces planning, run `ledger-v2 --space sdk-on-call on-call-round expo/expo`
 to open or resume a [shared round](../rounds/README.md). The first scan
 covers 24 hours. Later scans start where the last completed scan stopped.
+Run `ledger-v2 --space sdk-on-call on-call-round expo/expo history` (with
+optional `--pr REF` or `--issue REF`, `--round ID`, `--cursor CURSOR`,
+`--limit N`) to read indexed round history without GitHub calls or active-round
+changes.
 
 Preview an on-call round from any profile against a compatible host.
 Use `ledger-v2 schema on-call-round` offline for the required arguments.
@@ -177,17 +181,30 @@ All-spaces planners can start with these read-only commands.
 ```sh
 ledger-v2 schema workflow
 ledger-v2 --space ledger workflow catalog
-ledger-v2 --space ledger workflow runs ID
+ledger-v2 --space ledger workflow runs ID --open --limit 20
+ledger-v2 --space ledger workflow run RUN_ID
+ledger-v2 --space ledger workflow versions ID
+ledger-v2 --space ledger workflow insights ID
 ```
+
+`workflow runs` returns bounded indexed summaries newest first (default 20, cap
+100) without loading plan bodies. Filter by optional workflow ID, `--open`, or
+exact `--pr REF` / `--issue REF` (number, `#number`, `owner/repo#number` or
+exact GitHub URL). Pass `--cursor` for the next page; restart from page one if
+membership changes. Load one full run on demand with `workflow run RUN_ID`.
 
 Preview `workflow save TASK_ID` on an ordinary task tree. For machine-bound
 cleanup, add `'{"fields":["machine"]}'` after the task ID. Preview a new
-run with `workflow start ID '{"machine":"MBP M4 Max"}'`. Use the registered reviewer tree for SDK duty. Only after approval of each preview repeat that exact
-command with `--confirm DIGEST`. Starting creates tasks. It grants no
+run with `workflow start ID '{"machine":"MBP M4 Max"}'`. Use the registered
+reviewer tree for SDK duty. Direct `start` is resume-aware: if a preview
+returns an open matching review in `resume`, confirming resumes that existing
+run without creating duplicate tasks. Only after approval of each preview repeat
+that exact command with `--confirm DIGEST`. Starting creates tasks. It grants no
 execution permissions. Resume an existing run via `plan-tree TASK_ID`.
 
 For [direct revisions](../procedures/README.md#improve-a-saved-definition),
-read `workflow runs ID` for versions, insights and pending proposals.
+read `workflow versions ID` for versions and pending proposals and
+`workflow insights ID` for recurring patterns.
 `workflow propose ID REVISION_JSON` saves a private draft immediately.
 `workflow revise ID REVISION_JSON` previews a new version. Confirm only
 after explicit approval. The signed request must fit 16 KiB.
@@ -198,8 +215,8 @@ Use Node 22+ on a trusted operator account with Tailscale access to the
 canvas. From this directory, package the release with
 
 ```sh
-COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.32.0.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs skill/SKILL.md README.md PILOT.md
-shasum -a 256 ledger-everywhere-0.32.0.tgz
+COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.33.0.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs skill/SKILL.md README.md PILOT.md
+shasum -a 256 ledger-everywhere-0.33.0.tgz
 ```
 
 Transfer the archive privately. Compare its SHA-256 with the approved

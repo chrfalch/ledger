@@ -860,3 +860,11 @@ main { --flow-line: light-dark(#46749d, #85b8e5); }
   text-decoration: none;
 }
 .card-llps :is(a, button):hover { text-decoration: underline; }
+
+.review-head { flex: none; color: var(--text); font-size: 12px; white-space: nowrap; }
+.review-history { margin: 0 9px; font-size: 12px; }
+.review-history > button { height: 32px; padding: 0 5px; color: var(--text); }
+.review-history .rows { border-top: 1px solid var(--border); }
+.review-history .row { width: 100%; justify-content: flex-start; gap: 10px; border-radius: 7px; }
+.review-history button:hover:enabled { background: var(--muted-bg); }
+.review-history code { color: var(--accent); }

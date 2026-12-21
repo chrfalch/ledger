@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
+import { generateKeyPairSync } from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 
-const { dispatch } = await import(new URL('./client.mjs', import.meta.url).href);
+const { dispatch, roundArgs } = await import(new URL('./client.mjs', import.meta.url).href);
 const cutoff = '2026-02-01T09:00:00Z';
 const args = ['on-call-round', 'Owner/Repo', '--since', cutoff];
 
@@ -48,4 +52,96 @@ test('preview uses one guarded GET after space resolution and preserves incomple
   }
   reply = { ...preview, complete: true, gaps: [] };
   assert.deepEqual(await run(), reply);
+});
+
+test('on-call-round history parses exact filters and routes through the signed workflow verb', async t => {
+  assert.deepEqual(roundArgs(['on-call-round', 'Owner/Repo', 'history']), {
+    action: 'round-history', repo: 'owner/repo',
+  });
+  assert.deepEqual(roundArgs(['on-call-round', 'Owner/Repo', 'history', '--pr', '55849', '--limit', '20']), {
+    action: 'round-history', repo: 'owner/repo', pr: 55849, limit: 20,
+  });
+  assert.deepEqual(roundArgs(['on-call-round', 'Owner/Repo', 'history', '--pr', '#55849']), {
+    action: 'round-history', repo: 'owner/repo', pr: 55849,
+  });
+  assert.deepEqual(roundArgs(['on-call-round', 'Owner/Repo', 'history', '--pr', 'Owner/Repo#55849']), {
+    action: 'round-history', repo: 'owner/repo', pr: 55849,
+  });
+  assert.deepEqual(
+    roundArgs(['on-call-round', 'Owner/Repo', 'history', '--pr', 'https://github.com/Owner/Repo/pull/55849']),
+    { action: 'round-history', repo: 'owner/repo', pr: 55849 },
+  );
+  assert.deepEqual(
+    roundArgs([
+      'on-call-round', 'Owner/Repo', 'history', '--issue', 'https://github.com/Owner/Repo/issues/42',
+      '--round', 'round-1', '--cursor', 'eyJ0IjoxfQ', '--limit', '50',
+    ]),
+    { action: 'round-history', repo: 'owner/repo', issue: 42, roundId: 'round-1', cursor: 'eyJ0IjoxfQ', limit: 50 },
+  );
+  for (const bad of [
+    ['--pr', '1', '--issue', '2'],
+    ['--pr', '0'],
+    ['--pr', 'other/repo#55849'],
+    ['--pr', 'https://github.com/Owner/Repo/issues/55849'],
+    ['--issue', 'https://github.com/Owner/Repo/pull/55849'],
+    ['--limit', '0'],
+    ['--limit', '101'],
+    ['--round', '../bad'],
+    ['--cursor', '--limit'],
+    ['--pr', '1', '--pr', '2'],
+    ['--unknown'],
+  ]) {
+    assert.throws(() => roundArgs(['on-call-round', 'Owner/Repo', 'history', ...bad]), /schema on-call-round/);
+  }
+  await assert.rejects(
+    dispatch('offline', 'default', ['--space', 'duty', 'on-call-round', 'Owner/Repo', 'history'], '.', 'read-only', {}),
+    /all-spaces planning/,
+  );
+
+  const root = mkdtempSync(join(tmpdir(), 'round-history-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const { privateKey } = generateKeyPairSync('ed25519');
+  writeFileSync(join(root, 'planning-key.pem'), privateKey.export({ format: 'pem', type: 'pkcs8' }), { mode: 0o600 });
+  const received: { url: string; verb?: string; argument?: string }[] = [];
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', chunk => chunks.push(chunk));
+    req.on('end', () => {
+      res.setHeader('content-type', 'application/json');
+      if (req.url === '/api/spaces') return res.end(JSON.stringify([{ id: 'duty', title: 'On duty', revision: 1 }]));
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      received.push({ url: req.url ?? '', verb: body.command?.verb, argument: body.command?.argument });
+      res.end(JSON.stringify({ rounds: [{ id: 'r1', status: 'finished', prs: 1, issues: 0, handoffs: 0 }] }));
+    });
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.close(); });
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const result = await dispatch(
+    'http://127.0.0.1:' + address.port,
+    'default',
+    ['--space', 'On duty', 'on-call-round', 'Owner/Repo', 'history', '--pr', '55849', '--limit', '20'],
+    root,
+    'all-spaces-planning',
+    {},
+  );
+  assert.equal(result.rounds.length, 1);
+  assert.deepEqual(received, [{
+    url: '/api/spaces/duty/proposals',
+    verb: 'workflow',
+    argument: JSON.stringify({ action: 'round-history', repo: 'owner/repo', pr: 55849, limit: 20 }),
+  }]);
+});
+
+test('recovery uses the current token and queue pages do not accept mutation flags', async ()=>{
+  const {roundArgs}=await import('./client.mjs');
+  const token='12345678-1234-4321-8123-123456789abc';
+  const base=['on-call-round','expo/expo'];
+  for(const action of ['continue','refresh','park','resume','adopt','reoffer','rereview','repin','carry','reconcile']){
+    assert.deepEqual(roundArgs([...base,action,token]),{repo:'expo/expo',action,token});
+    assert.throws(()=>roundArgs([...base,action]));
+  }
+  assert.deepEqual(roundArgs([...base,'--offset','20']),{repo:'expo/expo',action:'open',offset:20});
+  assert.throws(()=>roundArgs([...base,'--offset','20','add',token]));
 });

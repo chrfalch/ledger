@@ -11,6 +11,8 @@ import { load, Rejected, send } from './api';
 import { RemovalFade } from './RemovalFade';
 import { Diagnostics } from './Diagnostics';
 import { Activity } from './Activity';
+import { groupReviews } from './reviewGroups';
+import { externalNodes } from './flow';
 import { visibleTaskIds } from '../core/visibility.js';
 import { defaultStates } from '../core/preferences.js';
 import { Canvas, cardState, cardStates, type StateFilter } from './Canvas';
@@ -259,7 +261,7 @@ function App() {
               const recent = live.get(entry.item.id);
               return { ...entry, npmLinks: recent?.npmLinks, delivery: recent?.delivery, foldedDelivery: recent?.foldedDelivery,
                 deliverySteps: recent?.deliverySteps, completion: recent?.completion, childrenProgress: recent?.childrenProgress,
-                updates: recent?.updates };
+                updates: recent?.updates, reviewSubject: recent?.reviewSubject };
             });
             return { ...current, view: { ...current.view, entries, workers: observed.workers, prNodes: observed.prNodes, issueNodes: observed.issueNodes } };
           });
@@ -327,11 +329,18 @@ function App() {
   const hidden = panel?.type === 'details' && selected && (
     !filter.includes(cardState(selected)) ? 'Hidden by the current task state filter.' :
     selected.item.kind === 'task' && !visibleTaskIds(entries).has(selected.item.id) ? 'Inside a folded branch.' : undefined);
+  // Grouping only exists on screen. Explain where a grouped card went.
+  const grouped = panel?.type === 'details' && selected?.reviewSubject && !hidden
+    ? entries.find(e => e.item.id === selected.reviewSubject!.trackingTaskId) : undefined;
+  const placed = grouped && groupReviews(entries, externalNodes(view?.prNodes, view?.issueNodes, entries), { keep: related })
+    .find(e => e.item.id === selected!.item.id);
+  const reviewNotice = !grouped ? undefined : !placed ? 'Listed as an earlier review on ' + grouped.item.title + '.' :
+    placed.item.parentId === grouped.item.id && grouped.placement.folded ? 'Inside a folded branch.' : undefined;
   const notice = problem ? <div role="alert">
     <span>{problem.message}</span>
     {problem.retry && <button onClick={problem.retry}>Retry</button>}
     <button aria-label="Dismiss" title="Dismiss" onClick={() => setProblem(undefined)}><Icon name="close" /></button>
-  </div> : hidden && <p role="status">{hidden}</p>;
+  </div> : (hidden || reviewNotice) && <p role="status">{hidden || reviewNotice}</p>;
 
   return (
     <div onInputCapture={event => { if ((event.target as Element).closest('dialog:not(.topbar-sheet, .learning)')) dirty.current = true; }} className="app" data-docked={docked || undefined} aria-busy={busy}>
