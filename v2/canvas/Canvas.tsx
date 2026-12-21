@@ -209,14 +209,6 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
 const nodeTypes = { card: Card, pull: PullRequest };
 
 function Curve({ data, sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition, markerEnd, interactionWidth }: EdgeProps) {
-  // Leave the source vertically, clear the heading outside the card,
-  // then turn into the delivery with a horizontal tangent at the tip.
-  if (typeof data?.sideX === 'number' && typeof data.top === 'number') {
-    const x = data.sideX;
-    const mid = (sourceY + data.top) / 2;
-    const path = `M${sourceX},${sourceY} C${sourceX},${mid} ${x},${mid} ${x},${data.top} V${targetY-28} Q${x},${targetY} ${targetX},${targetY}`;
-    return <BaseEdge path={path} markerEnd={markerEnd} interactionWidth={interactionWidth} />;
-  }
   // A passive link can span several ranks. Take it round the left edge
   // so it cannot intercept a required arrow at the same centre port.
   if (!markerEnd && sourcePosition === Side.Left && targetPosition === Side.Left) {
@@ -550,7 +542,8 @@ export function Canvas({ dockedTask, workers, prNodes, issueNodes, camera, recor
     const box = vertical.geometry.get(source)!;
     joinY.set(target, Math.max(joinY.get(target) ?? 0, box.y + box.height));
   }
-  const edges: Edge[] = vertical.graph.edges.map(({ id, kind, source, target, taskId, label }) => {
+  const edges: Edge[] = vertical.graph.edges.map(({ id, kind, source, target: gate, boundaryId, taskId, label }) => {
+    const target = boundaryId ?? gate;
     const from = visible.get(source)!;
     const to = visible.get(target)!;
     const shared = kind === 'delivery' || kind === 'tracking';
@@ -558,23 +551,14 @@ export function Canvas({ dockedTask, workers, prNodes, issueNodes, camera, recor
     const title = titles.get(taskId) ?? name(to);
     const explanation = kind === 'tracking' ? title + ' tracks ' + name(from) + ' without a requirement'
       : kind === 'delivery' ? title + (condition === 'publication' ? ' requires publication of ' : ' requires ' + condition + ' on ') + name(from)
-      : name(to) + ' waits for ' + name(from);
+      : name(visible.get(gate)!) + ' waits for ' + name(from);
     const ports = anchors(from, to);
-    const parent = vertical.stackedOwners.get(target);
-    const box = parent && vertical.geometry.get(parent);
-    let detour;
-    if (kind === 'order' && box && vertical.stackedOwners.get(source) !== parent &&
-        from.position.y + from.height! <= box.y) {
-      const right = from.position.x + from.width! / 2 > box.x + box.width / 2;
-      ports.targetHandle = right ? 'right' : 'waits';
-      detour = { sideX: right ? box.x + box.width + 10 : box.x - 10, top: box.y };
-    }
     if (kind === 'tracking' && (to.position.y - from.position.y - from.height! > 64 || ports.sourceHandle === 'up')) {
       ports.sourceHandle = 'left';
       ports.targetHandle = 'waits';
     }
     return {
-      id, source, target, ...ports, data: { task: taskId, ...detour, joinY: kind === 'dependency' ? joinY.get(target) : undefined },
+      id, source, target, ...ports, data: { task: taskId, joinY: kind === 'dependency' ? joinY.get(target) : undefined },
       zIndex: kind === 'dependency' ? Math.max(depths.get(source) ?? 0, depths.get(target) ?? 0) : resourceZ - 1,
       type: shared ? 'pull' : 'dependency',
       className: kind === 'tracking' ? 'tracking' : kind === 'order' ? 'flow-line delivery-order-edge' : 'flow-line',

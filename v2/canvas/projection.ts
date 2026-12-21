@@ -113,6 +113,7 @@ export function projectGraph(cards: CardBox[], external: ExternalNode[],
     task.summary = [...open, ...other].join(' · ');
   }
 
+  const privateOwners = new Map(nodes.filter(n => n.sideOf).map(n => [n.id, n.sideOf!]));
   const indirect = new Set<string>();
   const name = (t: Target) => t.type === 'task' ? records.get(t.taskId)!.item.title :
     t.type === 'pr' ? '#' + t.number : t.name + '@' + t.version;
@@ -129,7 +130,12 @@ export function projectGraph(cards: CardBox[], external: ExternalNode[],
       drawn.add(id);
       const label = source === nodeId(req) && target === nodeId(step.source) ? undefined :
         name(step.source) + ' waits for ' + name(req);
-      edges.push({ id, kind: 'order', source, target, taskId: step.source.taskId, label });
+      // A shared PR can gate a release within each of its owners. Compare
+      // the step's task IDs, not the frame where the PR happens to sit.
+      const receiver = privateOwners.get(target);
+      const boundaryId = receiver && !ancestors(endpoint.get(req.taskId)!).includes(receiver)
+        ? receiver : undefined;
+      edges.push({ id, kind: 'order', source, target, taskId: step.source.taskId, label, boundaryId });
     }
   }
   return { nodes, edges: edges.filter(e => e.kind !== 'delivery' || !indirect.has(e.id)) };

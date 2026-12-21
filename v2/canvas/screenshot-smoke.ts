@@ -43,8 +43,9 @@ try {
     assert.ok(node.height < (node.id === pr.id ? pr.height : npm.height));
     assert.ok(node.y >= compact.y + 76 && node.y + node.height < compact.y + compact.height);
   }
-  // A compact receiving task keeps its heading above the PR. The
-  // publication arrow travels beside the card and enters the PR sideways.
+  // Only the bump merge waits for publication. A task-level dependency
+  // would also order the cards and could mask a broken delivery layout.
+  store.apply({action:'remove-dependency', taskId:'bump', dependsOn:'fix', revision:1, operation:'remove-depends'});
   store.applyPrRequirement({...link, taskId:'bump', action:'link-pr', operation:'adopt', base:'main',
     pr:{forge:'github.com', repoId:'2', repo:'sample/app', number:55849}});
   store.applyDeliveryOrder({spaceId, action:'set-delivery-order', operation:'adopt-order', revision:0,
@@ -56,12 +57,19 @@ try {
   const task = shot.nodes.find(n => n.id === 'bump')!;
   const target = shot.nodes.find(n => n.id === 'pr:2:55849')!;
   assert.ok(target.y >= task.y + 76);
-  const route = shot.paths.find(p => p.from === npm.id && p.to === target.id)!;
-  const points = route.d.trim().split(/[A-Z ,]+/).slice(1).map(Number);
-  const [sideX, , tipX, tipY] = points.slice(-4);
-  assert.ok(sideX < task.x || sideX > task.x + task.width);
-  assert.ok(Math.abs(tipY - target.y - target.height / 2) < 2);
-  assert.ok(Math.min(Math.abs(tipX - target.x), Math.abs(tipX - target.x - target.width)) < 2);
+  assert.equal(shot.paths.length, 2);
+  assert.ok(shot.edges.some(label => label.includes('#55849 waits for @sample/cli@0.27.1')));
+  for (const [from, to] of [[pr.id, npm.id], [npm.id, task.id]]) {
+    const route = shot.paths.find(p => p.from === from && p.to === to);
+    assert.ok(route, `Missing arrow from ${from} to ${to}`);
+    const box = shot.nodes.find(n => n.id === to)!;
+    // A final vertical segment retains the preceding curve's x coordinate.
+    const points = route.d.trim().split(/[A-Z ,]+/).slice(1).map(Number);
+    const tipX = points.at(/V[^A-Z]+$/.test(route.d) ? -3 : -2)!;
+    assert.ok(Math.abs(tipX - (box.x + box.width / 2)) < 2, `Arrow must be centred on ${to}`);
+    // The top handle can sit two pixels outside the task border.
+    assert.ok(Math.abs(points.at(-1)! - box.y) <= 2.01, `Arrow must land on top of ${to}`);
+  }
   store.apply({action:'reparent', operation:'nest', id:'fix', parentId:'unrelated', rowId:'child', revision:store.get('fix')!.revision});
   const parent = await capture(store.canvasSnapshot(spaceId, () => [])!,['unrelated'],{cardsOnly:true});
   assert.deepEqual(parent.nodes.map(n => n.id).sort(), ['fix','unrelated']);

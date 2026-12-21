@@ -21,7 +21,7 @@ for (const [key, { cards, external }] of Object.entries(sourceExamples)) {
     const expected = examples[key];
     assert.deepEqual(result.nodes.map(n => n.id).sort(), expected.nodes.map(n => n.id).sort(), key);
     assert.deepEqual(result.paths.map(p => [p.from, p.to]).sort(),
-      expected.edges.map(e => [e.source, e.target]).sort(), key);
+      expected.edges.map(e => [e.source, e.boundaryId ?? e.target]).sort(), key);
     const file = key + (phone ? '-phone' : '-desktop') + '.png';
     writeFileSync(join(dir, file), result.png, { flag: 'wx', mode: 0o600 });
     console.log(file, result.nodes.length, 'nodes', result.edges.length, 'edges');

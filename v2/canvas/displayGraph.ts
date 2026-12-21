@@ -20,6 +20,8 @@ export type DisplayEdge = {
   // Prerequisite → dependent. Passive tracking is drawn without a marker.
   source: string;
   target: string;
+  // Cross-task arrow tip only. Keep target for ranking and inspection.
+  boundaryId?: string;
   kind: 'dependency' | 'delivery' | 'tracking' | 'order';
   taskId: string;
 };

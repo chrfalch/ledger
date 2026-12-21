@@ -186,6 +186,12 @@ Follow [LLP 0019](0019-display-graph.decision.md#a13--preserve-completed-deliver
 - **A.13.4** Teach the Review Tools delivery pipeline to agents.
 - **A.13.5** Verify the completed chain on phone and desktop and reconcile.
 
+#### A.14 · Land cross-task arrows on task boundaries
+
+- **A.14.1** Route incoming delivery arrows to the receiving task and retain exact gate details.
+- **A.14.2** Cover sibling tasks, internal chains and shared deliveries in regression tests.
+- **A.14.3** Verify Review Tools on phone and desktop and update the examples.
+
 ### B · Follow-up and waiting
 
 - **E9** follows one standalone PR and one linked PR through changed heads,

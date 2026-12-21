@@ -51,3 +51,18 @@ test('collapsed groups lead with outstanding requirements and retain all identit
   assert.match(graph.nodes[0].summary!, /^npm 0[.]27[.]1 withdrawn/);
   assert.deepEqual(graph.edges, []);
 });
+
+test('only cross-task order to a private delivery uses the task boundary', () => {
+  const { cards, external } = structuredClone(sourceExamples.reviewTools);
+  const get = () => projectGraph(cards, external).edges.filter(e => e.kind === 'order');
+  assert.deepEqual(get().map(e => [e.target, e.boundaryId]), [
+    ['npm:@expo/code-review-cli@0.27.1', undefined], ['pr:3:55849', 'bump'],
+  ]);
+  const bump = external.find(n => 'number' in n && n.number === 55849)!;
+  bump.links.push({ taskId: 'tools', condition: null });
+  assert.equal(get().find(e => e.target === 'pr:3:55849')!.boundaryId, undefined);
+  const shared = sourceExamples.shared;
+  const forks = projectGraph(shared.cards, shared.external).edges.filter(e => e.kind === 'order');
+  assert.equal(forks.length, 2);
+  assert.ok(forks.every(e => !e.boundaryId));
+});

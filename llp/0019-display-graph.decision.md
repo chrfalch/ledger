@@ -99,3 +99,18 @@ under “Surface provider errors in Expo reviews”. The CLI merge (#124) gates 
 can proceed early. Preserve the chain when the bump is compact and when
 the CLI task itself owns the bump as a child. Keep local checks inline.
 Do not invent a separate verification step for a predicted effect.
+
+## A.14 · Land cross-task arrows on task boundaries
+
+Supersede the A.12 and A.13 endpoint rules for incoming delivery order
+across tasks. Keep the heading and repository above stacked deliveries.
+Within one task, draw the arrow to the exact delivery. Across tasks, draw
+it from the prerequisite delivery to the receiving task boundary when
+the target belongs to that task alone. Keep shared targets explicit.
+Keep tracking lines passive and preserve existing fold behaviour.
+
+For Review Tools, draw CLI PR #124 → npm 0.27.1 → Expo bump task.
+Keep PR #55849 visible inside the bump. Inspection must identify the
+exact merge that waits for publication. Draft preparation can start
+earlier. This changes only presentation. Preserve canonical edges,
+evidence, readiness, completion and agent instructions about execution.
