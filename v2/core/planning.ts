@@ -459,7 +459,7 @@ export class PlanningStore {
     return sources;
   }
 
-  workflowRecords(operator: string, kind: 'version' | 'run' | 'receipt', owner?: string) {
+  workflowRecords(operator: string, kind: 'version' | 'run' | 'receipt' | 'draft' | 'dismissed', owner?: string) {
     if (!this.#db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='repeatable_records'").get()) return [];
     const select = 'SELECT body FROM repeatable_records WHERE operator=? AND kind=?';
     if (kind === 'version' && owner === undefined)
@@ -470,7 +470,15 @@ export class PlanningStore {
       .all(...args).map(row => row.body as string);
   }
 
-  appendWorkflow(operator: string, kind: 'version' | 'run' | 'receipt', owner: string, id: string, value: unknown) {
+  // A draft belongs to an existing definition. Only one candidate is live.
+  setWorkflowDraft(operator: string, owner: string, draft?: import('../procedures/types.js').Proposal) {
+    if (!this.#inTransaction) throw Error('Expected workflow transaction');
+    this.#db.prepare("DELETE FROM repeatable_records WHERE operator=? AND kind='draft' AND owner=?").run(operator, owner);
+    if (draft) this.#db.prepare("INSERT INTO repeatable_records VALUES(?,'draft',?,?,?)")
+      .run(operator, owner, draft.digest, JSON.stringify(draft));
+  }
+
+  appendWorkflow(operator: string, kind: 'version' | 'run' | 'receipt' | 'dismissed', owner: string, id: string, value: unknown) {
     if (!this.#inTransaction) throw Error('Expected workflow transaction');
     this.#db.exec(`CREATE TABLE IF NOT EXISTS repeatable_records(
       operator TEXT NOT NULL, kind TEXT NOT NULL, owner TEXT NOT NULL, id TEXT NOT NULL, body TEXT NOT NULL,

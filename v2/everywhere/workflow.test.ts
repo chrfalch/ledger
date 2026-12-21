@@ -24,11 +24,22 @@ test('workflow discovery and preview parsing are offline and reject hidden confi
   const options = { id, includes: [confirm], fields: ['machine'] };
   assert.deepEqual(workflowArgs(['save', 'base', JSON.stringify(options)]), { action: 'save', taskId: 'base', ...options });
   assert.deepEqual(workflowArgs(['start', id, '{}']), { action: 'start', id, inputs: {} });
+  const edit = { version: 2, plan: { key: 'base', title: 'Clean' }, rationale: 'Clarify', evidence: ['Request'], fields: [], expected: id };
+  for (const action of ['propose', 'revise']) {
+    assert.deepEqual(workflowArgs([action,id,JSON.stringify(edit)]), { action, id, ...edit });
+    for (const patch of [{version:0},{version:'2'},{plan:{}},{plan:null},{rationale:' '},{rationale:'x'.repeat(501)},
+      {evidence:[1]},{evidence:['x'.repeat(241)]},{fields:['repo','repo']},{expected:'bad'},{action:'save'},{id},{confirm}])
+      assert.throws(() => workflowArgs([action,id,JSON.stringify({...edit,...patch})]), /Expected workflow/);
+  }
+  assert.deepEqual(workflowArgs(['revise', id, JSON.stringify(edit), '--confirm', confirm]), {action:'revise',id,...edit,confirm});
+  assert.deepEqual(workflowArgs(['dismiss',id,'2',id]), {action:'dismiss',id,version:2,expected:id});
   const decision = ['decide','task','0','skip','No candidates'];
   assert.deepEqual(workflowArgs([...decision,'--confirm',confirm]), {
     action:'decide',taskId:'task',revision:0,decision:'skip',reason:'No candidates',confirm,
   });
   for (const args of [
+    ['propose',id,JSON.stringify(edit),'--confirm',confirm], ['dismiss',id,'2',id,'--confirm',confirm],
+    ['dismiss',id,'2'], ['dismiss',id,'2','bad'], ['dismiss',id,'0',id], ['dismiss',id,'2.1',id],
     ['decide','task','0','approve','Yes'], ['decide','task','0','decline','No'],
     ['decide','task','-1','skip','Missing'], ['decide','task','1','apply',''],
     ['decide','task','0','apply','line\nbreak'], [...decision,'operator'],
@@ -191,6 +202,31 @@ test('two signed installations share save and start previews with the host', asy
   await two('save','review',reviewer,'--confirm',reviewPreview.digest);
   await assert.rejects(one('save','review',JSON.stringify({reviewerRepo:'other/repo'})), /already has/);
   assert.equal((await two('catalog')).items.length,2);
+  // Update a bound reviewer before its first run. Both clients and the
+  // local planner must agree on the draft and publication preview.
+  const reviewerId = reviewPreview.definition.id;
+  const revision = {
+    version: 1, plan: { ...reviewPreview.definition.plan, title: 'Read {{pr}}' },
+    rationale: 'Clarify the first step', evidence: ['Operator feedback'],
+  };
+  await one('propose', reviewerId, JSON.stringify(revision));
+  const pending = await two('runs', reviewerId);
+  assert.equal(pending.proposals.length, 1);
+  assert.equal(pending.versions.length, 1);
+  assert.deepEqual(pending.insights, []);
+  await assert.rejects(two('dismiss', reviewerId, '1', '0'.repeat(64)), /draft changed/);
+  await two('dismiss', reviewerId, '1', pending.proposals[0].digest);
+  assert.deepEqual((await one('runs', reviewerId)).proposals, []);
+  const changes = ['revise', reviewerId, JSON.stringify(revision)];
+  const revised = await one(...changes);
+  assert.deepEqual(runLocal([file,'--space','sdk','workflow',...changes],{}), {data:revised});
+  assert.equal((await two('runs', reviewerId)).versions.length, 1);
+  await two(...changes, '--confirm', revised.digest);
+  const updated = await one('runs', reviewerId);
+  assert.equal(updated.versions[0].version, 2);
+  assert.equal(updated.versions[0].reviewer.repo, 'team/project');
+  assert.equal(updated.versions[0].plan.title, revision.plan.title);
+  assert.deepEqual(updated.runs, []);
   writeFileSync(grant, '{}');
   await assert.rejects(two('catalog'), /403/);
   await assert.rejects(prefs('two', 'prefs', 'global', 'history'), /403/);

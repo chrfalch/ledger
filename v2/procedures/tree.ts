@@ -3,7 +3,7 @@ import { createTree, type TreeNodeSpec } from '../client/tree.js';
 import type { PlanningStore } from '../core/planning.js';
 import type { Blueprint } from './types.js';
 
-function reusableLink(link: string) {
+export function reusableLink(link: string) {
   const url = new URL(link);
   return url.protocol !== 't3-thread:' &&
     !(url.hostname.toLowerCase() === 'github.com' && /^\/[^/]+\/[^/]+\/pull\/\d+(?:\/|$)/i.test(url.pathname));

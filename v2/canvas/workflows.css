@@ -112,3 +112,38 @@ dialog.learning.workflow-library[open] {
 .workflow-nav button:first-child { margin-right: auto; }
 .workflow-nav button { font-size: 14px; padding-inline: 8px; }
 .workflow-library :is(form, h3)[tabindex] { scroll-margin-top: 16px; }
+.workflow-editor {
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  min-inline-size: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  padding: 12px;
+  gap: 12px;
+}
+.workflow-editor legend { font-weight: 650; }
+.workflow-editor label:not(.repeat-choice) { display: grid; gap: 4px; }
+.workflow-editor textarea { width: 100%; min-width: 0; resize: vertical; font: inherit; font-size: 16px; }
+.workflow-editor .draft-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.workflow-editor .draft-actions input:not([type=checkbox]) { flex: 1; min-width: 100px; }
+.workflow-editor details, .workflow-editor select { min-width: 0; }
+.workflow-diff div { display: grid; gap: 4px; }
+.workflow-diff :is(del,ins) {
+  white-space: pre-wrap;
+  text-decoration: none;
+  border-left: 3px solid currentColor;
+  padding: 5px 8px;
+  background: var(--surface);
+}
+.workflow-diff del { color: var(--muted); }
+.workflow-diff ins { color: var(--green); }
+.workflow-editor .draft-step {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-inline-size: 0;
+  border: none;
+  padding: 0;
+  margin: 0;
+  gap: 10px;
+}

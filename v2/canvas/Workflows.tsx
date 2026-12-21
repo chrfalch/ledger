@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { workflowRequest } from './api';
-import type { Binding, Catalog, Change, Definition, Field, Preview, Run } from '../procedures/types.js';
+import { outline, WorkflowDiff, WorkflowEditor } from './WorkflowEditor';
+import type { Revision, Proposal, Insight, Binding, Catalog, Change, Definition, Field, Preview, Run } from '../procedures/types.js';
 import { WorkflowGraph } from './WorkflowGraph';
 import './workflows.css';
 
@@ -12,9 +13,9 @@ const hints: Record<Field, string> = {
   machine: 'MBP M4 Max', repo: 'owner/repository', pr: 'https://github.com/owner/repository/pull/123',
   head: '40 lowercase hexadecimal characters', package: '@scope/package', version: '1.2.3', branch: 'main',
 };
-const confirmLabel = { save: 'Save workflow', copy: 'Make local copy', start: 'Start run', retire: 'Retire workflow' };
+const confirmLabel = { revise:'Publish version', save: 'Save workflow', copy: 'Make local copy', start: 'Start run', retire: 'Retire workflow' };
 type Props = { spaceId: string; source?: {id:string; title:string}; close: (task: string) => void; changed: () => void };
-type History = { runs: Run[]; versions: Definition[] };
+type History = { runs: Run[]; versions: Definition[]; proposals?: Proposal[]; insights?: Insight[] };
 
 function VersionHistory({versions}: {versions: Definition[]}) {
   const [open, setOpen] = useState(false);
@@ -47,6 +48,10 @@ function DefinitionGraph({ definition: d }: { definition: Definition }) {
     {!!d.fields.length && <p>Inputs · {d.fields.map(f => fields[f]).join(', ')}</p>}
     {d.reviewer && <p>{d.reviewer.repo} · {d.reviewer.role} · {d.reviewer.context} {d.reviewer.version && '· migrated from v' + d.reviewer.version}</p>}
     {d.includes.map(ref => <p key={ref.id}>Includes {ref.title} · v{ref.version}</p>)}
+    {d.improvement && <details><summary>Why this version</summary>
+      <p>{d.improvement.rationale}</p>
+      {d.improvement.evidence?.map((text,i) => <p key={i}>{text}</p>)}
+    </details>}
     <WorkflowGraph plan={d.plan} />
   </section>;
 }
@@ -56,6 +61,8 @@ export function Workflows({ spaceId, source, close, changed }: Props) {
   const [selected, setSelected] = useState<Definition>();
   const [history, setHistory] = useState<History>();
   const [pending, setPending] = useState<{change: Change; preview: Preview}>();
+  const [draft, setDraft] = useState<Revision>();
+  const [dirty, setDirty] = useState(false);
   const [editing, setEditing] = useState(!!source);
   const [required, setRequired] = useState<Field[]>([]);
   const [includes, setIncludes] = useState<string[]>([]);
@@ -88,8 +95,32 @@ export function Workflows({ spaceId, source, close, changed }: Props) {
       }
     }
   }
-  function load(fromTask = false) {
+  function discard() {
+    if (dirty && !window.confirm('Discard workflow edits?')) return false;
+    setDraft(undefined);
+    setDirty(false);
     setPending(undefined);
+    setError('');
+    return true;
+  }
+  function begin(d:Definition, proposal?: Proposal) {
+    setDraft({id:d.id, version:d.version, fields:proposal?.fields ?? d.fields, plan:proposal?.plan ?? d.plan,
+      rationale:proposal?.rationale ?? '', evidence:proposal?.evidence, expected:proposal?.digest});
+    setMessage('');
+    body.current?.scrollTo(0,0);
+  }
+  function updateDraft(change: ({action:'propose'} & Revision) | {action:'dismiss';id:string;version:number;expected:string}) {
+    void perform(async signal => {
+      const {proposals, insights} = await workflowRequest<{proposals:Proposal[]; insights?:Insight[]}>(spaceId, change, signal);
+      if (signal.aborted) return;
+      setDirty(false);
+      setDraft(undefined);
+      setHistory(old => old && {...old, proposals, insights:insights ?? old.insights});
+      setMessage(change.action === 'dismiss' ? 'Draft dismissed.' : 'Draft saved. Published workflow unchanged.');
+    });
+  }
+  function load(fromTask = false) {
+    if (!discard()) return;
     setSelected(undefined);
     setHistory(undefined);
     setEditing(fromTask);
@@ -138,6 +169,8 @@ export function Workflows({ spaceId, source, close, changed }: Props) {
         close(run.taskId);
         return;
       }
+      setDraft(undefined);
+      setDirty(false);
       changed();
       setEditing(false);
       setSelected(undefined);
@@ -148,19 +181,24 @@ export function Workflows({ spaceId, source, close, changed }: Props) {
       setMessage(definition.plan.title + (definition.retired ? ' retired.' : ' saved · v' + definition.version));
     });
   }
+  const proposal = history?.proposals?.[0];
+  const steps = selected && history?.insights?.length ? outline(selected.plan) : undefined;
+  const mayEdit = local && selected && !selected.retired && history;
   const groups = [
     {name:'This space', items:catalog?.items.filter(d => !d.retired && d.spaceId === spaceId)},
     {name:'Inherited', items:catalog?.items.filter(d => !d.retired && d.spaceId !== spaceId)},
     {name:'Retired', items:catalog?.items.filter(d => d.retired)},
   ];
   const others = catalog?.items.filter(d => !d.retired && !d.reviewer && d.id !== selected?.id) ?? [];
-  return <div className="workflows workflow-body repeatable" ref={body} tabIndex={-1}>
+  return <div className="workflows workflow-body repeatable" ref={body} tabIndex={-1} data-workflow-dirty={dirty}>
     {message && <p role="status">{message}</p>}
     {error && <><p role="alert">{error}</p><button className="secondary" onClick={() => load(!!source)}>Reload</button></>}
     {busy && <p role="status">Loading…</p>}
     {(editing || selected || pending) && <nav className="workflow-nav" aria-label="Workflow navigation">
       <button className="secondary" disabled={busy} onClick={() => load()}>← All workflows</button>
-      {!editing && !pending && selected && <>
+      {draft && !pending && <button disabled={busy} onClick={discard}>Cancel editing</button>}
+      {!draft && !editing && !pending && selected && <>
+        {mayEdit && <button disabled={busy} onClick={() => begin(selected,proposal)}>{proposal ? 'Review draft' : 'Edit workflow'}</button>}
         {!selected.retired && <button onClick={() => jump(setup.current)}>Run setup</button>}
         {history && <button onClick={() => jump(runs.current)}>History</button>}
       </>}
@@ -169,6 +207,10 @@ export function Workflows({ spaceId, source, close, changed }: Props) {
       <h3>Review · {confirmLabel[pending.change.action]}</h3>
       {pending.change.action === 'retire' && <p>Stop new runs. Existing runs and versions stay available.</p>}
       <p>{pending.preview.notice}</p>
+      {pending.change.action === 'save' && pending.preview.previous?.improvement &&
+        <p>Check for edits made directly to the saved workflow. This tree will replace those steps.</p>}
+      {pending.change.action === 'revise' && pending.preview.previous &&
+        <WorkflowDiff before={pending.preview.previous} after={{...pending.change, plan:pending.preview.definition.plan, fields:pending.preview.definition.fields}} />}
       {pending.preview.previous && <PreviousVersion definition={pending.preview.previous} />}
       {pending.change.action === 'start' && <>
         {Object.entries(pending.change.inputs).map(([key,value]) => <p key={key}>{fields[key as Field]} · {value}</p>)}
@@ -178,6 +220,14 @@ export function Workflows({ spaceId, source, close, changed }: Props) {
         <button disabled={busy} onClick={() => { setPending(undefined); setError(''); }}>Cancel</button>
         <button className="primary" disabled={busy} onClick={confirm}>{confirmLabel[pending.change.action]}</button>
       </footer>
+    </> : draft && selected ? <>
+      <WorkflowEditor draft={draft} definition={selected} fields={fields} busy={busy}
+        change={d => {setDirty(true); setDraft(d);}} review={save => {
+          const revision = {...draft, rationale:draft.rationale.trim(), evidence:draft.evidence?.map(e => e.trim()).filter(Boolean)};
+          if (save) updateDraft({...revision,action:'propose'});
+          else preview({...revision,action:'revise'});
+        }}/>
+      <WorkflowDiff before={selected} after={draft} />
     </> : editing && source && catalog ? <section>
       <h3>Make repeatable · {source.title}</h3>
       <p>Save the current task and its subtasks. The original stays on the board.</p>
@@ -205,6 +255,26 @@ export function Workflows({ spaceId, source, close, changed }: Props) {
       <button className="primary" disabled={busy} onClick={() => preview({action:'save',taskId:source.id,
         ...(selected && {id:selected.id}), fields:required, includes})}>Preview workflow</button>
     </section> : selected ? <>
+      {mayEdit && proposal && <section>
+        <h3>Draft for v{selected.version + 1}</h3>
+        <p>{proposal.rationale}</p>
+        <small>Review the draft to compare changes before publishing.</small>
+        <button disabled={busy} onClick={() => {
+          if (window.confirm('Dismiss this draft and keep the published workflow?'))
+            updateDraft({action:'dismiss',id:selected.id,version:selected.version,expected:proposal.digest});
+        }}>Dismiss draft</button>
+      </section>}
+      {!!history?.insights?.length && <details>
+        <summary>Patterns across runs · {history.insights.length}</summary>
+        {history.insights.map((insight,i) => <section key={i}>
+          <b>{steps?.get(insight.key)?.step.title}</b>
+          <p>{insight.summary}</p>
+          {history.runs.filter(run => insight.runIds.includes(run.id) && run.stage !== 'Removed').map(run =>
+            <button key={run.id} disabled={busy} onClick={() => close(run.taskId)}>
+              {new Date(run.startedAt).toLocaleString()} · v{run.version}
+            </button>)}
+        </section>)}
+      </details>}
       <DefinitionGraph definition={selected} />
       {local && selected.sourceId && <button disabled={busy} onClick={() => close(selected.sourceId!)}>Open source task</button>}
       {!selected.retired && <form ref={setup} tabIndex={-1} aria-label="Run setup" onSubmit={e => { e.preventDefault(); preview({action:'start', id:selected.id, inputs}); }}>
@@ -220,7 +290,7 @@ export function Workflows({ spaceId, source, close, changed }: Props) {
             {new Date(run.startedAt).toLocaleString()} · v{run.version} · {run.stage ?? 'Open run'}
             <span>{Object.entries(run.inputs).map(([key,value]) => fields[key as Field] + ' · ' + value).join(' / ')}</span>
           </button>
-          {local && !selected.retired && selected.version === run.version && run.stage !== 'Removed' && run.spaceId === spaceId && <>
+          {local && !proposal && !selected.retired && selected.version === run.version && run.stage !== 'Removed' && run.spaceId === spaceId && <>
             {!!selected.includes.length && <p>Updating from a run saves included tasks as ordinary steps.</p>}
             <button disabled={busy} onClick={() => preview({action:'save',id:selected.id,taskId:run.taskId,
               fields:selected.fields,includes:[]})}>Preview update from run</button>

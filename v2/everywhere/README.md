@@ -1,4 +1,4 @@
-# Ledger Everywhere 0.31.0
+# Ledger Everywhere 0.32.0
 
 Before creating or updating a tree, compare the [six planning examples](../canvas/graphExamples.md)
 with the requested outcome. Use `create-tree --dry-run` or `update-tree --dry-run`.
@@ -186,14 +186,20 @@ run with `workflow start ID '{"machine":"MBP M4 Max"}'`. Use the registered revi
 command with `--confirm DIGEST`. Starting creates tasks. It grants no
 execution permissions. Resume an existing run via `plan-tree TASK_ID`.
 
+For [direct revisions](../procedures/README.md#improve-a-saved-definition),
+read `workflow runs ID` for versions, insights and pending proposals.
+`workflow propose ID REVISION_JSON` saves a private draft immediately.
+`workflow revise ID REVISION_JSON` previews a new version. Confirm only
+after explicit approval. The signed request must fit 16 KiB.
+
 ## Prepare and install
 
 Use Node 22+ on a trusted operator account with Tailscale access to the
 canvas. From this directory, package the release with
 
 ```sh
-COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.31.0.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs skill/SKILL.md README.md PILOT.md
-shasum -a 256 ledger-everywhere-0.31.0.tgz
+COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.32.0.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs skill/SKILL.md README.md PILOT.md
+shasum -a 256 ledger-everywhere-0.32.0.tgz
 ```
 
 Transfer the archive privately. Compare its SHA-256 with the approved

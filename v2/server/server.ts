@@ -430,7 +430,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       throw new RequestError(415, 'Expected application/json');
     }
     const arrangement = path === '/api/arrange';
-    const command = await readCommand(request, arrangement || !!preferences || path === '/api/changes/seen');
+    const command = await readCommand(request, arrangement || !!workflowRoute || !!preferences || path === '/api/changes/seen');
     if (refresh) {
       const [, space, task] = refresh;
       const { repoId, number } = command as unknown as Record<string, unknown>;

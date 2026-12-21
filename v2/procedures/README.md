@@ -39,6 +39,44 @@ To resume, take the local run's `taskId` and inspect `plan-tree TASK_ID`
 (`tree TASK_ID` on the host). Check `reconcile TASK_ID` and outstanding
 steps. Do not create another run just to continue a previous one.
 
+## Improve a saved definition
+
+Use **Edit workflow** or `workflow revise` in the space that owns the
+definition. A source task and a new run are both optional. A saved
+revision increments the version and preserves previous runs, including
+their original instructions. SDK reviewer bindings and pinned inclusions
+stay intact.
+
+Inspect `workflow runs ID` for versions, pending proposals and insights.
+Explicit feedback can justify a draft immediately. Otherwise look for
+recurrence in at least two distinct runs of this version. Avoid unsolicited
+prompts and duplicate proposals. Check the context before changing a step.
+A repeated skip can mean the condition worked exactly as intended.
+Dismissal hides the current patterns for the steps changed by that draft.
+New evidence can bring a pattern back. Matching edits are compared exactly.
+The summary shows which runs to inspect without quoting their contents.
+
+For example, given a one-step machine workflow at version 2 with key
+`measure` and no pending draft, preview a clearer instruction like this.
+
+```sh
+edit='{"version":2,"plan":{"key":"measure","title":"Measure free space on {{machine}} before and after cleanup"},"rationale":"Make the comparison explicit","evidence":["Operator requested both measurements"]}'
+ledger-v2 --space ledger workflow revise ID "$edit"
+```
+
+Supply the **complete** edited plan from the unbound definition. Keep its
+keys and placeholders. Never substitute a partial tree or paste a bound
+run. The signed request including escaped JSON must fit 16 KiB. Review
+the changed steps, rationale and evidence before confirming publication.
+
+To save a private draft for later, use `workflow propose ID "$edit"`.
+This writes one proposal without publishing a version. To replace or
+publish it, read `workflow runs ID` and include the current proposal’s
+`digest` as `expected` in the revision JSON. Preview with `workflow revise`.
+Only the resulting **preview digest** can confirm publication. To discard a
+draft on request, use `workflow dismiss ID VERSION DRAFT_DIGEST`. Propose
+and dismiss take effect immediately. Neither accepts `--confirm`.
+
 ## Preview each change
 
 The examples below are separate previews. Replace example names and IDs
@@ -71,8 +109,8 @@ Never include credentials, private conversations or standing permissions.
   are refused. Resolve external prerequisites before making a subtree
   repeatable. Recheck live delivery links for every run.
 - Use `workflow copy ID` to make a local copy before customising an
-  inherited workflow. To propose improvements, edit an ordinary task
-  tree, then preview `workflow save TASK_ID '{"id":"ID"}'`. Include any
+  inherited workflow. To update from an ordinary source tree, edit it
+  and preview `workflow save TASK_ID '{"id":"ID"}'`. Include any
   required fields and inclusions. Check the diff against the current
   version, especially run-specific data. Never silently learn from a run.
 - Use `workflow retire ID` to withdraw a definition. Preserve completed

@@ -114,3 +114,67 @@ test('composition pins child versions and rejects cycles', (t) => {
   assert.equal(p.definition.plan.children![0].title, 'Clean Mini');
   assert.equal(p.definition.includes[0].version, 1);
 });
+
+test('private drafts compare and swap, preserve active work and publish exactly once', t => {
+  const {store,call,confirm,preview,start,id,taskId,save} = fixture(t);
+  const run = confirm(start).run;
+  const source = snapshot(store,'home',taskId);
+  const plan = {...source,title:'Review {{machine}}'};
+  const args = {id, version:1, plan, rationale:'Feedback', evidence:['Operator request']};
+  const history = () => call({action:'runs',id}) as {proposals:{digest:string}[];versions:Definition[]};
+  call({action:'propose', ...args});
+  const expected = history().proposals[0].digest;
+  assert.throws(() => call({action:'propose',...args}), /draft changed/);
+  assert.throws(() => call({action:'propose',...args},'child'), /Copy inherited/);
+  assert.throws(() => call({action:'propose',...args},'home','other'), /Unknown/);
+  assert.throws(() => call({...save,id} as Change), /draft changed/);
+  const revision = {action:'revise',...args,expected} as const;
+  const stale = preview(revision);
+  assert.deepEqual(stale.previous?.plan,source);
+  assert.equal(stale.definition.version,2);
+  assert.equal(history().versions.length,1);
+  call({action:'propose',...args,expected});
+  const next = history().proposals[0].digest;
+  assert.notEqual(next,expected);
+  assert.throws(() => call({action:'dismiss',id,version:1,expected}), /draft changed/);
+  assert.throws(() => confirm(revision,'home',stale.digest), /draft changed/);
+  const current = {...revision,expected:next};
+  const {digest} = preview(current);
+  assert.throws(() => confirm({...current,rationale:'Other'},'home',digest), /changed/);
+  const saved = confirm(current,'home',digest).definition;
+  assert.equal(saved.improvement?.rationale,'Feedback');
+  assert.deepEqual(confirm(current,'home',digest).definition,saved);
+  assert.equal(history().versions.length,2);
+  assert.deepEqual(history().proposals,[]);
+  assert.throws(() => call({action:'propose',...args}), /changed/);
+  assert.deepEqual(snapshot(store,'home',taskId),source);
+  assert.equal(store.get(run.taskId)?.title,'Clean Laptop');
+  assert.equal(confirm(start).run.plan.title,'Review Laptop');
+});
+
+test('reject invalid revisions before they become drafts', t => {
+  const {store,id,call,taskId} = fixture(t);
+  const source = snapshot(store,'home',taskId);
+  const change = {action:'propose',id,version:1,rationale:'Improve clarity',plan:source} as const;
+  assert.throws(() => call(change),/No workflow changes/);
+  for (const patch of [
+    {title:'{{undeclared}}'}, {title:''}, {key:'different'}, {authorization:true},
+    {step:{approvalRequired:true, command:'execute'}}, {rows:[{title:'row',completed:true}]},
+    {children:[{key:'a',title:'A',dependsOn:['b']},{key:'b',title:'B',dependsOn:['a']}]},
+    {children:[{key:'a',title:'A',dependsOn:['outside']}]},
+    {children:[{key:'a',title:'A'},{key:'a',title:'Duplicate'}]},
+  ]) assert.throws(() => call({...change,plan:{...source,...patch}}));
+  assert.throws(() => call({...change,rationale:' '}), /Invalid workflow proposal/);
+  assert.equal(store.workflowRecords('me','draft',id).length,0);
+  assert.equal(store.planningStructure('home').length,2);
+});
+
+test('pinned workflow contents cannot be rewritten through an outer definition', t => {
+  const {store,confirm,id,preview} = fixture(t);
+  const taskId = instantiate(store,'home',{key:'base',title:'Outer'},'outer');
+  const outer = confirm({action:'save', taskId, includes:[id]}).definition;
+  const plan = {...outer.plan,title:'Updated'};
+  const change:Change = {action:'revise',id:outer.id,version:1,plan,rationale:'Clarify'};
+  assert.deepEqual(preview(change).definition.includes,outer.includes);
+  assert.throws(() => preview({...change,plan:{...plan,children:[]}}),/pinned/);
+});

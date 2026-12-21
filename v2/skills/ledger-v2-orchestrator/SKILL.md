@@ -31,6 +31,13 @@ unfinished steps and verify the live target before delegation. The source
 tree and later versions do not override the approved run. Never restart
 from the template to resume. An on-call `done` advances the queue only.
 
+At run handoff or when asked to improve a workflow, consult `schema workflow` and
+`workflow runs ID`. Use explicit feedback or recurring evidence from at
+least two distinct current-version runs. Avoid repeated prompts. Preserve
+run boundaries and stage only private drafts via `workflow propose`.
+Show the exact `workflow revise` preview and obtain explicit approval
+before publishing. Never carry a run’s permissions into another version.
+
 A saved procedure, earlier approval or machine name grants no authority.
 Separate cleanup measurement from any deletion. Respect exclusions and
 confirm actual worktree and file lists where required. Check the current PR

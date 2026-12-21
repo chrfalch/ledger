@@ -48,7 +48,7 @@ function path(from: Geometry, to: Geometry, join: number) {
   }, join);
 }
 
-export function WorkflowGraph({ plan }: { plan: Blueprint }) {
+export function WorkflowGraph({ plan, edit }: { plan: Blueprint; edit?: (key:string) => void }) {
   const viewport = useRef<HTMLDivElement>(null);
   const arrow = useId();
   const [width, resize] = useState(320);
@@ -91,17 +91,18 @@ export function WorkflowGraph({ plan }: { plan: Blueprint }) {
         {graph.nodes.map(({id, kind, headerHeight}) => {
           const step = steps.get(id)!;
           const box = positions.get(id)!;
+          const inspect = () => edit ? edit(step.key) : select(id);
           const group = kind === 'group';
           if (step.step) return <div key={id} className="workflow-branch" data-node={id} data-kind={kind}
             style={{left:box.x, top:box.y, width:box.width, height:group ? headerHeight : box.height}}>
-            <ConditionalBranch step={step.step} title={step.title} onInspect={() => select(id)} />
+            <ConditionalBranch step={step.step} title={step.title} onInspect={inspect} />
             {group && <small>Skipping bypasses all steps below in this group</small>}
           </div>;
           const goal = step.description?.goal;
           return <button type="button" className="workflow-node" key={id} data-kind={kind} data-node={id}
             style={{left:box.x, top:box.y, width:box.width, height:group ? headerHeight! - 12 : box.height}}
             aria-label={step.title}
-            aria-haspopup="dialog" onClick={() => select(id)}>
+            aria-haspopup={edit ? undefined : "dialog"} onClick={inspect}>
             <span className="workflow-node-label">
               {group && <span>{step.children!.length === 1 ? '1 step' : step.children!.length + ' steps'}</span>}
               {!group && <span>Always</span>}

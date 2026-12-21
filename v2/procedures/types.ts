@@ -23,6 +23,7 @@ export type Definition = {
   plan: Blueprint;
   fields: Field[];
   sourceId?: string;
+  improvement?: { rationale: string; evidence?: string[] };
   lineage?: string[];
   reviewer?: Scope & { version?: number };
   retired?: boolean;
@@ -40,11 +41,25 @@ export type Run = {
   stage?: string;
   plan: Blueprint;
 };
+export type Insight = { key: string; summary: string; runIds: string[] };
+export type Revision = {
+  id: string;
+  version: number;
+  plan: Blueprint;
+  rationale: string;
+  evidence?: string[];
+  fields?: Field[];
+  expected?: string;
+};
+export type Proposal = Omit<Revision, 'expected'> & { digest: string };
 export type Change =
+  | ({ action: 'revise' } & Revision)
   | { action: 'save'; taskId: string; id?: string; fields?: Field[]; includes?: string[]; reviewerRepo?: string }
   | { action: 'copy' | 'retire'; id: string }
   | { action: 'start'; id: string; inputs: Binding };
 export type RepeatRequest =
+  | ({ action: 'propose' } & Revision)
+  | { action: 'dismiss'; id: string; version: number; expected: string }
   | { action: 'catalog' }
   | { action: 'runs'; id: string }
   | (Change & { confirm?: string });

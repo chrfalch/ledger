@@ -94,16 +94,20 @@ test('all-space planning is explicit and rollback restores the prior profile', t
   assert.equal(run(cli, 'doctor').profile, 'selected-planning');
 });
 
-test('0.31.0 ships the complete planning reference offline on read-only installations', t => {
+test('0.32.0 ships the complete planning reference offline on read-only installations', t => {
   const { cli, run, install } = fixture(t);
-  assert.equal(install().version, '0.31.0');
+  assert.equal(install().version, '0.32.0');
   assert.equal(run(cli, 'schema', 'stage-v1').example.roots[0].slug, 'root-task');
   assert.match(run(cli, 'schema', 'import-v1').usage, /--dry-run/);
   assert.match(run(cli, 'schema', 'v1-history').usage, /TASK_ID/);
   assert.match(JSON.stringify(run(cli, 'schema', 'report')), /Archived .*Abandoned/);
   for (const name of ['link-pr','link-issue','changes','link-status','mark-seen','on-call-round'])
     assert.ok(run(cli, 'schema', name).usage.startsWith('--space SPACE ' + name));
-  assert.equal(run(cli, 'schema', 'workflow').actions.start, 'start ID INPUTS_JSON');
+  const actions = run(cli, 'schema', 'workflow').actions;
+  assert.equal(actions.propose, 'propose ID REVISION_JSON');
+  assert.match(actions.revise, /--confirm DIGEST/);
+  assert.match(actions.dismiss, /DRAFT_DIGEST/);
+  assert.equal(actions.start, 'start ID INPUTS_JSON');
   assert.match(run(cli, 'schema', 'prefs').rules.questions.widget, /self-contained/);
   const index = run(cli, 'schema');
   assert.deepEqual(run(cli, '--help').planning, index);

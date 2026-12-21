@@ -133,3 +133,26 @@ or run data to an external layout service.
 
 In the compact menu put Workflows below Activity and Theme below the
 separator. Keep the desktop toolbar controls.
+
+## C.16 · Workflow improvements
+
+The saved definition is independently editable, even for a reviewer with
+no source task or runs. Work in the owning space or make a local copy.
+A proposal holds one candidate tree, its base version, a rationale and
+optional evidence. Store at most one pending draft per operator and local
+workflow. Require its exact digest to replace or dismiss it. Publishing a
+version invalidates old drafts and previews. Do not mutate the source,
+past runs, reviewer binding, pinned inclusions or earlier versions.
+
+Both people and agents can prepare changes. Show the previous and proposed
+graphs, changed steps and reasons. Only publish after explicit approval
+of the exact preview. Advance the version once, even on a retried receipt.
+Future starts use that version. A draft or a publication grants no authority
+to execute steps, approve work or change preferences.
+
+Treat explicit feedback as a reason to propose immediately. For inferred
+improvements, require the same pattern in at least two distinct local runs
+of the current definition version. Surface evidence in workflow history,
+without polling, startup reads or interrupting the operator. Keep evidence
+separate from instructions. A repeated skip does not mean a safety check
+can be removed. Avoid repeating a dismissed suggestion without new evidence.

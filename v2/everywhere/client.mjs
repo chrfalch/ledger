@@ -131,7 +131,8 @@ async function refusal(response, fallback, planning) {
       return Error(fallback + ' ' + (safe.includes(data?.error) ? data.error : 'Invalid preference request. See schema prefs.'));
     }
     if (planning?.verb === 'workflow') {
-      const safe = ['Workflow changed. Preview again.', 'Unknown workflow', 'Local reviewer already exists', 'Bind a new reviewer tree only',
+      const safe = ['Workflow draft changed. Reload history.', 'Invalid workflow proposal', 'Invalid workflow plan',
+        'No workflow changes', 'Keep included workflows pinned', 'Workflow changed. Preview again.', 'Unknown workflow', 'Local reviewer already exists', 'Bind a new reviewer tree only',
         'Expected a registered repository', 'Different repository', 'Specify a single repository, role and work context',
         'Copy inherited workflow first', 'Expected an inherited workflow', 'Task already has a workflow', 'Keep review inputs',
         'Workflow tree too large', 'Expected a workflow task in this space', 'Workflow has a prerequisite outside the tree',
@@ -816,6 +817,9 @@ const workflowSchema = {
   actions: {
     catalog: 'catalog',
     runs: 'runs ID',
+    propose: 'propose ID REVISION_JSON',
+    revise: 'revise ID REVISION_JSON [--confirm DIGEST]',
+    dismiss: 'dismiss ID VERSION DRAFT_DIGEST',
     save: 'save TASK_ID [OPTIONS_JSON]',
     copy: 'copy ID',
     retire: 'retire ID',
@@ -827,7 +831,20 @@ const workflowSchema = {
   options: 'Optional save object with id to update, fields as an array of input names and includes as an array of workflow IDs. For a new SDK reviewer tree set reviewerRepo to the registered owner/repo and fields to ["repo","pr","head"].',
   fields: ['machine', 'repo', 'pr', 'head', 'package', 'version', 'branch'],
   inputs: 'Supply a JSON object of string values for the declared {{fields}}, or {} for no inputs.',
-  consent: 'Save, copy, retire and start preview first. Show the exact change and space, then repeat identical arguments with --confirm DIGEST only after explicit consent. Preview again if changed. Start creates tasks and grants no execution or GitHub authority.',
+  revision: {
+    version: 'Positive integer matching the current local definition.',
+    plan: 'Complete unbound plan from the current definition with your edits. Keep the root key, pinned inclusions, stable step keys, prerequisites and {{inputs}}. Never use run values.',
+    rationale: 'Explain the improvement in 1–500 characters.',
+    'expected?': 'When a proposal exists, pass its digest from runs ID before replacing or revising it. This is distinct from a publication preview digest.',
+    'evidence?': 'Up to 10 non-sensitive observations of 1–240 characters each.',
+    'fields?': 'Array of declared inputs. Preserve repo, pr and head on SDK reviewer workflows.',
+  },
+  revisionExample: {
+    version: 2, plan: { key: 'measure', title: 'Measure {{machine}} before and after cleanup' },
+    rationale: 'Make the comparison explicit', evidence: ['Operator requested both measurements'],
+  },
+  improvements: 'Read runs ID for versions, proposals and insights. Prefer explicit feedback. Otherwise require recurring evidence from at least two distinct current-version runs. Propose stores a private draft only. Dismiss clears a pending draft. Neither accepts --confirm. Revise previews the new version without requiring a source task or run. Signed requests including the JSON envelope are limited to 16 KiB.',
+  consent: 'Save, revise, copy, retire and start preview first. Show the exact change and space, then repeat identical arguments with --confirm DIGEST only after explicit consent. Preview again if changed. Start creates tasks and grants no execution or GitHub authority.',
 };
 
 export function workflowArgs([action, ...args]) {
@@ -841,7 +858,7 @@ export function workflowArgs([action, ...args]) {
   };
   const confirmation = {};
   if (args.at(-2) === '--confirm') {
-    if (!['save', 'start', 'copy', 'retire', 'decide'].includes(action) || !/^[a-f0-9]{64}$/.test(args.at(-1))) fail();
+    if (!['save', 'revise', 'start', 'copy', 'retire', 'decide'].includes(action) || !/^[a-f0-9]{64}$/.test(args.at(-1))) fail();
     confirmation.confirm = args.pop();
     args.pop();
   }
@@ -857,6 +874,23 @@ export function workflowArgs([action, ...args]) {
     return { action, taskId: id, revision: Number(revision), decision, reason, ...confirmation };
   }
   if (['runs', 'copy', 'retire'].includes(action) && args.length === 1) return { action, id, ...confirmation };
+  const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+  if (action === 'dismiss' && args.length === 3 && digest(args[2])) {
+    if (!/^[1-9]\d*$/.test(text) || !Number.isSafeInteger(Number(text))) fail();
+    return { action, id, version: Number(text), expected: args[2] };
+  }
+  if (['propose', 'revise'].includes(action) && args.length === 2) {
+    const edit = object(text, ['version', 'plan', 'rationale', 'evidence', 'fields', 'expected']);
+    const { version, plan, rationale, evidence, fields } = edit;
+    const line = value => typeof value === 'string' && value.trim().length > 0 && !/[\u0000\ud800-\udfff]/u.test(value);
+    if (!Number.isSafeInteger(version) || version < 1 || !line(rationale) || rationale.length > 500 ||
+        (edit.expected !== undefined && !digest(edit.expected)) ||
+        !plan || !line(plan.key) || !line(plan.title) ||
+        (evidence !== undefined && (!Array.isArray(evidence) || evidence.length > 10 || !evidence.every(s => line(s) && s.length <= 240))) ||
+        (fields !== undefined && (!Array.isArray(fields) || !fields.every(k => workflowSchema.fields.includes(k)) ||
+          new Set(fields).size !== fields.length))) fail();
+    return { action, id, ...edit, ...confirmation };
+  }
   if (action === 'save' && args.length <= 2) {
     const options = text === undefined ? {} : object(text, ['id', 'fields', 'includes', 'reviewerRepo']);
     if (options.id !== undefined && !validId(options.id)) fail();

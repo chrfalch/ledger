@@ -707,6 +707,16 @@ Follow [LLP 0020](0020-repeatable-tasks.decision.md#c15--conditional-workflow-gr
 - **C.15.3** Integrate saved definitions and live runs. Use the same branches for previews and step details. Allow local exploration and keep resolved runs compact. Never simulate a real decision.
 - **C.15.4** Verify conditional graphs and navigation. Test independent skips, declined approvals, ordinary tasks and joins, phone and desktop, and the Workflows menu order.
 
+#### C.16 · Workflow improvements
+
+Follow [LLP 0020](0020-repeatable-tasks.decision.md#c16--workflow-improvements).
+
+- **C.16.1** Version definition edits and guard proposals. Guard scope, reviewer inputs, revisions, drafts, previews and retry. Preserve past versions and runs.
+- **C.16.2** Edit and compare workflow graphs. Edit steps, order, conditions and prerequisites. Review, dismiss and publish drafts on phone and desktop.
+- **C.16.3** Find recurring evidence in runs. Limit suggestions to repeated patterns across distinct local runs of the current version.
+- **C.16.4** Teach agents to propose improvements. Expose schema, proposal and revision commands with explicit consent and concrete examples.
+- **C.16.5** Qualify the improvement loop. Verify CLI, canvas, stale revisions, reviewer editing and isolated runs.
+
 ### D · Distributed coordination
 
 Test E8 ownership first, then D.1–D.3 together with two independent

@@ -306,15 +306,16 @@ export function Learning({ spaceId, repositories, close, source, workflows = !!s
   const changed = useRef(false);
   const destination = useRef<string>(undefined);
   const [view, setView] = useState('Preferences');
+  const mayClose = () => !dialog.current?.querySelector('[data-workflow-dirty=true]') || window.confirm('Discard workflow edits?');
   const title = workflows ? 'Workflows' : 'Preferences & guidance';
   useEffect(() => {
     dialog.current?.showModal();
   }, []);
   return createPortal(
-    <dialog ref={dialog} className={workflows ? "learning workflow-library" : "learning"} aria-label={title} onCancel={event => event.stopPropagation()} onClose={event => { event.stopPropagation(); close(destination.current, changed.current); }}>
+    <dialog ref={dialog} className={workflows ? "learning workflow-library" : "learning"} aria-label={title} onCancel={event => { event.stopPropagation(); if (!mayClose()) event.preventDefault(); }} onClose={event => { event.stopPropagation(); close(destination.current, changed.current); }}>
       <header>
         <h2>{title}</h2>
-        <button aria-label={workflows ? 'Close workflows' : 'Close preferences'} onClick={() => dialog.current?.close()}>
+        <button aria-label={workflows ? 'Close workflows' : 'Close preferences'} onClick={() => mayClose() && dialog.current?.close()}>
           <Icon name="close" />
         </button>
       </header>

@@ -1,4 +1,7 @@
-import { createHash } from 'node:crypto';
+import { insights, editedKeys } from './insights.js';
+import { revised, checkBase } from './revision.js';
+import type { Proposal } from './types.js';
+import { createHash, randomUUID } from 'node:crypto';
 import type { PlanningStore, Space, SpaceView } from '../core/planning.js';
 import { bind, restoreInputs, compose, fields, validateTemplate } from './bind.js';
 import { instantiate, snapshot } from './tree.js';
@@ -97,7 +100,11 @@ export function startReviewer(
   return launch(store, operator, space, d, inputs, operation);
 }
 
+const revisionKeys = ['id','version','plan','fields','rationale','evidence','expected'];
 const allowed = {
+  revise: revisionKeys,
+  propose: revisionKeys,
+  dismiss: ['id','version','expected'],
   catalog: [],
   runs: ['id'],
   save: ['taskId', 'id', 'fields', 'includes', 'reviewerRepo'],
@@ -110,7 +117,7 @@ function request(raw: unknown): RepeatRequest {
   const r = raw as RepeatRequest;
   check(typeof r.action === 'string' && Object.hasOwn(allowed, r.action));
   const keys: string[] = ['action', ...allowed[r.action]];
-  if (r.action !== 'catalog' && r.action !== 'runs') keys.push('confirm');
+  if (['save','revise','copy','retire','start'].includes(r.action)) keys.push('confirm');
   check(Object.keys(r).every((k) => keys.includes(k)));
   if ('confirm' in r) check(typeof r.confirm === 'string' && /^[a-f0-9]{64}$/.test(r.confirm));
   if (r.action !== 'catalog' && (r.action !== 'save' || 'id' in r))
@@ -139,6 +146,16 @@ export function repeat(
     const selected = 'id' in r ? items.find((d) => d.id === r.id) : undefined;
     const history = (id: string) =>
       records<Run>(store, operator, 'run', id).filter((run) => run.spaceId === space);
+    function pending(): Proposal | undefined {
+      if (!selected || selected.retired || selected.spaceId !== space) return;
+      const raw = store.workflowRecords(operator, 'draft', selected.id)[0];
+      if (raw) return JSON.parse(raw);
+    }
+    function findings(d: Definition, runs: Run[], entries: SpaceView['entries']) {
+      const hidden = new Set(store.workflowRecords(operator, 'dismissed', d.id + '/' + d.version)
+        .flatMap(body => JSON.parse(body) as string[]));
+      return insights(d, runs, entries).filter(finding => !hidden.has(hash(finding)));
+    }
     if (r.action === 'runs') {
       const local = history(r.id);
       check(selected || local.length, 'Unknown workflow');
@@ -150,7 +167,30 @@ export function repeat(
           stage: entry ? (entry.completion?.stage ?? entry.updates?.[0]?.stage ?? 'Planned') : 'Removed',
         };
       });
-      return { runs, versions: selected ? records<Definition>(store, operator, 'version', r.id).reverse() : [] };
+      const draft = pending();
+      return { runs, ...(selected?.spaceId === space && {
+        insights: findings(selected, runs, [...live.values()]), proposals: draft ? [draft] : [],
+      }), versions: selected ? records<Definition>(store, operator, 'version', r.id).reverse() : [] };
+    }
+    if (r.action === 'propose' || r.action === 'dismiss') {
+      check(selected && !selected.retired, 'Unknown workflow');
+      check(selected.spaceId === space, 'Copy inherited workflow first');
+      const draft = pending();
+      checkBase(selected, r, draft);
+      if (r.action === 'dismiss') {
+        check(draft, 'Workflow draft changed. Reload history.');
+        const changed = editedKeys(selected.plan, draft.plan);
+        const results = findings(selected, history(selected.id).reverse(), store.planningSnapshot(space, observe)!.entries);
+        const hidden = results.filter(i => changed.has(i.key)).map(hash);
+        if (hidden.length) store.appendWorkflow(operator, 'dismissed', selected.id + '/' + selected.version, draft.digest, hidden);
+        store.setWorkflowDraft(operator, selected.id);
+        return { proposals: [], insights: results.filter(i => !changed.has(i.key)) };
+      }
+      const d = revised(store, selected, r);
+      const candidate: Proposal = { id: d.id, version: selected.version, plan: d.plan,
+        fields: d.fields, ...d.improvement!, digest: hash([randomUUID(), d]) };
+      store.setWorkflowDraft(operator, selected.id, candidate);
+      return { proposals: [candidate] };
     }
     const { confirm, ...change } = r;
     const intent = hash([operator, space, change]);
@@ -174,7 +214,13 @@ export function repeat(
     const base = { spaceId: space, spaceTitle: current.title, id: newId, version: 1, includes: [] };
     let d: Definition;
     let previous: Definition | undefined;
-    if (r.action === 'save') {
+    if (r.action === 'revise') {
+      check(selected && selected.spaceId === space, 'Copy inherited workflow first');
+      checkBase(selected, r, pending());
+      previous = selected;
+      d = revised(store, selected, r);
+    } else if (r.action === 'save') {
+      check(!pending(), 'Workflow draft changed. Reload history.');
       check(typeof r.taskId === 'string');
       previous = selected;
       check(!selected || selected.spaceId === space, 'Copy inherited workflow first');
@@ -259,7 +305,10 @@ export function repeat(
     }
     check(confirm === digest, 'Workflow changed. Preview again.');
     const run = start ? launch(store, operator, space, d, r.inputs, digest) : undefined;
-    if (!start) store.appendWorkflow(operator, 'version', d.id, String(d.version), d);
+    if (!start) {
+      store.appendWorkflow(operator, 'version', d.id, String(d.version), d);
+      if (previous) store.setWorkflowDraft(operator, d.id);
+    }
     store.appendWorkflow(operator, 'receipt', digest, digest, {
       intent,
       id: d.id,
