@@ -1,5 +1,9 @@
 # LLP 0017: Verify work when its requirements are met
 
+**Type:** Decision
+**Status:** Draft
+**Date:** 2026-12-20
+
 ## B.19 · One completion rule
 
 Use a single space-scoped decision for the canvas, planning clients, attention

@@ -3,7 +3,7 @@
 **Type:** Plan
 **Status:** Draft
 **Date:** 2026-12-16
-**Updated:** 2026-12-20
+**Updated:** 2026-12-21
 **Related:** LLP 0002, LLP 0008, LLP 0009, LLP 0010, LLP 0012
 
 ## Development roadmap
@@ -601,9 +601,9 @@ A matching file alone cannot prove that a new session follows it.
 
 #### C.9 · Inspect and edit preferences and workflows in the canvas
 
-Open **More options → Preferences & workflows** on demand. Show the operator’s
+Open **More options → Preferences & guidance** on demand. Show the operator’s
 global preferences and overrides for repositories registered in this space.
-A workflow belongs to one repository, role and context. Show ordered steps,
+Open workflows separately under **More options → Workflows**. Show ordered steps,
 the current version and earlier versions. Preview the exact change and its
 scope before saving, removing, disabling or restoring. Reject stale edits.
 Cancel and dismissal leave the current version intact.
@@ -688,6 +688,15 @@ Follow [LLP 0020](0020-repeatable-tasks.decision.md#c13--conditional-steps).
 - **C.13.3** Show rules, decisions and skipped steps in the canvas. Edit rules inline, inspect conditions and decide with a reason. Show skipped separately.
 - **C.13.4** Record scoped decisions and evaluate linked evidence. Require the correct decision maker, fresh preview and explicit approval. Unknown evidence remains pending.
 - **C.13.5** Qualify conditional workflows and reconcile the rollout. Test the two patterns on disposable data. Type checks, fast suite and browser checks pass.
+
+#### C.14 · Workflow graphs
+
+Follow [LLP 0020](0020-repeatable-tasks.decision.md#c14--workflow-graphs).
+
+- **C.14.1** Project saved steps into the canvas graph. Map nested groups, parallel steps and joins to the production layout. Preserve declared dependencies and omit invented edges.
+- **C.14.2** Render read-only workflow cards. Show conditions and approvals, expose complete instructions by keyboard or touch, and keep arrows legible on phones.
+- **C.14.3** Give Workflows a separate menu item and dialog. Show definitions, bound previews, previous versions and history. Keep confirmation separate and open real runs on the live board.
+- **C.14.4** Qualify workflow graphs. Check layout, mobile and desktop navigation, version selection and preview isolation on disposable fixtures. Verify the two saved patterns.
 
 ### D · Distributed coordination
 

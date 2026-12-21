@@ -24,6 +24,30 @@ store.writeBatch(() => store.appendWorkflow('operator','version','a'.repeat(64),
   id:'a'.repeat(64),spaceId:'canvas',spaceTitle:'Canvas',version:1,includes:[],fields:['repo','pr','head'],
   legacy:{repo,role:'reviewer',context:'sdk-duty',version:1},plan:{key:'r',title:'Review {{pr}}'},
 }));
+store.writeBatch(() => store.appendWorkflow('operator', 'version', 'a'.repeat(64), '2', {
+  id: 'a'.repeat(64), spaceId: 'canvas', spaceTitle: 'Canvas', version: 2, includes: [], fields: ['repo', 'pr', 'head'],
+  reviewer: { repo, role: 'reviewer', context: 'sdk-duty', version: 1 },
+  plan: { key: 'r', title: 'Review {{pr}}', children: [
+    { key: 'first', title: 'Triage' },
+    { key: 'bot', title: 'Request feedback', dependsOn: ['first'],
+      step: { decider: 'agent', when: 'Review is missing', approvalRequired: true },
+      description: { context: 'Current head {{head}}', goal: 'Check feedback', acceptanceCriteria: 'Record findings', links: [] },
+      rows: [{ title: 'Check existing requests' }] },
+    { key: 'checks', title: 'Check CI', dependsOn: ['first'] },
+    { key: 'last', title: 'Draft review', dependsOn: ['checks', 'bot'] },
+    { key: 'backport', title: 'Check backport', dependsOn: ['last'], step: { decider: 'agent', when: 'SDK branch targeted' } },
+  ] },
+}));
+store.writeBatch(() => store.appendWorkflow('operator', 'version', 'b'.repeat(64), '1', {
+  id: 'b'.repeat(64), spaceId: 'canvas', spaceTitle: 'Canvas', version: 1, includes: [], fields: ['machine'],
+  plan: { key: 'disk', title: 'Disk cleanup', children: [
+    'Measure disk', 'Prune worktrees', 'Remove build output', 'Clean repositories', 'Clean main checkouts',
+    'Clean simulators', 'Clear caches', 'Remove leftovers', 'Report results',
+  ].map((title, i) => ({
+    key: 'step-' + i, title, dependsOn: i ? ['step-' + (i - 1)] : [],
+    ...(i > 0 && i < 8 && { step: { when: 'Eligible items exist', decider: 'agent', approvalRequired: [1,5,7].includes(i) } }),
+  })) },
+}));
 const { server, url } = await startFixtureServer(
   store,
   resolve(process.env.CANVAS_DIST ?? 'v2/canvas/dist'),
@@ -41,7 +65,7 @@ const { server, url } = await startFixtureServer(
 );
 const browser = await chromium.launch();
 try {
-  const page = await browser.newPage();
+  const page = await browser.newPage({ hasTouch: true });
   page.setDefaultTimeout(4500);
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
@@ -49,13 +73,16 @@ try {
   page.on('request', (r) => {
     if (/\/(workflows|operator-preferences)$/.test(r.url())) calls++;
   });
-  const dialog = page.getByRole('dialog', { name: 'Preferences & workflows' });
+  const workflows = page.getByRole('dialog', { name: 'Workflows', exact: true });
+  const preferences = page.getByRole('dialog', { name: 'Preferences & guidance', exact: true });
+  const dialog = workflows.or(preferences);
   const button = (name: string) => dialog.getByRole('button', { name, exact: true });
   const more = page.getByRole('button', { name: 'More options' });
   async function open() {
     await more.click();
-    await page.getByRole('button', { name: 'Preferences & workflows', exact: true }).click();
-    await button('Workflows').click();
+    await page.getByRole('button', { name: 'Workflows', exact: true }).click();
+    await workflows.waitFor();
+    assert.equal(await button('Preferences').count(), 0);
     await dialog.locator('.workflow-body').waitFor();
   }
   await page.goto(url + '/#canvas');
@@ -64,10 +91,75 @@ try {
   await open();
   assert.doesNotMatch(await dialog.innerText(), /private/);
   assert.equal(await dialog.getByText('PR review procedures').count(),0);
+  const graph = dialog.locator('.workflow-graph');
+  const instructions = page.locator('dialog.workflow-instructions');
+  const nodes = graph.locator('button.workflow-node');
+  const bot = nodes.filter({hasText:'Request feedback'});
+  const atOpen = store.view('canvas')!.entries.length;
+  await dialog.locator('.workflow-row').filter({hasText:'sdk-duty'}).click();
+  await dialog.getByText('Runs · 0').waitFor();
+  assert.equal(await graph.count(), 1);
+  assert.equal(await nodes.count(), 6);
+  const edges = graph.locator('path.workflow-edge');
+  assert.equal(await edges.count(), 5);
+  assert.ok(await edges.evaluateAll(paths => paths.every(path => {
+    const edge = path as SVGPathElement;
+    const length = edge.getTotalLength();
+    return edge.hasAttribute('marker-end') && edge.getPointAtLength(length).y > edge.getPointAtLength(0).y;
+  })));
+  await bot.locator('.workflow-condition').waitFor();
+  await bot.locator('.workflow-approval').waitFor();
+  const atInspect = calls;
+  await bot.focus();
+  await page.keyboard.press('Enter');
+  await instructions.getByText(/Record findings/).waitFor();
+  assert.match(await instructions.innerText(), /Review is missing/);
+  assert.match(await instructions.innerText(), /Check existing requests/);
+  await instructions.getByRole('button', {name:'Close instructions'}).click();
+  assert.equal(await graph.locator('input,select,textarea').count(), 0);
+  await button('History').click();
+  await dialog.locator('h3:focus').waitFor();
+  const historySummary = dialog.locator('summary').filter({hasText:'Version history'});
+  await historySummary.click();
+  const versions = dialog.getByLabel('Workflow version');
+  await versions.selectOption({index:1});
+  assert.equal(await graph.count(), 2);
+  assert.equal(await graph.last().locator('button.workflow-node').count(), 1);
+  await historySummary.click();
+  await graph.nth(1).waitFor({state:'detached'});
+  await page.setViewportSize({width:360, height:740});
+  await bot.tap();
+  await instructions.waitFor();
+  await instructions.getByRole('button', {name:'Close instructions'}).tap();
+  assert.equal(calls, atInspect, 'Browsing graph instructions and versions must stay local');
+  assert.ok(await dialog.locator('.workflow-body').evaluate(el => el.scrollWidth <= el.clientWidth));
+  await button('Run setup').tap();
+  await dialog.locator('form:focus').waitFor();
+  const pr = 'https://github.com/expo/expo/pull/123';
+  const head = 'a'.repeat(40);
+  await dialog.getByLabel('Pull request URL').fill(pr);
+  await dialog.getByLabel('Head SHA').fill(head);
+  await button('Preview run').click();
+  await button('Start run').waitFor();
+  assert.ok((await graph.innerText()).includes(pr));
+  await bot.tap();
+  assert.ok((await instructions.innerText()).includes(head));
+  await instructions.getByRole('button', {name:'Close instructions'}).tap();
+  await button('Cancel').click();
+  assert.equal(store.view('canvas')!.entries.length, atOpen);
+  assert.equal(store.workflowRecords('operator','run').length, 0);
+  await dialog.getByRole('button', {name:/All workflows/}).click();
+  await dialog.locator('.workflow-row').filter({hasText:'Disk cleanup'}).click();
+  await dialog.getByText('Runs · 0').waitFor();
+  assert.equal(await nodes.count(), 10);
+  assert.equal(await edges.count(), 8);
+  assert.equal(await graph.locator('.workflow-approval').count(), 3);
+  await nodes.filter({hasText:'Report results'}).tap();
+  await instructions.waitFor();
+  await instructions.getByRole('button', {name:'Close instructions'}).tap();
   await page.keyboard.press('Escape');
   await dialog.waitFor({ state: 'hidden' });
   await more.and(page.locator(':focus')).waitFor();
-  await page.setViewportSize({ width: 360, height: 740 });
   await page.goto(url + '/#canvas?task=keyboard');
   await page.getByRole('button',{ name:'More task actions' }).click();
   await page.getByRole('button',{name:'Add step rule'}).click();
@@ -82,7 +174,10 @@ try {
   await dialog.getByText('Ask for inputs at each run').click();
   await dialog.getByLabel('Target machine').check();
   await button('Preview workflow').click();
-  await dialog.locator('.step-outline').filter({hasText:'Testing is requested'}).first().waitFor();
+  await nodes.locator('.workflow-condition').waitFor();
+  await nodes.tap();
+  assert.match(await instructions.innerText(), /Testing is requested/);
+  await instructions.getByRole('button', {name:'Close instructions'}).tap();
   await button('Save workflow').click();
   const keyboard = dialog.locator('.workflow-row').filter({hasText:'Add keyboard navigation'});
   await keyboard.click();
@@ -115,13 +210,15 @@ try {
   await page.keyboard.press('Escape');
   await page.locator('.item-sheet').waitFor({state:'hidden'});
   await more.waitFor();
-  await more.click();
-  await page.getByRole('button',{ name:'Preferences & workflows', exact:true }).click();
-  await button('Workflows').click();
+  await open();
   await keyboard.click();
   await dialog.getByText('Runs · 1').waitFor();
   await button('Preview update from run').click();
   await button('Save workflow').waitFor();
+  await dialog.locator('summary').filter({hasText:'Previous version'}).click();
+  await graph.nth(1).waitFor();
+  assert.equal(await graph.count(), 2);
+  assert.equal(await nodes.locator('.workflow-approval').count(), 2);
   await button('Cancel').click();
   const runRow = dialog.locator('.workflow-row').filter({hasText:'mini-m4'});
   await runRow.click();
@@ -142,7 +239,12 @@ try {
   await button('Preview retirement').click();
   await button('Retire workflow').click();
   await dialog.getByText('Retired', {exact:true}).waitFor();
-  await button('Preferences').click();
+  await page.keyboard.press('Escape');
+  await workflows.waitFor({state:'hidden'});
+  await more.click();
+  await page.getByRole('button', {name:'Preferences & guidance', exact:true}).click();
+  await preferences.waitFor();
+  assert.equal(await button('Workflows').count(), 0);
   const questions = dialog.getByRole('combobox', { name: 'Questions', exact: true });
   await questions.selectOption('widget');
   await button('Preview questions').click();
@@ -223,7 +325,7 @@ try {
   await button('Confirm restore').click();
   await button('Remove').waitFor();
   assert.equal(await dialog.locator('.guidance-text').textContent(),text);
-  await button('Close learning').click();
+  await button('Close preferences').click();
   await dialog.waitFor({ state: 'hidden' });
   assert.deepEqual(errors, []);
 } finally {

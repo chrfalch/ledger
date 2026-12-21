@@ -437,7 +437,7 @@ export function TopBar({
 }: TopBarProps) {
   const theme = useTheme();
   const activePath = space?.parentSpaceId ? spaceChoices(spaces).find(row => row.space.id === space.id)?.label : undefined;
-  const [learningSpace, setLearningSpace] = useState<string>();
+  const [learning, setLearning] = useState<{ space: string; workflows: boolean }>();
   const phone = useMediaQuery('(max-width: 680px)');
   const compact = useMediaQuery('(max-width: 820px)');
   const [openMenu, setOpenMenu] = useState<Menu | null>(null);
@@ -465,7 +465,7 @@ export function TopBar({
 
   useEffect(() => {
     setOpenMenu(null);
-    setLearningSpace(undefined);
+    setLearning(undefined);
   }, [space?.id]);
 
   useEffect(() => {
@@ -871,18 +871,24 @@ export function TopBar({
               <div className="overlay-divider" role="separator" />
             </>
           )}
-          {space && <button type="button" className="overlay-item" aria-haspopup="dialog" disabled={disabled}
-            onClick={() => { closeMenu('overflow', false); setLearningSpace(space.id); }}>
-            <Icon name="agent" /><span className="overlay-item-label">Preferences &amp; workflows</span>
-          </button>}
+          {space && <>
+            <button type="button" className="overlay-item" aria-haspopup="dialog" disabled={disabled}
+              onClick={() => { closeMenu('overflow', false); setLearning({space:space.id, workflows:true}); }}>
+              <Icon name="workflow" /><span className="overlay-item-label">Workflows</span>
+            </button>
+            <button type="button" className="overlay-item" aria-haspopup="dialog" disabled={disabled}
+              onClick={() => { closeMenu('overflow', false); setLearning({space:space.id, workflows:false}); }}>
+              <Icon name="agent" /><span className="overlay-item-label">Preferences &amp; guidance</span>
+            </button>
+          </>}
           <div className="fixture-notice" role="note">
             <span className="fixture-badge">v2</span>
             <span>Synthetic fixture</span>
           </div>
         </TopBarOverlay>
       )}
-      {space && learningSpace === space.id && <Learning spaceId={space.id} repositories={space.repositories ?? []} close={(id, changed) => {
-        setLearningSpace(undefined);
+      {space && learning?.space === space.id && <Learning workflows={learning.workflows} spaceId={space.id} repositories={space.repositories ?? []} close={(id, changed) => {
+        setLearning(undefined);
         if (id || changed) onWorkflow(id);
         overflowButton.current?.focus({ preventScroll: true });
       }} />}

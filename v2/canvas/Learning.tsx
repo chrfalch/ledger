@@ -301,30 +301,31 @@ function Preferences({ spaceId, repositories, guidance }: Omit<Props, 'close'> &
   );
 }
 
-export function Learning({ spaceId, repositories, close, source }: Props & { source?: { id:string; title:string } }) {
+export function Learning({ spaceId, repositories, close, source, workflows = !!source }: Props & { workflows?: boolean; source?: { id:string; title:string } }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const changed = useRef(false);
   const destination = useRef<string>(undefined);
-  const [view, setView] = useState(source ? 'Workflows' : 'Preferences');
+  const [view, setView] = useState('Preferences');
+  const title = workflows ? 'Workflows' : 'Preferences & guidance';
   useEffect(() => {
     dialog.current?.showModal();
   }, []);
   return createPortal(
-    <dialog ref={dialog} className="learning" aria-label="Preferences & workflows" onCancel={event => event.stopPropagation()} onClose={event => { event.stopPropagation(); close(destination.current, changed.current); }}>
+    <dialog ref={dialog} className={workflows ? "learning workflow-library" : "learning"} aria-label={title} onCancel={event => event.stopPropagation()} onClose={event => { event.stopPropagation(); close(destination.current, changed.current); }}>
       <header>
-        <h2>Preferences &amp; workflows</h2>
-        <button aria-label="Close learning" onClick={() => dialog.current?.close()}>
+        <h2>{title}</h2>
+        <button aria-label={workflows ? 'Close workflows' : 'Close preferences'} onClick={() => dialog.current?.close()}>
           <Icon name="close" />
         </button>
       </header>
-      <div className="kinds" role="group" aria-label="Learning views">
-        {['Preferences', 'Guidance', 'Workflows'].map((name) => (
+      {!workflows && <div className="kinds" role="group" aria-label="Preference views">
+        {['Preferences', 'Guidance'].map((name) => (
           <button key={name} aria-pressed={view === name} onClick={() => setView(name)}>
             {name}
           </button>
         ))}
-      </div>
-      {view === 'Workflows' ? (
+      </div>}
+      {workflows ? (
         <Workflows key={spaceId} spaceId={spaceId} source={source} changed={() => { changed.current = true; }} close={task => { destination.current = task; dialog.current?.close(); }} />
       ) : (
         <Preferences

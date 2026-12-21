@@ -8,7 +8,13 @@ edits. See [LLP 0020](../../llp/0020-repeatable-tasks.decision.md).
 
 ## Find the right version
 
-Open **More options → Preferences & workflows → Workflows** or run the
+Open **More options → Workflows** and choose a definition. Arrows point
+from prerequisites to dependent steps. Select any card to inspect its
+instructions, conditions and approval requirements. **History** shows
+previous versions and links to actual runs. **Run setup** takes you to
+the input fields. Previewing the graph does not start work.
+
+To discover definitions from the command line, run the
 following from an all-spaces installation. Use the trusted planner on the
 host instead of `ledger-v2` if appropriate.
 

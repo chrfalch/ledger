@@ -1,5 +1,9 @@
 # LLP 0018: Prerequisites for pull requests and releases
 
+**Type:** Decision
+**Status:** Draft
+**Date:** 2026-12-20
+
 ## B.20 · One graph for delivery order
 
 A task can already require tasks, PRs and exact npm releases. Allow a delivery

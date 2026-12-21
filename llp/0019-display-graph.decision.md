@@ -1,5 +1,9 @@
 # LLP 0019: Separate the display graph from task state
 
+**Type:** Decision
+**Status:** Draft
+**Date:** 2026-12-21
+
 ## A.11 · Render one plan in different ways
 
 Project the visible selection into a disposable, JSON-serializable compound graph.

@@ -1,5 +1,9 @@
 # LLP 0020: Repeatable tasks
 
+**Type:** Decision
+**Status:** Draft
+**Date:** 2026-12-21
+
 ## C.12 · Repeat a task tree
 
 Use the ordinary task editor and graph as the authoring surface. Make
@@ -79,3 +83,28 @@ agents. A condition is descriptive data, never an executable expression.
   the task revision and evidence on confirmation. Reject stale answers.
 - Test Disk cleanup and SDK review patterns on disposable data. Leave saved
   definitions and existing runs untouched until an explicit update is approved.
+
+## C.14 · Workflow graphs
+
+Use **More options → Workflows** for the library. Keep preferences and
+guidance in a separate dialog. A task’s **Make repeatable** action opens
+the workflow editor directly.
+
+A saved workflow is a read-only graph. Render its pinned task tree using
+the board's layout and dependency routing. A frame means containment.
+Only declared prerequisites produce arrows, from prerequisite to dependent.
+Keep independent steps beside each other and show joins explicitly.
+Do not infer order from the sequence of children in a template.
+
+Use the same graph in the library, for the proposed and previous versions
+of a change, for historical versions and for the preview with bound inputs.
+Selecting a step reveals its full instructions, acceptance criteria, links,
+checklist, requirements and prerequisites. Show conditions and approval
+requirements on cards without inventing progress or live decisions.
+A step that might be skipped still has its place in the definition.
+
+Browsing and inspecting a preview never creates tasks, records decisions,
+changes board selection or grants authority. Keep explicit confirmation
+separate. Open existing runs on their real board with their own statuses.
+Check the nine-step cleanup and five-step SDK review patterns, a parallel
+join, nested groups and a single task on desktop and mobile.

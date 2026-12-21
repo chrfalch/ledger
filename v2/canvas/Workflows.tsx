@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { workflowRequest } from './api';
-import type { Binding, Blueprint, Catalog, Change, Definition, Field, Preview, Run } from '../procedures/types.js';
-import { ruleLabel } from './Step';
+import type { Binding, Catalog, Change, Definition, Field, Preview, Run } from '../procedures/types.js';
+import { WorkflowGraph } from './WorkflowGraph';
 import './workflows.css';
 
 const fields: Record<Field, string> = {
@@ -16,43 +16,38 @@ const confirmLabel = { save: 'Save workflow', copy: 'Make local copy', start: 'S
 type Props = { spaceId: string; source?: {id:string; title:string}; close: (task: string) => void; changed: () => void };
 type History = { runs: Run[]; versions: Definition[] };
 
-function Tree({ plan }: { plan: Blueprint }) {
-  const titles = new Map<string, string>();
-  function index(node: Blueprint) {
-    titles.set(node.key, node.title);
-    node.children?.forEach(index);
-  }
-  index(plan);
-  function nodeView(node: Blueprint) {
-    const detail = node.description;
-    return <li key={node.key}>
-      <b>{node.title}</b>
-      {node.step && <p className="step-outline">{ruleLabel(node.step)}</p>}
-      {!!node.dependsOn?.length && <p>Waits for {node.dependsOn.map(id => titles.get(id) ?? id).join(', ')}</p>}
-      {detail && <details>
-        <summary>Instructions</summary>
-        {(detail.repository || detail.branch) && <p>{detail.repository} {detail.branch}</p>}
-        {detail.pullRequest && <p>{detail.pullRequest}</p>}
-        {detail.context && <p>{detail.context}</p>}
-        {detail.goal && <p>{detail.goal}</p>}
-        {detail.acceptanceCriteria && <p>Done when · {detail.acceptanceCriteria}</p>}
-        {detail.links.map(url => <p key={url}>{url}</p>)}
-      </details>}
-      {node.requirements?.length ? <p>Requires {node.requirements.join(', ')}</p> : null}
-      {!!node.rows?.length && <ul>{node.rows.map((row, i) => <li key={i}>{row.title} {row.link}</li>)}</ul>}
-      {!!node.children?.length && <ol>{node.children.map(nodeView)}</ol>}
-    </li>;
-  }
-  return <ol className="repeat-tree">{nodeView(plan)}</ol>;
+function VersionHistory({versions}: {versions: Definition[]}) {
+  const [open, setOpen] = useState(false);
+  const [version, setVersion] = useState(versions[0]?.version);
+  const current = versions.find(d => d.version === version) ?? versions[0];
+  return <details onToggle={e => setOpen(e.currentTarget.open)}>
+    <summary>Version history</summary>
+    {open && current && <>
+      <label>Workflow version
+        <select value={current.version} onChange={e => setVersion(Number(e.target.value))}>
+          {versions.map(d => <option key={d.version} value={d.version}>v{d.version} · {d.plan.title}</option>)}
+        </select>
+      </label>
+      <DefinitionGraph key={current.version} definition={current} />
+    </>}
+  </details>;
 }
 
-function Outline({ definition: d }: { definition: Definition }) {
-  return <section>
+function PreviousVersion({definition}: {definition: Definition}) {
+  const [open, setOpen] = useState(false);
+  return <details onToggle={e => setOpen(e.currentTarget.open)}>
+    <summary>Previous version</summary>
+    {open && <DefinitionGraph definition={definition} />}
+  </details>;
+}
+
+function DefinitionGraph({ definition: d }: { definition: Definition }) {
+  return <section className="workflow-definition">
     <h3>{d.spaceTitle} · v{d.version}{d.retired && ' · Retired'}</h3>
     {!!d.fields.length && <p>Inputs · {d.fields.map(f => fields[f]).join(', ')}</p>}
     {d.reviewer && <p>{d.reviewer.repo} · {d.reviewer.role} · {d.reviewer.context} {d.reviewer.version && '· migrated from v' + d.reviewer.version}</p>}
     {d.includes.map(ref => <p key={ref.id}>Includes {ref.title} · v{ref.version}</p>)}
-    <Tree plan={d.plan} />
+    <WorkflowGraph plan={d.plan} />
   </section>;
 }
 
@@ -70,6 +65,12 @@ export function Workflows({ spaceId, source, close, changed }: Props) {
   const [message, setMessage] = useState('');
   const controller = useRef<AbortController | undefined>(undefined);
   const body = useRef<HTMLDivElement>(null);
+  const setup = useRef<HTMLFormElement>(null);
+  const runs = useRef<HTMLHeadingElement>(null);
+  function jump(target: HTMLElement | null) {
+    target?.focus({preventScroll:true});
+    target?.scrollIntoView({block:'start'});
+  }
   const local = selected?.spaceId === spaceId;
 
   async function perform(fn: (signal: AbortSignal) => Promise<void>) {
@@ -157,16 +158,22 @@ export function Workflows({ spaceId, source, close, changed }: Props) {
     {message && <p role="status">{message}</p>}
     {error && <><p role="alert">{error}</p><button className="secondary" onClick={() => load(!!source)}>Reload</button></>}
     {busy && <p role="status">Loading…</p>}
-    {(editing || selected || pending) && <button className="secondary" disabled={busy} onClick={() => load()}>← All workflows</button>}
+    {(editing || selected || pending) && <nav className="workflow-nav" aria-label="Workflow navigation">
+      <button className="secondary" disabled={busy} onClick={() => load()}>← All workflows</button>
+      {!editing && !pending && selected && <>
+        {!selected.retired && <button onClick={() => jump(setup.current)}>Run setup</button>}
+        {history && <button onClick={() => jump(runs.current)}>History</button>}
+      </>}
+    </nav>}
     {pending ? <>
       <h3>Review · {confirmLabel[pending.change.action]}</h3>
       {pending.change.action === 'retire' && <p>Stop new runs. Existing runs and versions stay available.</p>}
       <p>{pending.preview.notice}</p>
-      {pending.preview.previous && <details><summary>Previous version</summary><Outline definition={pending.preview.previous} /></details>}
+      {pending.preview.previous && <PreviousVersion definition={pending.preview.previous} />}
       {pending.change.action === 'start' && <>
         {Object.entries(pending.change.inputs).map(([key,value]) => <p key={key}>{fields[key as Field]} · {value}</p>)}
       </>}
-      <Outline definition={pending.preview.definition} />
+      <DefinitionGraph definition={pending.preview.definition} />
       <footer>
         <button disabled={busy} onClick={() => { setPending(undefined); setError(''); }}>Cancel</button>
         <button className="primary" disabled={busy} onClick={confirm}>{confirmLabel[pending.change.action]}</button>
@@ -198,16 +205,16 @@ export function Workflows({ spaceId, source, close, changed }: Props) {
       <button className="primary" disabled={busy} onClick={() => preview({action:'save',taskId:source.id,
         ...(selected && {id:selected.id}), fields:required, includes})}>Preview workflow</button>
     </section> : selected ? <>
-      <Outline definition={selected} />
+      <DefinitionGraph definition={selected} />
       {local && selected.sourceId && <button disabled={busy} onClick={() => close(selected.sourceId!)}>Open source task</button>}
-      {!selected.retired && <form onSubmit={e => { e.preventDefault(); preview({action:'start', id:selected.id, inputs}); }}>
+      {!selected.retired && <form ref={setup} tabIndex={-1} aria-label="Run setup" onSubmit={e => { e.preventDefault(); preview({action:'start', id:selected.id, inputs}); }}>
         {selected.fields.map(f => <label key={f}>{fields[f]}
           <input required placeholder={hints[f]} readOnly={f === 'repo' && !!selected.reviewer} value={inputs[f] ?? ''} onChange={e => setInputs({...inputs,[f]:e.target.value})} />
         </label>)}
         <button className="primary" disabled={busy}>Preview run</button>
       </form>}
       {history && <>
-        <h3>Runs · {history.runs.length}</h3>
+        <h3 ref={runs} tabIndex={-1}>Runs · {history.runs.length}</h3>
         {history.runs.map(run => <section key={run.id}>
           <button className="workflow-row" disabled={busy || run.stage === 'Removed'} onClick={() => close(run.taskId)}>
             {new Date(run.startedAt).toLocaleString()} · v{run.version} · {run.stage ?? 'Open run'}
@@ -219,9 +226,7 @@ export function Workflows({ spaceId, source, close, changed }: Props) {
               fields:selected.fields,includes:[]})}>Preview update from run</button>
           </>}
         </section>)}
-        <details><summary>Version history</summary>
-          {history.versions.map(d => <Outline key={d.version} definition={d} />)}
-        </details>
+        <VersionHistory key={selected.id} versions={history.versions} />
       </>}
       {!selected.retired && <button className="secondary" disabled={busy} onClick={() => preview({
         action:local ? 'retire' : 'copy',id:selected.id})}>{local ? 'Preview retirement' : 'Preview local copy'}</button>}

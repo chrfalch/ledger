@@ -80,16 +80,35 @@
   width: 20px;
   height: 20px;
 }
-.repeatable .repeat-tree {
-  list-style: none;
-  padding: 0;
-}
-.repeatable .repeat-tree ol {
-  list-style: disc;
-}
-.repeatable .repeat-tree li + li {
-  margin-top: 8px;
-}
 .repeatable p {
   margin: 0;
 }
+
+dialog.learning.workflow-library[open] {
+  width: min(100%, 820px);
+}
+.workflow-library .repeatable, .workflow-library .repeatable section {
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+}
+.workflow-library .repeatable .workflow-definition {
+  padding: 0;
+  background: none;
+  border: none;
+}
+.workflow-library .repeatable .workflow-definition > p {
+  font-size: 13px;
+  color: var(--muted);
+}
+.workflow-library .repeatable > details {
+  min-width: 0;
+}
+
+.workflow-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.workflow-nav button:first-child { margin-right: auto; }
+.workflow-nav button { font-size: 14px; padding-inline: 8px; }
+.workflow-library :is(form, h3)[tabindex] { scroll-margin-top: 16px; }

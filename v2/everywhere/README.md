@@ -159,7 +159,7 @@ transcript reader. Guidance cannot change permissions or grant GitHub access.
 
 ## Manage saved choices in the canvas
 
-Open **More options → Preferences & workflows**. Choose Global or a repository
+Open **More options → Preferences & guidance**. Choose Global or a repository
 in the current space. Preview one change, then confirm or cancel. Clear a
 repository override to inherit the global choice. Version history lets you
 restore an earlier set of choices. Saving does not install rules on machines.
@@ -170,7 +170,7 @@ Add a named rule, edit or override it, preview its wording and confirm.
 
 ## Repeatable tasks
 
-Use **Workflows** to discover local and inherited trees. The [workflow
+Use **More options → Workflows** to discover local and inherited trees. The [workflow
 guide](../procedures/README.md) covers conversion, versioning and run history.
 All-spaces planners can start with these read-only commands.
 

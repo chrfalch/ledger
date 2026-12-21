@@ -1,3 +1,4 @@
+import { dependencyCurve } from './dependencyCurve';
 import { taskReason } from './TaskReason';
 import { rolledUp } from './rollup';
 import { deliveryNote, stateLabel } from './delivery';
@@ -6,7 +7,7 @@ import { ChangeBadge, PullLink, useChanges } from './Changes';
 import { useAgentSelection } from './AgentSelection';
 import { displayStage, usesChildProgress } from '../core/parent-progress';
 import {
-  Background, BaseEdge, getBezierPath, Handle, MarkerType, Position as Side, ReactFlow,
+  Background, BaseEdge, Handle, MarkerType, Position as Side, ReactFlow,
   useReactFlow, useUpdateNodeInternals, useViewport, type Viewport, type Edge, type EdgeProps, type Node, type NodeProps,
 } from '@xyflow/react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
@@ -224,13 +225,9 @@ function Curve({ data, sourceX, sourceY, sourcePosition, targetX, targetY, targe
     const path = `M${sourceX},${sourceY} Q${x},${sourceY} ${x},${sourceY+r} V${targetY-r} Q${x},${targetY} ${targetX},${targetY}`;
     return <BaseEdge path={path} interactionWidth={interactionWidth} />;
   }
-  const lead = markerEnd && targetPosition === Side.Top ? Math.min(12, Math.max(0, (targetY - sourceY) / 3)) : 0;
-  // For a join, clear the tallest sibling before bending toward the next row.
-  const turn = typeof data?.joinY === 'number' && sourcePosition === Side.Bottom
-    ? Math.max(sourceY, Math.min(targetY - 32, data.joinY)) : sourceY;
-  const [curve] = getBezierPath({ sourceX, sourceY: turn, sourcePosition, targetX, targetY: targetY - lead, targetPosition });
-  const start = turn > sourceY ? `M${sourceX},${sourceY} V${turn} ` : '';
-  const path = start + curve + (lead ? ' V' + targetY : '');
+  const path = dependencyCurve(
+    { sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition }, data?.joinY, !!markerEnd,
+  );
   return <BaseEdge path={path} markerEnd={markerEnd} interactionWidth={interactionWidth} />;
 }
 

@@ -1,5 +1,9 @@
 # LLP 0016: Trace tasks to their plans and decisions
 
+**Type:** Decision
+**Status:** Draft
+**Date:** 2026-12-20
+
 ## Decision
 
 A task can point to a specific section of the plan that defines it and the

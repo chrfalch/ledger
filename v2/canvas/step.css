@@ -23,7 +23,6 @@
 .workflow-step button { min-height: 44px; min-width: 44px; }
 .workflow-step form { min-width: 0; }
 .workflow-step [role=alert] { color: var(--danger); }
-.repeat-tree .step-outline { color: var(--blue); }
 .card.state-skipped { --area: var(--deferred); border-style: dashed; }
 .card.state-skipped strong { color: var(--muted); }
 .chip.report.Skipped { --area: var(--deferred); --pill-bg: var(--muted-bg); --pill-fg: var(--text); }
