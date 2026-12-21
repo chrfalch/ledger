@@ -11,7 +11,7 @@ import { observedPrs } from '../server/pr-inbox.js';
 import { addIssueNodes } from '../server/github.js';
 import { externalId, externalNodes } from './flow.js';
 
-const usage = 'npm run screenshot:v2 -- --space ID TASK_ID [TASK_ID ...] --out FILE.png [--phone] [--light] [--cards-only] [--origin https://HOST | --db FILE]';
+const usage = 'npm run screenshot:v2 -- --space ID TASK_ID [TASK_ID ...] --out FILE.png [--phone] [--light] [--cards-only | --inline] [--origin https://HOST | --db FILE]';
 const dist = fileURLToPath(new URL('./dist/', import.meta.url));
 const valid = /^[A-Za-z0-9_-]{1,128}$/;
 
@@ -36,7 +36,7 @@ async function snapshot(id: string, db?: string, origin?: string) {
   } finally { store.close(); }
 }
 
-export async function capture(view: SpaceView, tasks: string[], options: { phone?:boolean; light?:boolean; cardsOnly?:boolean }) {
+export async function capture(view: SpaceView, tasks: string[], options: { phone?:boolean; light?:boolean; cardsOnly?:boolean; inline?:boolean }) {
   const entries = new Map(view.entries.map(e => [e.item.id, e]));
   const selected = new Set(tasks);
   if (!selected.size) throw Error(usage);
@@ -75,7 +75,7 @@ export async function capture(view: SpaceView, tasks: string[], options: { phone
         return route.fulfill({json:{stateVersion:2, states, collapsed:false}});
       return route.fulfill({status:404, json:{}});
     });
-    await page.goto(origin + '/#' + view.space.id);
+    await page.goto(origin + (options.inline ? '/?deliveries=inline#' : '/#') + view.space.id);
     await page.locator('.react-flow__node').first().waitFor({timeout:8000});
     await page.addStyleTag({content:'* { animation: none !important; transition: none !important; }'});
     const flow = page.locator('.react-flow');
@@ -98,7 +98,8 @@ export async function capture(view: SpaceView, tasks: string[], options: { phone
         n.style.display = 'none';
         return false;
       });
-      const missing = wanted.filter(id => !visible.some(n => n.dataset.id === id));
+      const embedded = visible.flatMap(n => Array.from(n.querySelectorAll<HTMLElement>('[data-delivery-id]'), row => row.dataset.deliveryId!));
+      const missing = wanted.filter(id => !embedded.includes(id) && !visible.some(n => n.dataset.id === id));
       if (missing.length) throw Error('Not visible in this view (check folded ancestors): ' + missing.join(', '));
       const edges: string[] = [];
       const paths = [];
@@ -128,7 +129,7 @@ export async function capture(view: SpaceView, tasks: string[], options: { phone
       const pad = 20, scale = Math.min(1.5,(bounds.width-2*pad)/w,(bounds.height-2*pad)/h);
       const width = Math.floor(w*scale+2*pad), height = Math.floor(h*scale+2*pad);
       frame.style.setProperty('transform', 'translate('+(pad-x*scale)+'px,'+(pad-y*scale)+'px) scale('+scale+')','important');
-      return {clip:{x:bounds.x,y:bounds.y,width,height}, scale, nodes:boxes, edges, paths};
+      return {clip:{x:bounds.x,y:bounds.y,width,height}, scale, nodes:boxes, edges, paths, embedded};
     }, [...ids]);
     const png = await page.screenshot({clip:result.clip, animations:'disabled'});
     if (errors.length) throw Error(errors.join('\n'));
@@ -139,13 +140,13 @@ export async function capture(view: SpaceView, tasks: string[], options: { phone
 async function main() {
   const { values:v, positionals:tasks } = parseArgs({allowPositionals:true, options:{
     space:{type:'string'}, out:{type:'string'}, db:{type:'string'}, origin:{type:'string'},
-    phone:{type:'boolean'}, light:{type:'boolean'}, 'cards-only':{type:'boolean'}, help:{type:'boolean'},
+    phone:{type:'boolean'}, inline:{type:'boolean'}, light:{type:'boolean'}, 'cards-only':{type:'boolean'}, help:{type:'boolean'},
   }});
   if (v.help) return console.log(usage);
-  if (!v.space || !valid.test(v.space) || !tasks.length || tasks.some(id=>!valid.test(id)) || !v.out?.endsWith('.png'))
+  if ((v.inline && v['cards-only']) || !v.space || !valid.test(v.space) || !tasks.length || tasks.some(id=>!valid.test(id)) || !v.out?.endsWith('.png'))
     throw Error(usage);
   const view = await snapshot(v.space,v.db,v.origin);
-  const {png,...geometry} = await capture(view,tasks,{phone:v.phone,light:v.light,cardsOnly:v['cards-only']});
+  const {png,...geometry} = await capture(view,tasks,{phone:v.phone,light:v.light,inline:v.inline,cardsOnly:v['cards-only']});
   const file = resolve(v.out);
   writeFileSync(file,png,{flag:'wx',mode:0o600});
   console.log(JSON.stringify({file,space:v.space,tasks,...geometry},null,2));

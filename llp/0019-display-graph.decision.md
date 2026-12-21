@@ -1,0 +1,46 @@
+# LLP 0019: Separate the display graph from task state
+
+## A.11 · Render one plan in different ways
+
+Project the visible selection into a disposable, JSON-serializable compound graph.
+Stable IDs join measured nodes to card content and editing actions. A parent
+contains its children. Only a dependency constrains execution. A checklist
+changes the size of a card without introducing task nodes. Preserve task
+prerequisites, tracking, required deliveries and delivery order as distinct
+relations. Only hide a redundant direct connector when the same task's
+prerequisite path is visible, as in LLP 0018. Keep shared resources unique.
+
+The projection decides what is visible. Layout receives IDs, containment,
+connections and dimensions, returning positions and frame sizes. React Flow
+owns gestures, smooth edges, focus, accessibility and edits via existing
+commands. Geometry has no authority to change completion, dispatch an agent,
+publish a package or write the plan. No new persistence format or API.
+
+## Qualification
+
+Keep the existing packer as the default. Compare ELK Layered offline on
+the same inputs at phone and desktop widths. Inspect bounds, overlaps,
+determinism and cost, including nested frames and a 200-task board. Revisit
+the default only with evidence of better readability and stability.
+
+Use synthetic examples for a checklist fix, Review Tools, parallel work,
+stacked PRs, on-call tracking, a release train and a large project. In Review
+Tools the CLI merge precedes publication and publication gates the bump PR.
+Allow preparation of the bump before publication. Show title, checks, reviews
+and freshness even when experimenting with compact inline deliveries.
+Keep shared or cross-task connections traceable and the original board
+available while comparing presentations.
+
+## Decision after comparison
+
+Retain the packer. Both engines placed all seven examples twice at each
+width with stable coordinates, no sibling overlaps and no frame violations.
+For the 200-node stress case at a 390 px budget, the packer used 392 × 26,562
+graph units and ELK used 6,652 × 1,352. The packer favours vertical scrolling
+at the cost of a long overview. ELK remains an offline experiment.
+
+Coordinate checks alone missed a line through the bump task on desktop.
+Align delivery chains vertically, even across cards, without creating a
+task prerequisite. Keep compact delivery rows opt-in. The
+[example guide](../v2/canvas/graphExamples.md) documents the comparison
+and screenshot commands. Inspect the images when changing routing.

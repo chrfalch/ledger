@@ -27,6 +27,10 @@ try {
   assert.ok(single.paths.some(p => p.from === 'fix' && p.to === 'npm:@sample/cli@0.27.1'));
   assert.ok(single.paths.some(p => p.from === 'npm:@sample/cli@0.27.1' && p.to === 'pr:1:124' && p.d.startsWith('M')));
   assert.ok(single.edges.includes('@sample/cli@0.27.1 waits for sample/cli#124'));
+  const compact = await capture(view,['fix'],{phone:true,inline:true});
+  assert.deepEqual(compact.nodes.map(n => n.id), ['fix']);
+  assert.deepEqual(compact.embedded, ['pr:1:124','npm:@sample/cli@0.27.1']);
+  assert.equal(compact.edges.length, 0);
   const pair = await capture(view,['bump','fix'],{light:true,cardsOnly:true});
   assert.deepEqual(pair.nodes.map(n => n.id).sort(), ['bump','fix']);
   assert.deepEqual(pair.edges, ['bump waits for fix']);

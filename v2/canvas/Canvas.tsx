@@ -1,7 +1,8 @@
 import { taskReason } from './TaskReason';
 import { rolledUp } from './rollup';
 import { deliveryNote, stateLabel } from './delivery';
-import { nodeId } from './DeliveryOrder';
+import { InlineDeliveries, inlineHeight } from './InlineDeliveries';
+import { deliveryPresentation, type ExternalNode } from './flow';
 import { PullRequest, pullGraph, reference, type PullNode } from './PullRequests';
 import { ChangeBadge, PullLink, useChanges } from './Changes';
 import { useAgentSelection } from './AgentSelection';
@@ -18,7 +19,7 @@ import type { FixtureCommand } from '../server/commands.js';
 import { update, uuid } from './api';
 import { expandedHeight, layout, width } from './layout';
 import { LlpLink } from './Llp';
-import { cardLlps, cardRepository, externalId, externalNodes, flowLayout, flowSummary, pullSize } from './flow';
+import { cardLlps, cardRepository, externalId, externalNodes, flowLayout, flowSummary } from './flow';
 import { installTouchNavigation } from './touch-navigation';
 import { boundary } from './groups';
 import { useAttention } from './attention';
@@ -31,7 +32,7 @@ type Actions = {
   visit: (id: string) => void;
   save: (commands: FixtureCommand[]) => Promise<boolean>;
 };
-type CardNode = Node<Entry & Actions & { reason?: ReturnType<typeof taskReason>; worker?: WorkerActivity; parallel?: string; titles: Map<string, string>; group?: number; hiddenChildren?: { count: number; tooltip: string }; rollup?: string; autoFolded?: boolean; expand?: () => void; focused?: boolean }, 'card'>;
+type CardNode = Node<Entry & Actions & { inline?: ExternalNode[]; reason?: ReturnType<typeof taskReason>; worker?: WorkerActivity; parallel?: string; titles: Map<string, string>; group?: number; hiddenChildren?: { count: number; tooltip: string }; rollup?: string; autoFolded?: boolean; expand?: () => void; focused?: boolean }, 'card'>;
 
 export { cardStates };
 type CardState = typeof cardStates[number];
@@ -196,6 +197,7 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
           aria-label="Show all LLP references in task details">+{references.length - 2}</button>}
       </div>}
       {!folded && item.kind === 'task' && rows.length > 0 && <Subtasks {...data} />}
+      {data.inline && <InlineDeliveries nodes={data.inline} steps={data.deliverySteps} />}
       <div className="card-actions nodrag">
         <button disabled={busy} aria-label={bookmark} title={bookmark} aria-pressed={bookmarked}
           onClick={() => save([update(placement, { bookmarked: !bookmarked })])}><Icon name="bookmark" /></button>
@@ -486,10 +488,13 @@ export function Canvas({ dockedTask, workers, prNodes, issueNodes, camera, recor
   const measureRelease = useCallback((id: string, height: number) => {
     setReleaseHeights(prev => prev.get(id) === height ? prev : new Map(prev).set(id, height));
   }, []);
-  const external = useMemo(() => externalNodes(prNodes, issueNodes, entries).map(node =>
+  const resources = useMemo(() => externalNodes(prNodes, issueNodes, entries).map(node =>
     'npm' in node ? { ...node, measuredHeight: releaseHeights.get(externalId(node)) } : node
   ), [prNodes, issueNodes, entries, releaseHeights]);
-  const vertical = useMemo(() => flowLayout(subset, external, flowWidth), [subset, external, flowWidth]);
+  const compact = new URLSearchParams(window.location.search).get('deliveries') === 'inline';
+  const { inline, external } = useMemo(() => deliveryPresentation(subset, resources, compact), [subset, resources, compact]);
+  const vertical = useMemo(() => flowLayout(subset, external, flowWidth,
+    new Map(Array.from(inline, ([id, list]) => [id, inlineHeight(list)]))), [subset, external, flowWidth, inline]);
   const { cards, boxes, owner } = vertical;
   const [tick, setTick] = useState(0);
   const { active, summaries } = useMemo(() => parallelActivity(entries, workers), [entries, workers, tick]);
@@ -505,12 +510,12 @@ export function Canvas({ dockedTask, workers, prNodes, issueNodes, camera, recor
   const nodes: CardNode[] = cards.map(({ entry, position, height }) => {
     const id = entry.item.id;
     const frame = boxes.get(id);
-    const size = { width: frame?.width ?? (vertical.narrow.has(id) ? pullSize.width : width), height: frame?.height ?? height };
+    const size = { width: vertical.geometry.get(id)!.width, height };
     let depth = 0;
     for (let at = id; owner.has(at); at = owner.get(at)!) depth++;
     depths.set(id, depth);
     return {
-      id, className: id === related ? 'focus-root' : undefined, type: 'card', data: { ...entry, ...actions, titles, reason: taskReason(entry, byId), worker: active.get(id), parallel: summaries.get(id), focused: !!focus, group: frame?.count, hiddenChildren: hidden.parents.get(id)?.badge,
+      id, className: id === related ? 'focus-root' : undefined, type: 'card', data: { ...entry, ...actions, titles, inline: inline.get(id), reason: taskReason(entry, byId), worker: active.get(id), parallel: summaries.get(id), focused: !!focus, group: frame?.count, hiddenChildren: hidden.parents.get(id)?.badge,
         rollup: frame ? rolledUp(entry, byId, shown) : undefined,
         autoFolded: autoFold(entry), expand: () => setInitiallyFolded(ids => {
           const next = new Set(ids);
@@ -525,62 +530,46 @@ export function Canvas({ dockedTask, workers, prNodes, issueNodes, camera, recor
   // Parent frames are regular nodes, so lift edges to their endpoints' frame depth to paint above enclosing frames and below sibling cards.
   const edgeZ = (a: string, b: string) => Math.max(depths.get(a) ?? 0, depths.get(b) ?? 0);
   const edges: Edge[] = [];
-  for (const to of nodes) {
-    const { id, data: { item, dependencyIds } } = to;
-    for (const source of dependencyIds ?? []) {
-      const from = visible.get(source);
-      if (!from) continue;
-      const [a, b] = boundary(source, id, owner);
-      const start = visible.get(a) ?? from;
-      const end = visible.get(b) ?? to;
-      edges.push({
-        id: `dependency:${source}:${id}`, source: start.id, target: end.id, data: { task: id }, ...anchors(start, end), zIndex: edgeZ(start.id, end.id),
-        type: 'dependency', className: 'flow-line', ariaLabel: `${item.title} waits for ${from.data.item.title}`,
-        markerEnd: { type: MarkerType.ArrowClosed, color: 'var(--flow-line)', width: 16, height: 16 },
-      });
-    }
+  for (const { kind, id: edgeId, source, target: id } of vertical.graph.edges) {
+    if (kind !== 'dependency') continue;
+    const to = visible.get(id)!;
+    const from = visible.get(source)!;
+    const item = to.data.item;
+    const [a, b] = boundary(source, id, owner);
+    const start = visible.get(a) ?? from;
+    const end = visible.get(b) ?? to;
+    edges.push({
+      id: edgeId, source: start.id, target: end.id, data: { task: id }, ...anchors(start, end), zIndex: edgeZ(start.id, end.id),
+      type: 'dependency', className: 'flow-line', ariaLabel: `${item.title} waits for ${from.data.item.title}`,
+      markerEnd: { type: MarkerType.ArrowClosed, color: 'var(--flow-line)', width: 16, height: 16 },
+    });
   }
 
-  const pulls = pullGraph(external, nodes, titles, toggleEdge, selectedEdge?.id, vertical.pulls, measureRelease);
-  const indirect = new Set<string>();
+  const pulls = pullGraph(external, nodes, titles, toggleEdge, vertical, selectedEdge?.id, measureRelease);
   const deliveries = new Map(pulls.nodes.map(node => [node.id, node]));
-  const drawn = new Set<string>();
-  for (const { data } of nodes) for (const step of data.deliverySteps ?? []) {
-    const from = deliveries.get(nodeId(step.source));
-    if (!from) continue;
-    for (const requirement of step.prerequisites) {
-      if (!shown.has(requirement.taskId)) continue;
-      const to = requirement.type === 'task' ? visible.get(requirement.taskId) : deliveries.get(nodeId(requirement));
-      if (!to || from === to) continue;
-      // Only suppress a shortcut when the visible chain uses the very same
-      // task's delivery link. A shared PR can have different gates per task.
-      if (requirement.type !== 'task' && requirement.taskId === step.source.taskId) {
-        indirect.add(to.id + ':' + requirement.taskId);
-      }
-      // Shared deliveries have one glyph. Show each visible pair only once.
-      const id = 'order:' + JSON.stringify([from.id, to.id]);
-      if (drawn.has(id)) continue;
-      drawn.add(id);
-      const ports = anchors(from, to);
-      (from.data.ports ??= new Set()).add(ports.sourceHandle);
-      if (to.type === 'pull') (to.data.ports ??= new Set()).add(ports.targetHandle);
-      const name = to.type === 'pull' ? reference(to.data.pr) : titles.get(to.id);
-      edges.push({
-        id, source: from.id, target: to.id, ...ports, zIndex: from.zIndex,
-        type: 'dependency', className: 'dependency delivery-order-edge',
-        ariaLabel: reference(from.data.pr) + ' waits for ' + name,
-        markerEnd: { type: MarkerType.ArrowClosed, color: 'var(--dependency)', markerUnits: 'userSpaceOnUse', width: 16, height: 16 },
-        focusable: true, ariaRole: 'button', domAttributes: { 'aria-pressed': selectedEdge?.id === id,
-          onKeyDown: event => {
-            if (event.key !== 'Enter' && event.key !== ' ') return;
-            event.preventDefault();
-            const rect = event.currentTarget.getBoundingClientRect();
-            toggleEdge(id, rect.x + rect.width / 2, rect.y + rect.height / 2);
-          } },
-      });
-    }
+  for (const { kind, id, source, target } of vertical.graph.edges) {
+    if (kind !== 'order') continue;
+    const from = deliveries.get(source)!;
+    const to = visible.get(target) ?? deliveries.get(target)!;
+    const ports = anchors(from, to);
+    (from.data.ports ??= new Set()).add(ports.sourceHandle);
+    if (to.type === 'pull') (to.data.ports ??= new Set()).add(ports.targetHandle);
+    const name = to.type === 'pull' ? reference(to.data.pr) : titles.get(to.id);
+    edges.push({
+      id, source: from.id, target: to.id, ...ports, zIndex: from.zIndex,
+      type: 'dependency', className: 'dependency delivery-order-edge',
+      ariaLabel: reference(from.data.pr) + ' waits for ' + name,
+      markerEnd: { type: MarkerType.ArrowClosed, color: 'var(--dependency)', markerUnits: 'userSpaceOnUse', width: 16, height: 16 },
+      focusable: true, ariaRole: 'button', domAttributes: { 'aria-pressed': selectedEdge?.id === id,
+        onKeyDown: event => {
+          if (event.key !== 'Enter' && event.key !== ' ') return;
+          event.preventDefault();
+          const rect = event.currentTarget.getBoundingClientRect();
+          toggleEdge(id, rect.x + rect.width / 2, rect.y + rect.height / 2);
+        } },
+    });
   }
-  edges.push(...pulls.edges.filter(edge => !indirect.has(edge.id)));
+  edges.push(...pulls.edges);
   const tip = selectedEdge ?? hoverEdge;
   const activeEdge = tip && edges.find(edge => edge.id === tip.id);
   useEffect(() => {

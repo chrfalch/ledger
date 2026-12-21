@@ -29,7 +29,8 @@ const catalogue: Record<string, string> = {
   '0015-npm-releases.plan.md': 'npm releases as delivery requirements',
   '0016-task-llp-references.decision.md': 'Trace tasks to their plans and decisions',
   '0017-automatic-completion.decision.md': 'Verify work when its requirements are met',
-  '0018-delivery-prerequisites.decision.md': 'Prerequisites for pull requests and releases'
+  '0018-delivery-prerequisites.decision.md': 'Prerequisites for pull requests and releases',
+  '0019-display-graph.decision.md': 'Separate the display graph from task state'
 };
 
 export function parseLlp(url: string, sourceId: string): LlpReference | undefined {

@@ -156,6 +156,16 @@ reference format first. Build the following in parallel, then qualify together.
 - **A.10.3** Return references to agents and flag missing links at handoff.
 - **A.10.4** Backfill documented branches and verify local, signed and canvas reads.
 
+#### A.11 · Separate the display graph from task state
+
+Follow [LLP 0019](0019-display-graph.decision.md).
+
+- **A.11.1** Project measured nodes and typed relations, isolate the packer.
+- **A.11.2** Compare ELK Layered on the same geometry inputs.
+- **A.11.3** Build seven reusable graph examples for agents and tests.
+- **A.11.4** Prototype inline deliveries alongside checklist rows.
+- **A.11.5** Qualify both layouts, interactions and visual examples.
+
 ### B · Follow-up and waiting
 
 - **E9** follows one standalone PR and one linked PR through changed heads,

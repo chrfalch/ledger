@@ -5,8 +5,7 @@ import { IssueReference, issueState } from './IssueReference';
 import { CiStatus, Icon, PrReference } from './ChangeVisual';
 import './pull-requests.css';
 
-import { externalHeight, externalId, pullSize, type ExternalNode } from './flow';
-const { width } = pullSize;
+import { externalId, type flowLayout, type ExternalNode } from './flow';
 
 type Toggle = (id: string, x: number, y: number) => void;
 type Measure = (id: string, height: number) => void;
@@ -21,7 +20,7 @@ export type PullNode = Node<{ ports?: Set<keyof typeof orderPorts>; pr: External
 export const reference = (node: ExternalNode) => 'npm' in node
   ? node.npm.name + '@' + node.npm.version : node.repo + '#' + node.number;
 
-function content(pr: ExternalNode) {
+export function content(pr: ExternalNode) {
   if ('npm' in pr) {
     const { name, version, status, checkedAt } = pr.npm;
     const state = {
@@ -135,29 +134,20 @@ export function PullRequest({ id, data: { pr, handles, side, measure, ports } }:
 
 // A derived band fits inside the existing task width. Only actual task cards
 // participate in saved layouts, frame counts, dragging and agent selection.
-export function pullGraph(prs: ExternalNode[], tasks: Node[], titles: Map<string, string>, toggle: Toggle, selected?: string, inline?: Map<string, { x: number; y: number }>, measure?: Measure) {
+export function pullGraph(prs: ExternalNode[], tasks: Node[], titles: Map<string, string>, toggle: Toggle, layout: ReturnType<typeof flowLayout>, selected?: string, measure?: Measure) {
   const nodes: PullNode[] = [];
   const edges: Edge[] = [];
   if (!tasks.length || !prs.length) return { nodes, edges };
   const visible = new Map(tasks.map(node => [node.id, node]));
   // Keep lines behind the PR cards even when their tasks are nested.
   const zIndex = Math.max(...tasks.map(n => n.zIndex ?? 0)) + 1;
-  const left = Math.min(...tasks.map(n => n.position.x));
-  const right = Math.max(...tasks.map(n => n.position.x + n.width!));
-  const columns = Math.min(prs.length, Math.max(1, Math.floor((right - left + 36) / (width + 36))));
-  const bottom = Math.max(...tasks.map(n => n.position.y + n.height!)) + 88;
-  const next = Array<number>(columns).fill(bottom);
-  const sorted = prs.map(pr => {
-    const links = pr.links.filter(link => visible.has(link.taskId));
-    const x = links.reduce((sum, link) => sum + visible.get(link.taskId)!.position.x, 0) / Math.max(1, links.length);
-    return { pr, links, x };
-  }).filter(p => p.links.length).sort((a, b) => a.x - b.x || (
-    'npm' in a.pr || 'npm' in b.pr ? externalId(a.pr).localeCompare(externalId(b.pr))
-      : a.pr.repoId.localeCompare(b.pr.repoId) || a.pr.number - b.pr.number));
-  for (const { pr, links, x } of sorted) {
+  const drawn = new Set(layout.graph.edges.map(e => e.id));
+  for (const pr of prs) {
     const pullId = externalId(pr);
-    const point = inline?.get(pullId);
-    const side = !!point;
+    const box = layout.geometry.get(pullId);
+    if (!box) continue;
+    const links = pr.links.filter(link => drawn.has(pullId + ':' + link.taskId));
+    const side = layout.pulls.has(pullId);
     const handles = links.map(({ taskId, condition }) => {
       const title = titles.get(taskId)!;
       const id = pullId + ':' + taskId;
@@ -177,12 +167,9 @@ export function pullGraph(prs: ExternalNode[], tasks: Node[], titles: Map<string
           color: 'var(--dependency)', markerUnits: 'userSpaceOnUse', width: 28, height: 28 } : undefined });
       return id;
     });
-    const col = next.reduce((best, y, i) => y < next[best] || (y === next[best] &&
-      Math.abs(left + i * (width + 36) - x) < Math.abs(left + best * (width + 36) - x)) ? i : best, 0);
-    const size = { width, height: externalHeight(pr) };
+    const size = { width: box.width, height: box.height };
     nodes.push({ id: pullId, zIndex, type: 'pull', draggable: false, selectable: false, data: { pr, handles, side, measure: 'npm' in pr ? measure : undefined },
-      ...size, measured: size, position: point ?? { x: left + col * (width + 36), y: next[col] } });
-    if (!side) next[col] += size.height + 44;
+      ...size, measured: size, position: { x: box.x, y: box.y } });
   }
   return { nodes, edges };
 }

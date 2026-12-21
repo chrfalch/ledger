@@ -1,3 +1,4 @@
+import { nodeId } from './projection';
 import { useState } from 'react';
 import type { DeliveryStep, Fulfilment, OrderCommand, Source, Target } from '../core/delivery-order.js';
 import type { SpaceView } from '../core/planning.js';
@@ -9,10 +10,6 @@ import './delivery-order.css';
 const owners: Record<Fulfilment, string> = {
   automatic: 'Automatic', agent: 'Agent', 'agent-with-approval': 'Agent with approval', operator: 'Operator',
 };
-export function nodeId(t: Target) {
-  if (t.type === 'task') return t.taskId;
-  return t.type === 'npm' ? 'npm:' + t.name + '@' + t.version : 'pr:' + t.repoId + ':' + t.number;
-}
 const key = (t: Target) => JSON.stringify([t.taskId, t.type, nodeId(t)]);
 
 function options(view: SpaceView) {
