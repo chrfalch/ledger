@@ -9,8 +9,16 @@ export function nodeId(t: Target) {
   return t.type === 'npm' ? 'npm:' + t.name + '@' + t.version : 'pr:' + t.repoId + ':' + t.number;
 }
 
+function foldedStatus(resource: ExternalNode) {
+  if ('npm' in resource) return 'npm ' + (resource.npm.status === 'missing' ? 'unpublished' : resource.npm.status);
+  const cachedMerge = !resource.issue && resource.lastKnown?.state === 'merged';
+  const state = resource.fresh ? resource.state : cachedMerge ? 'merged' : 'stale';
+  return (resource.issue ? 'Issue #' : '#') + resource.number + ' ' + state;
+}
+
 // Keep the content keyed separately so neither engine sees task reports, links or callbacks.
-export function projectGraph(cards: CardBox[], external: ExternalNode[], extra = new Map<string, number>()): DisplayGraph {
+export function projectGraph(cards: CardBox[], external: ExternalNode[],
+  entries: CardBox['entry'][] = cards.map(card => card.entry)): DisplayGraph {
   const { byId, header } = structure(cards);
   const groups = new Set(cards.map(c => c.entry.item.parentId));
   const owner = new Map<string, string>();
@@ -27,39 +35,88 @@ export function projectGraph(cards: CardBox[], external: ExternalNode[], extra =
     const h = height === 52 ? 76 : kind === 'idea' ? height : 94 + references +
       (cardRepository(entry) ? 22 : 0) + (flowSummary(entry) ? 54 : 0) + checklistHeight(top.rows);
     nodes.push({ id, parentId: owner.get(id), kind: group ? 'group' : kind,
-      width: group ? 360 : width, height: h + (extra.get(id) ?? 0),
+      width: group ? 360 : width, height: h,
       ...(group && { headerHeight: top.height + 40 + references }), compact: height === 52 });
-    for (const source of entry.dependencyIds ?? []) if (byId.has(source))
-      edges.push({ id: 'dependency:' + source + ':' + id, kind: 'dependency', source, target: id, taskId: id });
   }
+  const tasks = new Map(nodes.map(node => [node.id, node]));
   for (const node of nodes) if (node.parentId) node.row = order.get(node.id);
 
-  const resources = new Set<string>();
-  for (const pr of external) {
-    const links = pr.links.filter(link => byId.has(link.taskId));
-    if (!links.length) continue;
-    const id = externalId(pr);
-    resources.add(id);
-    const first = links[0].taskId;
-    const side = links.every(link => owner.get(link.taskId) === owner.get(first));
-    nodes.push({ id, kind: 'npm' in pr ? 'npm' : pr.issue ? 'issue' : 'pr',
-      ...(side && { sideOf: first, parentId: owner.get(first) }), width: pullSize.width, height: externalHeight(pr) });
-    for (const { taskId, condition } of links) edges.push({ id: id + ':' + taskId,
-      source: taskId, target: id, kind: condition ? 'delivery' : 'tracking', taskId });
+  // Only walk the supplied, filter-qualified entries. Missing tasks cannot
+  // reappear as proxies unless a visible ancestor actually folded them.
+  const records = new Map(entries.map(entry => [entry.item.id, entry]));
+  const endpoint = new Map<string, string>();
+  for (const { item } of entries) {
+    let id: string | undefined = item.id;
+    while (id && !tasks.has(id)) id = records.get(id)?.item.parentId;
+    if (id && (id === item.id || tasks.get(id)?.compact)) endpoint.set(item.id, id);
   }
-  const indirect = new Set<string>();
   const drawn = new Set<string>();
-  for (const { entry } of cards) for (const step of entry.deliverySteps ?? []) {
-    const source = nodeId(step.source);
-    if (!resources.has(source)) continue;
+  for (const entry of entries) {
+    const target = endpoint.get(entry.item.id);
+    if (!target) continue;
+    for (const dep of entry.dependencyIds ?? []) {
+      const source = endpoint.get(dep);
+      if (!source || source === target) continue;
+      const id = 'dependency:' + source + ':' + target;
+      if (drawn.has(id)) continue;
+      drawn.add(id);
+      const label = source === dep && target === entry.item.id ? undefined :
+        entry.item.title + ' waits for ' + records.get(dep)!.item.title;
+      edges.push({ id, kind: 'dependency', source, target, taskId: entry.item.id, label });
+    }
+  }
+
+  // Private resources live in their task. A resource shared across branches
+  // belongs to the innermost frame containing every visible owner.
+  function ancestors(id: string) {
+    const path = [id];
+    while (owner.has(id)) path.push(id = owner.get(id)!);
+    return path;
+  }
+  for (const resource of external) {
+    const links = resource.links.filter(link => endpoint.has(link.taskId));
+    if (!links.length) continue;
+    const id = externalId(resource);
+    const owners = new Set(links.map(link => endpoint.get(link.taskId)!));
+    const first = endpoint.get(links[0].taskId)!;
+    const task = tasks.get(first)!;
+    if (owners.size === 1 && task.compact) {
+      endpoint.set(id, first);
+      (task.foldedIds ??= []).push(id);
+      if (!task.summary) task.height += 24;
+      const state = foldedStatus(resource);
+      task.summary = task.summary ? task.summary + ' · ' + state : state;
+      continue;
+    }
+    endpoint.set(id, id);
+    const paths = Array.from(owners, ancestors);
+    const parentId = paths[0].find(p => paths.every(path => path.includes(p)));
+    nodes.push({ id, kind: 'npm' in resource ? 'npm' : resource.issue ? 'issue' : 'pr',
+      parentId, ...(owners.size === 1 && { sideOf: first }), width: pullSize.width, height: externalHeight(resource) });
+    if (owners.size === 1) continue;
+    for (const { taskId, condition } of links) {
+      const target = endpoint.get(taskId)!;
+      edges.push({ id: id + ':' + taskId, source: id, target, kind: condition ? 'delivery' : 'tracking', taskId });
+    }
+  }
+
+  const indirect = new Set<string>();
+  const name = (t: Target) => t.type === 'task' ? records.get(t.taskId)!.item.title :
+    t.type === 'pr' ? '#' + t.number : t.name + '@' + t.version;
+  for (const entry of entries) for (const step of entry.deliverySteps ?? []) {
+    const target = endpoint.get(nodeId(step.source));
+    if (!target || !endpoint.has(step.source.taskId)) continue;
     for (const req of step.prerequisites) {
-      const target = nodeId(req);
-      if (!byId.has(req.taskId) || source === target || (req.type !== 'task' && !resources.has(target))) continue;
-      if (req.type !== 'task' && req.taskId === step.source.taskId) indirect.add(target + ':' + req.taskId);
+      const source = endpoint.get(nodeId(req));
+      if (!source || !endpoint.has(req.taskId) || source === target) continue;
+      // Preserve a separate task's direct gate or passive link to the same PR.
+      if (req.type !== 'task' && req.taskId === step.source.taskId) indirect.add(nodeId(req) + ':' + req.taskId);
       const id = 'order:' + JSON.stringify([source, target]);
       if (drawn.has(id)) continue;
       drawn.add(id);
-      edges.push({ id, kind: 'order', source, target, taskId: step.source.taskId });
+      const label = source === nodeId(req) && target === nodeId(step.source) ? undefined :
+        name(step.source) + ' waits for ' + name(req);
+      edges.push({ id, kind: 'order', source, target, taskId: step.source.taskId, label });
     }
   }
   return { nodes, edges: edges.filter(e => e.kind !== 'delivery' || !indirect.has(e.id)) };

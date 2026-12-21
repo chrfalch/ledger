@@ -116,6 +116,37 @@ const releaseTrain = example([
   links: [{ taskId: 'ship', condition: 'merge' }, { taskId: 'notes', condition: null }],
 })]);
 
+// Each package owns its own gate on the same PR. Neither release waits on
+// its sibling. In mixed, only the format decision gates the entire task.
+function releaseAfterMerge(entry: Entry, name: string, version: string, number: number) {
+  const taskId = entry.item.id;
+  entry.npmLinks = [{ taskId, name, version, revision: 1, kind: 'delivery', removed: false,
+    status: 'missing', checkedAt: at, nextCheckAt: at + 900000, integrity: null }];
+  entry.deliverySteps = [step({ type: 'npm', taskId, name, version },
+    { type: 'pr', taskId, repoId: '1', number }, 'Wait for #' + number + ' to merge')];
+  return entry;
+}
+
+const packages = ['core', 'ui'].map(id => releaseAfterMerge(
+  task(id, id === 'core' ? 'Release Core' : 'Release UI', {
+    parent: 'storage', stage: 'Waiting', note: 'Awaiting merge of #70',
+  }), '@acme/' + id, '2.0.0', 70));
+const shared = example([task('storage', 'Ship the storage packages'), ...packages], [
+  pr('core', 70, 'Add the shared storage interface', {
+    links: packages.map(({ item }) => ({ taskId: item.id, condition: 'merge' })),
+  }),
+]);
+
+const mixed = example([
+  task('format', 'Agree on the error format', { stage: 'Working' }),
+  releaseAfterMerge(task('cli', 'Update the CLI', {
+    needs: ['format'], repository: 'acme/cli', stage: 'Waiting', note: 'Needs the format decision',
+    checklist: [['Apply format', false], ['Test timeouts', false]],
+  }), '@acme/cli', '0.27.1', 124),
+], [pr('cli', 124, 'Format provider errors', {
+  repo: 'acme/cli', state: 'draft', checks: 'PENDING', reviews: '0 reviews',
+})]);
+
 function largeProject() {
   const entries = [task('project', 'Upgrade platform services')];
   for (let i = 0; i < 10; i++) {
@@ -131,7 +162,7 @@ function largeProject() {
   return example(entries);
 }
 
-export const sourceExamples: Record<string, Example> = { fix, reviewTools, parallel, stacked, onCall, releaseTrain, large: largeProject() };
+export const sourceExamples: Record<string, Example> = { fix, reviewTools, parallel, stacked, onCall, releaseTrain, shared, mixed, large: largeProject() };
 export const examples: Record<string, DisplayGraph> = Object.fromEntries(
   Object.entries(sourceExamples).map(([key, { cards, external }]) => [key, projectGraph(cards, external)]),
 );

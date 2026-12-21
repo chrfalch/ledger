@@ -12,6 +12,8 @@ to start work. All observations and timestamps are invented.
 | `stacked` | One task delivers two ordered PRs. | Make the upper PR require the base merge. Keep both links on the task. |
 | `onCall` | Triage an issue alongside a related PR. | Both links track changes. Stale observations remain visibly historical. Neither link gates completion. |
 | `releaseTrain` | Two publications need one PR that a writer is also watching. | Both versions require the merge independently. Keep the writer's tracking link visible. Announce after publication and notes. |
+| `shared` | One PR gates releases owned by sibling tasks. | Show #70 once in the common group. Point it at both packages. Either can publish first. |
+| `mixed` | A format decision gates a task with local checks and a PR. | Point the decision at the CLI task. Inside that task, the merge gates publication. The checklist has no edges. |
 | `large` | Stress a nested 200-node board. | Keep siblings inside their frame and out of its heading at both widths. |
 
 In [graphExamples.ts](graphExamples.ts), `sourceExamples` contains the card
@@ -30,13 +32,10 @@ node_modules/.bin/tsx v2/canvas/compareLayouts.ts
 Run `npm run graphs:examples` with Playwright Chromium installed. The command
 prints a fresh private directory with desktop and phone PNGs. It uses the
 real canvas with synthetic responses and does not read the shared board.
-Desktop captures use the standard presentation. Phone captures exercise
-the compact prototype. To try it on a local build, open
-`/?deliveries=inline#SPACE_ID`. Remove the query parameter to restore the
-default. This never changes a saved preference.
 
-A single expanded leaf can embed its own PRs and npm versions. Shared links,
-cross-task gates, issues and folded cards keep their separate nodes. Within
-a card, read the explicit prerequisite text to distinguish required order
-from two independent deliveries. In the graph, follow a delivery arrow
-toward its prerequisite. A task arrow flows from earlier to later work.
+Both sizes use the same presentation. Follow arrows from prerequisites to
+what waits. If the whole task must wait, point at its boundary. If a draft
+can proceed but its merge must wait, point at that PR. Keep private
+deliveries inside their task and draw shared deliveries once in their
+nearest common group. Tracking has no arrowhead. Fold a task to see its
+summary, then expand to inspect exact endpoints.

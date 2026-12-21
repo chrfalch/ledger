@@ -76,8 +76,7 @@ Output is cropped at 2× resolution. Standard output includes node rectangles,
 connection labels and SVG paths in graph coordinates. Compare the same IDs
 and options before and after a change. Keep both the PNG and JSON private.
 
-Use `--inline` to preview delivery rows on eligible task cards.
-For offline design work, [seven synthetic examples](v2/canvas/graphExamples.md)
+For offline design work, [nine synthetic examples](v2/canvas/graphExamples.md)
 cover checklists, shared PRs, ordered releases and parallel tasks.
 Run `npm run graphs:examples` to render the examples or
 `npm run graphs:compare` to check both layout engines.

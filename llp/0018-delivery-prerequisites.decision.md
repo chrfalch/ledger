@@ -3,12 +3,12 @@
 ## B.20 · One graph for delivery order
 
 A task can already require tasks, PRs and exact npm releases. Allow a delivery
-PR or release to require any of those three kinds as well. An arrow points
-from the waiting node to its requirement. Side by side links have no implied
-order. Retain direct delivery links for completion and inspection. When
-one visible delivery requires another on the same task, omit the redundant
-arrow from that task to the earlier delivery. Restore it if the chain is
-removed or hidden. Keep other tasks’ links to shared deliveries independent.
+PR or release to require any of those three kinds as well. Side by side links
+have no implied order. Retain direct delivery links for completion and
+inspection. [LLP 0019](0019-display-graph.decision.md) defines the current
+rendering. An arrow runs from a prerequisite to the item that waits for it.
+Containment shows which task owns a private delivery. Shared deliveries
+keep independent relationships to their tasks.
 
 For a CLI fix, link the merge and exact publication to the task. Make the
 publication depend on the merge. After merge an agent can see that publishing

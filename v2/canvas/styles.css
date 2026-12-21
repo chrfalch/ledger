@@ -470,8 +470,7 @@ dialog.details-sheet::backdrop { background: transparent; }
 .sheet p { overflow-wrap: anywhere; }
 .sheet a { color: var(--accent); }
 
-main { --dependency: light-dark(#a04409, #fbbf77); }
-.dependency .react-flow__edge-path { stroke: var(--dependency); stroke-dasharray: 6 4; }
+
 .react-flow__edge.edge-muted { opacity: .22; }
 .react-flow__edge.edge-pinned .react-flow__edge-path { stroke-width: 3; }
 

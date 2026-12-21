@@ -166,6 +166,16 @@ Follow [LLP 0019](0019-display-graph.decision.md).
 - **A.11.4** Prototype inline deliveries alongside checklist rows.
 - **A.11.5** Qualify both layouts, interactions and visual examples.
 
+#### A.12 · Show what has to wait
+
+Follow [LLP 0019](0019-display-graph.decision.md#a12--show-what-has-to-wait).
+
+- **A.12.1** Project shared ownership, forward arrows and collapsed endpoints.
+- **A.12.2** Pack contained deliveries, forks and joins.
+- **A.12.3** Render rich cards, folded summaries and interactive edges.
+- **A.12.4** Exercise shared and mixed examples on phone and desktop.
+- **A.12.5** Qualify the integrated board and reconcile the task tree.
+
 ### B · Follow-up and waiting
 
 - **E9** follows one standalone PR and one linked PR through changed heads,

@@ -1,4 +1,4 @@
-import { Handle, MarkerType, Position, useUpdateNodeInternals, type Edge, type Node, type NodeProps } from '@xyflow/react';
+import { Handle, Position, type Node, type NodeProps } from '@xyflow/react';
 import { createPortal } from 'react-dom';
 import { useLayoutEffect, useState, useRef, useId } from 'react';
 import { IssueReference, issueState } from './IssueReference';
@@ -7,7 +7,6 @@ import './pull-requests.css';
 
 import { externalId, type flowLayout, type ExternalNode } from './flow';
 
-type Toggle = (id: string, x: number, y: number) => void;
 type Measure = (id: string, height: number) => void;
 const orderPorts = {
   up: ['source', Position.Top], children: ['source', Position.Bottom],
@@ -15,7 +14,7 @@ const orderPorts = {
   parent: ['target', Position.Top], below: ['target', Position.Bottom],
   waits: ['target', Position.Left], right: ['target', Position.Right],
 } as const;
-export type PullNode = Node<{ ports?: Set<keyof typeof orderPorts>; pr: ExternalNode; measure?: Measure; handles: string[]; side: boolean }, 'pull'>;
+export type PullNode = Node<{ role?: string; pr: ExternalNode; measure?: Measure; }, 'pull'>;
 
 export const reference = (node: ExternalNode) => 'npm' in node
   ? node.npm.name + '@' + node.npm.version : node.repo + '#' + node.number;
@@ -63,10 +62,7 @@ export function content(pr: ExternalNode) {
   };
 }
 
-export function PullRequest({ id, data: { pr, handles, side, measure, ports } }: NodeProps<PullNode>) {
-  const update = useUpdateNodeInternals();
-  const layout = [...handles, ...ports ?? []].join('/');
-  useLayoutEffect(() => update(id), [id, layout, side, update]);
+export function PullRequest({ data: { pr, role, measure }, id }: NodeProps<PullNode>) {
   const { label, kind, title, header, signals, releaseStatus, fresh, cachedMerge, date: observedAt } = content(pr);
   const card = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
@@ -104,6 +100,7 @@ export function PullRequest({ id, data: { pr, handles, side, measure, ports } }:
   const checked = date ? freshness + ' · ' + date.toLocaleString() : freshness;
   return <article data-stale={(!fresh && !cachedMerge) || undefined} ref={card} className={`pull-node nodrag nopan ${kind}-node`} aria-label={label}>
     {header}
+    {role && <span className="resource-role">{role}</span>}
     <button type="button" className="pull-summary" aria-label={'Details for ' + label} aria-describedby={tip ? tipId : undefined}
       onPointerEnter={e => { if (e.pointerType === 'mouse') show(); }}
       onPointerLeave={e => { if (e.pointerType === 'mouse') setTip(undefined); }}
@@ -123,53 +120,24 @@ export function PullRequest({ id, data: { pr, handles, side, measure, ports } }:
       <strong>{label}</strong>{kind !== 'npm' && title}
       <small className="pull-tip-signals">{signals}{releaseStatus && <span>{releaseStatus}</span>}<span>{checked}</span></small>
     </div>, document.body)}
-    {ports && [...ports].map(port => {
-      const [type, position] = orderPorts[port];
-      return <Handle key={port} className="order-port" id={port} type={type} position={position} isConnectable={false} />;
-    })}
-    {handles.map((handle, i) => <Handle key={handle} id={handle} type="target" position={side ? Position.Left : Position.Top}
-      isConnectable={false} style={{ [side ? 'top' : 'left']: (i + 1) * 100 / (handles.length + 1) + '%' }} />)}
+    {Object.entries(orderPorts).map(([port, [type, position]]) =>
+      <Handle key={port} className="order-port" id={port} type={type} position={position} isConnectable={false} />)}
   </article>;
 }
 
-// A derived band fits inside the existing task width. Only actual task cards
-// participate in saved layouts, frame counts, dragging and agent selection.
-export function pullGraph(prs: ExternalNode[], tasks: Node[], titles: Map<string, string>, toggle: Toggle, layout: ReturnType<typeof flowLayout>, selected?: string, measure?: Measure) {
+export function resourceNodes(prs: ExternalNode[], layout: ReturnType<typeof flowLayout>, zIndex: number, measure: Measure) {
   const nodes: PullNode[] = [];
-  const edges: Edge[] = [];
-  if (!tasks.length || !prs.length) return { nodes, edges };
-  const visible = new Map(tasks.map(node => [node.id, node]));
-  // Keep lines behind the PR cards even when their tasks are nested.
-  const zIndex = Math.max(...tasks.map(n => n.zIndex ?? 0)) + 1;
-  const drawn = new Set(layout.graph.edges.map(e => e.id));
+  const owners = new Map(layout.graph.nodes.map(n => [n.id, n.sideOf]));
   for (const pr of prs) {
-    const pullId = externalId(pr);
-    const box = layout.geometry.get(pullId);
+    const id = externalId(pr);
+    const box = layout.geometry.get(id);
     if (!box) continue;
-    const links = pr.links.filter(link => drawn.has(pullId + ':' + link.taskId));
-    const side = layout.pulls.has(pullId);
-    const handles = links.map(({ taskId, condition }) => {
-      const title = titles.get(taskId)!;
-      const id = pullId + ':' + taskId;
-      const ref = reference(pr);
-      const explanation = condition === 'publication' ? title + ' requires publication of ' + ref
-        : condition ? title + ' requires ' + condition + ' on ' + ref : title + ' tracks ' + ref + ' without a requirement';
-      edges.push({ id, source: taskId, target: pullId, sourceHandle: side ? 'prerequisite' : 'children', targetHandle: id,
-        focusable: true, ariaRole: 'button',
-        domAttributes: { 'aria-pressed': selected === id, onKeyDown: event => {
-          if (event.key !== 'Enter' && event.key !== ' ') return;
-          event.preventDefault();
-          const rect = event.currentTarget.getBoundingClientRect();
-          toggle(id, rect.x + rect.width / 2, rect.y + rect.height / 2);
-        } },
-        type: 'pull', className: condition ? 'dependency' : 'tracking', ariaLabel: explanation,
-        zIndex: visible.get(taskId)!.zIndex, markerEnd: condition ? { type: MarkerType.ArrowClosed,
-          color: 'var(--dependency)', markerUnits: 'userSpaceOnUse', width: 28, height: 28 } : undefined });
-      return id;
-    });
-    const size = { width: box.width, height: box.height };
-    nodes.push({ id: pullId, zIndex, type: 'pull', draggable: false, selectable: false, data: { pr, handles, side, measure: 'npm' in pr ? measure : undefined },
-      ...size, measured: size, position: { x: box.x, y: box.y } });
+    const { x, y, width, height } = box;
+    const link = pr.links.find(l => l.taskId === owners.get(id));
+    const role = !link || ('issue' in pr && pr.issue) ? undefined :
+      !link.condition ? 'Tracking only' : 'Requires ' + link.condition;
+    nodes.push({ id, zIndex, type: 'pull', draggable: false, selectable: false,
+      data: { pr, measure, role }, width, height, measured: { width, height }, position: { x, y } });
   }
-  return { nodes, edges };
+  return nodes;
 }

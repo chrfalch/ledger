@@ -9,7 +9,7 @@ type ReleaseNode = {
   npm: Pick<NpmEvidence, 'name' | 'version' | 'status' | 'checkedAt'>;
   links: { taskId: string; condition: 'publication' | null }[];
 };
-export type ExternalNode = (PrNode & { issue?: IssueNode }) | ReleaseNode;
+export type ExternalNode = (PrNode & { issue?: IssueNode; measuredHeight?: number }) | ReleaseNode;
 export function externalNodes(prs: PrNode[] = [], issues: IssueNode[] = [], entries: SpaceView['entries'] = []): ExternalNode[] {
   // Share evidence by package version. The requirement belongs to each edge.
   const releases = new Map<string, ReleaseNode>();
@@ -31,7 +31,7 @@ export const externalId = (node: ExternalNode) => 'npm' in node
 
 export const pullSize = { width: 188, height: 130 };
 export const externalHeight = (node: ExternalNode) =>
-  'npm' in node ? node.measuredHeight ?? 94 : pullSize.height;
+  node.measuredHeight ?? ('npm' in node ? 94 : pullSize.height);
 
 export function cardLlps(entry: CardBox['entry']) {
   return entry.item.kind === 'task' ? entry.llps : undefined;

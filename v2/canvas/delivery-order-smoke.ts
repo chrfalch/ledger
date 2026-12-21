@@ -44,7 +44,8 @@ try {
   assert.ok((await edges.evaluateAll(els => els.map(e => e.getAttribute('aria-label'))))
     .includes('@sample/cli@0.27.1 waits for sample/cli#124'));
   assert.equal(await direct.count(), 0);
-  assert.equal(await publication.count(), 1);
+  assert.equal(await publication.count(), 0);
+  await page.locator('.npm-node').getByText('Requires publication').waitFor();
   assert.equal(await page.locator('.react-flow__edge[aria-label="check requires merge on sample/cli#124"]').count(), 1);
   assert.equal(store.readPrRequirements(spaceId, 'release').links[0].condition, 'merge');
   await page.setViewportSize({width:390,height:840});

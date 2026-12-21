@@ -16,7 +16,7 @@ test('ELK preserves nested header space, absolute coordinates and delivery order
     edges: [
       { id: 'a', kind: 'dependency', source: 'fix', target: 'bump', taskId: 'bump' },
       { id: 'b', kind: 'delivery', source: 'fix', target: 'publish', taskId: 'fix' },
-      { id: 'c', kind: 'order', source: 'publish', target: 'merge', taskId: 'fix' },
+      { id: 'c', kind: 'order', source: 'merge', target: 'publish', taskId: 'fix' },
     ],
   };
   const before = structuredClone(graph);

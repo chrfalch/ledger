@@ -54,7 +54,13 @@ try {
   await page.locator('.flow-line').nth(3).waitFor({ state: 'attached' });
   const paths = await page.locator('.flow-line .react-flow__edge-path').evaluateAll(els => els.map(e => e.getAttribute('d')!));
   assert.equal(paths.length, 4);
-  for (const path of paths) assert.match(path, /^M[^A-Za-z]+C[^A-Za-z]+$/);
+  // The cubic leaves and meets the vertical leads tangentially.
+  for (const path of paths) {
+    assert.match(path, /^M[^A-Za-z]+(?:V[^A-Za-z]+M[^A-Za-z]+)?C[^A-Za-z]+V[^A-Za-z]+$/);
+    const [x, , first, , last, , end] = path.slice(path.lastIndexOf('M') + 1).split(/[ ,C]+/).map(Number);
+    assert.equal(first, x);
+    assert.equal(last, end);
+  }
   const [start, left, right, end] = await Promise.all(['start','ios','docs','end'].map(async id => (await card(id).boundingBox())!));
   assert.equal(left.y, right.y);
   assert.ok(start.y < left.y && end.y > left.y && start.x === end.x);

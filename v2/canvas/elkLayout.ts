@@ -52,11 +52,9 @@ export async function elkLayout(graph: DisplayGraph, available: number): Promise
     const parent = parentId === undefined ? root : nodes.get(parentId)!;
     (parent.children ??= []).push(nodes.get(id)!);
   }
-  root.edges = graph.edges.map(({ source, target, kind }, i) => {
-    // Layout ranks prerequisites first. Leave the displayed direction intact.
-    const [a, b] = kind === 'order' ? [target, source] : [source, target];
-    return { id: 'e' + i, sources: [nodes.get(a)!.id], targets: [nodes.get(b)!.id] };
-  });
+  root.edges = graph.edges.map(({ source, target }, i) => ({
+    id: 'e' + i, sources: [nodes.get(source)!.id], targets: [nodes.get(target)!.id],
+  }));
 
   const result: Geometry[] = [];
   function flatten(parent: ElkNode, left: number, top: number) {

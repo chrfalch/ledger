@@ -41,8 +41,7 @@
   overflow: hidden;
 }
 .pull-signals svg { width: 13px; height: 13px; vertical-align: -2px; margin-right: 4px; }
-.react-flow__edge-pull.dependency .react-flow__edge-path { stroke-width: 1.75; }
-.tracking .react-flow__edge-path { stroke-dasharray: 2 5; }
+.tracking .react-flow__edge-path { stroke: var(--muted); stroke-dasharray: 2 5; }
 
 .pull-node .pr-reference { gap: 3px; font-size: 12px; white-space: nowrap; }
 .pull-node .pr-reference a { overflow: hidden; text-overflow: ellipsis; }
@@ -80,3 +79,20 @@
 .npm-node [data-release="published"] { color: var(--green); }
 .npm-node :is([data-release="withdrawn"], [data-release="changed"]) { color: var(--danger); }
 .pull-node .order-port { width: 0; height: 0; min-width: 0; min-height: 0; border: 0; }
+
+/* The task surface surrounds its delivery lane. React Flow keeps distinct
+   interactive nodes and attaches prerequisite lines to their true endpoints. */
+.card[data-lane]:not(.nest) { padding-right: calc(100% - 264px); }
+.card[data-lane]:not(.nest) .card-actions { right: auto; left: 194px; }
+.card[data-flow].task.folded:has(.resource-summary) .content { height: calc(100% - 24px); }
+.resource-summary {
+  display: block;
+  margin: 0 10px;
+  color: var(--muted);
+  font: 12px/20px system-ui;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.resource-role { color: var(--muted); font: 11px/16px system-ui; display: block; }
+.pull-node:has(.resource-role) { height: auto; }

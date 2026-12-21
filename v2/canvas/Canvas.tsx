@@ -1,9 +1,7 @@
 import { taskReason } from './TaskReason';
 import { rolledUp } from './rollup';
 import { deliveryNote, stateLabel } from './delivery';
-import { InlineDeliveries, inlineHeight } from './InlineDeliveries';
-import { deliveryPresentation, type ExternalNode } from './flow';
-import { PullRequest, pullGraph, reference, type PullNode } from './PullRequests';
+import { PullRequest, resourceNodes, reference, type PullNode } from './PullRequests';
 import { ChangeBadge, PullLink, useChanges } from './Changes';
 import { useAgentSelection } from './AgentSelection';
 import { displayStage, usesChildProgress } from '../core/parent-progress';
@@ -17,11 +15,10 @@ import { parallelActivity } from './parallel';
 import type { SpaceView, WorkerActivity } from '../core/planning.js';
 import type { FixtureCommand } from '../server/commands.js';
 import { update, uuid } from './api';
-import { expandedHeight, layout, width } from './layout';
+import { expandedHeight, layout } from './layout';
 import { LlpLink } from './Llp';
 import { cardLlps, cardRepository, externalId, externalNodes, flowLayout, flowSummary } from './flow';
 import { installTouchNavigation } from './touch-navigation';
-import { boundary } from './groups';
 import { useAttention } from './attention';
 import { Icon } from './icons';
 
@@ -32,7 +29,7 @@ type Actions = {
   visit: (id: string) => void;
   save: (commands: FixtureCommand[]) => Promise<boolean>;
 };
-type CardNode = Node<Entry & Actions & { inline?: ExternalNode[]; reason?: ReturnType<typeof taskReason>; worker?: WorkerActivity; parallel?: string; titles: Map<string, string>; group?: number; hiddenChildren?: { count: number; tooltip: string }; rollup?: string; autoFolded?: boolean; expand?: () => void; focused?: boolean }, 'card'>;
+type CardNode = Node<Entry & Actions & { lane?: boolean; inset?: number; resourceSummary?: { text: string; ids: string[] }; reason?: ReturnType<typeof taskReason>; worker?: WorkerActivity; parallel?: string; titles: Map<string, string>; group?: number; hiddenChildren?: { count: number; tooltip: string }; rollup?: string; autoFolded?: boolean; expand?: () => void; focused?: boolean }, 'card'>;
 
 export { cardStates };
 type CardState = typeof cardStates[number];
@@ -136,11 +133,12 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
   const actor = worker && [worker.model ?? report?.agent ?? 'Worker', worker.machine].filter(Boolean).join(' · ');
   if (actor) summaryParts.push(actor);
   if (data.parallel) summaryParts.push(data.parallel);
+  if (data.resourceSummary) summaryParts.push(data.resourceSummary.text);
   const cardLabel = summaryParts.join(' · ');
   const showProgress = !data.group && checklist.length > 0 && (!folded || (!latest && !progress));
   const showNeeds = needs > 0 && (!folded || (!latest && rows.length === 0));
   return (
-    <article data-flow data-running={worker ? true : undefined} data-agent-selected={agentSelected || undefined} className={`card${data.group ? ' nest' : ''} state-${state} ${item.kind}${folded ? ' folded' : ''}`} data-state={state} aria-label={cardLabel}>
+    <article data-flow style={data.inset ? { paddingTop: data.inset } : undefined} data-lane={data.lane || undefined} data-running={worker ? true : undefined} data-agent-selected={agentSelected || undefined} className={`card${data.group ? ' nest' : ''} state-${state} ${item.kind}${folded ? ' folded' : ''}`} data-state={state} aria-label={cardLabel}>
       {!!changed && <ChangeBadge space={placement.spaceId} tasks={folded ? affected! : [item.id]}
         titles={data.titles} />}
       <Handle id="up" type="source" position={Side.Top} isConnectable={false} />
@@ -197,8 +195,8 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
           aria-label="Show all LLP references in task details">+{references.length - 2}</button>}
       </div>}
       {!folded && item.kind === 'task' && rows.length > 0 && <Subtasks {...data} />}
-      {data.inline && <InlineDeliveries nodes={data.inline} steps={data.deliverySteps} />}
-      <div className="card-actions nodrag">
+      {data.resourceSummary && <span className="resource-summary" data-folded-ids={JSON.stringify(data.resourceSummary.ids)} title={data.resourceSummary.text}>{data.resourceSummary.text}</span>}
+      <div className="card-actions nodrag" style={data.inset ? { top: data.inset + 3 } : undefined}>
         <button disabled={busy} aria-label={bookmark} title={bookmark} aria-pressed={bookmarked}
           onClick={() => save([update(placement, { bookmarked: !bookmarked })])}><Icon name="bookmark" /></button>
         {!data.focused && <button disabled={busy} aria-label={foldLabel} title={foldLabel} aria-expanded={!folded}
@@ -210,13 +208,22 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
 
 const nodeTypes = { card: Card, pull: PullRequest };
 
-function Curve({ type, sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition, markerEnd, interactionWidth }: EdgeProps) {
-  // A steep curve can cross the side of its own arrowhead on stacked releases.
-  // Keep the last stretch straight through the centre of the marker.
-  const lead = type === 'pull' && markerEnd && targetPosition === Side.Left
-    ? Math.min(14, Math.max(0, (targetX - sourceX) / 2)) : 0;
-  const [curve] = getBezierPath({ sourceX, sourceY, sourcePosition, targetX: targetX - lead, targetY, targetPosition });
-  const path = lead ? curve + ' H' + targetX : curve;
+function Curve({ data, sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition, markerEnd, interactionWidth }: EdgeProps) {
+  // A passive link can span several ranks. Take it round the left edge
+  // so it cannot intercept a required arrow at the same centre port.
+  if (!markerEnd && sourcePosition === Side.Left && targetPosition === Side.Left) {
+    const x = Math.min(sourceX, targetX) - 22;
+    const r = Math.min(18, Math.abs(targetY - sourceY) / 3) * Math.sign(targetY - sourceY);
+    const path = `M${sourceX},${sourceY} Q${x},${sourceY} ${x},${sourceY+r} V${targetY-r} Q${x},${targetY} ${targetX},${targetY}`;
+    return <BaseEdge path={path} interactionWidth={interactionWidth} />;
+  }
+  const lead = markerEnd && targetPosition === Side.Top ? Math.min(12, Math.max(0, (targetY - sourceY) / 3)) : 0;
+  // For a join, clear the tallest sibling before bending toward the next row.
+  const turn = typeof data?.joinY === 'number' && sourcePosition === Side.Bottom
+    ? Math.max(sourceY, Math.min(targetY - 32, data.joinY)) : sourceY;
+  const [curve] = getBezierPath({ sourceX, sourceY: turn, sourcePosition, targetX, targetY: targetY - lead, targetPosition });
+  const start = turn > sourceY ? `M${sourceX},${sourceY} V${turn} ` : '';
+  const path = start + curve + (lead ? ' V' + targetY : '');
   return <BaseEdge path={path} markerEnd={markerEnd} interactionWidth={interactionWidth} />;
 }
 
@@ -228,7 +235,7 @@ function anchors(from: CardNode | PullNode, to: CardNode | PullNode): { sourceHa
   const dy = to.position.y + to.height! / 2 - from.position.y - from.height! / 2;
   const gapY = Math.abs(dy) - (from.height! + to.height!) / 2;
   const gapX = Math.abs(dx) - (from.width! + to.width!) / 2;
-  if (gapX >= 0 && (gapY < 0 || gapX > gapY + width / 2)) {
+  if (gapX >= 0 && gapY < 0) {
     return dx > 0 ? { sourceHandle: 'prerequisite', targetHandle: 'waits' }
       : { sourceHandle: 'left', targetHandle: 'right' };
   }
@@ -484,17 +491,16 @@ export function Canvas({ dockedTask, workers, prNodes, issueNodes, camera, recor
   // Pick a lane budget on entry. Panning, zooming and opening a sheet
   // must never change the dependency ranks or wrap the active graph.
   const [flowWidth] = useState(() => Math.max(536, Math.min(1200, board.current?.clientWidth || window.innerWidth)));
-  const [releaseHeights, setReleaseHeights] = useState(() => new Map<string, number>());
-  const measureRelease = useCallback((id: string, height: number) => {
-    setReleaseHeights(prev => prev.get(id) === height ? prev : new Map(prev).set(id, height));
+  const [resourceHeights, setResourceHeights] = useState(() => new Map<string, number>());
+  const measureResource = useCallback((id: string, height: number) => {
+    setResourceHeights(prev => prev.get(id) === height ? prev : new Map(prev).set(id, height));
   }, []);
   const resources = useMemo(() => externalNodes(prNodes, issueNodes, entries).map(node =>
-    'npm' in node ? { ...node, measuredHeight: releaseHeights.get(externalId(node)) } : node
-  ), [prNodes, issueNodes, entries, releaseHeights]);
-  const compact = new URLSearchParams(window.location.search).get('deliveries') === 'inline';
-  const { inline, external } = useMemo(() => deliveryPresentation(subset, resources, compact), [subset, resources, compact]);
-  const vertical = useMemo(() => flowLayout(subset, external, flowWidth,
-    new Map(Array.from(inline, ([id, list]) => [id, inlineHeight(list)]))), [subset, external, flowWidth, inline]);
+    ({ ...node, measuredHeight: resourceHeights.get(externalId(node)) })
+  ), [prNodes, issueNodes, entries, resourceHeights]);
+  const vertical = useMemo(() => flowLayout(subset, resources, flowWidth,
+    focus ? undefined : entries.filter(e => !hidden.excluded.has(e.item.id))),
+    [subset, resources, flowWidth, focus, entries, hidden]);
   const { cards, boxes, owner } = vertical;
   const [tick, setTick] = useState(0);
   const { active, summaries } = useMemo(() => parallelActivity(entries, workers), [entries, workers, tick]);
@@ -515,7 +521,7 @@ export function Canvas({ dockedTask, workers, prNodes, issueNodes, camera, recor
     for (let at = id; owner.has(at); at = owner.get(at)!) depth++;
     depths.set(id, depth);
     return {
-      id, className: id === related ? 'focus-root' : undefined, type: 'card', data: { ...entry, ...actions, titles, inline: inline.get(id), reason: taskReason(entry, byId), worker: active.get(id), parallel: summaries.get(id), focused: !!focus, group: frame?.count, hiddenChildren: hidden.parents.get(id)?.badge,
+      id, className: id === related ? 'focus-root' : undefined, type: 'card', data: { ...entry, ...actions, titles, lane: vertical.lanes.has(id), inset: vertical.geometry.get(id)?.contentTop, resourceSummary: vertical.summaries.get(id), reason: taskReason(entry, byId), worker: active.get(id), parallel: summaries.get(id), focused: !!focus, group: frame?.count, hiddenChildren: hidden.parents.get(id)?.badge,
         rollup: frame ? rolledUp(entry, byId, shown) : undefined,
         autoFolded: autoFold(entry), expand: () => setInitiallyFolded(ids => {
           const next = new Set(ids);
@@ -526,50 +532,48 @@ export function Canvas({ dockedTask, workers, prNodes, issueNodes, camera, recor
       ...size, measured: size, position, zIndex: depth,
     };
   });
-  const visible = new Map(nodes.map(node => [node.id, node]));
-  // Parent frames are regular nodes, so lift edges to their endpoints' frame depth to paint above enclosing frames and below sibling cards.
-  const edgeZ = (a: string, b: string) => Math.max(depths.get(a) ?? 0, depths.get(b) ?? 0);
-  const edges: Edge[] = [];
-  for (const { kind, id: edgeId, source, target: id } of vertical.graph.edges) {
+  const resourceZ = Math.max(0, ...depths.values()) + 2;
+  const pulls = resourceNodes(resources, vertical, resourceZ, measureResource);
+  const visible = new Map([...nodes, ...pulls].map(n => [n.id, n]));
+  const name = (node: CardNode | PullNode) => node.type === 'pull' ? reference(node.data.pr) : node.data.item.title;
+  const joinY = new Map<string, number>();
+  for (const { kind, source, target } of vertical.graph.edges) {
     if (kind !== 'dependency') continue;
-    const to = visible.get(id)!;
-    const from = visible.get(source)!;
-    const item = to.data.item;
-    const [a, b] = boundary(source, id, owner);
-    const start = visible.get(a) ?? from;
-    const end = visible.get(b) ?? to;
-    edges.push({
-      id: edgeId, source: start.id, target: end.id, data: { task: id }, ...anchors(start, end), zIndex: edgeZ(start.id, end.id),
-      type: 'dependency', className: 'flow-line', ariaLabel: `${item.title} waits for ${from.data.item.title}`,
-      markerEnd: { type: MarkerType.ArrowClosed, color: 'var(--flow-line)', width: 16, height: 16 },
-    });
+    const box = vertical.geometry.get(source)!;
+    joinY.set(target, Math.max(joinY.get(target) ?? 0, box.y + box.height));
   }
-
-  const pulls = pullGraph(external, nodes, titles, toggleEdge, vertical, selectedEdge?.id, measureRelease);
-  const deliveries = new Map(pulls.nodes.map(node => [node.id, node]));
-  for (const { kind, id, source, target } of vertical.graph.edges) {
-    if (kind !== 'order') continue;
-    const from = deliveries.get(source)!;
-    const to = visible.get(target) ?? deliveries.get(target)!;
+  const edges: Edge[] = vertical.graph.edges.map(({ id, kind, source, target, taskId, label }) => {
+    const from = visible.get(source)!;
+    const to = visible.get(target)!;
+    const shared = kind === 'delivery' || kind === 'tracking';
+    const condition = from.type === 'pull' && from.data.pr.links.find(l => l.taskId === taskId)?.condition;
+    const title = titles.get(taskId) ?? name(to);
+    const explanation = kind === 'tracking' ? title + ' tracks ' + name(from) + ' without a requirement'
+      : kind === 'delivery' ? title + (condition === 'publication' ? ' requires publication of ' : ' requires ' + condition + ' on ') + name(from)
+      : name(to) + ' waits for ' + name(from);
     const ports = anchors(from, to);
-    (from.data.ports ??= new Set()).add(ports.sourceHandle);
-    if (to.type === 'pull') (to.data.ports ??= new Set()).add(ports.targetHandle);
-    const name = to.type === 'pull' ? reference(to.data.pr) : titles.get(to.id);
-    edges.push({
-      id, source: from.id, target: to.id, ...ports, zIndex: from.zIndex,
-      type: 'dependency', className: 'dependency delivery-order-edge',
-      ariaLabel: reference(from.data.pr) + ' waits for ' + name,
-      markerEnd: { type: MarkerType.ArrowClosed, color: 'var(--dependency)', markerUnits: 'userSpaceOnUse', width: 16, height: 16 },
+    if (kind === 'tracking' && (to.position.y - from.position.y - from.height! > 64 || ports.sourceHandle === 'up')) {
+      ports.sourceHandle = 'left';
+      ports.targetHandle = 'waits';
+    }
+    return {
+      id, source, target, ...ports, data: { task: taskId, joinY: kind === 'dependency' ? joinY.get(target) : undefined },
+      zIndex: kind === 'dependency' ? Math.max(depths.get(source) ?? 0, depths.get(target) ?? 0) : resourceZ - 1,
+      type: shared ? 'pull' : 'dependency',
+      className: kind === 'tracking' ? 'tracking' : kind === 'order' ? 'flow-line delivery-order-edge' : 'flow-line',
+      ariaLabel: label ?? explanation,
+      markerEnd: kind === 'tracking' ? undefined :
+        { type: MarkerType.ArrowClosed, color: 'var(--flow-line)', width: 16, height: 16 },
       focusable: true, ariaRole: 'button', domAttributes: { 'aria-pressed': selectedEdge?.id === id,
+        'data-from': source, 'data-to': target,
         onKeyDown: event => {
           if (event.key !== 'Enter' && event.key !== ' ') return;
           event.preventDefault();
           const rect = event.currentTarget.getBoundingClientRect();
           toggleEdge(id, rect.x + rect.width / 2, rect.y + rect.height / 2);
         } },
-    });
-  }
-  edges.push(...pulls.edges);
+    };
+  });
   const tip = selectedEdge ?? hoverEdge;
   const activeEdge = tip && edges.find(edge => edge.id === tip.id);
   useEffect(() => {
@@ -581,7 +585,7 @@ export function Canvas({ dockedTask, workers, prNodes, issueNodes, camera, recor
     }
   }
   return (
-    <ReactFlow<CardNode | PullNode> nodes={[...nodes, ...pulls.nodes]} edges={edges} nodeTypes={nodeTypes} defaultViewport={camera} fitView={!camera && !!focus} fitViewOptions={autoFit}
+    <ReactFlow<CardNode | PullNode> nodes={[...nodes, ...pulls]} edges={edges} nodeTypes={nodeTypes} defaultViewport={camera} fitView={!camera && !!focus} fitViewOptions={autoFit}
       onInit={flow => {
         focusCard.current = (id, reduced) => {
           void flow.fitView({ ...autoFit, nodes: [{ id }], duration: reduced ? 0 : 350 });
@@ -611,7 +615,7 @@ export function Canvas({ dockedTask, workers, prNodes, issueNodes, camera, recor
           ...(tip.y < window.innerHeight / 2
             ? { top: tip.y + 14 } : { bottom: window.innerHeight - tip.y + 14 }),
         }}>
-          <strong>{activeEdge.target.startsWith('npm:') ? 'npm release' : activeEdge.target.startsWith('issue:') ? 'Issue' : activeEdge.type === 'pull' ? 'Pull request' : 'Prerequisite'}</strong>
+          <strong>{activeEdge.source.startsWith('npm:') ? 'npm release' : activeEdge.source.startsWith('issue:') ? 'Issue' : activeEdge.type === 'pull' ? 'Pull request' : 'Prerequisite'}</strong>
           {activeEdge.ariaLabel}
         </div>
       )}

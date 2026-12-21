@@ -86,13 +86,19 @@ try {
   await page.keyboard.press('Escape');
   await details.waitFor({ state: 'hidden' });
   const edges = page.locator('.react-flow__edge-pull');
-  await edges.nth(2).waitFor({ state: 'attached' });
-  assert.equal(await edges.count(), 3);
-  assert.equal(await edges.locator('.react-flow__edge-path[marker-end]').count(), 2);
+  const merge = edges.and(page.locator('.flow-line[data-from="pr:a:42"][data-to="compile"]'));
+  const watch = edges.and(page.locator('.tracking[data-from="pr:a:42"][data-to="docs"]'));
+  await merge.waitFor({ state: 'attached' });
+  await watch.waitFor({ state: 'attached' });
+  assert.equal(await edges.count(), 2);
+  assert.notEqual(await watch.locator('.react-flow__edge-path').evaluate(el => getComputedStyle(el).strokeDasharray), 'none');
+  const compile = page.locator('.react-flow__node[data-id=compile]');
+  const docs = page.locator('.react-flow__node[data-id=docs]');
+  assert.equal(await edges.locator('.react-flow__edge-path[marker-end]').count(), 1);
   assert.equal(await page.locator('.tracking .react-flow__edge-path[marker-end]').count(), 0);
   for (const [edge, target] of [
-    [edges.first(), first],
-    [page.locator('.react-flow__edge-dependency').first(), page.locator('.react-flow__node[data-id=docs]')],
+    [merge, compile],
+    [page.locator('.flow-line[data-from="compile"][data-to="docs"]'), docs],
   ]) {
     const end = await edge.locator('.react-flow__edge-path').evaluate(el => {
       const path = el as SVGPathElement;
@@ -101,10 +107,9 @@ try {
     });
     const rect = (await target.boundingBox())!;
     assert.ok(end.x >= rect.x - 10 && end.x <= rect.x + rect.width + 10 &&
-      end.y >= rect.y - 10 && end.y <= rect.y + rect.height + 10, 'Arrow lands at the requirement');
+      Math.abs(end.y - rect.y) <= 10, 'Arrow lands at the top of the waiting task');
   }
   assert.equal(store.view('s')!.entries.find(e => e.item.id === 'root')!.childrenProgress?.total, 2);
-  const merge = edges.first();
   const tip = page.locator('.edge-tip');
   const linePoint = () => merge.locator('.react-flow__edge-interaction').evaluate(el => {
     const path = el as SVGPathElement;
@@ -129,7 +134,6 @@ try {
   await first.getByText('Ready for review', { exact: true }).waitFor();
   assert.equal(await camera(), before);
   assert.deepEqual(store.view('s')!.entries.find(e => e.item.id === 'root')!.placement.position, { x: 120, y: 140 });
-  const compile = page.locator('.react-flow__node[data-id=compile]');
   for (const [state, label] of [['closed', 'Blocked'], ['open', 'Waiting'], ['merged', 'Verified']] as const) {
     prs[0].state = state;
     await page.getByRole('button', { name: 'Refresh', exact: true }).click();
@@ -154,25 +158,32 @@ try {
   await page.getByRole('checkbox', { name: 'Verified', exact: true }).check();
   await second.waitFor({ state: 'hidden' });
   await first.waitFor();
-  await edges.first().waitFor({ state: 'attached' });
-  assert.equal(await edges.count(), 1);
+  const contained = async (parent: typeof first, child: typeof first) => {
+    const box = (await parent.boundingBox())!;
+    const inner = (await child.boundingBox())!;
+    assert.ok(inner.x >= box.x && inner.y >= box.y && inner.x + inner.width <= box.x + box.width &&
+      inner.y + inner.height <= box.y + box.height, 'Expected the resource inside its visible owner');
+  };
+  await merge.waitFor({ state: 'detached' });
+  assert.equal(await edges.count(), 0);
+  await contained(compile, first);
   await page.getByRole('button', { name: 'Clear task state filter' }).click();
   await page.keyboard.press('Escape');
   await second.waitFor();
   const parent = page.locator('.react-flow__node[data-id=root]');
   assert.equal(await page.locator('.zoom, .react-flow__node.draggable').count(), 0);
-  await page.locator('.flow-line').waitFor({ state: 'attached' });
-  const docs = page.locator('.react-flow__node[data-id=docs]');
+  await merge.waitFor({ state: 'attached' });
   assert.equal(await compile.locator('.flow-summary').innerText(), 'Prepare local changes');
   const preview = docs.locator('.flow-summary');
   assert.equal(await preview.textContent(), goal);
   assert.equal(await preview.evaluate(el => el.clientHeight), 48);
   const top = (await compile.boundingBox())!;
   const lower = (await docs.boundingBox())!;
-  const frame = (await parent.boundingBox())!;
+  await contained(parent, first);
+  await contained(docs, second);
   const satellite = (await first.boundingBox())!;
   assert.ok(lower.y > top.y + top.height);
-  assert.ok(satellite.x > top.x + top.width && satellite.x + satellite.width < frame.x + frame.width);
+  assert.ok(satellite.y + satellite.height < top.y);
   assert.equal(await page.locator('.stage-heading').count(), 0);
   assert.equal(await compile.locator('code').count(), 0);
   assert.deepEqual(moves, []);
@@ -183,9 +194,9 @@ try {
   assert.equal(await shared.count(), 1);
   assert.match(await shared.innerText(), /Stale/);
   assert.equal(await shared.getByRole('link').getAttribute('href'), 'https://github.com/expo/expo/issues/42');
-  await edges.nth(4).waitFor({ state: 'attached' });
-  assert.equal(await edges.count(), 5);
-  assert.equal(await edges.locator('.react-flow__edge-path[marker-end]').count(), 2);
+  await edges.nth(3).waitFor({ state: 'attached' });
+  assert.equal(await edges.count(), 4);
+  assert.equal(await edges.locator('.react-flow__edge-path[marker-end]').count(), 1);
   const issueDetails = shared.getByRole('button');
   await issueDetails.tap();
   await details.getByText(/not planned/).waitFor();
@@ -197,6 +208,8 @@ try {
   await parent.getByTitle('Fold', { exact: true }).click();
   await first.waitFor({ state: 'hidden' });
   await shared.waitFor({ state: 'hidden' });
+  await second.waitFor({ state: 'hidden' });
+  assert.match(await parent.locator('.resource-summary').innerText(), /#43/);
   assert.equal(await edges.count(), 0);
   await parent.getByTitle('Unfold', { exact: true }).click();
   await first.waitFor();
@@ -247,7 +260,8 @@ try {
     const later = await view();
     if (reduce) assert.deepEqual(later, released);
     else assert.ok(later.x > released.x && later.y < released.y);
-    await touch('touchStart', [[8, 90]]);
+    // Stop inertia without tapping a task that may have moved under the contacts.
+    await touch('touchStart', [[8, 90], [48, 90]]);
     const stopped = await view();
     await page.waitForTimeout(100);
     assert.deepEqual(await view(), stopped);
@@ -268,10 +282,11 @@ try {
     card.offsetHeight === card.closest<HTMLElement>('.react-flow__node')?.offsetHeight));
   const heights = await page.locator('.npm-node').evaluateAll(cards => cards.map(card => ({
     height: card.clientHeight, title: card.querySelector('strong')!.clientHeight,
+    role: card.querySelector('.resource-role')?.clientHeight ?? 0,
     clipped: card.scrollHeight > card.clientHeight,
   })).sort((a, b) => a.height - b.height));
   assert.ok(heights[0].height < 110 && heights[1].title > heights[0].title, JSON.stringify(heights));
-  assert.equal(heights[1].height - heights[0].height, heights[1].title - heights[0].title);
+  assert.equal(heights[1].height - heights[0].height, heights[1].title - heights[0].title + heights[1].role - heights[0].role);
   assert.ok(heights.every(h => !h.clipped));
   assert.match(await npm.innerText(), /Not checked/);
   assert.equal(await npm.getByRole('link').getAttribute('href'), 'https://www.npmjs.com/package/@expo/example/v/1.0.0-beta.2');
@@ -289,8 +304,11 @@ try {
   const required = edges.and(page.locator('[aria-label*="requires publication of @expo/example@1.0.0-beta.2"]'));
   await required.waitFor({ state: 'attached' });
   assert.equal(await required.locator('.react-flow__edge-path[marker-end]').count(), 1);
-  assert.equal(await page.locator('.tracking[aria-label*="tracks @expo/example"]').count(), 2);
-  // Stacked PR and npm requirements approach their left handles horizontally.
+  assert.equal(await page.locator('.tracking[aria-label*="tracks @expo/example"]').count(), 1);
+  const tracked = page.getByRole('article', { name: /npm release @expo\/example-long/ });
+  await contained(docs, tracked);
+  assert.equal(await tracked.locator('.resource-role').innerText(), 'Tracking only');
+  // Both shared requirements land on the waiting task from above.
   const approaches = await edges.locator('.react-flow__edge-path[marker-end]').evaluateAll(paths =>
     paths.map(element => {
       const path = element as SVGPathElement;
@@ -299,10 +317,8 @@ try {
       const before = path.getPointAtLength(length - 10);
       return { x: end.x - before.x, y: end.y - before.y, rise: end.y - path.getPointAtLength(0).y };
     }));
-  assert.ok(approaches.some(p => p.rise > 40) && approaches.some(p => p.rise < -40));
-  for (const p of approaches.filter(p => Math.abs(p.rise) > 40)) {
-    assert.ok(Math.abs(p.x - 10) < 0.1 && Math.abs(p.y) < 0.1, JSON.stringify(p));
-  }
+  assert.equal(approaches.length, 2);
+  for (const p of approaches) assert.ok(p.rise > 0 && Math.abs(p.x) < 0.1 && Math.abs(p.y - 10) < 0.1, JSON.stringify(p));
   await required.press('Enter');
   await tip.getByText('npm release', { exact: true }).waitFor();
   await page.keyboard.press('Escape');

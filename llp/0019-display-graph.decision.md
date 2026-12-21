@@ -44,3 +44,33 @@ Align delivery chains vertically, even across cards, without creating a
 task prerequisite. Keep compact delivery rows opt-in. The
 [example guide](../v2/canvas/graphExamples.md) documents the comparison
 and screenshot commands. Inspect the images when changing routing.
+
+## A.12 · Show what has to wait
+
+Supersede the opt-in experiment and the arrow direction in LLP 0018 for the
+canvas only. Draw a smooth blue arrow **from a prerequisite to what waits**.
+Use the smallest applicable endpoints. Containment expresses ownership.
+Position helps reading but never grants permission or imposes an order.
+Keep tracking links distinguishable, without arrowheads. Preserve accessible
+explanations and the existing task and delivery commands.
+
+- Place each private delivery inside its task. Show the PR title, state,
+  checks, reviews and freshness, or the package, version and publication.
+  Keep the checklist local. Show explicit order between deliveries and
+  drop ownership arrows. A draft bump can start before publication.
+- Place a shared delivery once inside the nearest common visible group,
+  or at space level. Fork to the exact gates. A shared PR can gate two
+  releases without ordering them. Keep passive watchers distinct.
+- A task prerequisite points to the task boundary. A delivery prerequisite
+  points to the delivery, even across tasks. For a join, both branches
+  must finish before the final task can start. Ready differs from Verified.
+- Fold private deliveries into a status summary. Redirect crossing edges
+  to the folded task and omit internal loops. Expansion restores endpoints.
+  Preserve filters and manual fold controls. Keep progress visible on group
+  overviews, compact evidence on the board and full details in the sheet.
+  Do not change status chips on zoom.
+
+Qualify shared releases, mixed tasks, parallel joins and ordered deliveries
+in synthetic phone and desktop captures. Check automatic and manual folding,
+tracking, navigation, existing fixtures and large boards. No migration,
+new execution gates or changes to the source plan.

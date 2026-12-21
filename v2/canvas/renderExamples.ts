@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { sourceExamples } from './graphExamples.js';
+import { examples, sourceExamples } from './graphExamples.js';
 import { capture } from './screenshot.js';
 import type { SpaceView } from '../core/planning.js';
 
@@ -17,14 +17,13 @@ for (const [key, { cards, external }] of Object.entries(sourceExamples)) {
     issueNodes: external.flatMap(n => 'issue' in n && n.issue ? [n.issue] : []),
   };
   for (const phone of [true, false]) {
-    const inline = phone;
-    const result = await capture(view, cards.map(c => c.entry.item.id), { phone, light: !phone, inline });
-    assert.equal(result.nodes.length + result.embedded.length, cards.length + external.length, key);
-    if (inline && key === 'fix') assert.deepEqual(result.embedded, ['pr:1:42']);
-    if (inline && key === 'stacked') assert.deepEqual(result.embedded, ['pr:1:51', 'pr:1:52']);
-    if (key === 'reviewTools') assert.equal(result.edges.length, 4);
+    const result = await capture(view, cards.map(c => c.entry.item.id), { phone, light: !phone });
+    const expected = examples[key];
+    assert.deepEqual(result.nodes.map(n => n.id).sort(), expected.nodes.map(n => n.id).sort(), key);
+    assert.deepEqual(result.paths.map(p => [p.from, p.to]).sort(),
+      expected.edges.map(e => [e.source, e.target]).sort(), key);
     const file = key + (phone ? '-phone' : '-desktop') + '.png';
     writeFileSync(join(dir, file), result.png, { flag: 'wx', mode: 0o600 });
-    console.log(file, result.nodes.length, 'nodes', result.edges.length, 'edges', result.embedded.length, 'inline');
+    console.log(file, result.nodes.length, 'nodes', result.edges.length, 'edges');
   }
 }

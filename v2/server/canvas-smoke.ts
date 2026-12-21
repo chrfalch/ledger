@@ -274,7 +274,9 @@ try {
       assert.equal(await dependency.getAttribute('aria-label'), `${store.get('keyboard')!.title} waits for ${title}`);
       assert.ok(await dependency.locator('.react-flow__edge-path').getAttribute('marker-end'));
       assert.match((await dependency.locator('.react-flow__edge-path').getAttribute('d'))!, /C/);
-      assert.equal(await tangent(), 'horizontal');
+      assert.equal(await tangent(), 'vertical');
+      assert.equal(await dependency.getAttribute('data-from'), 'shared-layout');
+      assert.equal(await dependency.getAttribute('data-to'), 'keyboard');
       assert.deepEqual(store.getDependency('keyboard', 'shared-layout'), { ...pair, revision: 1 });
       assert.deepEqual(placements(), before);
       await keyboard.getByText('1 prereq').waitFor();
