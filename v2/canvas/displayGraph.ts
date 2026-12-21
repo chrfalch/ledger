@@ -24,4 +24,4 @@ export type DisplayEdge = {
   taskId: string;
 };
 export type DisplayGraph = { nodes: DisplayNode[]; edges: DisplayEdge[] };
-export type Geometry = { contentTop?: number; id: string; x: number; y: number; width: number; height: number };
+export type Geometry = { stacked?: boolean; id: string; x: number; y: number; width: number; height: number };

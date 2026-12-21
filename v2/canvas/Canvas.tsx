@@ -29,7 +29,7 @@ type Actions = {
   visit: (id: string) => void;
   save: (commands: FixtureCommand[]) => Promise<boolean>;
 };
-type CardNode = Node<Entry & Actions & { lane?: boolean; inset?: number; resourceSummary?: { text: string; ids: string[] }; reason?: ReturnType<typeof taskReason>; worker?: WorkerActivity; parallel?: string; titles: Map<string, string>; group?: number; hiddenChildren?: { count: number; tooltip: string }; rollup?: string; autoFolded?: boolean; expand?: () => void; focused?: boolean }, 'card'>;
+type CardNode = Node<Entry & Actions & { lane?: boolean; stacked?: boolean; resourceSummary?: { text: string; ids: string[] }; reason?: ReturnType<typeof taskReason>; worker?: WorkerActivity; parallel?: string; titles: Map<string, string>; group?: number; hiddenChildren?: { count: number; tooltip: string }; rollup?: string; autoFolded?: boolean; expand?: () => void; focused?: boolean }, 'card'>;
 
 export { cardStates };
 type CardState = typeof cardStates[number];
@@ -138,7 +138,7 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
   const showProgress = !data.group && checklist.length > 0 && (!folded || (!latest && !progress));
   const showNeeds = needs > 0 && (!folded || (!latest && rows.length === 0));
   return (
-    <article data-flow data-stacked={data.inset !== undefined || undefined} style={data.inset ? { paddingTop: data.inset } : undefined} data-lane={data.lane || undefined} data-running={worker ? true : undefined} data-agent-selected={agentSelected || undefined} className={`card${data.group ? ' nest' : ''} state-${state} ${item.kind}${folded ? ' folded' : ''}`} data-state={state} aria-label={cardLabel}>
+    <article data-flow data-stacked={data.stacked} data-lane={data.lane || undefined} data-running={worker ? true : undefined} data-agent-selected={agentSelected || undefined} className={`card${data.group ? ' nest' : ''} state-${state} ${item.kind}${folded ? ' folded' : ''}`} data-state={state} aria-label={cardLabel}>
       {!!changed && <ChangeBadge space={placement.spaceId} tasks={folded ? affected! : [item.id]}
         titles={data.titles} />}
       <Handle id="up" type="source" position={Side.Top} isConnectable={false} />
@@ -196,7 +196,7 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
       </div>}
       {!folded && item.kind === 'task' && rows.length > 0 && <Subtasks {...data} />}
       {data.resourceSummary && <span className="resource-summary" data-folded-ids={JSON.stringify(data.resourceSummary.ids)} title={data.resourceSummary.text}>{data.resourceSummary.text}</span>}
-      <div className="card-actions nodrag" style={data.inset ? { top: data.inset + 3 } : undefined}>
+      <div className="card-actions nodrag">
         <button disabled={busy} aria-label={bookmark} title={bookmark} aria-pressed={bookmarked}
           onClick={() => save([update(placement, { bookmarked: !bookmarked })])}><Icon name="bookmark" /></button>
         {!data.focused && <button disabled={busy} aria-label={foldLabel} title={foldLabel} aria-expanded={!folded}
@@ -209,6 +209,14 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
 const nodeTypes = { card: Card, pull: PullRequest };
 
 function Curve({ data, sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition, markerEnd, interactionWidth }: EdgeProps) {
+  // Leave the source vertically, clear the heading outside the card,
+  // then turn into the delivery with a horizontal tangent at the tip.
+  if (typeof data?.sideX === 'number' && typeof data.top === 'number') {
+    const x = data.sideX;
+    const mid = (sourceY + data.top) / 2;
+    const path = `M${sourceX},${sourceY} C${sourceX},${mid} ${x},${mid} ${x},${data.top} V${targetY-28} Q${x},${targetY} ${targetX},${targetY}`;
+    return <BaseEdge path={path} markerEnd={markerEnd} interactionWidth={interactionWidth} />;
+  }
   // A passive link can span several ranks. Take it round the left edge
   // so it cannot intercept a required arrow at the same centre port.
   if (!markerEnd && sourcePosition === Side.Left && targetPosition === Side.Left) {
@@ -521,7 +529,7 @@ export function Canvas({ dockedTask, workers, prNodes, issueNodes, camera, recor
     for (let at = id; owner.has(at); at = owner.get(at)!) depth++;
     depths.set(id, depth);
     return {
-      id, className: id === related ? 'focus-root' : undefined, type: 'card', data: { ...entry, ...actions, titles, lane: vertical.lanes.has(id), inset: vertical.geometry.get(id)?.contentTop, resourceSummary: vertical.summaries.get(id), reason: taskReason(entry, byId), worker: active.get(id), parallel: summaries.get(id), focused: !!focus, group: frame?.count, hiddenChildren: hidden.parents.get(id)?.badge,
+      id, className: id === related ? 'focus-root' : undefined, type: 'card', data: { ...entry, ...actions, titles, lane: vertical.lanes.has(id), stacked: vertical.geometry.get(id)?.stacked, resourceSummary: vertical.summaries.get(id), reason: taskReason(entry, byId), worker: active.get(id), parallel: summaries.get(id), focused: !!focus, group: frame?.count, hiddenChildren: hidden.parents.get(id)?.badge,
         rollup: frame ? rolledUp(entry, byId, shown) : undefined,
         autoFolded: autoFold(entry), expand: () => setInitiallyFolded(ids => {
           const next = new Set(ids);
@@ -552,12 +560,21 @@ export function Canvas({ dockedTask, workers, prNodes, issueNodes, camera, recor
       : kind === 'delivery' ? title + (condition === 'publication' ? ' requires publication of ' : ' requires ' + condition + ' on ') + name(from)
       : name(to) + ' waits for ' + name(from);
     const ports = anchors(from, to);
+    const parent = vertical.stackedOwners.get(target);
+    const box = parent && vertical.geometry.get(parent);
+    let detour;
+    if (kind === 'order' && box && vertical.stackedOwners.get(source) !== parent &&
+        from.position.y + from.height! <= box.y) {
+      const right = from.position.x + from.width! / 2 > box.x + box.width / 2;
+      ports.targetHandle = right ? 'right' : 'waits';
+      detour = { sideX: right ? box.x + box.width + 10 : box.x - 10, top: box.y };
+    }
     if (kind === 'tracking' && (to.position.y - from.position.y - from.height! > 64 || ports.sourceHandle === 'up')) {
       ports.sourceHandle = 'left';
       ports.targetHandle = 'waits';
     }
     return {
-      id, source, target, ...ports, data: { task: taskId, joinY: kind === 'dependency' ? joinY.get(target) : undefined },
+      id, source, target, ...ports, data: { task: taskId, ...detour, joinY: kind === 'dependency' ? joinY.get(target) : undefined },
       zIndex: kind === 'dependency' ? Math.max(depths.get(source) ?? 0, depths.get(target) ?? 0) : resourceZ - 1,
       type: shared ? 'pull' : 'dependency',
       className: kind === 'tracking' ? 'tracking' : kind === 'order' ? 'flow-line delivery-order-edge' : 'flow-line',

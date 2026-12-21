@@ -40,7 +40,8 @@ test('a shared merge is centred above its parallel publication ports', () => {
   assert.equal(a.y, b.y);
   const core = layout.find(box => box.id === 'core')!;
   assert.equal(center(a), center(core));
-  assert.equal(core.contentTop, a.height + 24);
+  assert.ok(core.stacked);
+  assert.ok(a.y >= core.y + graph.nodes.find(n => n.id === 'core')!.height);
   assert.equal(center(b), center(layout.find(box => box.id === 'ui')!));
   assert.equal(center(merge), (center(a) + center(b)) / 2);
 });

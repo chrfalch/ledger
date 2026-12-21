@@ -117,6 +117,8 @@ test('nested adoption keeps all three deliveries centred with an exact compact t
       return box.x + box.width / 2;
     };
     for (const box of boxes) assert.equal(centre(box.id), centre('cli'));
-    assert.ok(boxes.find(b => b.id === 'bump')!.contentTop);
+    const bump = boxes.find(b => b.id === 'bump')!;
+    assert.ok(bump.stacked);
+    assert.ok(boxes.find(b => b.id === 'pr:3:55849')!.y >= bump.y + graph.nodes.find(n => n.id === 'bump')!.height);
   }
 });

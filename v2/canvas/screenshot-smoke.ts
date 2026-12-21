@@ -43,6 +43,25 @@ try {
     assert.ok(node.height < (node.id === pr.id ? pr.height : npm.height));
     assert.ok(node.y >= compact.y + 76 && node.y + node.height < compact.y + compact.height);
   }
+  // A compact receiving task keeps its heading above the PR. The
+  // publication arrow travels beside the card and enters the PR sideways.
+  store.applyPrRequirement({...link, taskId:'bump', action:'link-pr', operation:'adopt', base:'main',
+    pr:{forge:'github.com', repoId:'2', repo:'sample/app', number:55849}});
+  store.applyDeliveryOrder({spaceId, action:'set-delivery-order', operation:'adopt-order', revision:0,
+    source:{type:'pr', taskId:'bump', repoId:'2', number:55849},
+    prerequisites:[{type:'npm', taskId:'fix', name:'@sample/cli', version:'0.27.1'}]});
+  const chain = store.canvasSnapshot(spaceId, () => [])!;
+  for (const entry of chain.entries) entry.placement.folded = true;
+  const shot = await capture(chain, ['fix','bump'], {phone:true});
+  const task = shot.nodes.find(n => n.id === 'bump')!;
+  const target = shot.nodes.find(n => n.id === 'pr:2:55849')!;
+  assert.ok(target.y >= task.y + 76);
+  const route = shot.paths.find(p => p.from === npm.id && p.to === target.id)!;
+  const points = route.d.trim().split(/[A-Z ,]+/).slice(1).map(Number);
+  const [sideX, , tipX, tipY] = points.slice(-4);
+  assert.ok(sideX < task.x || sideX > task.x + task.width);
+  assert.ok(Math.abs(tipY - target.y - target.height / 2) < 2);
+  assert.ok(Math.min(Math.abs(tipX - target.x), Math.abs(tipX - target.x - target.width)) < 2);
   store.apply({action:'reparent', operation:'nest', id:'fix', parentId:'unrelated', rowId:'child', revision:store.get('fix')!.revision});
   const parent = await capture(store.canvasSnapshot(spaceId, () => [])!,['unrelated'],{cardsOnly:true});
   assert.deepEqual(parent.nodes.map(n => n.id).sort(), ['fix','unrelated']);
