@@ -4,18 +4,47 @@ Use these synthetic fixtures to decide how to model work and to test
 [LLP 0019](../../llp/0019-display-graph.decision.md). They grant no authority
 to start work. All observations and timestamps are invented.
 
-| Example | When to use it | What to check |
+## Six patterns for planning work
+
+Start with the outcome and ask what can start today. Use a task prerequisite
+when the work itself must wait. Use delivery order when only a merge or
+publication must wait. Containment groups work and rolls up completion.
+A tracking link provides information without adding a completion condition.
+
+| Pattern and fixture | Model the work | Mistake to avoid |
 | --- | --- | --- |
-| `fix` | One owner can finish several small checks alongside a PR. | Rows increase the card height. Promote a row only if it needs its own state or dependency. |
-| `reviewTools` | A CLI change must merge before publication, then the bump PR can merge. | Group the two tasks. Gate the bump PR on the exact package version so the bump can be prepared early. |
-| `completedTools` | The CLI fix includes adoption in Expo. | The publication arrow lands on the compact child. Its title and repository stay above #55849. |
-| `parallel` | Two independent implementations share a prerequisite. | Both can start after the contract. Require both for the round trip. |
-| `stacked` | One task delivers two ordered PRs. | Show #51 → #52 inside the task. Merge #51 first. |
-| `onCall` | Triage an issue alongside a related PR. | Both links track changes. Stale observations remain visibly historical. Neither link gates completion. |
-| `releaseTrain` | Two publications need one PR that a writer is also watching. | Both versions require the merge independently. Keep the writer's tracking link visible. Announce after publication and notes. |
-| `shared` | One PR gates releases owned by sibling tasks. | Show #70 once in the common group. Point it at both packages. Either can publish first. |
-| `mixed` | A format decision gates a task with local checks and a PR. | Point the decision at the CLI task. Inside that task, the merge gates publication. The checklist has no edges. |
-| `large` | Stress a nested 200-node board. | Keep siblings inside their frame and out of its heading at both widths. |
+| Simple fix · `fix` | Keep reproduction and migration tests on one task’s checklist. Link PR #42 to that task. | Giving every local check a task of its own. Promote a row when it needs independent status or dependencies. |
+| Package release · `mixed` | The CLI task waits for the format decision. Inside it, publication of `@acme/cli@0.27.1` waits for #124 to merge. | Adding a separate verification task when publication already meets the acceptance criteria. |
+| Cross-repository adoption · `reviewTools` | Give the CLI fix and Expo bump a coordination parent. The [bump merge waits for the release](#review-tools-delivery-pipeline). | Making the entire bump wait when a draft can start early. |
+| Parallel work · `parallel` | Both reader and writer depend on the format contract. Either can finish first. | Making the writer wait for the reader just because it appears second. |
+| Join · `parallel` | Round-trip verification requires both reader and writer. When both finish, verification can start. | Adding a direct dependency on the format contract already required by both branches, or treating readiness as completion. |
+| Shared delivery · `shared` | Link the same #70 to Core and UI. Each version independently requires that merge. | Duplicating the PR or inventing an order between the two publications. |
+
+## Before writing a plan
+
+1. Preview the proposed JSON with `create-tree --dry-run -` or
+   `update-tree --dry-run -` in the intended space. Supply the JSON on stdin.
+2. Inspect `quality.findings` alongside the preview result. Check every
+   flagged dependency or parent against the requested acceptance criteria.
+   Keep justified exceptions. Revise accidental constraints and preview again.
+   A clean preview cannot establish intent or grant permission.
+3. After an authorised edit, reconcile the affected tasks and their parent.
+   Verify the owner, links and exact waiting event for each delivery.
+   Check which branches can start now and what remains after each finishes.
+
+## Additional rendering cases
+
+- `completedTools` covers the alternate hierarchy where adoption is part of
+  the fix itself. The compact child keeps its heading above PR #55849.
+- `stacked` orders two merges inside one task, #51 before #52.
+- `onCall` tracks an issue and PR without requiring either to close. Stale
+  observations remain visibly historical.
+- `releaseTrain` requires #70 for two publications and tracks it for the
+  release notes. Announcing requires both publication work and notes.
+- `large` checks that 200 nested nodes stay inside their frames and clear
+  of headings at both widths.
+
+## Test the layouts
 
 In [graphExamples.ts](graphExamples.ts), `sourceExamples` contains the card
 content and external observations. `examples` projects that same data into

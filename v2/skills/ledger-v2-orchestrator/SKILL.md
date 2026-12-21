@@ -22,6 +22,50 @@ limits against the parent incarnation and mandate revision. A fixed task
 list alone can bound a mandate. Resolve relative time once to an absolute
 deadline. New cards never expand scope automatically.
 
+## Check the plan before delegation
+
+Use these patterns to review the agreed tree. Hand each worker the task
+ID, acceptance criteria, exact gates and what can proceed now. Planning
+edits still require separate authorisation and the planning skill.
+
+**Model the outcome first (LLP 0019 A.15).** Start with what the operator
+will accept. Reuse matching tasks. Choose the smallest structure that
+captures the work. These patterns confer no authority.
+
+- **Fix.** One task owns the PR. Put reproduction and local tests in inline
+  rows. Require merge for delivery by default. Track informational PRs only.
+- **Release.** Link the requested exact npm version to its owner. When it
+  requires a merge, set delivery order on publication. Avoid extra tasks
+  for observing the merge or verifying the same publication again.
+- **Adoption.** Give independently deliverable changes sibling tasks under
+  one outcome. Each owns its repository, acceptance criteria and deliveries.
+  Use `set-container` with `containerOnly: true` only for coordination.
+- **Parallel work.** Leave independent siblings unordered. Add `dependsOn`
+  only when work cannot start before another task finishes.
+- **Join.** If integration needs both branches complete, make it depend
+  directly on both. Omit prerequisites already implied by another path.
+- **Shared delivery.** Reuse one identity. Record each task's required or
+  tracking role. Two consumers of one PR need no order between them.
+
+**Review Tools delivery pipeline.** Under “Surface provider errors in
+Expo reviews”, the CLI fix and Expo bump are siblings. The fix owns PR
+#124 and `@expo/code-review-cli@0.27.1`. The bump owns Expo PR #55849.
+Set two rules with `set-delivery-order`, each on the delivery that waits.
+Publication requires the merge of #124. The merge of #55849 requires that
+exact publication. The draft can start early. The arrow reaches the bump
+task boundary, but only the merge waits. Inspect `deliverySteps` to confirm.
+Never add a later bot run as a gate unless requested. These identities
+are examples only.
+
+For authorised tree edits, preview with `create-tree --dry-run -` or
+`update-tree --dry-run -` before writing. Inspect top-level `quality.findings`
+when available. Check nesting, redundant paths and extra gates against
+the actual acceptance criteria even when no warnings appear. Findings
+are advisory. Never silently change scope or infer approval. Preview
+revised input again. After an authorised edit, reconcile each affected
+task and check actual links and parent rollup, including folded groups.
+Preserve existing task IDs when reorganising.
+
 ## Decide again after each result, review or progress report
 
 1. **Recheck the mandate.** Recover the same limits and accounting after

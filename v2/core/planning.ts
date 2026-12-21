@@ -1250,6 +1250,12 @@ export class PlanningStore {
     return this.#transaction(() => this.#view(spaceId, false, observe), 'read');
   }
 
+  // Tree previews compare placed tasks irrespective of presentation folds.
+  // Keep reports and delivery evidence out of the structural comparison.
+  planningStructure(spaceId: string): SpaceEntry[] {
+    return this.#transaction(() => this.#view(spaceId, false, undefined, 'structure')!.entries, 'read');
+  }
+
   // A planning edit replaces the whole description. Never let a folded canvas
   // hide fields that the planner needs to preserve at the observed revision.
   planningSnapshot(spaceId: string, observe?: (links: PrLink[]) => Followed[]) {
@@ -1262,7 +1268,7 @@ export class PlanningStore {
     return this.#transaction(() => this.#view(spaceId, true), 'read');
   }
 
-  #view(spaceId: string, pending = false, observe?: (links: PrLink[]) => Followed[], projection: 'canvas' | 'planning' | 'all' | 'journal' = 'canvas'): SpaceView | undefined {
+  #view(spaceId: string, pending = false, observe?: (links: PrLink[]) => Followed[], projection: 'canvas' | 'planning' | 'all' | 'journal' | 'structure' = 'canvas'): SpaceView | undefined {
     if (this.#archived(spaceId)) return undefined;
     const activeRowFilter = this.#hasDetachedRows() ? ' AND r.id NOT IN (SELECT rowId FROM detached_rows)' : '';
     const rows = this.#db.prepare(`
@@ -1308,6 +1314,13 @@ export class PlanningStore {
       if (row.rowId !== null) (entry.rows ??= []).push(inlineRowFromRow(row));
     }
     const view: SpaceView = { space, entries: [...entries.values()] };
+    if (projection === 'structure') {
+      for (const [id, json] of dependencies) {
+        const pairs = JSON.parse(json) as [string | null, number, number][];
+        entries.get(id)!.dependencyIds = pairs.flatMap(([target, , removed]) => target && !removed ? [target] : []);
+      }
+      return view;
+    }
     const references = llpResolver(id => entries.get(id)?.item);
     for (const entry of view.entries) Object.assign(entry, references(entry.item));
     const visible = projection === 'all' || projection === 'journal' ? new Set(entries.keys()) : visibleTaskIds(view.entries);

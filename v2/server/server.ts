@@ -4,7 +4,7 @@ import { github, addIssueNodes } from './github.js';
 import { queueRefresh } from '../follow/queue.js';
 import { stageRequest } from '../migration/stage-request.js';
 import { stagedHistory } from '../migration/history.js';
-import { workspace } from '../client/workspace.js';
+import { previewWorkspace, workspace } from '../client/workspace.js';
 import { applySignedTree } from './signed-tree.js';
 import { signedProposal } from './planning-grant.js';
 import { historyPage, type Journal } from '../follow/recent.js';
@@ -599,7 +599,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
             return { id, record: store.importedHistory(proposal.spaceId,id) };
           }
           const execute = () => workspace(store, proposal.spaceId, proposal.verb, proposal.argument, { canvasUrl: origin, inboxFile });
-          return proposal.dryRun ? store.preview(execute) : execute();
+          return proposal.dryRun ? previewWorkspace(store, proposal.spaceId, proposal.verb, execute) : execute();
         }
         return proposal.action === 'apply-proposal' ? store.applyProposal(proposal) : applySignedTree(store, proposal);
       }) : applyFixtureCommand(store, command);

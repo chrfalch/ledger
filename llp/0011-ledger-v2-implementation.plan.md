@@ -192,6 +192,14 @@ Follow [LLP 0019](0019-display-graph.decision.md#a13--preserve-completed-deliver
 - **A.14.2** Cover sibling tasks, internal chains and shared deliveries in regression tests.
 - **A.14.3** Verify Review Tools on phone and desktop and update the examples.
 
+#### A.15 · Model outcomes before drawing the graph
+
+- **A.15.1** Publish the shared modelling guide. Planning and orchestration agree on task boundaries and first-class delivery ownership.
+- **A.15.2** Document six reusable graph examples. Examples cover fixes, releases, adoption, parallel work, joins and shared gates.
+- **A.15.3** Detect questionable graph structure. Flag redundant paths, suspect nesting and possible invented gates with actionable advice.
+- **A.15.4** Include quality findings in tree previews. Local and signed previews agree, roll back, and preserve existing write results.
+- **A.15.5** Qualify guidance and planning checks. Check representative examples, agent recall, regression tests and board reconciliation.
+
 ### B · Follow-up and waiting
 
 - **E9** follows one standalone PR and one linked PR through changed heads,

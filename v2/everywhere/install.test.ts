@@ -94,9 +94,9 @@ test('all-space planning is explicit and rollback restores the prior profile', t
   assert.equal(run(cli, 'doctor').profile, 'selected-planning');
 });
 
-test('0.27.0 ships the complete planning reference offline on read-only installations', t => {
+test('0.28.0 ships the complete planning reference offline on read-only installations', t => {
   const { cli, run, install } = fixture(t);
-  assert.equal(install().version, '0.27.0');
+  assert.equal(install().version, '0.28.0');
   assert.equal(run(cli, 'schema', 'stage-v1').example.roots[0].slug, 'root-task');
   assert.match(run(cli, 'schema', 'import-v1').usage, /--dry-run/);
   assert.match(run(cli, 'schema', 'v1-history').usage, /TASK_ID/);
@@ -157,7 +157,23 @@ test('0.27.0 ships the complete planning reference offline on read-only installa
   }
   assert.throws(() => run(cli, 'schema', 'update-tree invalid-action'), /Valid actions.*delete-row/);
   assert.equal(run(cli, 'schema', 'create-tree').oneOf.length, 2);
+  for (const verb of ['create-tree', 'update-tree'])
+    assert.match(run(cli, 'schema', verb).quality, /quality\.findings/);
   assert.match(run(cli, 'schema', 'report').input.stage, /Waiting/);
   assert.throws(() => run(cli, 'schema', 'apply', '__proto__'), /Expected schema/);
   assert.throws(() => run(cli, 'report', '--dry-run', '{}'), /Requires all-spaces/);
+});
+
+test('installed guidance matches planning and orchestration on task modelling', t => {
+  const { install, home } = fixture(t);
+  install();
+  const guide = (path: string) => {
+    const text = readFileSync(path, 'utf8');
+    const section = text.match(/\*\*Model the outcome first[^]*?Preserve existing task IDs when reorganising\./)?.[0];
+    assert.ok(section, path);
+    return section;
+  };
+  const installed = guide(join(home, '.agents/skills/ledger-everywhere/SKILL.md'));
+  for (const role of ['planning', 'orchestrator'])
+    assert.equal(guide(join(import.meta.dirname, '../skills/ledger-v2-' + role, 'SKILL.md')), installed);
 });

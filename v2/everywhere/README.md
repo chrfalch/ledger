@@ -1,4 +1,12 @@
-# Ledger Everywhere 0.27.0
+# Ledger Everywhere 0.28.0
+
+Before creating or updating a tree, compare the [six planning examples](../canvas/graphExamples.md)
+with the requested outcome. Use `create-tree --dry-run` or `update-tree --dry-run`.
+A supporting host returns `quality.findings` alongside `result`. Inspect the
+affected IDs and the reason for each suggestion. If `quality.truncated` is
+true, split the preview into smaller edits. A missing quality field means the
+host did not run this check. A clean preview cannot establish operator intent.
+Only an authorised write saves the plan.
 
 All-spaces planners can run `reviews [PARENT_ID]` for pending requests, including folded tasks. New Review reports require a reviewer, check and evidence as shown in the skill.
 
@@ -181,8 +189,8 @@ Use Node 22+ on a trusted operator account with Tailscale access to the
 canvas. From this directory, package the release with
 
 ```sh
-COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.27.0.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs skill/SKILL.md README.md PILOT.md
-shasum -a 256 ledger-everywhere-0.27.0.tgz
+COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.28.0.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs skill/SKILL.md README.md PILOT.md
+shasum -a 256 ledger-everywhere-0.28.0.tgz
 ```
 
 Transfer the archive privately. Compare its SHA-256 with the approved

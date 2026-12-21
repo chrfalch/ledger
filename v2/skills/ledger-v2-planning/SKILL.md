@@ -189,11 +189,12 @@ Run `"$plan" schema` offline before guessing fields. Narrow it with
 For example, `apply create-row` needs a fresh rowId and revision 0.
 An `update-tree` create-row step can generate its rowId.
 
-Preview uncertain edits with `"$plan" --space SPACE update-tree --dry-run -`
+Preview tree edits with `"$plan" --space SPACE update-tree --dry-run -`
 and the JSON on stdin. This also works for `apply`, `create-tree` and
 `report`. Check for `dryRun: true`. The preview rolls back, consumes no
-revision and grants no approval. Only submit an authorised edit. Recheck
-guards after conflicts. Never probe the live history with test writes.
+revision and grants no approval. For an authorised edit, submit the
+reviewed input without `--dry-run`. Recheck guards after conflicts.
+Never probe the live history with test writes.
 
 Use `spaces` to follow `parentSpaceId` links. A missing parent means top
 level. Use stable IDs for repeated names. Paths are display text. Never
@@ -316,6 +317,44 @@ placed tasks) or clear with `"$plan" --space SPACE deselect --revision N`.
 Use the selection revision from `selected`. Preserve existing IDs when
 adding or removing one task. Recheck intent on a stale revision.
 
+**Model the outcome first (LLP 0019 A.15).** Start with what the operator
+will accept. Reuse matching tasks. Choose the smallest structure that
+captures the work. These patterns confer no authority.
+
+- **Fix.** One task owns the PR. Put reproduction and local tests in inline
+  rows. Require merge for delivery by default. Track informational PRs only.
+- **Release.** Link the requested exact npm version to its owner. When it
+  requires a merge, set delivery order on publication. Avoid extra tasks
+  for observing the merge or verifying the same publication again.
+- **Adoption.** Give independently deliverable changes sibling tasks under
+  one outcome. Each owns its repository, acceptance criteria and deliveries.
+  Use `set-container` with `containerOnly: true` only for coordination.
+- **Parallel work.** Leave independent siblings unordered. Add `dependsOn`
+  only when work cannot start before another task finishes.
+- **Join.** If integration needs both branches complete, make it depend
+  directly on both. Omit prerequisites already implied by another path.
+- **Shared delivery.** Reuse one identity. Record each task's required or
+  tracking role. Two consumers of one PR need no order between them.
+
+**Review Tools delivery pipeline.** Under “Surface provider errors in
+Expo reviews”, the CLI fix and Expo bump are siblings. The fix owns PR
+#124 and `@expo/code-review-cli@0.27.1`. The bump owns Expo PR #55849.
+Set two rules with `set-delivery-order`, each on the delivery that waits.
+Publication requires the merge of #124. The merge of #55849 requires that
+exact publication. The draft can start early. The arrow reaches the bump
+task boundary, but only the merge waits. Inspect `deliverySteps` to confirm.
+Never add a later bot run as a gate unless requested. These identities
+are examples only.
+
+For authorised tree edits, preview with `create-tree --dry-run -` or
+`update-tree --dry-run -` before writing. Inspect top-level `quality.findings`
+when available. Check nesting, redundant paths and extra gates against
+the actual acceptance criteria even when no warnings appear. Findings
+are advisory. Never silently change scope or infer approval. Preview
+revised input again. After an authorised edit, reconcile each affected
+task and check actual links and parent rollup, including folded groups.
+Preserve existing task IDs when reorganising.
+
 ### Create task trees (`create-tree`)
 
 For a requested new tree or new subtree under an existing task, pass one JSON
@@ -329,16 +368,16 @@ Create a new root tree (with nested `children`, inline `rows`, optional `require
 existing placed task IDs):
 
 ```sh
-"$plan" --space my-space --canvas-url "$canvas_url" create-tree '{
+"$plan" --space my-space --canvas-url "$canvas_url" create-tree --dry-run '{
   "operation": "FRESH-UUID",
   "spaceRevision": 1,
   "root": {
     "ref": "epic",
-    "title": "Ship feature X",
-    "rows": [{ "title": "Draft notes" }],
+    "title": "Support a round trip",
     "children": [
-      { "ref": "api", "title": "Implement API" },
-      { "ref": "tests", "title": "Add tests", "dependsOn": ["api"] }
+      { "ref": "reader", "title": "Read records", "rows": [{ "title": "Reject malformed input" }] },
+      { "ref": "writer", "title": "Write records" },
+      { "title": "Integrate the round trip", "dependsOn": ["reader", "writer"] }
     ]
   }
 }'
@@ -348,12 +387,12 @@ Attach new rows and/or promoted child tasks under an existing placed task (pass
 the observed `parentRevision` to guard against concurrent edits):
 
 ```sh
-"$plan" --space my-space create-tree '{
+"$plan" --space my-space create-tree --dry-run '{
   "operation": "FRESH-UUID",
   "parentId": "EXISTING-TASK-ID",
   "parentRevision": 2,
   "rows": [{ "title": "Check docs" }],
-  "children": [{ "title": "Follow-up task" }]
+  "children": [{ "title": "Migrate the sample app" }]
 }'
 ```
 
@@ -385,7 +424,7 @@ Supported `update-tree` step actions:
 Example — atomically create a new parent and move existing placed task cards under it (using a fresh UUID for `operation` and each card's observed item `revision`; shared placements in other spaces stay untouched and do not receive the new parent):
 
 ```sh
-"$plan" --space release update-tree '{
+"$plan" --space release update-tree --dry-run '{
   "operation": "FRESH-UUID",
   "spaceRevision": 1,
   "operations": [
@@ -427,25 +466,10 @@ missing targets before replacing the list. Preview with
 `apply --dry-run`, then apply and reconcile again. To clear, send an empty
 list and omit fulfilment. The cleared rule retains its revision.
 
-**Cross-repository outcomes (LLP 0019).** When several repositories
-contribute to one outcome, default to a separate parent named for the
-outcome. Use `set-container` with `containerOnly: true` for coordination
-only. Give each independently deliverable change a sibling task with its
-own repository and acceptance criteria. Keep local checks inline. Use a
-task as another's parent only when its acceptance requires the child.
-Check the parent rollup and preserve existing task IDs when reorganising.
-
-**Review Tools delivery pipeline.** Under “Surface provider errors in
-Expo reviews”, the CLI fix and Expo bump are siblings. Link PR #124 and `@expo/code-review-cli@0.27.1` to the fix,
-and Expo PR #55849 to the bump. Set two rules, each on the delivery that waits.
-
-- Publication requires the merge of #124.
-- The merge of #55849 requires that exact publication. The draft can start early.
-
-Compact rows preserve this chain. Reconcile both tasks even if a group hides
-its contents. Ageing CI alone cannot undo a confirmed merge. A withdrawn
-or changed release needs attention. Never add a later bot run as a gate
-unless requested. These are example identities only.
+**Cross-repository outcomes (LLP 0019).** Follow the modelling guide
+above. Nest one deliverable under another only if the parent's acceptance
+requires it. Compact rows preserve delivery order. Ageing CI alone cannot
+undo a confirmed merge. A withdrawn or changed release needs attention.
 
 **Public npm releases.** Use `--space SPACE npm-links TASK_ID` for status,
 removed links, revisions and shared handoff. Only link explicitly requested

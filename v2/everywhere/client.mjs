@@ -945,7 +945,10 @@ export function schema(args = []) {
   if (command === 'pr-links') return { command, usage: 'pr-links TASK_ID',
     rules: 'Read links, removed links and local handoff revisions for one placed task. Use apply for edits.' };
   const showLlp = command === 'create-tree' || (shapes && (!name || ['set-description', 'create-and-place', 'add-child'].includes(name)));
-  const info = { command, ...(showLlp && { llp: llpGuidance }), usage: command + ' [--dry-run] JSON|-', optional: 'Keys ending in ? are optional. Omit the ? in JSON.',
+  const treePreview = command === 'create-tree' || command === 'update-tree';
+  const info = { command, ...(treePreview && {
+    quality: 'Use --dry-run first. On supporting hosts inspect quality.findings for new redundant dependencies, cross-repository nesting and possible extra gates. Each includes code, taskId and message. If quality.truncated, preview smaller edits. Advisory only. Confirm intent before changing dependencies.',
+  }), ...(showLlp && { llp: llpGuidance }), usage: command + ' [--dry-run] JSON|-', optional: 'Keys ending in ? are optional. Omit the ? in JSON.',
     ID: '1-128 ASCII letters, digits, underscores or hyphens' };
   if (command === 'report') return { ...info, input: reportShape,
     rules: 'Include review exactly for Review. Use Waiting for external PRs. Use hideRevisions only to correct earlier reports.' };

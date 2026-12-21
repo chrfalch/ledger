@@ -587,3 +587,38 @@ test('delivery ordering needs all-spaces planning and shares preview, revisions 
   assert.deepEqual(cleared.prerequisites, []);
   assert.equal(cleared.fulfilment, undefined);
 });
+
+test('signed tree previews advise on new paths without saving or changing the write receipt', async t => {
+  const { allow, signature, responseFor, store } = await fixture(t);
+  allow({ access: 'all-spaces', spaceId: undefined });
+  const before = store.view('s');
+  async function send(verb: string, input: object, dryRun = true) {
+    const command = { action: 'workspace', spaceId: 's', verb, argument: JSON.stringify(input),
+      expiresAt: Date.now() + 60000, ...(dryRun && { dryRun: true }) };
+    const response = await responseFor({ command }, { 'x-ledger-signature': signature(command) });
+    assert.equal(response.status, 200, JSON.stringify(response.body));
+    return response.body as { quality?: { findings: {code: string; taskId: string; relatedId: string}[] } };
+  }
+  const tree = { operation: 'create-pipeline', parentId: 't', children: [
+    { id: 'base', title: 'Define API' },
+    { id: 'mid', title: 'Implement API', dependsOn: ['base'] },
+    { id: 'end', title: 'Integrate', dependsOn: ['mid', 'base'] },
+  ] };
+  const preview = await send('create-tree', tree);
+  assert.deepEqual(preview.quality?.findings.map(f => [f.code, f.taskId, f.relatedId]),
+    [['redundant-dependency', 'end', 'base']]);
+  assert.deepEqual(store.view('s'), before);
+  tree.children[2].dependsOn = ['mid'];
+  assert.equal((await send('create-tree', tree, false)).quality, undefined);
+  store.apply({ action: 'update-placement', operation: 'fold-parent', spaceId: 's', itemId: 't',
+    revision: 1, folded: true, bookmarked: false, position: null });
+  const saved = store.view('s');
+  assert.equal(saved!.entries.find(e => e.item.id === 'end')!.dependencyIds, undefined);
+  const edit = { operation: 'extra-edge', operations: [
+    { action: 'add-dependency', taskId: 'end', dependsOn: 'base', revision: 0 },
+  ] };
+  assert.deepEqual((await send('update-tree', edit)).quality, preview.quality);
+  assert.deepEqual(store.view('s'), saved);
+  assert.equal((await send('update-tree', edit, false)).quality, undefined);
+  assert.ok(store.getDependency('end', 'base'));
+});

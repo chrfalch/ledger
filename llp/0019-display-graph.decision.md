@@ -114,3 +114,22 @@ Keep PR #55849 visible inside the bump. Inspection must identify the
 exact merge that waits for publication. Draft preparation can start
 earlier. This changes only presentation. Preserve canonical edges,
 evidence, readiness, completion and agent instructions about execution.
+
+## A.15 · Model outcomes before drawing the graph
+
+Use the same modelling guide for planning, delegation and handoff. Name
+the outcome first. Give independently deliverable changes their own tasks,
+local checks inline rows, and coordination-only parents no extra work.
+Distinguish work that cannot start from a merge or publication that must
+wait. Keep parallel branches independent until a real join. Use one shared
+delivery identity with explicit roles. The A.14 arrow endpoint alone does
+not imply a start constraint.
+
+Compare new plans with six cases in the graph examples catalogue. Preview
+tree edits before writing. Return advisory findings alongside the existing
+rollback result for new structural concerns, including redundant paths,
+questionable nesting and possible extra gates. Explain what to inspect.
+Intent is a human judgement. Never silently rewrite, block an otherwise
+valid plan, add requirements, or infer approval. Preserve existing access
+boundaries. Reconcile the actual links and parent after the authorised edit.
+Qualify local and signed previews, clean examples, and fresh-agent recall.

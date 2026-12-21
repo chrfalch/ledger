@@ -388,10 +388,32 @@ test('bundled plan.mjs stays compatible with existing plan wrapper across arbitr
     ['update-tree', { operations: [{ action: 'create-row', parentId: 'llp11-E3', title: 'Preview' }] }],
   ] as const) {
     const input = JSON.stringify({ operation: 'preview', ...body });
-    assert.equal((await runWrapper([verb, '--dry-run', input])).dryRun, true);
+    const preview = await runWrapper([verb, '--dry-run', input]);
+    assert.equal(preview.dryRun, true);
+    assert.deepEqual(preview.quality, verb === 'apply' ? undefined : { findings: [], truncated: false });
     assert.deepEqual(await runWrapper(['activity']), beforePreview);
     assert.deepEqual(await runWrapper(['show', 'llp11-E3']), defaultShow);
   }
+
+  // Exercise actual generated child IDs and repository metadata rather
+  // than asking the operator to identify problems by reading raw JSON.
+  const description = (repository: string) => ({
+    repository, context: '', goal: '', acceptanceCriteria: '', links: [],
+  });
+  const nested = await runWrapper(['create-tree', '--dry-run', '-'], { input: JSON.stringify({
+    operation: 'preview-adoption',
+    root: { title: 'Fix the CLI', description: description('example/cli'), children: [
+      { title: 'Adopt release', description: description('example/app') },
+      { title: 'Wait for expo-bot review' },
+    ] },
+  }) });
+  assert.deepEqual(nested.quality.findings.map((f: {code: string}) => f.code).sort(),
+    ['cross-repository-nesting', 'possible-extra-gate']);
+  for (const finding of nested.quality.findings) {
+    assert.equal(finding.relatedId, nested.result.tree.id);
+    assert.ok(nested.result.tree.children.some((child: {id: string}) => child.id === finding.taskId));
+  }
+  assert.deepEqual(await runWrapper(['activity']), beforePreview);
 
   // Existing coordinator report command still works and updates show().updates[0].revision.
   const reportRev = await runWrapper([

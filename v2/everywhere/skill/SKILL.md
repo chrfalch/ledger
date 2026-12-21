@@ -142,6 +142,45 @@ With `all-spaces-planning`, use `planning-check` to verify the current
 grant without editing. For an explicitly named space or task, prefix
 commands with `--space ID`. Use `list`, `link ID` and `plan-tree [ID]` for
 IDs, links and exact revision guards. No active browser is required.
+
+**Model the outcome first (LLP 0019 A.15).** Start with what the operator
+will accept. Reuse matching tasks. Choose the smallest structure that
+captures the work. These patterns confer no authority.
+
+- **Fix.** One task owns the PR. Put reproduction and local tests in inline
+  rows. Require merge for delivery by default. Track informational PRs only.
+- **Release.** Link the requested exact npm version to its owner. When it
+  requires a merge, set delivery order on publication. Avoid extra tasks
+  for observing the merge or verifying the same publication again.
+- **Adoption.** Give independently deliverable changes sibling tasks under
+  one outcome. Each owns its repository, acceptance criteria and deliveries.
+  Use `set-container` with `containerOnly: true` only for coordination.
+- **Parallel work.** Leave independent siblings unordered. Add `dependsOn`
+  only when work cannot start before another task finishes.
+- **Join.** If integration needs both branches complete, make it depend
+  directly on both. Omit prerequisites already implied by another path.
+- **Shared delivery.** Reuse one identity. Record each task's required or
+  tracking role. Two consumers of one PR need no order between them.
+
+**Review Tools delivery pipeline.** Under “Surface provider errors in
+Expo reviews”, the CLI fix and Expo bump are siblings. The fix owns PR
+#124 and `@expo/code-review-cli@0.27.1`. The bump owns Expo PR #55849.
+Set two rules with `set-delivery-order`, each on the delivery that waits.
+Publication requires the merge of #124. The merge of #55849 requires that
+exact publication. The draft can start early. The arrow reaches the bump
+task boundary, but only the merge waits. Inspect `deliverySteps` to confirm.
+Never add a later bot run as a gate unless requested. These identities
+are examples only.
+
+For authorised tree edits, preview with `create-tree --dry-run -` or
+`update-tree --dry-run -` before writing. Inspect top-level `quality.findings`
+when available. Check nesting, redundant paths and extra gates against
+the actual acceptance criteria even when no warnings appear. Findings
+are advisory. Never silently change scope or infer approval. Preview
+revised input again. After an authorised edit, reconcile each affected
+task and check actual links and parent rollup, including folded groups.
+Preserve existing task IDs when reorganising.
+
 Preview a proposed edit with `apply --dry-run -`, `create-tree --dry-run -`,
 `update-tree --dry-run -` or `report --dry-run -`. These signed requests
 send the JSON to the host for validation and roll back the change. A
@@ -156,7 +195,7 @@ fresh operation IDs and observed revisions.
 - `apply` accepts a planning command such as
   `{"action":"create-space","operation":"op1","spaceId":"test","title":"Test"}`
   or `{"action":"rename","operation":"op2","id":"task","revision":1,"title":"New title"}`.
-- `create-tree` accepts `{"operation":"op3","spaceRevision":1,"root":{"title":"Release","children":[{"title":"Test"}]}}`.
+- `create-tree` accepts `{"operation":"op3","spaceRevision":1,"root":{"title":"Fix record parsing","rows":[{"title":"Test malformed input"}]}}`.
 - `update-tree` accepts `{"operation":"op4","rootId":"task","rootRevision":1,"operations":[{"action":"rename","id":"task","revision":1,"title":"New title"}]}`.
 - `report` accepts `{"itemId":"task","revision":0,"agent":"Codex","stage":"Working","note":"Starting checks"}`.
   Use the latest report revision, zero only for the first report.
@@ -199,25 +238,10 @@ missing targets before replacing the list. Preview with
 `apply --dry-run`, then apply and reconcile again. To clear, send an empty
 list and omit fulfilment. The cleared rule retains its revision.
 
-**Cross-repository outcomes (LLP 0019).** When several repositories
-contribute to one outcome, default to a separate parent named for the
-outcome. Use `set-container` with `containerOnly: true` for coordination
-only. Give each independently deliverable change a sibling task with its
-own repository and acceptance criteria. Keep local checks inline. Use a
-task as another's parent only when its acceptance requires the child.
-Check the parent rollup and preserve existing task IDs when reorganising.
-
-**Review Tools delivery pipeline.** Under “Surface provider errors in
-Expo reviews”, the CLI fix and Expo bump are siblings. Link PR #124 and `@expo/code-review-cli@0.27.1` to the fix,
-and Expo PR #55849 to the bump. Set two rules, each on the delivery that waits.
-
-- Publication requires the merge of #124.
-- The merge of #55849 requires that exact publication. The draft can start early.
-
-Compact rows preserve this chain. Reconcile both tasks even if a group hides
-its contents. Ageing CI alone cannot undo a confirmed merge. A withdrawn
-or changed release needs attention. Never add a later bot run as a gate
-unless requested. These are example identities only.
+**Cross-repository outcomes (LLP 0019).** Follow the modelling guide
+above. Nest one deliverable under another only if the parent's acceptance
+requires it. Compact rows preserve delivery order. Ageing CI alone cannot
+undo a confirmed merge. A withdrawn or changed release needs attention.
 
 **Public npm releases.** Use `--space SPACE npm-links TASK_ID` for status,
 removed links, revisions and shared handoff. Only link explicitly requested

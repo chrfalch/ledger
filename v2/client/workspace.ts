@@ -1,3 +1,4 @@
+import { graphQuality } from './graph-quality.js';
 import { observedPrs } from '../server/pr-inbox.js';
 import { applyPrEdit, inspectPrLinks, reconcile } from './pr-links.js';
 import { stageRequest } from '../migration/stage-request.js';
@@ -116,6 +117,20 @@ function currentSelection(store: PlanningStore, canvas: CanvasSnapshot | undefin
   const current = store.canvases.read(canvas.number);
   if (current.identity !== canvas.identity || current.spaceId !== spaceId) throw Error('Stale canvas target');
   return current;
+}
+
+// Both transports inspect the same tentative tree, including generated IDs.
+// Keep the normal response unchanged and never persist diagnostics.
+export function previewWorkspace(store: PlanningStore, spaceRef: string, action: string, run: () => unknown) {
+  if (action !== 'create-tree' && action !== 'update-tree') return store.preview(run);
+  const { result } = store.preview(() => {
+    const space = resolveSpace(store, spaceRef);
+    const before = store.planningStructure(space.id);
+    const result = run();
+    const quality = graphQuality(before, store.planningStructure(space.id));
+    return { result, quality };
+  });
+  return { dryRun: true, ...result };
 }
 
 export function workspace(
@@ -633,7 +648,7 @@ export function runLocal(
       inboxFile: join(dirname(file), 'pr-inbox.sqlite'),
       canvas, canvasUrl, limit, before, revision, selectionIds: args,
     });
-    return { data: dryRun ? store.preview(run) : run() };
+    return { data: dryRun ? previewWorkspace(store, targetSpace ?? '', action, run) : run() };
   } finally {
     store.close();
   }
