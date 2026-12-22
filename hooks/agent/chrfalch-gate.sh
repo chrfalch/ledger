@@ -98,16 +98,16 @@ case $tool in
     ;;
 esac
 
-merge='gh +pr +merge|gh +api .*/merge([^a-z]|$)'
 # git's global options can come before push. Only those that take a value as the next word may
 # skip a word, so `git commit -m "push fix"` never reads as a push.
 value="(\"[^\"]*\"|'[^']*'|[^ \"'])+"
 git_option="-[cC] +$value|--(git-dir|work-tree|namespace|config-env|attr-source)( +|=)$value|--[a-z-]+(=$value)?|-[A-Za-z]"
-post="git( +($git_option))* +push|gh +pr +(create|comment|review|edit|close|reopen|ready)|gh +issue +(create|comment|edit|close|reopen)|gh +api .*(-X *|--method[ =]*)(POST|PATCH|PUT|DELETE)|gh +api .*(^| )(-f|-F|--field|--raw-field|--input)( |=)"
+# gh takes -R and other flags between the group and the verb too.
+flags="( +(-R|--repo)( +|=)$value| +-[^ ]+)*"
+merge="gh +pr$flags +merge|gh +api .*/merge([^a-z]|\$)"
+post="git( +($git_option))* +push|gh +pr$flags +(create|comment|review|edit|close|reopen|ready)|gh +issue$flags +(create|comment|edit|close|reopen)|gh +api .*(-X *|--method[ =]*)(POST|PATCH|PUT|DELETE)|gh +api .*(^| )(-f|-F|--field|--raw-field|--input)( |=)"
 
 if $everywhere; then
-  # gh takes -R and other flags between the group and the verb too.
-  flags="( +(-R|--repo)( +|=)$value| +-[^ ]+)*"
   api_merge='/merge([^a-z]|$)|mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest'
   merge="gh +pr$flags +merge|gh +api .*($api_merge)"
   verbs="gh +pr$flags +(create|comment|review|edit|close|reopen|ready|lock|unlock|revert|update-branch)"

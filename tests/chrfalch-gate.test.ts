@@ -460,6 +460,20 @@ test('--everywhere covers the PR and issue tools of T3 Code', () => {
     assert.equal(tool(name), 'ask', name);
 });
 
+test('on the minis a repo or flag before the verb does not hide a merge or a post', () => {
+  for (const flag of ['-R expo/expo', '--repo expo/expo', '--repo=expo/expo', "-R 'expo/expo'", '-R "expo/expo"', '-Rexpo/expo']) {
+    assert.equal(run(feature, `gh pr ${flag} merge 1`).decision, 'deny', flag);
+    assert.equal(run(feature, `npm test && gh pr ${flag} merge 1 --squash`).decision, 'deny', flag);
+    assert.equal(run(feature, `gh pr ${flag} comment 1 --body x`).decision, 'ask', flag);
+    assert.equal(run(feature, `gh issue ${flag} close 1`).decision, 'ask', flag);
+    assert.equal(run(feature, `gh pr ${flag} view 1`).decision, 'none', flag);
+    assert.equal(run(feature, `gh pr ${flag} list --search merge`).decision, 'none', flag);
+  }
+  assert.equal(run(app, 'gh pr -R expo/expo merge 1').decision, 'deny');
+  assert.equal(run(app, 'gh pr -R expo/expo comment 1 --body x').decision, 'deny');
+  assert.equal(run(app, 'gh pr -R chrfalch/ledger merge 1').decision, 'none');
+});
+
 test('without --everywhere other folders stay as they were', () => {
   assert.equal(run(app, 'gh pr merge 1').decision, 'none');
   assert.equal(run(app, 'gh release create v1').decision, 'none');
