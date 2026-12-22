@@ -228,7 +228,7 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
   }, [details, view, item?.id, place?.root, allRuns]);
   const asks = runRoot && view ? view.entries.filter(e =>
     runPlace(e.item.id, tasks)?.root === place.root && needsOperator(e, tasks)) : [];
-  const reason = details && entry && view && !entry.template ? taskReason(entry, new Map(view.entries.map(e => [e.item.id, e]))) : undefined;
+  const reason = details && entry && view && !entry.template ? taskReason(entry, new Map(view.entries.map(e => [e.item.id, e])), view.prNodes) : undefined;
   const latest = entry?.updates?.[0];
   const handoff = latest?.stage === 'Review';
   const showReportedAt = !handoff || (latest.review && latest.review.since !== latest.at);

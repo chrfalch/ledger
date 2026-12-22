@@ -1,3 +1,5 @@
+import { useEffect, useState } from 'react';
+import { notMerged } from '../core/evidence-age.js';
 import { pendingDelivery } from './delivery.js';
 import { displayStage, readyForVerification, usesChildProgress } from '../core/parent-progress.js';
 import type { SpaceView } from '../core/planning.js';
@@ -11,9 +13,11 @@ type Reason = {
   report?: true;
   local?: true;
   delivery?: { label: string; reason: string };
+  // When a required merge was last seen open. Shown as an age, never compared.
+  openAt?: number;
 };
 
-export function taskReason(entry: Entry, byId: ReadonlyMap<string, Entry>): Reason | undefined {
+export function taskReason(entry: Entry, byId: ReadonlyMap<string, Entry>, prNodes?: SpaceView['prNodes']): Reason | undefined {
   const stage = displayStage(entry);
   if ((stage !== 'Waiting' && stage !== 'Blocked') || readyForVerification(entry) || entry.foldedDelivery) return;
   const report = entry.updates?.[0];
@@ -28,7 +32,11 @@ export function taskReason(entry: Entry, byId: ReadonlyMap<string, Entry>): Reas
   if (pending?.length) {
     const pr = pending[0];
     const more = pending.length > 1 ? ' +' + (pending.length - 1) : '';
+    const node = pr.condition === 'merge' && pr.outcome !== 'blocked'
+      ? prNodes?.find(n => n.repo === pr.repo && n.number === pr.number) : undefined;
+    const open = ['open', 'draft'].includes((node?.fresh ? node.state : node?.lastKnown?.state) ?? '');
     return {
+      ...(open && { openAt: node!.observedAt }),
       target: 'task-pulls',
       delivery: { label: pr.repo + '#' + pr.number, reason: pr.condition + ' · ' + pr.reason },
       text: pr.repo + '#' + pr.number + ' · Requires ' + pr.condition + ' · ' + pr.reason + more,
@@ -61,7 +69,13 @@ export function taskReason(entry: Entry, byId: ReadonlyMap<string, Entry>): Reas
 }
 
 export function TaskReason({ entry, reason }: { entry: Entry; reason: Reason }) {
-  const { text, target } = reason;
+  const { text, target, openAt } = reason;
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    if (openAt === undefined) return;
+    const timer = window.setInterval(() => setTick(n => n + 1), 30_000);
+    return () => clearInterval(timer);
+  }, [openAt]);
   const jumpLabel = reason.local ? 'Local work' : target === 'task-npm' ? 'View releases' : target === 'task-pulls' ? 'View PRs' : reason.report ? 'Prerequisites' : 'View subtasks';
   function jump() {
     const section = target && document.getElementById(target);
@@ -71,7 +85,7 @@ export function TaskReason({ entry, reason }: { entry: Entry; reason: Reason }) 
     section.scrollIntoView({ block: 'nearest' });
   }
   return <div className="task-reason" data-stage={displayStage(entry)}>
-    <span>{text}</span>
+    <span>{text}{openAt !== undefined && ' · ' + notMerged(openAt)}</span>
     {target && <button type="button" onClick={jump}>{jumpLabel} ↓</button>}
   </div>;
 }

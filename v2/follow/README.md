@@ -233,6 +233,12 @@ events stay unread, and correcting a report brings its events back.
   `gh` account and the space's `logins.own`. A missing author, a push, a
   state change, a resolved thread, an unread comment page or an issue with
   more than 100 comments leaves the event unread. No extra request is made.
+- **Check rerun.** An event where only checks changed at the same head is
+  quiet while they run, and when they settle to the same result as the last
+  settled one at that head. Failures are the same only if both name every
+  failed job and the names match. A new failure, a recovery, a changed
+  required check, an unknown result, a new head or any other change stays
+  unread. So does the first settled result at a head.
 - **Finished task.** A Verified or Abandoned report covers what was observed
   up to that report. An observed merge or close covers the earlier events of
   that PR or issue, and is itself news.
@@ -254,7 +260,8 @@ PRs slow to six hours. Open pending CI targets three minutes, other active
 PRs ten. `nextCheckAt` in the evidence is the earliest planned read. Capacity and
 outages can extend these intervals. The canvas uses
 the local journal even with multiple tabs open. Its refresh button queues
-one request per linked identity with a minute cooldown.
+one request per linked identity with a minute cooldown. `refresh-pr TASK REF`
+in the planner and the installed client uses the same queue and cooldown.
 
 One host owns the inbox. Two serial batches of up to 25 PRs each can run per
 tick. Each includes the head, state, CI rollup, review metadata and up to

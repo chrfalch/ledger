@@ -1,4 +1,4 @@
-# Ledger Everywhere 0.44.0
+# Ledger Everywhere 0.45.0
 
 Run `ledger-v2 subscriptions` to see which Claude and Codex accounts are
 signed in on this machine, how much is used and when each login ends. It works
@@ -135,6 +135,11 @@ repository. Run `ledger-v2 schema link-pr`, `schema link-issue` and
 `schema changes` for offline help. A pending operation needs an authorised
 retry to finish. The existing low-level `apply` commands still require
 fresh evidence and an explicit repository ID.
+
+After a merge, `ledger-v2 --space SPACE refresh-pr TASK REF` queues one new
+read of a PR linked to that task. The host observer runs once a minute. The
+answer says whether it was queued and when the PR was last read. This needs
+a host with the same feature. An older host refuses it with a clear message.
 
 For delivery PRs, `link-pr` accepts `--wait` for one bounded retry.
 `link-status OPERATION --wait` can finish an interrupted registration and
@@ -342,8 +347,8 @@ Use Node 22+ on a trusted operator account with Tailscale access to the
 canvas. From this directory, package the release with
 
 ```sh
-COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.44.0.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs subscriptions.mjs machine.mjs agent-rules.mjs skill/SKILL.md README.md PILOT.md
-shasum -a 256 ledger-everywhere-0.44.0.tgz
+COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.45.0.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs subscriptions.mjs machine.mjs agent-rules.mjs skill/SKILL.md README.md PILOT.md
+shasum -a 256 ledger-everywhere-0.45.0.tgz
 ```
 
 Transfer the archive privately. Compare its SHA-256 with the approved

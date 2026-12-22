@@ -49,7 +49,10 @@ writing. Signal newly actionable dependents once, keep routine success
 quiet and avoid retrospective alerts on upgrade. Never mark work complete
 from a dry run, a missing requirement or expired mutable evidence.
 A confirmed merge into the pinned base and a confirmed exact publication
-remain facts when checks age. See [LLP 0019](0019-display-graph.decision.md#a13--preserve-completed-delivery-chains).
+remain facts when checks age. An agent that has confirmed a merge itself can
+report Verified before the observer reads it. It requests a new read, and
+reconcile says that the merge is unread instead of reporting a conflict.
+The age of open evidence is shown on read and never stored. See [LLP 0019](0019-display-graph.decision.md#a13--preserve-completed-delivery-chains).
 
 ## Qualification
 
