@@ -1,12 +1,39 @@
-# Ledger Everywhere 0.36.0
+# Ledger Everywhere 0.38.1
 
 Run `ledger-v2 subscriptions` to see which Claude and Codex accounts are
-signed in on this machine, what is left and when each login ends. It works
+signed in on this machine, how much is used and when each login ends. It works
 in any terminal, needs no T3 or canvas host and uses no model tokens. It
 reads the default profiles, the one your shell selects and T3's provider
 instances. Add others with `--claude DIR` or `--codex DIR`. The same
 `account` value on two profiles or machines is one shared allowance. Only
 `status: ok` carries limits. A null percentage is unknown, never free.
+
+Claude shows an account from its profile and reads usage with a saved login.
+The two can differ. A profile is `unknown` when the saved login belongs to
+another organization, when a file login is newer than the Keychain login, or
+when two accounts show the same usage. Sign in again on that machine to clear
+it. These checks catch known mix-ups. They cannot prove every match.
+
+Claude readings are reused for 5 minutes and marked `cached`. `checkedAt` is
+when the usage was read. Use `--fresh` to read again. Claude refuses frequent
+requests. `lastKnown` then holds the previous reading and is never current.
+
+See every machine at once from one that can reach the others over SSH.
+
+```sh
+ledger-v2 subscriptions all --on agent@mini-1,agent@mini-2
+ledger-v2 subscriptions all
+```
+
+`--on` remembers the hosts. Each account appears once with its newest reading
+and the machines that can use it. A terminal gets a table of what is left.
+Agents get JSON with `usedPercent`. Choose with `--table` or `--json`. Other
+machines may answer with readings up to an hour old, to limit requests. If
+one machine's weekly reset differs from the others for the same account, its
+login is reported as doubtful. Every machine needs version 0.38 or newer.
+A Codex or Claude login held only in the Keychain can look signed out over
+SSH and is then `unknown`. Antigravity reports limits per model group without
+naming its account, so its rows stay per machine and are never added up.
 
 To use several accounts, give each its own directory and sign in once.
 
@@ -28,9 +55,11 @@ was signed in to the wrong one. `--on` repeats it over SSH, one machine at
 a time, adding the accounts there first. It needs SSH access as the user
 who runs the agents and this version of ledger-v2 there. Otherwise run the
 same two commands on that machine. Each machine gets its own login. No
-token, code or password passes through Ledger. Over SSH macOS may refuse
-Keychain access and Claude then stores the login in a file in that
-account's directory. `forget LABEL` removes the entry only.
+token, code or password passes through Ledger. Over SSH Claude stores the
+login in a file in that account's directory. A login already in the Keychain
+would stay in use, so Ledger refuses that sign-in and reports
+`needs-local-terminal`. Run it in a terminal on that machine instead.
+`forget LABEL` removes the entry only.
 
 To add an account to T3 as well, create a provider instance with the same
 directory. Ledger matches the two.
@@ -258,8 +287,8 @@ Use Node 22+ on a trusted operator account with Tailscale access to the
 canvas. From this directory, package the release with
 
 ```sh
-COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.36.0.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs subscriptions.mjs skill/SKILL.md README.md PILOT.md
-shasum -a 256 ledger-everywhere-0.36.0.tgz
+COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.38.1.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs subscriptions.mjs skill/SKILL.md README.md PILOT.md
+shasum -a 256 ledger-everywhere-0.38.1.tgz
 ```
 
 Transfer the archive privately. Compare its SHA-256 with the approved

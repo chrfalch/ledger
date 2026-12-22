@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { codexObservation } from '../subscriptions/codex.js';
-import { claudeReading, codexReading, profiles, savedAccounts, subscriptions } from './subscriptions.mjs';
+import { antigravityReading, claudeReading, codexReading, combine, profiles, rejectCopies, savedAccounts, subscriptions, table } from './subscriptions.mjs';
 
 const now = Date.parse('2026-12-22T08:00:00Z');
 const later = '2026-12-25T23:00:00+00:00';
@@ -209,4 +209,175 @@ test('login repeats on reachable machines and reports the rest', async t => {
   assert.deepEqual(savedAccounts(other), savedAccounts(home));
   writeFileSync(join(other, '.claude-b/who'), 'someone-else');
   assert.deepEqual((await call('login', '--on', 'two')).hosts![0].accounts!.map(item => item.status), ['ok', 'different-account']);
+});
+
+test('a saved login from another organization is never shown with limits', () => {
+  assert.equal(claudeReading({ ...auth, storedLoginOrganizationUuid: 'secret-org' }, normal, auth, now).status, 'ok');
+  for (const [before, after] of [[{ ...auth, storedLoginOrganizationUuid: 'b' }, auth], [auth, { ...auth, storedLoginOrganizationUuid: 'b' }]]) {
+    const reading = claudeReading(before, normal, after, now);
+    assert.equal(reading.status, 'unknown');
+    assert.equal(reading.limits, undefined);
+    assert.match(reading.reason!, /another account/);
+  }
+});
+
+test('two accounts with one usage are both unknown', () => {
+  const item = (account: string, session: number, weekly: number, weeklyReset = later, provider = 'claude') => ({ provider, account, status: 'ok' as const,
+    limits: [{ kind: 'session', usedPercent: session, resetsAt: '2026-12-22T11:10:00.000Z' }, { kind: 'weekly_all', usedPercent: weekly, resetsAt: weeklyReset }] });
+  const statuses = (...items: ReturnType<typeof item>[]) => rejectCopies(items).map(entry => entry.status);
+  assert.deepEqual(statuses(item('a', 17, 3), item('b', 17, 4), item('c', 17, 3, '2026-12-29T01:00:00.000Z')), ['unknown', 'unknown', 'ok']);
+  assert.equal(rejectCopies([item('a', 17, 3), item('b', 17, 3)])[0].limits, undefined);
+  assert.deepEqual(statuses(item('a', 17, 3), item('a', 17, 3)), ['ok', 'ok']);
+  assert.deepEqual(statuses(item('a', 17, 3), item('b', 17, 9)), ['ok', 'ok']);
+  assert.deepEqual(statuses(item('a', 17, 3), item('b', 17, 3, later, 'codex')), ['ok', 'ok']);
+});
+
+// One signed-in Claude profile with a Keychain date, a usage counter and a switch that refuses usage.
+function mac(t: import('node:test').TestContext) {
+  const home = mkdtempSync(join(tmpdir(), 'ledger-mac-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const bin = join(home, 'bin'), log = join(home, 'log'), file = join(home, '.claude/.credentials.json'), chain = join(home, 'keychain');
+  mkdirSync(bin); mkdirSync(join(home, '.claude'));
+  writeFileSync(log, '');
+  const fake = (name: string, body: string) => { writeFileSync(join(bin, name), '#!' + process.execPath + '\nconst fs = require("fs");\n' + body); chmodSync(join(bin, name), 0o755); };
+  const future = new Date(Date.now() + 3_600_000).toISOString();
+  fake('claude', `fs.appendFileSync(${JSON.stringify(log)}, process.argv[2] + (process.argv[3] ?? '') + '\\n');
+    if (process.argv[3] === 'login') { if (process.env.CHAIN) fs.writeFileSync(${JSON.stringify(chain)}, process.env.CHAIN); }
+    else if (process.argv[2] === 'auth') console.log(JSON.stringify({ ...${JSON.stringify(auth)}, email: process.env.WHO ?? 'secret@example.org' }));
+    else if (!process.env.REFUSE) console.log(JSON.stringify({ usage_report: { rate_limits: { limits: ['session', 'weekly_all'].map(kind => ({ kind, percent: 5, resets_at: ${JSON.stringify(future)}, scope: null })) } } }));`);
+  fake('security', `if (process.argv.includes('-w') || process.argv.includes('-g')) process.exit(9);
+    if (process.argv.at(-1) === 'Claude Code-credentials' && fs.existsSync(${JSON.stringify(chain)}))
+      console.log('    "mdat"<timedate>=0x00  "' + fs.readFileSync(${JSON.stringify(chain)}, 'utf8') + 'Z\\\\000"'); else process.exit(44);`);
+  const env: NodeJS.ProcessEnv = { PATH: bin };
+  const read = async (...args: string[]) => (await subscriptions(args, env, home)).profiles[0];
+  const usage = () => readFileSync(log, 'utf8').split('\n').filter(line => line.startsWith('-p')).length;
+  const login = (extra: NodeJS.ProcessEnv = {}) => subscriptions(['login', 'Main'], { ...env, ...extra }, home, true, () => {});
+  const save = (minute: number) => { writeFileSync(file, '{}'); const at = new Date(Date.UTC(2026, 11, 22, 9, minute)); utimesSync(file, at, at); };
+  const keychain = (minute: number) => writeFileSync(chain, '202612220' + 9 + String(minute).padStart(2, '0') + '00');
+  return { home, env, read, usage, login, save, keychain };
+}
+
+test('a newer file beside an older Keychain login stays unknown until a local sign-in', async t => {
+  const { home, read, login, save, keychain, usage } = mac(t);
+  save(50);
+  assert.equal((await read()).status, 'ok');
+  keychain(10);
+  const split = await read();
+  assert.equal(split.status, 'unknown');
+  assert.equal(split.limits, undefined);
+  assert.match(split.reason!, /Two saved logins/);
+  assert.equal('split' in split, false);
+  // A token refresh moves the Keychain date without proving which account it holds.
+  keychain(55);
+  const before = usage();
+  assert.equal((await read()).status, 'unknown');
+  assert.equal((await read('--fresh')).status, 'unknown');
+  assert.equal(usage(), before);
+  await subscriptions(['add', 'claude', 'default', '--label', 'Main'], {}, home);
+  assert.equal((await login({ SSH_CONNECTION: 'x' })).accounts[0].status, 'needs-local-terminal');
+  assert.equal((await read()).status, 'unknown');
+  assert.equal((await login({ CHAIN: '20261222095800' })).accounts[0].status, 'ok');
+  assert.equal((await read()).status, 'ok');
+});
+
+test('recent readings are reused per account and refusals keep the last one apart', async t => {
+  const { home, env, read, usage } = mac(t);
+  const first = await read();
+  const again = await read();
+  assert.equal(again.cached, true);
+  assert.equal(again.checkedAt, first.checkedAt);
+  assert.deepEqual(again.limits, first.limits);
+  assert.equal(usage(), 1);
+  assert.equal((await read('--fresh')).cached, undefined);
+  assert.equal(usage(), 2);
+  env.REFUSE = '1';
+  const refused = await read('--fresh');
+  assert.equal(refused.status, 'unknown');
+  assert.equal(refused.limits, undefined);
+  assert.equal(refused.lastKnown!.limits.length, 2);
+  env.WHO = 'other@example.org';
+  const other = await read();
+  assert.equal(other.status, 'unknown');
+  assert.equal(other.lastKnown, undefined);
+  const store = join(home, '.config/ledger/subscription-readings.json');
+  assert.doesNotMatch(readFileSync(store, 'utf8'), /secret|example\.org/);
+  writeFileSync(store, '{');
+  delete env.REFUSE;
+  assert.equal((await read()).status, 'ok');
+});
+
+test('Antigravity limits stay per model group and convert what remains', () => {
+  const bucket = (window: string, remaining_fraction: unknown, reset_time?: string) => ({ id: 'x', window, remaining_fraction, reset_time });
+  const usage = (...groups: unknown[]) => ({ status: 'SUCCESS', command: { name: 'usage', data: { groups } } });
+  assert.deepEqual(antigravityReading(usage({ name: 'Gemini Models', buckets: [bucket('weekly', 0.9717, later), bucket('5h', 1)] }), now), { status: 'ok', limits: [
+    { kind: 'weekly_all', model: 'Gemini Models', usedPercent: 2.8, resetsAt: '2026-12-25T23:00:00.000Z' },
+    { kind: 'session', model: 'Gemini Models', usedPercent: 0, resetsAt: null }] });
+  for (const fraction of [null, '1', -1, 2, NaN]) assert.equal(antigravityReading(usage({ name: 'G', buckets: [bucket('weekly', fraction, later)] }), now).limits![0].usedPercent, null);
+  assert.equal(antigravityReading(usage({ name: 'G', buckets: [bucket('weekly', 0.5)] }), now).limits![0].usedPercent, null);
+  assert.deepEqual(antigravityReading(usage(null), now).limits, [{ kind: 'unrecognised', model: 'unrecognised', usedPercent: null, resetsAt: null }]);
+  for (const bad of [undefined, null, {}, usage(), { ...usage({}), status: 'ERROR' }]) assert.equal(antigravityReading(bad, now).status, 'unknown');
+});
+
+const seen = (account: string, weekly: number, reset: string, checkedAt = '2026-12-22T08:00:00.000Z', extra = {}) => ({ provider: 'claude', account, label: account.toUpperCase(),
+  directory: 'default', plan: 'max', status: 'ok' as const, checkedAt, limits: [{ kind: 'session', usedPercent: weekly, resetsAt: null }, { kind: 'weekly_all', usedPercent: weekly, resetsAt: reset }], ...extra });
+const dayA = '2026-12-25T23:00:00.000Z', dayB = '2026-12-29T01:00:00.000Z';
+const on = (name: string, ...items: Parameters<typeof combine>[0][number]['profiles'] & object) => ({ machine: name, status: 'ok', profiles: items });
+
+test('the combined view lists each account once with its newest reading', () => {
+  const view = combine([on('one', seen('a', 5, dayA), seen('b', 40, dayB)), on('two', seen('a', 6, dayA, '2026-12-22T08:30:00.000Z')),
+    { machine: 'three', status: 'unknown', reason: 'No answer' }]);
+  assert.deepEqual(view.accounts.map(item => [item.label, item.limits![1].usedPercent, item.readOn, item.machines.length]), [['A', 6, 'two', 2], ['B', 40, 'one', 1]]);
+  assert.equal(view.machines[2].reason, 'No answer');
+});
+
+test('a machine whose usage disagrees is set aside, and a tie trusts neither', () => {
+  const odd = combine([on('one', seen('a', 5, dayA)), on('two', seen('a', 5, dayA)), on('three', seen('a', 3, dayB, '2026-12-22T09:00:00.000Z'))]).accounts[0];
+  assert.equal(odd.limits![1].usedPercent, 5);
+  assert.deepEqual(odd.machines.map(item => item.status), ['ok', 'ok', 'unknown']);
+  const tie = combine([on('one', seen('a', 5, dayA)), on('two', seen('a', 3, dayB))]).accounts[0];
+  assert.equal(tie.status, 'unknown');
+  assert.equal(tie.limits, undefined);
+  assert.deepEqual(tie.machines.map(item => item.status), ['unknown', 'unknown']);
+  assert.deepEqual(combine([on('one', seen('a', 3, dayB)), on('two', seen('b', 3, dayB))]).accounts.map(item => item.status), ['unknown', 'unknown']);
+  const old = { checkedAt: '2026-12-22T07:00:00.000Z', limits: [] };
+  assert.deepEqual(combine([on('one', seen('a', 5, dayA, undefined, { status: 'unknown', limits: undefined, reason: 'Refused', lastKnown: old }))]).accounts[0].lastKnown, old);
+});
+
+test('a reset reported a second later is still the same login', () => {
+  const drift = dayA.replace('00.000Z', '01.000Z');
+  const one = combine([on('one', seen('a', 5, dayA)), on('two', seen('a', 5, drift))]).accounts[0];
+  assert.equal(one.status, 'ok');
+  assert.deepEqual(one.machines.map(item => item.status), ['ok', 'ok']);
+  assert.deepEqual(combine([on('one', seen('a', 3, dayA), seen('b', 3, drift))]).accounts.map(item => item.status), ['unknown', 'unknown']);
+});
+
+test('the table shows what is left, unknown values and problems', () => {
+  const gemini = { provider: 'antigravity', directory: 'default', status: 'ok' as const, checkedAt: '2026-12-22T08:00:00.000Z',
+    limits: [{ kind: 'weekly_all', model: 'Gemini', usedPercent: 2.8, resetsAt: dayA }] };
+  const hidden = { provider: 'codex', directory: 'default', status: 'unknown' as const, reason: 'Looks signed out' };
+  const text = table(combine([on('one', seen('a', 5, dayA), gemini), on('two', gemini, hidden)]), now + 600_000);
+  assert.match(text, /claude A +max +95% +95% +- .*10 min +one/);
+  assert.equal(text.match(/antigravity Gemini +- +- +97\.2%/g)!.length, 2);
+  assert.match(text, /two, codex: Looks signed out/);
+  assert.match(text, /may be one shared allowance/);
+});
+
+test('all reads remembered machines and reports those that do not answer', async t => {
+  const { home, other, env, call, add } = machine(t);
+  await add('claude', '~/.claude-a', '--label', 'A');
+  await call('login', '--on', 'two');
+  const view = await subscriptions(['all', '--on', 'agent@two,three', '--json'], env, home);
+  assert.equal(view.accounts.length, 1);
+  assert.equal(view.accounts[0].label, 'A');
+  assert.deepEqual(view.machines.slice(1).map(item => [item.machine, item.status]), [['two', 'unknown'], ['three', 'unknown']]);
+  await subscriptions(['all', '--on', 'two', '--json'], env, home);
+  const again = await subscriptions(['all', '--json'], env, home);
+  assert.deepEqual(again.accounts[0].machines.map(item => item.status), ['ok', 'ok']);
+  assert.match(again.unidentified.find(item => item.machine === 'two')!.reason!, /over SSH/);
+  assert.equal(savedAccounts(home).length, 1);
+  await add('claude', '~/.claude-b', '--label', 'B');
+  assert.deepEqual(JSON.parse(readFileSync(join(home, '.config/ledger/subscriptions.json'), 'utf8')).machines, ['two']);
+  assert.equal(savedAccounts(other).length, 1);
+  for (const bad of [['--on'], ['--on', '-oProxyCommand=x'], ['--on', 'a b'], ['x']]) await assert.rejects(subscriptions(['all', ...bad], env, home), /Expected subscriptions all/);
+  for (const bad of [['--max-age'], ['--max-age', 'x'], ['--max-age', '-1']]) await assert.rejects(subscriptions(bad, env, home), /Expected subscriptions/);
 });
