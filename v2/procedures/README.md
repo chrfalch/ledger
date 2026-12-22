@@ -52,6 +52,12 @@ and `--limit`. Restart from page one if membership changes. Load one full run
 on demand with `workflow run RUN_ID`. Its `nextSteps` are the steps that can
 move now, with `waiting` where a decision or approval is outstanding.
 
+To show the operator a workflow, send its canvas address. `workflow catalog`
+returns it as `url`, `workflow runs` as `workflowUrl` and an on-call round as
+`plan.url`. The form is `#SPACE?workflow=ID`. It opens the current definition,
+including inherited and retired ones, and approves nothing. The host CLI needs
+`LEDGER_V2_CANVAS_URL` for a full address.
+
 Resolve names by origin and ID. A space can discover its operator's
 workflows in ancestor spaces. Inheritance gives no execution privileges.
 To resume, take the local run's `taskId` and inspect `plan-tree TASK_ID`

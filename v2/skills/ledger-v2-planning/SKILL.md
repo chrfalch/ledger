@@ -53,7 +53,8 @@ first for Expo SDK duty). Inspect ambiguous, stale and passive matches.
 
 Apply the returned `guidance` to how you present each question. If a rule
 requests decision evidence, put it inside the question so it is readable
-on a phone. Use the actual `plan.steps` for any workflow summary. A display
+on a phone. Use the actual `plan.steps` for any workflow summary. Link the workflow with
+`plan.url`. While working, continue from `nextSteps`. A display
 label such as “Run workflow” still maps to the same Workflow choice. Missing
 evidence is unknown. Never infer approval, run instructions from text or
 increase GitHub polling to fill a gap.

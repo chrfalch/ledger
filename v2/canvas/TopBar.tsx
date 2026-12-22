@@ -42,6 +42,8 @@ type TopBarProps = {
   onRenameSpace: () => void;
   onVisit: (id: string) => void;
   onFilterChange: (next: StateFilter) => void;
+  workflow?: string;
+  onWorkflowClose: () => void;
   onWorkflow: (id?: string) => void;
   onRefresh: () => void;
   onToggleMachines: () => void;
@@ -432,6 +434,8 @@ export function TopBar({
   onRenameSpace,
   onVisit,
   onFilterChange,
+  workflow,
+  onWorkflowClose,
   onWorkflow,
   onRefresh,
   onToggleMachines,
@@ -440,7 +444,7 @@ export function TopBar({
 }: TopBarProps) {
   const theme = useTheme();
   const activePath = space?.parentSpaceId ? spaceChoices(spaces).find(row => row.space.id === space.id)?.label : undefined;
-  const [learning, setLearning] = useState<{ space: string; workflows: boolean; subject?: SubjectRef }>();
+  const [learning, setLearning] = useState<{ space: string; workflows: boolean; subject?: SubjectRef; workflow?: string }>();
   const phone = useMediaQuery('(max-width: 680px)');
   const compact = useMediaQuery('(max-width: 820px)');
   const [openMenu, setOpenMenu] = useState<Menu | null>(null);
@@ -470,6 +474,12 @@ export function TopBar({
     setOpenMenu(null);
     setLearning(undefined);
   }, [space?.id]);
+
+  // Follow the address in both directions, so Back closes a linked workflow.
+  useEffect(() => {
+    setLearning(current => workflow && space ? { space: space.id, workflows: true, workflow } :
+      current?.workflow ? undefined : current);
+  }, [workflow, space?.id]);
 
   useEffect(() => {
     if (modalOpen) setOpenMenu(null);
@@ -892,8 +902,9 @@ export function TopBar({
           </div>
         </TopBarOverlay>
       )}
-      {space && learning?.space === space.id && <Learning workflows={learning.workflows} subject={learning.subject} spaceId={space.id} repositories={space.repositories ?? []} close={(id, changed) => {
+      {space && learning?.space === space.id && <Learning key={learning.workflow ?? ''} workflows={learning.workflows} workflow={learning.workflow} subject={learning.subject} spaceId={space.id} repositories={space.repositories ?? []} close={(id, changed) => {
         setLearning(undefined);
+        onWorkflowClose();
         if (id || changed) onWorkflow(id);
         overflowButton.current?.focus({ preventScroll: true });
       }} />}

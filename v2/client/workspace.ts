@@ -495,7 +495,7 @@ export function runLocal(
     if (!spaceOverride || canvasRef || limit || before || revision !== undefined || dryRun)
       throw Error('Expected --space SPACE workflow ACTION');
     const input = workflowArgs(args);
-    const base = input.action === 'request-approval' ? normalizeCanvasUrl(canvasUrlFlag ?? env.LEDGER_V2_CANVAS_URL) : undefined;
+    const base = ['request-approval', 'catalog', 'history'].includes(input.action) ? normalizeCanvasUrl(canvasUrlFlag ?? env.LEDGER_V2_CANVAS_URL) : undefined;
     const store = PlanningStore.open(file);
     try {
       const space = resolveSpace(store, spaceOverride);

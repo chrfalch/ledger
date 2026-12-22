@@ -302,7 +302,7 @@ function Preferences({ spaceId, repositories, guidance }: Omit<Props, 'close'> &
   );
 }
 
-export function Learning({ spaceId, repositories, close, source, subject, workflows = !!source }: Props & { workflows?: boolean; subject?: SubjectRef; source?: { id:string; title:string } }) {
+export function Learning({ spaceId, repositories, close, source, subject, workflow, workflows = !!source }: Props & { workflows?: boolean; subject?: SubjectRef; workflow?: string; source?: { id:string; title:string } }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const changed = useRef(false);
   const destination = useRef<string>(undefined);
@@ -328,7 +328,7 @@ export function Learning({ spaceId, repositories, close, source, subject, workfl
         ))}
       </div>}
       {workflows ? (
-        <Workflows key={spaceId} spaceId={spaceId} repositories={repositories} source={source} subject={subject} changed={() => { changed.current = true; }} close={task => { destination.current = task; dialog.current?.close(); }} />
+        <Workflows key={spaceId} spaceId={spaceId} repositories={repositories} source={source} subject={subject} workflow={workflow} changed={() => { changed.current = true; }} close={task => { destination.current = task; dialog.current?.close(); }} />
       ) : (
         <Preferences
           guidance={view === 'Guidance'}

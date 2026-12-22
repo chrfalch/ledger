@@ -32,6 +32,7 @@ function App() {
   const [{ spaces, view, viewTag }, setData] = useState<Awaited<ReturnType<typeof load>>>({
     spaces: [], view: undefined, viewTag: undefined,
   });
+  const [workflow, setWorkflow] = useState<{ space: string; id: string }>();
   const [panel, setPanel] = useState<Panel | { type: 'activity' } | { type: 'machines' }>();
   const activityButton = useRef<HTMLButtonElement>(null);
   const machinesButton = useRef<HTMLButtonElement>(null);
@@ -130,6 +131,10 @@ function App() {
       const saved = switching && nextSpace ? await loadPreferences(nextSpace) : undefined;
       // Input may have arrived while the addressed space was loading.
       if (route === 'agent' ? dirty.current || document.hidden : route && route.space !== readRoute().space) return;
+      const definition = route && route !== 'agent' ? route.workflow : undefined;
+      const found = !!definition && definition !== 'invalid' && nextSpace === id;
+      if (route || switching) setWorkflow(found ? { space: nextSpace!, id: definition } : undefined);
+      if (definition && !found) setProblem({ message: 'This workflow link is invalid or its space is unavailable.' });
       if (linked !== undefined) {
         if (snapshot.view && snapshot.view.space.id === id && snapshot.view.entries.some(e => e.item.id === linked)) {
           const approval = route && route !== 'agent' ? route.approval : undefined;
@@ -157,7 +162,7 @@ function App() {
         setRelated(snapshot.view?.entries.find(e => e.item.id === value.related)?.item.id);
         // Only resume on entry. Following history back to the bare current
         // space dismisses the sheet. A specific link always wins, even if stale.
-        if (linked === undefined) {
+        if (linked === undefined && !definition) {
           if (value.panel === 'machines') setPanel({ type: value.panel });
           else if (value.selected && snapshot.view?.entries.some(e => e.item.id === value.selected)) {
             open(value.selected, false);
@@ -187,7 +192,7 @@ function App() {
     const route = readRoute();
     navigating.current = true;
     const linked = route.task;
-    void refresh(linked === undefined ? undefined : route.space, undefined, undefined, linked, route);
+    void refresh(linked === undefined && !route.workflow ? undefined : route.space, undefined, undefined, linked, route);
   }
 
   useEffect(() => { followLink(); }, []);
@@ -205,13 +210,14 @@ function App() {
     }
     const restoring = navigating.current;
     navigating.current = false;
-    const hash = '#' + space.id + (detailId ? '?task=' + encodeURIComponent(detailId) + (approval ? '&approval=' + approval : '') : '');
+    const hash = '#' + space.id + (detailId ? '?task=' + encodeURIComponent(detailId) + (approval ? '&approval=' + approval : '') :
+      workflow?.space === space.id ? '?workflow=' + workflow.id : '');
     if (location.hash !== hash) {
       if (restoring || !currentHash.current) history.replaceState(null, '', hash);
       else history.pushState(null, '', hash);
     }
     currentHash.current = hash;
-  }, [space?.id, detailId, approval, restored.epoch]);
+  }, [space?.id, detailId, approval, workflow, restored.epoch]);
 
   useEffect(() => {
     const active = preferences.current;
@@ -228,9 +234,9 @@ function App() {
   useEffect(() => {
     function navigate() {
       if (location.hash === currentHash.current) return;
-      if (busy || removal || gesturing || dirty.current || (panel && !drawerOpen && panel.type !== 'details')) {
+      if (busy || removal || gesturing || dirty.current || document.querySelector('[data-workflow-dirty=true]') || (panel && !drawerOpen && panel.type !== 'details')) {
         history.replaceState(null, '', currentHash.current);
-        setProblem({ message: 'Finish the current action or close the panel before following a task link.' });
+        setProblem({ message: 'Finish the current action or close the panel before following a link.' });
       } else followLink();
     }
     window.addEventListener('hashchange', navigate);
@@ -382,6 +388,8 @@ function App() {
           onRenameSpace={() => canSwitch() && setPanel({ type: 'rename-space' })}
           onVisit={visitFromBoard}
           onFilterChange={next => { setRestored({ epoch: restored.epoch }); setRelated(undefined); setFilter(next); }}
+          workflow={workflow?.space === space?.id ? workflow?.id : undefined}
+          onWorkflowClose={() => setWorkflow(undefined)}
           onWorkflow={afterWorkflow}
           onRefresh={() => refresh(space?.id, undefined, detailId)}
           onToggleMachines={() => canSwitch() && setPanel(machinesOpen ? undefined : { type: 'machines' })}

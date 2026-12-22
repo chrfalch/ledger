@@ -237,3 +237,10 @@ can be removed. Avoid repeating a dismissed suggestion without new evidence.
 
 [LLP 0021](0021-on-call-rounds.plan.md) proposes a scoped resume check for
 SDK reviews, durable round history and bounded evidence reads. Workflows with neither a reviewer binding nor a sole machine input start fresh. Direct reviewer starts share the round guard. A review may span several rounds.
+
+## Link to a definition
+
+`#SPACE?workflow=ID` opens one saved definition in the space it names. It
+pins no version and carries no inputs, target or consent. Combining it with
+a task, repeating it or naming an unknown ID shows an error instead of
+falling back to another view. Unsaved edits hold the page.

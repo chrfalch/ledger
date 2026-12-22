@@ -3,6 +3,7 @@ export function githubArgs(args:string[]): {action:string; operation?:string} | 
 export function workflowArgs(args:string[]): import('../procedures/types.js').RepeatRequest
   | import('../procedures/types.js').StepRequest
   | import('../procedures/types.js').ApprovalRequest;
+export function roundResult(result:unknown,space:string,base?:string):unknown;
 export function workflowResult(input:ReturnType<typeof workflowArgs>,result:unknown,space:string,base?:string):unknown;
 export function preferenceArgs(args:string[],explicitSpace:boolean): { input:Record<string,unknown>; publish?:string };
 export function publishPreferences(result:unknown,digest:string,env:NodeJS.ProcessEnv,local?:boolean):unknown;

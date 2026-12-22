@@ -220,7 +220,7 @@ test('two signed installations share save and start previews with the host', asy
   assert.equal(history.runs[0].machine,'mini');
   assert.deepEqual(await two('runs',definition.id,'--machine','MINI','--open'),history);
   assert.deepEqual((await one('runs','--machine','mini2')).runs,[]);
-  assert.deepEqual(runLocal([file,'--space','sdk','workflow','runs','--machine','mini'],{}),{data:history});
+  assert.deepEqual(runLocal([file,'--canvas-url',url,'--space','sdk','workflow','runs','--machine','mini'],{}),{data:history});
   const resume=await two('start',definition.id,inputs);
   assert.equal(resume.resume.taskId,run.taskId);
   assert.equal((await one('start',definition.id,inputs,'--confirm',resume.digest)).run.id,run.id);
@@ -274,6 +274,15 @@ test('two signed installations share save and start previews with the host', asy
     (localPage.data as { runs: { runId: string }[] }).runs.map(r => r.runId),
     [next.run.id],
   );
+  // Every way to find a workflow returns the address of its definition.
+  const workflowUrl = '#sdk?workflow=' + definition.id;
+  assert.equal(openOnly.runs[0].workflowUrl, url + '/' + workflowUrl);
+  const catalog = await two('catalog');
+  assert.equal(catalog.items.find((d: { id: string }) => d.id === definition.id).url, url + '/' + workflowUrl);
+  const hosted = (...flags: string[]) => (runLocal([file, ...flags, '--space', 'sdk', 'workflow', 'catalog'], {}) as
+    { data: { items: { id: string; url: string }[] } }).data.items.find(d => d.id === definition.id)!.url;
+  assert.equal(hosted(), workflowUrl);
+  assert.equal(hosted('--canvas-url', url), url + '/' + workflowUrl);
   const applies = ['decide',next.run.taskId,'0','apply','One eligible target'];
   await one(...applies,'--confirm',(await two(...applies)).digest);
   const targets = ['/repo/stale'];

@@ -5,7 +5,7 @@
 When the space has an SDK reviewer tree, the round pins
 its definition ID and version. Explain that choosing Workflow will create
 a task tree in the current space for this PR and head. Skip creates no
-run. Resume with the same round and inspect `current.runTaskId` for task
+run. `plan.url` opens that workflow on the canvas. Resume with the same round and inspect `current.runTaskId` for task
 progress. The tracking card and the run have separate identities. A
 changed definition or stale PR invalidates the offer. Finishing a decision
 does not mark the task tree verified or grant permission for GitHub actions.

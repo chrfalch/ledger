@@ -268,6 +268,7 @@ test('signed Everywhere and host share the same checkpoint, grant revocation den
     );
   const start = await run();
   assert.equal(start.phase, 'additions');
+  assert.equal(start.plan.url, url + '/#' + space + '?workflow=' + f.id);
   assert.deepEqual(start.guidance, {});
   const prefs = (input: object) =>
     preference(join(f.dir, 'operator-preferences.sqlite'), operator, [], { guidance: true, ...input });

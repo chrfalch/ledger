@@ -358,7 +358,10 @@ export async function dispatch(origin, defaultSpace, args, root, profile, env = 
   const spaceOverride = args[0] === '--space';
   args = resolved.args;
   if (round?.action === 'round-history') return signedWorkspace(origin, resolved.space, 'workflow', JSON.stringify(round), root, false);
-  if (round?.action) return signedWorkspace(origin, resolved.space, 'round', JSON.stringify(round), root, false);
+  if (round?.action) {
+    const result = await signedWorkspace(origin, resolved.space, 'round', JSON.stringify(round), root, false);
+    return roundResult(result, resolved.space, origin + '/');
+  }
   if (round) {
     const path = '/api/spaces/' + resolved.space + '/on-call-round?repo=' +
       encodeURIComponent(round.repo) + '&since=' + round.since;
@@ -899,6 +902,7 @@ export function publishPreferences(result, digest, env, local = false) {
 
 const workflowSchema = {
   usage: '--space SPACE workflow ACTION ...',
+  links: 'Give the operator url from catalog, workflowUrl from runs or plan.url from a round to open that workflow on the canvas. A link selects a workflow and approves nothing.',
   scope: 'Catalog includes inherited workflows. Copy one to edit it locally. Use runs, run, versions and insights for bounded history reads.',
   actions: {
     catalog: 'catalog',
@@ -944,9 +948,24 @@ const workflowSchema = {
   consent: 'Save, revise, copy, retire and start preview first. Show the exact change and space, then repeat identical arguments with --confirm DIGEST only after explicit consent. If a direct start preview returns an open matching run to resume, show it and confirm to resume that existing run without creating duplicate work. Preview again if changed. Start creates tasks and grants no execution or GitHub authority.',
 };
 
+// Opens the saved definition on the canvas in the space it was read from. The
+// link carries no version, inputs or consent.
+function workflowLink(space, id, base = '') {
+  return base + '#' + encodeURIComponent(space) + '?workflow=' + encodeURIComponent(id);
+}
+
+export function roundResult(result, space, base = '') {
+  const id = result?.plan?.definitionId;
+  return id ? { ...result, plan: { ...result.plan, url: workflowLink(space, id, base) } } : result;
+}
+
 // Only the authenticated canvas can record an operator decision. A link
 // locates a particular request without carrying the target list or consent.
 export function workflowResult(input, result, space, base = '') {
+  if (input.action === 'catalog')
+    return { ...result, items: result.items.map(d => ({ ...d, url: workflowLink(space, d.id, base) })) };
+  if (input.action === 'history')
+    return { ...result, runs: result.runs.map(run => ({ ...run, workflowUrl: workflowLink(space, run.definitionId, base) })) };
   if (input.action !== 'request-approval' || !input.confirm) return result;
   const id = result?.stepState?.request?.id;
   if (typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id))

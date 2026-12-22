@@ -17,7 +17,7 @@ const hints: Record<Field, string> = {
   head: '40 lowercase hexadecimal characters', package: '@scope/package', version: '1.2.3', branch: 'main',
 };
 const confirmLabel = { revise:'Publish version', save: 'Save workflow', copy: 'Make local copy', start: 'Start run', retire: 'Retire workflow' };
-type Props = { spaceId: string; repositories: string[]; subject?: SubjectRef; source?: {id:string; title:string}; close: (task: string) => void; changed: () => void };
+type Props = { spaceId: string; repositories: string[]; subject?: SubjectRef; workflow?: string; source?: {id:string; title:string}; close: (task: string) => void; changed: () => void };
 type Page = { type: 'rounds'; repo: string; round?: string } | { type: 'subject'; subject: SubjectRef };
 
 function VersionList({space, id}: {space: string; id: string}) {
@@ -141,7 +141,7 @@ function RunList({space, definition, heading, busy, openTask, openRound, update,
   </>;
 }
 
-export function Workflows({ spaceId, repositories, subject, source, close, changed }: Props) {
+export function Workflows({ spaceId, repositories, subject, workflow, source, close, changed }: Props) {
   const [catalog, setCatalog] = useState<Catalog>();
   const [selected, setSelected] = useState<Definition>();
   const [page, setPage] = useState<Page | undefined>(subject && {type:'subject', subject});
@@ -166,6 +166,8 @@ export function Workflows({ spaceId, repositories, subject, source, close, chang
     target?.focus({preventScroll:true});
     target?.scrollIntoView({block:'start'});
   }
+  // Open the linked workflow once. All workflows and Reload then show the list.
+  const linked = useRef(workflow);
   const local = selected?.spaceId === spaceId;
 
   async function perform(fn: (signal: AbortSignal) => Promise<void>) {
@@ -220,6 +222,12 @@ export function Workflows({ spaceId, repositories, subject, source, close, chang
       if (signal.aborted) return;
       setCatalog(data);
       if (fromTask) choose(data.items.find(d => !d.retired && !d.reviewer && d.spaceId === spaceId && d.sourceId === source?.id));
+      else if (linked.current) {
+        const found = data.items.find(d => d.id === linked.current);
+        linked.current = undefined;
+        if (!found) throw Error('This workflow is unavailable in the linked space.');
+        inspect(found);
+      }
     });
   }
   useEffect(() => {

@@ -559,6 +559,49 @@ try {
   assert.deepEqual(answers.map(answer => answer.requestId),[requestId,replacementId,replacementId]);
   assert.deepEqual(await request.locator('code').allTextContents(),replacement);
   await phone.close();
+
+  // A shared link opens one definition, keeps its address and starts nothing.
+  const visitor = await browser.newPage();
+  visitor.setDefaultTimeout(4500);
+  visitor.on('pageerror', e => errors.push(e.message));
+  const sent: string[] = [];
+  visitor.on('request', r => { if (/\/workflows$/.test(r.url())) sent.push(r.postDataJSON().action); });
+  const library = visitor.getByRole('dialog', { name: 'Workflows', exact: true });
+  const address = (id: string, space = 'canvas') => url + '/#' + space + '?workflow=' + id;
+  await visitor.goto(address('b'.repeat(64)));
+  await library.getByRole('button', { name: 'History', exact: true }).waitFor();
+  await library.locator('.workflow-graph').getByText('Measure disk').waitFor();
+  assert.equal(visitor.url(), address('b'.repeat(64)));
+  assert.ok(sent.every(action => ['catalog', 'versions', 'history', 'insights'].includes(action)), sent.join());
+  // An inherited workflow opens in the space the link names.
+  await visitor.evaluate(hash => { location.hash = hash; }, '#child?workflow=' + 'a'.repeat(64));
+  await library.locator('.workflow-graph').getByText('Triage').waitFor();
+  await visitor.goBack();
+  await library.locator('.workflow-graph').getByText('Measure disk').waitFor();
+  await library.getByRole('button', { name: 'Close workflows' }).click();
+  await library.waitFor({ state: 'detached' });
+  await visitor.waitForURL(url + '/#canvas');
+  await visitor.goBack();
+  await library.locator('.workflow-graph').getByText('Measure disk').waitFor();
+  // Unsaved edits hold the page.
+  await library.getByRole('button', { name: 'Edit workflow' }).click();
+  await library.getByRole('textbox').first().fill('Changed');
+  await visitor.evaluate(hash => { location.hash = hash; }, '#canvas?workflow=' + 'a'.repeat(64));
+  await visitor.waitForURL(address('b'.repeat(64)));
+  await visitor.close();
+  for (const [target, text] of [
+    [address('c'.repeat(64)), /workflow is unavailable in the linked space/],
+    [address('nope'), /workflow link is invalid or its space is unavailable/],
+    [address('b'.repeat(64), 'gone'), /workflow link is invalid or its space is unavailable/],
+    [address('b'.repeat(64)) + '&task=shared-layout', /workflow link is invalid or its space is unavailable/],
+  ] as const) {
+    const wrong = await browser.newPage();
+    wrong.setDefaultTimeout(4500);
+    await wrong.goto(target);
+    await wrong.getByText(text).waitFor();
+    assert.equal(await wrong.locator('.workflow-graph').count(), 0);
+    await wrong.close();
+  }
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

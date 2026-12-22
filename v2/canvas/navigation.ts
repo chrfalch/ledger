@@ -7,7 +7,11 @@ export function readRoute() {
   // A malformed or duplicated approval must never fall back to a normal task link.
   const approval = !requests.length ? undefined :
     requests.length === 1 && params.getAll('task').length === 1 && /^[a-f0-9]{64}$/.test(requests[0]) ? requests[0] : 'invalid';
-  return { space, task: params.get('task') ?? undefined, approval };
+  // A workflow link never shares an address with a task.
+  const workflows = params.getAll('workflow');
+  const workflow = !workflows.length ? undefined :
+    workflows.length === 1 && !params.has('task') && /^[a-f0-9]{64}$/.test(workflows[0]) ? workflows[0] : 'invalid';
+  return { space, task: params.get('task') ?? undefined, approval, workflow };
 }
 
 const freshId = () => crypto.randomUUID().replaceAll('-', '');

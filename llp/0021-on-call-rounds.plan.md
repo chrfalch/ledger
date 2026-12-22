@@ -134,7 +134,9 @@ truncate silently. Do not duplicate plans in the log.
    reconfirm changed batches. Never repeat accepted writes.
 3. **Decide.** Show one PR at a time with full URL, triage evidence, current
    head, prior attempt and pinned steps. Preserve Workflow / Skip or Resume /
-   Skip. Issues are tracked and handed over separately until an issue
+   Skip. Each decision covers the PR's earlier events at that head, so handled
+   news leaves the unread list. While working, return the run's next steps
+   instead of raising unread marks for them. Issues are tracked and handed over separately until an issue
    workflow is configured. Skip applies to the observed item only. Reuse it
    on recovery for the same observation, never silently skip a changed item.
 4. **Refresh evidence.** Age each observation from its actual fetch time,
