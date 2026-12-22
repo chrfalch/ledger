@@ -343,6 +343,14 @@ test('a machine whose usage disagrees is set aside, and a tie trusts neither', (
   assert.deepEqual(combine([on('one', seen('a', 5, dayA, undefined, { status: 'unknown', limits: undefined, reason: 'Refused', lastKnown: old }))]).accounts[0].lastKnown, old);
 });
 
+test('a reset reported a second later is still the same login', () => {
+  const drift = dayA.replace('00.000Z', '01.000Z');
+  const one = combine([on('one', seen('a', 5, dayA)), on('two', seen('a', 5, drift))]).accounts[0];
+  assert.equal(one.status, 'ok');
+  assert.deepEqual(one.machines.map(item => item.status), ['ok', 'ok']);
+  assert.deepEqual(combine([on('one', seen('a', 3, dayA), seen('b', 3, drift))]).accounts.map(item => item.status), ['unknown', 'unknown']);
+});
+
 test('the table shows what is left, unknown values and problems', () => {
   const gemini = { provider: 'antigravity', directory: 'default', status: 'ok' as const, checkedAt: '2026-12-22T08:00:00.000Z',
     limits: [{ kind: 'weekly_all', model: 'Gemini', usedPercent: 2.8, resetsAt: dayA }] };

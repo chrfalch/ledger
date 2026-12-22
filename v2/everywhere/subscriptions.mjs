@@ -155,12 +155,15 @@ const minute = 60_000;
 const usable = (entry, now) => Array.isArray(entry.limits) && Date.parse(entry.checkedAt) <= now &&
   entry.limits.every(item => object(item) && (item.resetsAt === null || Date.parse(item.resetsAt) > now));
 
+// The same window can be reported a second apart from one read to the next.
+const sameReset = (a, b) => a === b || Math.abs(Date.parse(a) - Date.parse(b)) <= 2 * minute;
+
 // Two accounts with the same windows and use are one login read twice. Neither can be trusted.
 export function rejectCopies(results) {
   const window = (item, kind) => item.limits?.find(entry => entry.kind === kind && !entry.model);
   const same = (a, b) => ['session', 'weekly_all'].every(kind => {
     const [x, y] = [window(a, kind), window(b, kind)];
-    return x && y && x.resetsAt === y.resetsAt && x.usedPercent !== null && y.usedPercent !== null && Math.abs(x.usedPercent - y.usedPercent) <= 1;
+    return x && y && sameReset(x.resetsAt, y.resetsAt) && x.usedPercent !== null && y.usedPercent !== null && Math.abs(x.usedPercent - y.usedPercent) <= 1;
   }) && window(a, 'weekly_all').resetsAt !== null;
   return results.map(item => {
     if (item.status !== 'ok' || !results.some(other => other.status === 'ok' && other.provider === item.provider &&
@@ -447,9 +450,14 @@ export function combine(machines) {
   const groups = Object.values(Object.groupBy(profiles.filter(item => item.account), item => item.account));
   const accounts = groups.map(items => {
     // One account has one weekly reset. A reading that differs came from another login.
-    const resets = Object.values(Object.groupBy(items.filter(item => item.status === 'ok' && weekly(item)), weekly)).toSorted((a, b) => b.length - a.length);
+    const resets = [];
+    for (const item of items.filter(item => item.status === 'ok' && weekly(item))) {
+      const group = resets.find(([first]) => sameReset(weekly(first), weekly(item)));
+      if (group) group.push(item); else resets.push([item]);
+    }
+    resets.sort((a, b) => b.length - a.length);
     const agreed = resets.length < 2 ? null : resets[0].length > resets[1].length ? weekly(resets[0][0]) : 'none';
-    const checked = items.map(item => !agreed || item.status !== 'ok' || !weekly(item) || weekly(item) === agreed ? item :
+    const checked = items.map(item => !agreed || item.status !== 'ok' || !weekly(item) || sameReset(weekly(item), agreed) ? item :
       { ...item, ...unknown('Its usage differs from this account on other machines, so the login may be wrong. ' + signInHere) });
     const best = newest(checked.filter(item => item.status === 'ok'));
     const old = best ? undefined : newest(checked.flatMap(item => item.lastKnown ?? []));

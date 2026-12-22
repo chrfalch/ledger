@@ -1,4 +1,4 @@
-# Ledger Everywhere 0.38.0
+# Ledger Everywhere 0.38.1
 
 Run `ledger-v2 subscriptions` to see which Claude and Codex accounts are
 signed in on this machine, how much is used and when each login ends. It works
@@ -287,8 +287,8 @@ Use Node 22+ on a trusted operator account with Tailscale access to the
 canvas. From this directory, package the release with
 
 ```sh
-COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.38.0.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs subscriptions.mjs skill/SKILL.md README.md PILOT.md
-shasum -a 256 ledger-everywhere-0.38.0.tgz
+COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.38.1.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs subscriptions.mjs skill/SKILL.md README.md PILOT.md
+shasum -a 256 ledger-everywhere-0.38.1.tgz
 ```
 
 Transfer the archive privately. Compare its SHA-256 with the approved

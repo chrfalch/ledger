@@ -854,8 +854,9 @@ Deliver in this order.
 2. **Observe.** `ledger-v2 subscriptions all` reads the listed machines over
    SSH and shows each account once with its newest reading. It sets aside a
    machine whose weekly reset disagrees. A Keychain-only login can be hidden
-   from SSH and is then unknown. Implemented with fake machines in tests.
-   The run across the real machines is still open.
+   from SSH and is then unknown. Run on all four machines on 2026-12-22.
+   Codex can report the same reset a second apart, so resets within two
+   minutes count as the same.
 3. **Recommend.** Feed fresh evidence to D.18 for a task's requested model.
 4. **Balance.** Reserve and distribute automatically only after the
    readings and worker bindings prove reliable. Keep it disabled until then.
