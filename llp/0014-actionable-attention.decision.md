@@ -40,6 +40,11 @@ A ready step inside a pinned review run belongs to that run's next steps
 and to the round. It carries no badge until it waits for the operator's
 decision or approval. Ready still applies to every other task.
 
+An observation names who acted and which jobs failed, so an agent can tell a
+bot from a reviewer without calling GitHub. It keeps logins, job names and
+links. Comment text, including excerpts, stays on GitHub. A cancelled run
+is not a failure.
+
 ## Lifecycle
 
 Record transitions with the planning write. Existing work starts without

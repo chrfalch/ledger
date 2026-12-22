@@ -4,11 +4,9 @@ import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 import { parseReference } from './reference.js';
 import { reviewStates, type ReviewState, type Observation, type Ref } from './store.js';
+import { authorFields, checkFields, latestFeedback, readChecks, readFeedback } from './evidence.js';
 
-export const authorFields = 'author { login } viewerDidAuthor';
-
-// Query status metadata without bodies. Authors only separate the operator's own
-// activity in memory and are never returned or stored. Inline comments belong to review
+// Query status metadata without bodies. Inline comments belong to review
 // threads and are not part of the PR's top-level issue comments connection.
 const query = `query LedgerFollow($owner:String!, $name:String!, $number:Int!) {
   repository(owner:$owner,name:$name) {
@@ -16,7 +14,7 @@ const query = `query LedgerFollow($owner:String!, $name:String!, $number:Int!) {
     pullRequest(number:$number) {
       number state isDraft headRefOid title baseRefName merged
       ${reviewFields}
-      commits(last:1) { nodes { commit { oid statusCheckRollup { state } } } }
+      commits(last:1) { nodes { commit { oid ${checkFields} } } }
       reviews(first:100) { totalCount nodes { id state updatedAt ${authorFields} } }
       comments(first:100) { totalCount nodes { id updatedAt ${authorFields} } }
       reviewThreads(first:100) { totalCount nodes {
@@ -75,7 +73,8 @@ function digest(value: unknown) {
 export function commentSummary(connection: unknown, own: ReadonlySet<string>) {
   const summary = digest([comments(connection), []]);
   const rest = without(connection, own);
-  return { comments: summary, others: { comments: digest([comments(rest), []]), ...newest(latest(rest)) } };
+  return { comments: summary, others: { comments: digest([comments(rest), []]), ...newest(latest(rest)) },
+    feedback: latestFeedback(readFeedback('comment', (connection as { nodes: unknown[] }).nodes, node => isOwn(node, own))) };
 }
 
 export function reviewSummary(connection: unknown, own: ReadonlySet<string>) {
@@ -89,7 +88,8 @@ export function reviewSummary(connection: unknown, own: ReadonlySet<string>) {
   const nodes = (connection as { nodes: Record<string, unknown>[] }).nodes
     .filter(node => node.state === 'DISMISSED' || !isOwn(node, own));
   return { reviews:digest(reviews), reviewStates:reviews.map(row => JSON.parse(row)[1] as ReviewState),
-    reviewFingerprints:reviews.map(digest), others:{ reviews:digest(read({ totalCount:nodes.length, nodes })) } };
+    reviewFingerprints:reviews.map(digest), others:{ reviews:digest(read({ totalCount:nodes.length, nodes })) },
+    feedback:latestFeedback(readFeedback('review', (connection as { nodes: unknown[] }).nodes, node => isOwn(node, own))) };
 }
 
 export async function readGitHub(ref: ReturnType<typeof parseReference>, run: Runner = gh,
@@ -123,7 +123,8 @@ export async function readGitHub(ref: ReturnType<typeof parseReference>, run: Ru
   requireData(/^[a-f0-9]{40}$/.test(head) && Array.isArray(commits) && commits.length === 1 &&
     commits[0]?.commit?.oid === head);
   const rollup = commits[0].commit.statusCheckRollup;
-  const checks = rollup === null ? 'unknown' : token(rollup?.state);
+  if (rollup !== null) token(rollup?.state);
+  const checks = rollup === null ? { checks: 'unknown' } : readChecks(rollup);
   requireData(pr.isDraft === undefined || typeof pr.isDraft === 'boolean');
   requireData(pr.merged === undefined || pr.merged === (pr.state === 'MERGED'));
   requireData(pr.title === undefined || typeof pr.title === 'string');
@@ -141,12 +142,14 @@ export async function readGitHub(ref: ReturnType<typeof parseReference>, run: Ru
     .map(thread => ({ ...thread, comments: without(thread.comments, own) }))
     .filter(thread => thread.isResolved || thread.comments.nodes.length);
   const rest = without(pr.comments, own);
-  const { others, ...reviews } = reviewSummary(pr.reviews, own);
+  const { others, feedback, ...reviews } = reviewSummary(pr.reviews, own);
+  const mine = (node: unknown) => isOwn(node, own);
+  const inline = (pr.reviewThreads.nodes as { comments: { nodes: unknown[] } }[]).flatMap(thread => thread.comments.nodes);
   return {
     ...(Number.isSafeInteger(repo.databaseId) && repo.databaseId > 0 ? { databaseId: repo.databaseId } : {}),
     ref: { repoId, number: target.number, repo: slug },
     observation: {
-      at, head, state: pr.state.toLowerCase(), checks,
+      at, head, state: pr.state.toLowerCase(), ...checks,
       ...(pr.isDraft !== undefined && { draft: pr.isDraft }),
       ...(pr.merged !== undefined && { merged: pr.merged }),
       ...(pr.title !== undefined && { title: pr.title }),
@@ -156,6 +159,8 @@ export async function readGitHub(ref: ReturnType<typeof parseReference>, run: Ru
       others: { ...others, comments: digest([comments(rest), rows({ totalCount: discussions.length, nodes: discussions },
         n => [n.isResolved, comments(n.comments)])]),
         ...newest([rest, ...discussions.map(thread => thread.comments)].flatMap(latest)) },
+      feedback: { reviews: feedback, comments: latestFeedback([
+        ...readFeedback('comment', pr.comments.nodes, mine), ...readFeedback('inline', inline, mine)]) },
     },
   };
 }

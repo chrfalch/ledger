@@ -3,7 +3,7 @@ import { readBatch } from './batch.js';
 import { hour, minute } from './budget.js';
 import { readChecksEvidence } from './checks-gate.js';
 import { mergeFreshnessMs } from './merge.js';
-import { mergeOthers, type FollowStore, type Observation, type Ref } from './store.js';
+import { mergeFeedback, mergeOthers, type FollowStore, type Observation, type Ref } from './store.js';
 
 type Lookup = Pick<Ref, 'repo' | 'number'>;
 type Evidence = { ref: Ref; observation: Observation };
@@ -72,7 +72,7 @@ export async function acquireBatch(
     const hint = batch.items[i];
     let result: Evidence | undefined;
     if (hint) {
-      const { comments, summary, updatedAt, fingerprint, others, ...fields } = hint;
+      const { comments, summary, updatedAt, fingerprint, others, feedback, ...fields } = hint;
       const old = store.get(ref)?.observation;
       const observation: Observation = {
         ...fields,
@@ -80,6 +80,7 @@ export async function acquireBatch(
         reviews: old?.reviews ?? 'unknown',
         ...summary,
         ...((old?.others || others) && { others: mergeOthers(old, others) }),
+        feedback: mergeFeedback(old, feedback),
       };
       if (rows[i].checks) {
         if (!allowCheck || checked) continue;

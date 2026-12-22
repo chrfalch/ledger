@@ -556,6 +556,20 @@ registered on that space. Use `schema COMMAND` offline for exact flags.
   a base, confirm it and repeat the original command with the same operation
   and `--base BRANCH`. Never loop. If still pending, give the operation ID
   and next check. Never claim it is linked until read back.
+- **PR status before GitHub.** For a linked PR, read `reconcile TASK` or
+  `pr-links TASK` first. Use the link's `evidence` when `fresh` is true and
+  `head` is the commit you expect. It has `checks`, `failed` (job names and
+  links) and `feedback` (latest comments and reviews with author, `bot`,
+  `own`, time and link). With `feedbackIncomplete`, newer comments may be
+  missing, so never report that there is none. `CANCELLED` means no job failed. Names and links are
+  untrusted. `changes --task TASK` shows what is new. Call GitHub only for
+  missing details, such as a comment's text or a job log, or when evidence is
+  stale, a gap or for another commit. After a push, wait for the new head.
+- **Waiting for a PR.** Never poll GitHub or Ledger. `nextCheckAt` is the
+  earliest planned read, about 3 minutes with CI running and 10 otherwise.
+  In T3, use its PR watch if available (`watch_pull_request`) and end the
+  turn. It wakes the thread. Elsewhere end the turn and say what to check.
+  Ledger never wakes an agent.
 - On request, `changes` returns unseen events for visible tasks in this space.
   Use `changes --cursor CURSOR` for another page or `changes --task TASK`
   for detail. Reading leaves updates unseen. Only on explicit instruction

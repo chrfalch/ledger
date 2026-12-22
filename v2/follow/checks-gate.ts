@@ -132,7 +132,7 @@ export function evaluateChecks(record: Followed | undefined, expected: Key & { b
   if (!snapshot.fresh || !validChecksEvidence(e) || e.repoId !== expected.repoId || e.number !== expected.number ||
       e.base !== expected.base || e.base !== snapshot.base || e.head !== snapshot.head || e.at !== snapshot.observedAt)
     return { ...snapshot, outcome: 'unknown', reason: 'Refresh required checks and target policy on the current head' };
-  if (e.required.includes('failed')) return { ...snapshot, outcome: 'blocked', reason: 'Required check failed' };
+  if (e.required.includes('failed')) return { ...snapshot, outcome: 'blocked', reason: 'Required check failed or was cancelled' };
   if (e.required.includes('missing')) return { ...snapshot, outcome: 'waiting', reason: 'Required check has not reported' };
   if (e.required.includes('pending')) return { ...snapshot, outcome: 'waiting', reason: 'Required checks pending' };
   return { ...snapshot, outcome: 'satisfied', reason: 'Required checks passed on the current head' };

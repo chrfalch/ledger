@@ -45,8 +45,8 @@ test('one call for 25 PRs, bound variables, stable identities, rate metadata and
     calls++;
     assert.deepEqual(args.slice(0, 4), ['api', 'graphql', '--hostname', 'github.com']);
     assert.match(args[5], /r24: repository/);
-    // Only the login is read, to recognise the operator's own activity.
-    assert.doesNotMatch(args[5].replaceAll('author { login } viewerDidAuthor', ''), /team|mutation|author|email|body/i);
+    // Only the login, account type and link are read.
+    assert.doesNotMatch(args[5].replaceAll('author { __typename login } viewerDidAuthor url', ''), /team|mutation|author|email|body/i);
     assert.ok(args.includes('number24=25'));
     return JSON.stringify({
       data: {

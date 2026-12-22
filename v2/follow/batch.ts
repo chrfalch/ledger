@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { authorFields, commentSummary, gh, reviewSummary } from './github.js';
+import { authorFields, checkFields, readChecks, type Failed, type FeedbackRead } from './evidence.js';
+import { commentSummary, gh, reviewSummary } from './github.js';
 import { parseReference } from './reference.js';
 import { parseReviewEvidence, reviewFields, type ReviewEvidence } from './review-gate.js';
 import type { Ref, Observation } from './store.js';
@@ -14,12 +15,14 @@ export type Hint = {
   merged: boolean;
   title: string;
   checks: string;
+  failed?: Failed;
   comments?: string;
   updatedAt: string;
   fingerprint: string;
   reviewEvidence?: ReviewEvidence;
-  summary?: Omit<ReturnType<typeof reviewSummary>, 'others'>;
+  summary?: Omit<ReturnType<typeof reviewSummary>, 'others' | 'feedback'>;
   others?: Observation['others'];
+  feedback?: FeedbackRead;
 };
 type Batch = { items: (Hint | null)[]; remaining?: number; resetAt?: number };
 
@@ -28,7 +31,7 @@ const fields = (i: number) => `
   pullRequest(number: $number${i}) {
     number state isDraft headRefOid baseRefName merged title updatedAt
     ${reviewFields.replace('submittedAt', `submittedAt updatedAt ${authorFields}`)}
-    commits(last: 1) { nodes { commit { oid statusCheckRollup { state } } } }
+    commits(last: 1) { nodes { commit { oid ${checkFields} } } }
     comments(first:10) { totalCount nodes { id updatedAt ${authorFields} } }
     reviewThreads { totalCount }
   }`;
@@ -100,6 +103,7 @@ function decode(ref: Ref, data: unknown, at: number, own: ReadonlySet<string>): 
   if (rollup !== null && !['EXPECTED', 'ERROR', 'FAILURE', 'PENDING', 'SUCCESS'].includes(rollup?.state))
     return null;
   const reviewEvidence = parseReviewEvidence(pr, pr.headRefOid);
+  const { checks, failed } = rollup ? readChecks(rollup) : { checks: 'unknown' };
   const hint = {
     head: pr.headRefOid,
     state: pr.state.toLowerCase() as Hint['state'],
@@ -107,7 +111,7 @@ function decode(ref: Ref, data: unknown, at: number, own: ReadonlySet<string>): 
     base: pr.baseRefName,
     merged: pr.merged,
     title: pr.title,
-    checks: rollup?.state ?? 'unknown',
+    checks,
     updatedAt: pr.updatedAt,
   };
   const fingerprint = createHash('sha256')
@@ -119,7 +123,7 @@ function decode(ref: Ref, data: unknown, at: number, own: ReadonlySet<string>): 
         pr.gateReviews.totalCount,
         // A renamed or deleted author is not a change to the review.
         pr.gateReviews.nodes
-          .map((node) => JSON.stringify({ ...(node as object), author: undefined, viewerDidAuthor: undefined }))
+          .map((node) => JSON.stringify({ ...(node as object), author: undefined, viewerDidAuthor: undefined, url: undefined }))
           .sort(),
         pr.reviewThreads.totalCount,
       ]),
@@ -127,9 +131,10 @@ function decode(ref: Ref, data: unknown, at: number, own: ReadonlySet<string>): 
     .digest('hex');
   let summary;
   let others: Observation['others'];
+  const feedback: FeedbackRead = {};
   if (pr.gateReviews.totalCount <= 100) {
     try {
-      ({ others, ...summary } = reviewSummary(pr.gateReviews, own));
+      ({ others, feedback: feedback.reviews, ...summary } = reviewSummary(pr.gateReviews, own));
     } catch {
       return null;
     }
@@ -140,11 +145,12 @@ function decode(ref: Ref, data: unknown, at: number, own: ReadonlySet<string>): 
       const read = commentSummary({ ...pr.comments, nodes: pr.comments.nodes ?? [] }, own);
       comments = read.comments;
       others = { ...others, ...read.others };
+      feedback.comments = read.feedback;
     } catch {
       /* Request details separately when the comment page is incomplete. */
     }
   }
-  return { at, ...hint, comments, fingerprint, summary, others, ...(reviewEvidence && { reviewEvidence }) };
+  return { at, ...hint, ...(failed && { failed }), comments, fingerprint, summary, others, feedback, ...(reviewEvidence && { reviewEvidence }) };
 }
 
 export async function readBatch(refs: Ref[], run = gh, discover?: (i:number, repoId:string)=>void,

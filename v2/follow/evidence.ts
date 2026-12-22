@@ -1,0 +1,99 @@
+import { reviewStates, type ReviewState } from './store.js';
+
+// What an agent needs to answer "is CI green, and who said something new?"
+// without a GitHub call. Names, logins and links only. Never bodies or excerpts.
+export type Failed = { count: number; jobs: { name: string; url?: string }[] };
+export type Feedback = {
+  kind: 'comment' | 'review' | 'inline'; at: number; author: string | null; bot: boolean;
+  own?: true; state?: ReviewState; url?: string;
+};
+export type FeedbackRead = { comments?: Feedback[]; reviews?: Feedback[] };
+export const evidenceLimit = 10;
+
+export const authorFields = 'author { __typename login } viewerDidAuthor url';
+export const checkFields = `statusCheckRollup { state contexts(first:100) {
+  checkRunCountsByState { state count } statusContextCountsByState { state count }
+  nodes { __typename ... on CheckRun { name conclusion detailsUrl } ... on StatusContext { context state targetUrl } }
+} }`;
+
+const failing = ['FAILURE', 'TIMED_OUT', 'STARTUP_FAILURE', 'ACTION_REQUIRED', 'ERROR'];
+const waiting = ['IN_PROGRESS', 'QUEUED', 'PENDING', 'WAITING', 'EXPECTED'];
+const settled = ['SUCCESS', 'NEUTRAL', 'SKIPPED'];
+
+function link(value: unknown) {
+  return typeof value === 'string' && value.length <= 500 && /^https:\/\/[!-~]+$/.test(value) ? { url: value } : {};
+}
+function label(value: unknown) {
+  return typeof value === 'string' ? value.replace(/[\p{C}\s]+/gu, ' ').trim().slice(0, 120) || 'Unnamed job' : 'Unnamed job';
+}
+
+// GitHub reports a cancelled job as a failed rollup. Relabel it only when the
+// counts are complete and nothing failed. Required checks still treat it as failed.
+export function readChecks(rollup: unknown): { checks: string; failed?: Failed } {
+  const { state, contexts } = rollup as { state: string; contexts?: Record<string, unknown> | null };
+  const counts = [contexts?.checkRunCountsByState, contexts?.statusContextCountsByState];
+  if (!counts.some(Array.isArray)) return { checks: state };
+  let failed = 0, pending = 0, cancelled = 0, unknown = false;
+  for (const entry of counts.flatMap(list => Array.isArray(list) ? list : [])) {
+    const count = entry?.count;
+    if (!Number.isSafeInteger(count) || count < 0) return { checks: state };
+    if (!count) continue;
+    if (failing.includes(entry.state)) failed += count;
+    else if (waiting.includes(entry.state)) pending += count;
+    else if (entry.state === 'CANCELLED') cancelled += count;
+    else if (!settled.includes(entry.state)) unknown = true;
+  }
+  if (failed && state !== 'SUCCESS') {
+    const nodes = Array.isArray(contexts?.nodes) ? contexts.nodes : [];
+    const jobs = nodes.filter(node => failing.includes(node?.conclusion ?? node?.state)).slice(0, evidenceLimit)
+      .map(node => ({ name: label(node.name ?? node.context), ...link(node.detailsUrl ?? node.targetUrl) }));
+    return { checks: state, failed: { count: failed, jobs } };
+  }
+  if (['FAILURE', 'ERROR'].includes(state) && cancelled && !unknown)
+    return { checks: pending ? 'PENDING' : 'CANCELLED' };
+  return { checks: state };
+}
+
+// Some bots, such as expo-bot, are ordinary user accounts. Recognise those by name.
+export function readFeedback(kind: Feedback['kind'], nodes: unknown[], isOwn: (node: unknown) => boolean): Feedback[] {
+  return (nodes as { updatedAt?: unknown; state?: unknown; url?: unknown; author?: { __typename?: unknown; login?: unknown } | null }[])
+    .flatMap(node => {
+      const at = Date.parse(String(node.updatedAt));
+      if (!Number.isSafeInteger(at) || at < 0 || (kind === 'review' && node.state === 'PENDING')) return [];
+      const login = node.author?.login;
+      const author = typeof login === 'string' && /^[\w-]{1,64}(\[bot\])?$/.test(login) ? login : null;
+      return [{ kind, at, author, bot: node.author?.__typename === 'Bot' || /(^|[-_])bot$|\[bot\]$/i.test(author ?? ''),
+        ...(isOwn(node) && { own: true as const }),
+        ...(kind === 'review' && { state: node.state as ReviewState }), ...link(node.url) }];
+    });
+}
+export function latestFeedback(items: Feedback[], limit = evidenceLimit) {
+  return [...items].sort((a, b) => b.at - a.at).slice(0, limit);
+}
+
+// Items that appeared or changed since the previous read of the same list. An
+// older item that moves into the window after a deletion is not new.
+export function newFeedback(old: FeedbackRead | undefined, next: FeedbackRead | undefined, since: number): Feedback[] {
+  const identity = (item: Feedback) => JSON.stringify([item.kind, item.url, item.at, item.author, item.state]);
+  return latestFeedback((['comments', 'reviews'] as const).flatMap(list => {
+    const before = old?.[list];
+    const seen = new Set(before?.map(identity));
+    const from = before ? Math.max(-1, ...before.map(item => item.at)) : Math.floor(since / 1000) * 1000;
+    return (next?.[list] ?? []).filter(item => item.at >= from && !seen.has(identity(item)));
+  }));
+}
+
+const natural = (value: unknown) => Number.isSafeInteger(value) && (value as number) >= 0;
+const validLink = (url: unknown) => url === undefined || 'url' in link(url);
+export function validFailed(value: unknown): value is Failed {
+  const { count, jobs } = (value ?? {}) as Failed;
+  return natural(count) && count > 0 && Array.isArray(jobs) && jobs.length <= evidenceLimit &&
+    jobs.every(job => typeof job?.name === 'string' && !!job.name && job.name.length <= 120 && validLink(job.url));
+}
+export function validFeedback(value: unknown): value is FeedbackRead {
+  return !!value && typeof value === 'object' && Object.entries(value).every(([list, items]) =>
+    ['comments', 'reviews'].includes(list) && (items === undefined || (Array.isArray(items) && items.length <= evidenceLimit &&
+      items.every((item: Feedback) => ['comment', 'review', 'inline'].includes(item?.kind) && natural(item.at) &&
+        typeof item.bot === 'boolean' && (item.author === null || typeof item.author === 'string') &&
+        (item.state === undefined || reviewStates.includes(item.state)) && validLink(item.url)))));
+}

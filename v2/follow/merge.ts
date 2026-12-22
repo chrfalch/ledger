@@ -1,3 +1,4 @@
+import { latestFeedback, type Failed, type Feedback } from './evidence.js';
 import { parseReference } from './reference.js';
 import type { FollowStore, Followed, Key, Ref } from './store.js';
 
@@ -7,12 +8,17 @@ export type PrSnapshot = {
   state: 'open' | 'draft' | 'closed' | 'merged' | 'unknown';
   title?: string; checks?: string; reviews?: string; observedAt?: number;
   fresh: boolean; head?: string; base?: string;
+  // The earliest planned read. Budget limits and outages can delay it.
+  nextCheckAt?: number;
+  // feedbackIncomplete: newer comments may exist that Ledger has not read yet.
+  failed?: Failed; feedback?: Feedback[]; feedbackIncomplete?: true;
 };
 
 export function prSnapshot(record: Followed | undefined, now = Date.now()): PrSnapshot {
   const o = record?.observation;
   if (!record?.active || !o) return { state: 'unknown', fresh: false };
-  const info = { observedAt: o.at, head: o.head, base: o.base, title: o.title };
+  const info = { observedAt: o.at, head: o.head, base: o.base, title: o.title,
+    ...(o.nextCheckAt !== undefined && { nextCheckAt: o.nextCheckAt }) };
   // Pre-upgrade records lack the base and explicit merged flag. Preserve
   // display context but withhold outcomes until a complete check arrives.
   if (record.gapAt !== null || !Number.isSafeInteger(now) || !Number.isSafeInteger(o.at) ||
@@ -22,9 +28,12 @@ export function prSnapshot(record: Followed | undefined, now = Date.now()): PrSn
       !['open', 'closed', 'merged'].includes(o.state)) {
     return { ...info, state: 'unknown', fresh: false };
   }
+  const feedback = latestFeedback([...(o.feedback?.comments ?? []), ...(o.feedback?.reviews ?? [])], 5);
   const count = o.reviewStates?.length;
   return { ...info, state: o.state === 'open' && o.draft ? 'draft' : o.state, fresh: true,
-    checks: o.checks, reviews: count === undefined ? undefined : count + (count === 1 ? ' review' : ' reviews') };
+    checks: o.checks, reviews: count === undefined ? undefined : count + (count === 1 ? ' review' : ' reviews'),
+    ...(o.failed && { failed: o.failed }), ...(feedback.length && { feedback }),
+    ...((o.commentsDue || !o.feedback?.comments || !o.feedback.reviews) && { feedbackIncomplete: true as const }) };
 }
 
 // Tracking accepts a complete observation of any age. Delivery never does.

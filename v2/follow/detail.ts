@@ -2,6 +2,7 @@ import type { PrLink } from '../core/pr-requirements.js';
 import { evaluateDelivery } from '../core/pr-delivery.js';
 import { createHash } from 'node:crypto';
 import type { SQLOutputValue } from 'node:sqlite';
+import type { Failed, Feedback } from './evidence.js';
 import { parseReference } from './reference.js';
 import type { Followed, Observation } from './store.js';
 import type { Notice } from './work.js';
@@ -10,7 +11,7 @@ export type PullReference = { label: string; state?: Observation['state']; draft
 export type Detail = PullReference & {
   quiet?: boolean; issue?: boolean; deliveryReason?: string; text: string; url?: string; kind?: Notice['kind'] | 'blocked' | 'decision' | 'observe' | 'gap' | 'reconnect';
   observedAt?: number; answered?: boolean; handled?: boolean; head?: string; checks?: string;
-  changes?: string[]; reviewStates?: string[];
+  changes?: string[]; reviewStates?: string[]; failed?: Failed; feedback?: Feedback[];
 };
 export type EventRef = { source: 'pr' | 'work'; cursor: number };
 export type Projected = EventRef & { digest: string; detail: Detail };
@@ -57,12 +58,14 @@ export function pullDetail(n: Record<string, SQLOutputValue>, links: PrLink[] = 
     l.pr.repoId === r.repoId && l.pr.number === r.number && Number(n.cursor) > (l.afterCursor ?? 0))
     .map(l => l.condition + ' · ' + evaluateDelivery(l, r, r.gapAt ?? o?.at ?? 0).reason);
   const deliveryReason = [...new Set(reasons)].join(' · ');
-  const text = [deliveryReason, change, o?.state, o?.head.slice(0,8), o && 'Checks ' + o.checks].filter(Boolean).join(' · ');
+  const authors = [...new Set(r.feedback?.map(f => (f.author ?? 'unknown author') + (f.bot ? ' (bot)' : '')))].join(', ');
+  const text = [deliveryReason, change + (authors && ' by ' + authors), o?.state, o?.head.slice(0,8), o && 'Checks ' + o.checks].filter(Boolean).join(' · ');
   const reviewStates = !r.changes && kind !== 'gap' ? o?.reviewStates : r.changedReviews;
   return { source: 'pr', cursor: Number(n.cursor), digest: fingerprint(kind, n.body),
     detail: { label, kind, text, ...(deliveryReason && { deliveryReason }), url: parseReference(label).url,
       ...((r.gapAt ?? o?.at) !== undefined && { observedAt: r.gapAt ?? o?.at }),
       ...(o && { state: o.state, head: o.head.slice(0,8), checks: o.checks,
         ...(o.draft !== undefined && { draft: o.draft }) }),
-      ...(r.changes && { changes: r.changes }), ...(reviewStates && { reviewStates }) } };
+      ...(r.changes && { changes: r.changes }), ...(reviewStates && { reviewStates }),
+      ...(o?.failed && { failed: o.failed }), ...(r.feedback && { feedback: r.feedback }) } };
 }

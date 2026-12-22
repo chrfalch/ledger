@@ -1,5 +1,6 @@
 import { validReviewEvidence, type ReviewEvidence } from './review-gate.js';
 import { validChecksEvidence, type ChecksEvidence } from './checks-gate.js';
+import { newFeedback, validFailed, validFeedback, type Failed, type FeedbackRead, type Feedback } from './evidence.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { parseReference } from './reference.js';
 
@@ -23,12 +24,20 @@ export type Observation = {
   others?: { comments?: string; reviews?: string; at?: number };
   // When the first observation could not read comments, the time it was made.
   commentsSince?: number;
+  // Failing jobs, and the latest comments and reviews by author and link.
+  failed?: Failed;
+  feedback?: FeedbackRead;
+  // A longer discussion changed and its separate read is still to come.
+  commentsDue?: true;
+  // The earliest time the host observer plans to read this PR again.
+  nextCheckAt?: number;
 };
 export type Followed = Ref & {
   own?: boolean;
   reopened?: boolean;
   changes?: string[];
   changedReviews?: ReviewState[];
+  feedback?: Feedback[];
   standalone: boolean; tasks: string[]; active: boolean;
   observation: Observation | null; gapAt: number | null;
 };
@@ -59,11 +68,17 @@ function ownActivity(old: Observation, next: Observation, changes: string[]) {
     old[key] !== next[key] && old.others?.[key] !== undefined && old.others[key] === next.others?.[key]);
 }
 
+// Earlier versions stored a cancelled run as a failure without naming a job.
+function relabelled(old: Observation, next: Observation) {
+  return old.head === next.head && !old.failed && ['FAILURE', 'ERROR'].includes(old.checks) && next.checks === 'CANCELLED';
+}
+
 // Enrich a pre-upgrade snapshot silently. Only compare draft flags known on both reads.
 function differences(old: Observation, next: Observation) {
   const changes: string[] = (['head', 'state', 'checks', 'reviews', 'comments'] as const).filter(key =>
     old[key] !== next[key] || (key === 'state' && old.draft !== undefined && next.draft !== undefined &&
-      old.draft !== next.draft)).filter(key => key !== 'comments' || !baseline(old, next));
+      old.draft !== next.draft)).filter(key =>
+    key === 'comments' ? !baseline(old, next) : key !== 'checks' || !relabelled(old, next));
   if (old.base !== undefined && next.base !== undefined && old.base !== next.base) changes.push('base');
   if (!changes.includes('checks') &&
       JSON.stringify(old.checksEvidence?.required) !== JSON.stringify(next.checksEvidence?.required)) changes.push('checks');
@@ -78,6 +93,11 @@ export function mergeOthers(old: Observation | null | undefined, next: Observati
   return next?.comments === undefined
     ? { ...old?.others, ...(next?.reviews !== undefined && { reviews: next.reviews }) }
     : { reviews: old?.others?.reviews, ...next };
+}
+
+// A batch reads only the lists it could complete. Keep the others.
+export function mergeFeedback(old: Observation | null | undefined, next: FeedbackRead = {}): FeedbackRead {
+  return { ...old?.feedback, ...(next.comments && { comments: next.comments }), ...(next.reviews && { reviews: next.reviews }) };
 }
 
 // The change cursor is also the inbox identity, even for a PR linked to multiple tasks.
@@ -183,8 +203,12 @@ export class FollowStore {
           const current = next?.reviewFingerprints;
           const changedReviews = changes?.includes('reviews') && previous && current
             ? next?.reviewStates?.filter((_, i) => !previous.includes(current[i])) : undefined;
+          // Name what this event added. The rolling lists stay on the PR itself.
+          const added = old && next && changes?.some(key => key === 'comments' || key === 'reviews')
+            ? newFeedback(old.feedback, next.feedback, old.at) : [];
+          const observation = next && { ...next, feedback: undefined, commentsDue: undefined, nextCheckAt: undefined };
           this.db.prepare('INSERT INTO github_changes(kind,body) VALUES (?,?)')
-            .run(kind, JSON.stringify({ ...record, changes, changedReviews,
+            .run(kind, JSON.stringify({ ...record, observation, changes, changedReviews, ...(added.length && { feedback: added }),
               ...(kind === 'observe' && old && next && changes && ownActivity(old, next, changes) && { own: true }),
               ...(old?.state === 'closed' && next?.state === 'open' && { reopened: true }) }));
         }
@@ -260,6 +284,10 @@ export class FollowStore {
         value !== undefined && (key === 'at' ? !natural(value as number) :
           !['comments', 'reviews'].includes(key) || typeof value !== 'string' || !/^[a-f0-9]{64}$/.test(value)))))
       throw Error('Invalid PR metadata');
+    if ((input.failed !== undefined && !validFailed(input.failed)) ||
+        (input.feedback !== undefined && !validFeedback(input.feedback)) ||
+        (input.nextCheckAt !== undefined && !natural(input.nextCheckAt)))
+      throw Error('Invalid PR metadata');
     if (!natural(at) || !['open', 'closed', 'merged'].includes(state) ||
         ![head, checks, reviews, comments].every(s => typeof s === 'string' && /^[!-~]{1,256}$/.test(s)))
       throw Error('Invalid PR observation');
@@ -283,6 +311,10 @@ export class FollowStore {
       if (states) next.reviewStates = states;
       if (prints) next.reviewFingerprints = prints;
       if (others) next.others = others;
+      if (input.failed) next.failed = input.failed;
+      if (input.feedback) next.feedback = input.feedback;
+      if (input.commentsDue) next.commentsDue = true;
+      if (input.nextCheckAt !== undefined) next.nextCheckAt = input.nextCheckAt;
       if (comments === 'unknown') {
         const since = old ? old.commentsSince : at;
         if (since !== undefined) next.commentsSince = since;

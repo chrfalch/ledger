@@ -8,6 +8,7 @@ import { PlanningStore } from '../core/planning.js';
 import { changes } from '../server/changes.js';
 import { openFixture } from '../server/fixture.js';
 import { minute } from './budget.js';
+import { prSnapshot } from './merge.js';
 import { issueEdit } from './issues.js';
 import { tick } from './observer.js';
 import { recent } from './recent.js';
@@ -90,6 +91,10 @@ test('the first complete comment read is a baseline, not a change', async (t) =>
   f.seen();
   await f.poll();
   assert.notEqual(f.follow.list()[0].observation!.comments, 'unknown');
+  const first = f.follow.list()[0];
+  assert.equal(first.observation!.nextCheckAt, Date.now() + 10 * minute);
+  assert.equal(prSnapshot(first).feedbackIncomplete, undefined);
+  assert.deepEqual(prSnapshot(first).feedback!.map((item) => item.kind).sort(), ['comment', 'inline']);
   assert.deepEqual(f.texts().filter((text) => text.includes('comments')), []);
 });
 
@@ -147,7 +152,8 @@ test('comments and reviews by the operator or the host account are quiet and kep
   assert.ok(f.queries.every((q) => !/body/.test(q)));
   assert.equal(f.queries.length, 7);
   const stored = JSON.stringify(f.db.prepare('SELECT body FROM github_changes').all());
-  assert.doesNotMatch(stored, /operator|stranger|robot/i);
+  // Events name the author. The queries above never ask for the text.
+  assert.match(stored, /"author\\":\\"stranger\\"/);
 });
 
 test('own inline replies are quiet, a resolved thread is not', async (t) => {

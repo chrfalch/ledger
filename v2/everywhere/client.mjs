@@ -1186,7 +1186,7 @@ export function schema(args = []) {
         pending:'Run link-status OPERATION after the next observer tick to finish a pending edit. For a pending base, repeat link-pr with the same --operation and --base BRANCH. Preview never queues a read.'}),
       ...(['link-pr','link-status'].includes(command) && {wait:'--wait retries link-status once after 65 seconds if evidence is pending. It can commit the original edit. No --dry-run. A pending result still needs follow-up. Confirm any proposed base explicitly.'}),
       ...(command==='link-pr' && {delivery:'--delivery defaults to merge. --track adds no requirement.'}),
-      ...(command==='changes' && {read:'Up to 20 actionable updates. Pass cursor to continue. Task transitions can resolve attention. Use mark-seen only with approval and the displayed task and through token.'}),
+      ...(command==='changes' && {read:'Up to 20 actionable updates. Pass cursor to continue. Task transitions can resolve attention. Use mark-seen only with approval and the displayed task and through token. feedback names who commented or reviewed, bot or human, with a link. failed names failing jobs. For current PR status read evidence in reconcile TASK or pr-links TASK before GitHub.'}),
       ...(command==='link-status' && {effect:'Reauthorizes and completes a pending registration if evidence is ready.'})};
   }
   if (args.length === 1 && command === 'stage-v1') return {

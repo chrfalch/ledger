@@ -3,7 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { existsSync, renameSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { FollowStore, mergeOthers, type Observation } from './store.js';
+import { FollowStore, mergeFeedback, mergeOthers, type Observation } from './store.js';
 import { observeIssues } from './issues-observer.js';
 import { readBatch } from './batch.js';
 import { gh, readGitHub } from './github.js';
@@ -80,7 +80,7 @@ export async function tick(planning: string, inbox: string, execute = gh) {
             failed = true;
             continue;
           }
-          const { updatedAt, comments, fingerprint, summary, others, ...fields } = hint;
+          const { updatedAt, comments, fingerprint, summary, others, feedback, ...fields } = hint;
           // Only comments need a full observation. Review and CI metadata come
           // directly from this read. Never re-date prior required-check evidence.
           let next: Observation = {
@@ -89,12 +89,14 @@ export async function tick(planning: string, inbox: string, execute = gh) {
             reviews: old?.reviews ?? 'unknown',
             ...summary,
             ...((old?.others || others) && { others: mergeOthers(old, others) }),
+            feedback: mergeFeedback(old, feedback),
           };
           if (comments) delete slot.detailDue;
           else if (
             pending ||
             slot.fingerprint !== fingerprint ||
             !slot.detailed ||
+            !old?.feedback?.comments ||
             began - slot.detailed >= 24 * hour
           )
             slot.detailDue ??= began;
@@ -129,11 +131,13 @@ export async function tick(planning: string, inbox: string, execute = gh) {
             }
           }
           if (!store.get(r)?.active) continue;
+          const interval = delay(target, next);
+          slot.next = began + (Number.isFinite(interval) ? interval : 10 * minute);
+          if (Number.isFinite(interval)) next.nextCheckAt = slot.next;
+          if (slot.detailDue !== undefined) next.commentsDue = true;
           store.observe(r, next);
           slot.fingerprint = fingerprint;
           slot.failures = 0;
-          const interval = delay(target, next);
-          slot.next = began + (Number.isFinite(interval) ? interval : 10 * minute);
           if (pending) finishRefresh(db, r, pending.requestedAt);
         }
         persist();

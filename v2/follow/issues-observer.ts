@@ -2,7 +2,8 @@ import type { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import { hasIssues, type IssueSnapshot } from './issues.js';
 import { minute, type limitedRunner } from './budget.js';
-import { authorFields, isOwn, type gh } from './github.js';
+import { authorFields } from './evidence.js';
+import { isOwn, type gh } from './github.js';
 
 type Source = {
   repo: string;

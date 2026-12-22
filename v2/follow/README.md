@@ -26,9 +26,20 @@ comments, review threads and comments per thread, a 2 MiB response and a
 
 Observations include the draft flag when available and one GitHub state per
 review. Reviews are ordered by identifier for stable comparisons. Only their
-states, fingerprints and current-head submission timestamps persist, without raw review IDs, authors or bodies.
-Each read also returns comment and review authors, which stay in memory.
-Only a digest of the items by other people is kept.
+states, fingerprints and current-head submission timestamps persist, without raw review IDs or bodies.
+`feedback` keeps the latest ten comments and ten reviews with author, time
+and link, and whether the author is a bot or the operator. A bot is a GitHub
+app, or an account named like `expo-bot`. Text is never requested or stored,
+not even an excerpt. Read it from the link. `feedbackIncomplete` marks a PR
+whose longer discussion is still waiting for its separate read. A digest of the items by other
+people separates the operator's own activity.
+
+`checks` is GitHub's rollup with one correction. GitHub reports a cancelled
+job as a failure. When nothing failed, Ledger reports `CANCELLED`, or
+`PENDING` while other jobs run. `failed` has the number of failing jobs and
+up to ten names and links, also while other jobs still run. A cancelled
+required check still blocks delivery. Relabelling a failure stored before
+this version is not reported as a change.
 Each review change lists the states of added or edited reviews in
 `changedReviews`. An empty list means removals only. Older snapshots lack this
 detail, so the first read after upgrading establishes a baseline without
@@ -230,7 +241,8 @@ followed identities qualify. A placed nonterminal task or a standalone
 follow keeps observation active. Archived, abandoned, deferred and verified
 placements release capacity. Standalone merged PRs retire, closed standalone
 PRs slow to six hours. Open pending CI targets three minutes, other active
-PRs ten. Capacity and outages can extend these intervals. The canvas uses
+PRs ten. `nextCheckAt` in the evidence is the earliest planned read. Capacity and
+outages can extend these intervals. The canvas uses
 the local journal even with multiple tabs open. Its refresh button queues
 one request per linked identity with a minute cooldown.
 
