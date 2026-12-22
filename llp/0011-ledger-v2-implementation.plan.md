@@ -645,12 +645,15 @@ is unresolved or candidates conflict. Test cancellation, duplicate workers,
 restart and explicit re-request. Require a separate, version-bound save
 decision. Teaching a requested edit directly remains available through C.9.
 
-**C.8.5 follow-through.** Fresh Codex and Claude sessions recalled the rule.
-Antigravity recall is quota-blocked. Disposable conflict, cancellation and
-rollback passed. Check actual phone readability and dismissal during a
-genuine decision. Exercise an agent without a widget and verify one numbered
-question. A phone-width browser test or installed file alone cannot pass
-these checks.
+**C.8.5 qualification · 22 December 2026.** Fresh Codex, Claude and
+Antigravity sessions recalled the rule outside Ledger. On the MacBook,
+Gemini Neon recalled the question format, discussion and consent rules
+from startup context in React Native without reading Ledger. In an empty
+directory, Claude Opus 5.6 with no tools asked one numbered CSV/PDF
+question and recommended CSV first for spreadsheet editing. All 14
+preference tests passed, including conflict, cancellation and rollback.
+The operator confirmed that the T3 question was readable on their phone
+and could be dismissed without submitting an answer.
 
 #### C.11 · Learned operator and workflow preferences
 
