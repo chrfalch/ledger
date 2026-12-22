@@ -18,8 +18,14 @@ export type Observation = {
   reviewFingerprints?: string[];
   at: number; head: string; state: 'open' | 'closed' | 'merged';
   checks: string; reviews: string; comments: string;
+  // Digests without the operator's own items, and the latest time in the
+  // remaining comments. Absent when authorship was not read.
+  others?: { comments?: string; reviews?: string; at?: number };
+  // When the first observation could not read comments, the time it was made.
+  commentsSince?: number;
 };
 export type Followed = Ref & {
+  own?: boolean;
   reopened?: boolean;
   changes?: string[];
   changedReviews?: ReviewState[];
@@ -38,17 +44,40 @@ function keyOf({ repoId, number }: Key) {
 }
 function decode(body: unknown): Followed { return JSON.parse(String(body)); }
 
+// The first complete comment read is the baseline for a PR whose comments were
+// never read, unless someone else commented after it was first observed.
+// GitHub times have whole seconds. A tie stays news.
+function baseline(old: Observation, next: Observation) {
+  return old.comments === 'unknown' && old.commentsSince !== undefined && next.others?.comments !== undefined &&
+    (next.others.at ?? -1) < Math.floor(old.commentsSince / 1000) * 1000;
+}
+
+// Only comments and reviews by the operator changed. A changed decision without
+// a changed review, such as a dismissal policy, was not caused by them.
+function ownActivity(old: Observation, next: Observation, changes: string[]) {
+  return changes.length > 0 && changes.every(key => (key === 'comments' || key === 'reviews') &&
+    old[key] !== next[key] && old.others?.[key] !== undefined && old.others[key] === next.others?.[key]);
+}
+
 // Enrich a pre-upgrade snapshot silently. Only compare draft flags known on both reads.
 function differences(old: Observation, next: Observation) {
   const changes: string[] = (['head', 'state', 'checks', 'reviews', 'comments'] as const).filter(key =>
     old[key] !== next[key] || (key === 'state' && old.draft !== undefined && next.draft !== undefined &&
-      old.draft !== next.draft));
+      old.draft !== next.draft)).filter(key => key !== 'comments' || !baseline(old, next));
   if (old.base !== undefined && next.base !== undefined && old.base !== next.base) changes.push('base');
   if (!changes.includes('checks') &&
       JSON.stringify(old.checksEvidence?.required) !== JSON.stringify(next.checksEvidence?.required)) changes.push('checks');
   if (!changes.includes('reviews') &&
       JSON.stringify(old.reviewEvidence) !== JSON.stringify(next.reviewEvidence)) changes.push('reviews');
   return changes;
+}
+
+// A batch without a complete comment page keeps the comments from the last
+// detail read. Their author digest and latest time stay with them.
+export function mergeOthers(old: Observation | null | undefined, next: Observation['others']): Observation['others'] {
+  return next?.comments === undefined
+    ? { ...old?.others, ...(next?.reviews !== undefined && { reviews: next.reviews }) }
+    : { reviews: old?.others?.reviews, ...next };
 }
 
 // The change cursor is also the inbox identity, even for a PR linked to multiple tasks.
@@ -156,6 +185,7 @@ export class FollowStore {
             ? next?.reviewStates?.filter((_, i) => !previous.includes(current[i])) : undefined;
           this.db.prepare('INSERT INTO github_changes(kind,body) VALUES (?,?)')
             .run(kind, JSON.stringify({ ...record, changes, changedReviews,
+              ...(kind === 'observe' && old && next && changes && ownActivity(old, next, changes) && { own: true }),
               ...(old?.state === 'closed' && next?.state === 'open' && { reopened: true }) }));
         }
       }
@@ -214,7 +244,7 @@ export class FollowStore {
   }
 
   observe(key: Key & { repo?: string }, input: Observation) {
-    const { at, head, state, checks, reviews, comments, draft, merged, title, base, reviewStates: states, reviewFingerprints: prints } = input;
+    const { at, head, state, checks, reviews, comments, draft, merged, title, base, reviewStates: states, reviewFingerprints: prints, others } = input;
     if ((input.reviewEvidence !== undefined && !validReviewEvidence(input.reviewEvidence)) ||
         (input.checksEvidence !== undefined && !validChecksEvidence(input.checksEvidence)) ||
         (merged !== undefined && merged !== (state === 'merged')) ||
@@ -225,6 +255,10 @@ export class FollowStore {
           !Array.from(states).every(state => reviewStates.includes(state)))) ||
         (prints !== undefined && (!Array.isArray(prints) || prints.length !== states?.length ||
           !Array.from(prints).every(p => typeof p === 'string' && /^[a-f0-9]{64}$/.test(p)))))
+      throw Error('Invalid PR metadata');
+    if (others !== undefined && (!others || typeof others !== 'object' || Object.entries(others).some(([key, value]) =>
+        value !== undefined && (key === 'at' ? !natural(value as number) :
+          !['comments', 'reviews'].includes(key) || typeof value !== 'string' || !/^[a-f0-9]{64}$/.test(value)))))
       throw Error('Invalid PR metadata');
     if (!natural(at) || !['open', 'closed', 'merged'].includes(state) ||
         ![head, checks, reviews, comments].every(s => typeof s === 'string' && /^[!-~]{1,256}$/.test(s)))
@@ -248,6 +282,11 @@ export class FollowStore {
       if (merged !== undefined) next.merged = merged;
       if (states) next.reviewStates = states;
       if (prints) next.reviewFingerprints = prints;
+      if (others) next.others = others;
+      if (comments === 'unknown') {
+        const since = old ? old.commentsSince : at;
+        if (since !== undefined) next.commentsSince = since;
+      }
       const changed = !old || differences(old, next).length > 0;
       if (old && old.at === at && changed) throw Error('Conflicting observations at the same time');
       if (old?.state === 'merged' && state !== 'merged') throw Error('Cannot reopen a merged PR');

@@ -27,6 +27,8 @@ comments, review threads and comments per thread, a 2 MiB response and a
 Observations include the draft flag when available and one GitHub state per
 review. Reviews are ordered by identifier for stable comparisons. Only their
 states, fingerprints and current-head submission timestamps persist, without raw review IDs, authors or bodies.
+Each read also returns comment and review authors, which stay in memory.
+Only a digest of the items by other people is kept.
 Each review change lists the states of added or edited reviews in
 `changedReviews`. An empty list means removals only. Older snapshots lack this
 detail, so the first read after upgrading establishes a baseline without
@@ -199,6 +201,28 @@ including past events in the task view. The underlying journal and any
 independent follows remain intact. Linking makes an active task eligible for the shared observer.
 
 
+### What stays quiet
+
+Every reader of the journal applies the same rules (`quietEvents`). They are
+derived on each read, write no receipt and keep the event in history. Later
+events stay unread, and correcting a report brings its events back.
+
+- **Own activity.** An event is quiet when only comments or reviews changed
+  and every item by someone else is unchanged. Own means the authenticated
+  `gh` account and the space's `logins.own`. A missing author, a push, a
+  state change, a resolved thread, an unread comment page or an issue with
+  more than 100 comments leaves the event unread. No extra request is made.
+- **Finished task.** A Verified or Abandoned report covers what was observed
+  up to that report. An observed merge or close covers the earlier events of
+  that PR or issue, and is itself news.
+- **Round decision.** Workflow, Skip or Done for a PR at a head covers events
+  observed up to that decision, no further than the last one seen at that
+  head. It applies to tasks in the round's space. Imported decisions carry
+  no real time and cover nothing.
+
+The first complete comment read of a PR is a baseline. It is reported only if
+someone else commented after the PR was first observed.
+
 ## Host observer (B.9)
 
 A launchd tick checks local deadlines once a minute. Only explicitly
@@ -249,7 +273,10 @@ sidecars in place. History and direct CLI checks remain available.
 
 The host batches pending PR identities separately from active follows.
 An authorised retry publishes the link after validation. Abandoned PR
-lookups expire after an hour. An issue is always tracking-only. Its
+lookups expire after an hour. A resolved lookup stays for a day, so a tracking
+link can be finished later. Tracking needs only the PR's identity and accepts
+that result at any age. Delivery still needs evidence from the last 15
+minutes. An issue is always tracking-only. Its
 observer records a baseline, then journals changes for linked tasks.
 Comment counts and timestamps for the latest 100 comments can signal
 activity. Edits outside that window can be missed. Bodies stay on GitHub.

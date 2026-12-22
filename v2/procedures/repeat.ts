@@ -1,3 +1,4 @@
+import { nextSteps } from './next-steps.js';
 import { roundHistory } from '../rounds/journal.js';
 import { parseReference } from '../follow/reference.js';
 import { prSnapshot } from '../follow/merge.js';
@@ -216,7 +217,7 @@ export function repeat(
     if (r.action === 'run') {
       const run = index.run(operator, space, r.id);
       const report = run.inputs.machine && store.trackingContext(space, run.taskId)?.reports[0];
-      return { run, ...(report && { report }) };
+      return { run, nextSteps: nextSteps(store, space, run.taskId, observe), ...(report && { report }) };
     }
     if (r.action === 'versions') {
       check(selected, 'Unknown workflow');

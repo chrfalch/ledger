@@ -9,7 +9,10 @@ import { PlanningStore } from '../core/planning.js';
 import { issueEdit } from '../follow/issues.js';
 import { FollowStore } from '../follow/store.js';
 import { preference } from '../preferences/store.js';
-import { repeat } from '../procedures/repeat.js';
+import { nextSteps } from '../procedures/next-steps.js';
+import { acquireBatch } from '../follow/registration.js';
+import { github } from '../server/github.js';
+import { repeat, startReviewer } from '../procedures/repeat.js';
 import { startFixtureServer } from '../server/server.js';
 import { previewService } from './live.js';
 import { stableScope, roundHistory } from './journal.js';
@@ -975,4 +978,103 @@ test('history before first legacy resume is empty and preserves the checkpoint a
   assert.equal(store.roundCheckpoint(scope), undefined);
   store.writeBatch(() => store.roundCheckpoint(scope + ':alias', JSON.stringify('different/name')));
   assert.throws(() => roundHistory(store, operator, space, { repo }), /identity changed/);
+});
+
+test('ready review steps are next steps, not unread news, until one waits for the operator', async (t) => {
+  const f = setup(t);
+  f.observations.splice(1);
+  const offered = await f.run('offer', (await f.run('decline', (await f.run()).token)).token);
+  const work = await f.run('workflow', offered.token);
+  const { store } = f.sources;
+  const children = store.planningStructure(space).filter((e) => e.item.parentId === work.current.runTaskId);
+  const triage = children.find((e) => e.item.title === 'Triage the PR')!.item.id;
+  const draft = children.find((e) => e.item.title === 'Draft the review')!.item.id;
+  assert.deepEqual(work.nextSteps, [{ taskId: triage, title: 'Triage the PR', stage: 'Planned' }]);
+  const report = (itemId: string) =>
+    store.report({ itemId, spaceId: space, revision: 0, agent: 'Agent', stage: 'Verified', note: 'Done' });
+  report(triage);
+  assert.deepEqual(store.attention(space), []);
+  const expected = [{ taskId: draft, title: 'Draft the review', stage: 'Planned' }];
+  assert.deepEqual((await f.run()).nextSteps, expected);
+  const saved = repeat(store, operator, space, { action: 'run', id: work.current.runId });
+  assert.deepEqual('nextSteps' in saved && saved.nextSteps, expected);
+
+  // Ordinary tasks keep their prompt.
+  for (const id of ['plain', 'plain-next'])
+    store.createAndPlace({ action: 'create', id, kind: 'task', title: id, operation: id }, space, 'place-' + id);
+  store.apply({ action: 'add-dependency', taskId: 'plain-next', dependsOn: 'plain', revision: 0, operation: 'edge' });
+  report('plain');
+  assert.deepEqual(store.attention(space).map((a) => a.task), ['plain-next']);
+});
+
+test('a step that needs operator approval keeps its unread mark', (t) => {
+  for (const [step, expected] of [
+    [{ approvalRequired: true }, 1],
+    [{ when: 'Needed', approvalRequired: true, decider: 'agent' }, 0],
+    [{ when: 'Needed', decider: 'operator' }, 1],
+  ] as const) {
+    const { id, sources: { store } } = setup(t);
+    store.writeBatch(() => store.appendWorkflow(operator, 'version', id, '2', {
+      id, spaceId: space, spaceTitle: 'Sample', version: 2, includes: [], fields: ['repo', 'pr', 'head'],
+      reviewer: { repo, role: 'reviewer', context: 'sdk-duty' },
+      plan: { key: 'review', title: 'Review {{pr}}', children: [
+        { key: 'triage', title: 'Triage' }, { key: 'bot', title: 'Bot', dependsOn: ['triage'], step }] },
+    }));
+    const run = store.writeBatch(() => startReviewer(store, operator, space, id, 2,
+      { repo, pr: 'https://github.com/expo/expo/pull/1', head: 'a'.repeat(40) }, 'start',
+      { repoId: '123', number: 1, roundId: 'r' }));
+    const child = (title: string) => store.planningStructure(space).find((e) => e.item.title === title)!.item.id;
+    store.report({ itemId: child('Triage'), spaceId: space, revision: 0, agent: 'Agent', stage: 'Verified', note: 'Done' });
+    assert.equal(store.attention(space).length, expected, JSON.stringify(step));
+    if (expected) continue;
+    // Once the agent decides the step applies, it waits for the operator.
+    const input = { action: 'decide', taskId: child('Bot'), revision: 0, decision: 'apply', reason: 'Needed' };
+    const { digest } = store.decideStep(operator, space, input, 'agent') as { digest: string };
+    store.decideStep(operator, space, { ...input, confirm: digest }, 'agent');
+    assert.equal(store.attention(space).length, 1);
+    assert.match(nextSteps(store, space, run.taskId)[0].waiting!, /Awaiting operator approval/);
+  }
+});
+
+test('a tracking link finishes after its lookup resolved, however late the round returns', async (t) => {
+  const f = setup(t);
+  f.observations.splice(1);
+  t.mock.timers.enable({ apis: ['Date'], now: f.now });
+  const later = (ms: number) => {
+    f.advance(ms);
+    t.mock.timers.tick(ms);
+  };
+  const added = await f.run('add', (await f.run()).token);
+  const waiting = await f.run('link', added.token);
+  assert.equal(waiting.pendingLinks.length, 1);
+  later(60_000);
+  const execute = async () => JSON.stringify({ data: { r0: {
+    id: 'R_1', databaseId: 123, nameWithOwner: repo,
+    pullRequest: { number: 1, state: 'OPEN', merged: false, isDraft: false, title: 'Example', baseRefName: 'main',
+      headRefOid: 'a'.repeat(40), updatedAt: new Date(Date.now()).toISOString(), reviewDecision: null,
+      gateReviews: { totalCount: 0, nodes: [], pageInfo: { hasNextPage: false } },
+      comments: { totalCount: 0, nodes: [] }, reviewThreads: { totalCount: 0 },
+      commits: { nodes: [{ commit: { oid: 'a'.repeat(40), statusCheckRollup: null } }] } } } } });
+  await acquireBatch(f.db, f.follow, execute, false);
+  later(20 * 60_000);
+  // Delivery still needs fresh evidence.
+  const delivery = github(f.sources, space, operator, { action: 'link-pr', taskId: waiting.queue[0].taskId, revision: 0,
+    operation: 'delivery', ref: repo + '#1', kind: 'delivery', condition: 'merge', base: 'main' }, true);
+  assert.equal((delivery as { unresolved?: boolean }).unresolved, true);
+  const linked = await f.run('link', waiting.token);
+  assert.deepEqual(linked.pendingLinks, []);
+  assert.equal(f.sources.store.readPrRequirements(space).links[0].kind, 'tracking');
+});
+
+test('an issue link finishes after its lookup resolved, however late the round returns', async (t) => {
+  const f = setup(t);
+  f.observations.splice(0, 2, { ...f.observations[0], kind: 'issue', head: undefined });
+  t.mock.timers.enable({ apis: ['Date'], now: f.now });
+  const added = await f.run('add', (await f.run()).token);
+  const waiting = await f.run('link', added.token);
+  f.db.prepare('UPDATE issue_sources SET repoId=?, snapshot=?, generation=generation+1').run('123',
+    JSON.stringify({ at: Date.now(), title: 'Sample', state: 'open', labels: [], assignees: [], comments: 'test' }));
+  f.advance(20 * 60_000);
+  t.mock.timers.tick(20 * 60_000);
+  assert.deepEqual((await f.run('link', waiting.token)).pendingLinks, []);
 });

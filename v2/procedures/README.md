@@ -49,7 +49,8 @@ cap 100) without parsing full plan bodies. Omit `ID` to search across workflows
 in the space. Filter with `--open`, `--pr REF` or `--issue REF` (number,
 `#number`, `owner/repo#number` or exact GitHub URL), and page with `--cursor`
 and `--limit`. Restart from page one if membership changes. Load one full run
-on demand with `workflow run RUN_ID`.
+on demand with `workflow run RUN_ID`. Its `nextSteps` are the steps that can
+move now, with `waiting` where a decision or approval is outstanding.
 
 Resolve names by origin and ID. A space can discover its operator's
 workflows in ancestor spaces. Inheritance gives no execution privileges.

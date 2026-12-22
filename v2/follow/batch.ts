@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { commentSummary, gh, reviewSummary } from './github.js';
+import { authorFields, commentSummary, gh, reviewSummary } from './github.js';
 import { parseReference } from './reference.js';
 import { parseReviewEvidence, reviewFields, type ReviewEvidence } from './review-gate.js';
 import type { Ref, Observation } from './store.js';
@@ -18,7 +18,8 @@ export type Hint = {
   updatedAt: string;
   fingerprint: string;
   reviewEvidence?: ReviewEvidence;
-  summary?: ReturnType<typeof reviewSummary>;
+  summary?: Omit<ReturnType<typeof reviewSummary>, 'others'>;
+  others?: Observation['others'];
 };
 type Batch = { items: (Hint | null)[]; remaining?: number; resetAt?: number };
 
@@ -26,9 +27,9 @@ const fields = (i: number) => `
   id databaseId nameWithOwner
   pullRequest(number: $number${i}) {
     number state isDraft headRefOid baseRefName merged title updatedAt
-    ${reviewFields.replace('submittedAt', 'submittedAt updatedAt')}
+    ${reviewFields.replace('submittedAt', `submittedAt updatedAt ${authorFields}`)}
     commits(last: 1) { nodes { commit { oid statusCheckRollup { state } } } }
-    comments(first:10) { totalCount nodes { id updatedAt } }
+    comments(first:10) { totalCount nodes { id updatedAt ${authorFields} } }
     reviewThreads { totalCount }
   }`;
 
@@ -39,7 +40,7 @@ function time(s: unknown) {
   return typeof s === 'string' && Number.isFinite(Date.parse(s)) ? Date.parse(s) : undefined;
 }
 
-function decode(ref: Ref, data: unknown, at: number): Hint | null {
+function decode(ref: Ref, data: unknown, at: number, own: ReadonlySet<string>): Hint | null {
   const repo = data as {
     id: string;
     databaseId?: number;
@@ -116,15 +117,19 @@ function decode(ref: Ref, data: unknown, at: number): Hint | null {
         pr.reviewDecision,
         pr.comments.totalCount,
         pr.gateReviews.totalCount,
-        pr.gateReviews.nodes.map((node) => JSON.stringify(node)).sort(),
+        // A renamed or deleted author is not a change to the review.
+        pr.gateReviews.nodes
+          .map((node) => JSON.stringify({ ...(node as object), author: undefined, viewerDidAuthor: undefined }))
+          .sort(),
         pr.reviewThreads.totalCount,
       ]),
     )
     .digest('hex');
   let summary;
+  let others: Observation['others'];
   if (pr.gateReviews.totalCount <= 100) {
     try {
-      summary = reviewSummary(pr.gateReviews);
+      ({ others, ...summary } = reviewSummary(pr.gateReviews, own));
     } catch {
       return null;
     }
@@ -132,15 +137,18 @@ function decode(ref: Ref, data: unknown, at: number): Hint | null {
   let comments;
   if (!pr.reviewThreads.totalCount && pr.comments.totalCount <= 10) {
     try {
-      comments = commentSummary({ ...pr.comments, nodes: pr.comments.nodes ?? [] });
+      const read = commentSummary({ ...pr.comments, nodes: pr.comments.nodes ?? [] }, own);
+      comments = read.comments;
+      others = { ...others, ...read.others };
     } catch {
       /* Request details separately when the comment page is incomplete. */
     }
   }
-  return { at, ...hint, comments, fingerprint, summary, ...(reviewEvidence && { reviewEvidence }) };
+  return { at, ...hint, comments, fingerprint, summary, others, ...(reviewEvidence && { reviewEvidence }) };
 }
 
-export async function readBatch(refs: Ref[], run = gh, discover?: (i:number, repoId:string)=>void): Promise<Batch> {
+export async function readBatch(refs: Ref[], run = gh, discover?: (i:number, repoId:string)=>void,
+  own: ReadonlySet<string> = new Set()): Promise<Batch> {
   if (refs.length > 25) throw Error('At most 25 PRs per GitHub batch');
   const items: Batch['items'] = refs.map(() => null);
   const variables: string[] = [],
@@ -211,7 +219,7 @@ export async function readBatch(refs: Ref[], run = gh, discover?: (i:number, rep
     const repo = result.data[alias];
     if (discover && !(count(repo?.databaseId) && repo.databaseId > 0)) continue;
     const repoId = discover ? String(repo.databaseId) : refs[i].repoId;
-    items[i] = decode({...refs[i],repoId},repo,at);
+    items[i] = decode({...refs[i],repoId},repo,at,own);
     if (items[i]) discover?.(i,repoId);
   }
   const rate = result.data.rateLimit;

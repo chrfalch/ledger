@@ -10,6 +10,7 @@ export type IssueSnapshot = {
   labels: string[];
   assignees: string[];
   comments: string;
+  others?: string;
   at: number;
 };
 export type IssueLink = Ref & {
@@ -142,9 +143,12 @@ export function issueEdit(db: DatabaseSync, input: Input, dryRun: boolean): Resu
     throw Error('Expected a GitHub issue. Use link-pr for pull requests.');
   if (needsRead && prior && source?.gapAt && generation > Number(prior.generation))
     throw Error('Issue unavailable. Verify repository access and retry with a new operation ID.');
+  // A read made for this request identifies the issue, even when the caller
+  // returns after the evidence itself has aged.
+  const resolved = action === 'link-issue' && !!prior && !!snapshot && generation > Number(prior.generation);
   const unresolved =
     needsRead &&
-    (!fresh(snapshot, now) ||
+    ((!resolved && !fresh(snapshot, now)) ||
       !!source?.gapAt ||
       (action === 'refresh-issue' && (!prior || generation === prior.generation)));
   if (dryRun) return { status: 'preview', operation, revision, unresolved };

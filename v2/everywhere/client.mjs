@@ -747,6 +747,7 @@ const placement = { itemId: 'ID', revision: 'placement revision' };
 const promotion = { parentId: 'ID', rowId: 'ID', revision: 'row revision' };
 const dependency = { taskId: 'ID', dependsOn: 'ID', revision: 'dependency revision' };
 const space = { spaceId: 'ID', title: 'string', 'repositories?': 'owner/repo[]',
+  'logins?': '{own?: GitHub login[]}. The operator\'s own accounts. Their PR and issue comments and reviews go to history without an unread mark. Omit to preserve, [] to clear.',
   'parentSpaceId?': 'Active space ID or null for top level. Omit on rename to preserve the parent. A space cannot move under itself or a descendant.' };
 const shared = {
   rename: { ...item, title: 'string' },

@@ -23,6 +23,16 @@ observation for that head. A newer observation may validate an older
 discovery row. Follow `approvalPolicy` even when an old prompt implies that
 accepting requests a bot review. The saved preference is unchanged.
 
+While offering a resumable review and while working, `nextSteps` lists the
+steps of that run that can move now. `waiting` names an outstanding decision
+or approval. `workflow run RUN_ID` returns the same list. These steps raise no
+unread mark until one waits for the operator. Workflow, Skip and Done also
+cover the earlier GitHub events of that PR at that head. See
+[what stays quiet](../follow/README.md#what-stays-quiet).
+
+A pending tracking link finishes on any later `link` once the host has looked
+up the PR or issue, even if that evidence has since aged.
+
 A subject-filtered history page includes each round's latest recorded
 decision for that subject when available. `handoffs` counts outstanding
 review handoffs. `issueHandoffs` counts issue referrals separately.

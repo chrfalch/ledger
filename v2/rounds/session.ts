@@ -5,11 +5,12 @@ import type { Sources } from '../server/changes.js';
 import { github } from '../server/github.js';
 import { hasIssues } from '../follow/issues.js';
 import { prSnapshot } from '../follow/merge.js';
-import { access } from '../server/pr-inbox.js';
+import { access, observedPrs } from '../server/pr-inbox.js';
 import { parseReference } from '../follow/reference.js';
 import { stableScope } from './journal.js';
 import type { Scan, Subject } from './discovery.js';
 import { lookupAttempt, reviewerDefinition, startReviewer } from '../procedures/repeat.js';
+import { nextSteps } from '../procedures/next-steps.js';
 import { inventory } from './inventory.js';
 import { digest } from './preview.js';
 import type { previewService } from './live.js';
@@ -232,6 +233,8 @@ export async function session(
           steps: original.plan.children?.map((c) => c.title) ?? [original.plan.title],
         }
       : round.plan;
+    // Ready review steps are reported here instead of as unread news.
+    const root = round.phase === 'working' ? item?.runTaskId : original?.taskId;
     const visible = (i: Item) => ({
       ...i,
       linked: i.linked.slice(0, 20),
@@ -287,6 +290,9 @@ export async function session(
             },
           }
         : {}),
+      ...(root && {
+        nextSteps: nextSteps(store, space, root, (links) => observedPrs(sources.inboxFile, links)),
+      }),
       additions: round.phase === 'additions' ? proposed(round).map((i) => i.url) : [],
       pendingLinks: pending(round)
         .slice(0, 20)

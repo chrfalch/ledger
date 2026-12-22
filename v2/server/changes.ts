@@ -7,7 +7,7 @@ import { access } from '../follow/work.js';
 import { pullDetail, pullReference, workDetail, type Projected, type PullReference } from '../follow/detail.js';
 import { applyHandled } from '../follow/recent.js';
 import { FollowStore } from '../follow/store.js';
-import { quietDelivery } from '../follow/quiet.js';
+import { quietEvents } from '../follow/quiet.js';
 
 export type Receipt = { task: string; work: number; pr: number; attention?: number[] };
 
@@ -81,10 +81,11 @@ export function changes({ store, inboxFile, workFile, handledFile }: Sources, ta
   pulls(inboxFile, false, db => {
     const links = placements.flatMap(s => store.readPrRequirements(s.id, target).links);
     const routes = routeChanges(db, links);
+    const quiet = quietEvents(db, store, links);
     for (const n of db.prepare(unseen + ' ORDER BY c.cursor').iterate()) {
       const task = String(n.task);
       if (target && target !== task) continue;
-      if (quietDelivery(n, links)) continue;
+      if (quiet(n)) continue;
       add(task, 'pr', Number(n.cursor));
       if (target) rows.push(pullDetail(n, links));
     }
@@ -137,10 +138,11 @@ export function clearChanges({ store, inboxFile, workFile }: Sources, input: unk
     pulls(inboxFile, true, db => {
       const { links } = store.readPrRequirements(space);
       routeChanges(db, links);
+      const quiet = quietEvents(db, store, links);
       const mark = db.prepare('INSERT OR IGNORE INTO github_reads(reader,cursor) VALUES (?,?)');
       for (const n of db.prepare(unseen + ' ORDER BY c.cursor').all()) {
         const r = limits.get(String(n.task));
-        if (r && Number(n.cursor) <= r.pr && !quietDelivery(n, links)) mark.run('task:' + r.task, n.cursor);
+        if (r && Number(n.cursor) <= r.pr && !quiet(n)) mark.run('task:' + r.task, n.cursor);
       }
     });
   }

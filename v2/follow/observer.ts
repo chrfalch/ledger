@@ -3,7 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { existsSync, renameSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { FollowStore, type Observation } from './store.js';
+import { FollowStore, mergeOthers, type Observation } from './store.js';
 import { observeIssues } from './issues-observer.js';
 import { readBatch } from './batch.js';
 import { gh, readGitHub } from './github.js';
@@ -11,6 +11,7 @@ import { readChecksEvidence } from './checks-gate.js';
 import { parseReference } from './reference.js';
 import { finishRefresh, pendingRefreshes } from './queue.js';
 import { budgetHour, hour, minute, limitedRunner } from './budget.js';
+import { ownLogins } from '../core/handled.js';
 import { delay, key, selectDue, targets } from './scope.js';
 
 import { withObserverState } from './observer-state.js';
@@ -27,6 +28,7 @@ export async function tick(planning: string, inbox: string, execute = gh) {
       plan.exec('PRAGMA busy_timeout=2000');
       const runner = limitedRunner(state.budget, persist, execute);
       const store = new FollowStore(db, false);
+      const own = ownLogins(plan);
       const all = targets(plan, store.list());
       const manual = new Map(pendingRefreshes(db).map((r) => [key(r), r]));
       const linked = new Set(all.filter((t) => t.linked).map((t) => key(t.record)));
@@ -35,7 +37,7 @@ export async function tick(planning: string, inbox: string, execute = gh) {
       for (const id of Object.keys(state.slots)) if (!active.has(id)) delete state.slots[id];
       const due = selectDue(all, state.slots, new Set(manual.keys()), Date.now());
       // Split the two primary batches when both kinds have work.
-      const issues = await observeIssues(db, plan, runner);
+      const issues = await observeIssues(db, plan, runner, own);
       if (issues.due) due.splice(25);
       // Rotate the single supplemental read among eligible PRs.
       const last = (t: (typeof due)[number]) => state.slots[key(t.record)]?.supplemented ?? 0;
@@ -44,7 +46,7 @@ export async function tick(planning: string, inbox: string, execute = gh) {
       let extra = runner.available() && state.budget.calls.filter((c) => c.detail).length < 30 ? 1 : 0;
       if (runner.available()) {
         try {
-          if (await acquireBatch(db,store,runner.run,!!extra)) extra=0;
+          if (await acquireBatch(db,store,runner.run,!!extra,own)) extra=0;
         } catch { failed=true; }
       }
       for (let start = 0; start < due.length && runner.available(); start += 25) {
@@ -55,6 +57,8 @@ export async function tick(planning: string, inbox: string, execute = gh) {
           batch = await readBatch(
             group.map((t) => t.record),
             runner.run,
+            undefined,
+            own,
           );
         } catch {
           // A global transport failure is not hundreds of independent PR events.
@@ -76,7 +80,7 @@ export async function tick(planning: string, inbox: string, execute = gh) {
             failed = true;
             continue;
           }
-          const { updatedAt, comments, fingerprint, summary, ...fields } = hint;
+          const { updatedAt, comments, fingerprint, summary, others, ...fields } = hint;
           // Only comments need a full observation. Review and CI metadata come
           // directly from this read. Never re-date prior required-check evidence.
           let next: Observation = {
@@ -84,6 +88,7 @@ export async function tick(planning: string, inbox: string, execute = gh) {
             comments: comments ?? old?.comments ?? 'unknown',
             reviews: old?.reviews ?? 'unknown',
             ...summary,
+            ...((old?.others || others) && { others: mergeOthers(old, others) }),
           };
           if (comments) delete slot.detailDue;
           else if (
@@ -108,7 +113,7 @@ export async function tick(planning: string, inbox: string, execute = gh) {
               });
             } else {
               try {
-                const full = await readGitHub(parseReference(r.repo + '#' + r.number), runner.run);
+                const full = await readGitHub(parseReference(r.repo + '#' + r.number), runner.run, own);
                 if (
                   full.ref.number !== r.number ||
                   full.ref.repo !== r.repo ||

@@ -1,3 +1,4 @@
+import { readHandled, type Handled } from './handled.js';
 import { RoundLog } from '../rounds/journal.js';
 import { RunIndex } from '../procedures/history.js';
 import { assertStepEditable, assertStepReport, decideStep, projectSteps, hasNewSkip, settleSkips, registerRun, validateStep, type StepRule, type StepState } from './step.js';
@@ -40,7 +41,9 @@ export type InlineRow = {
   title: string; link: string | null; completed: boolean; promoted: boolean; childId?: string;
 };
 export type RowPromotion = { row: InlineRow; child: Item };
-export type Space = { parentSpaceId?: string; repositories?: string[]; id: string; title: string; revision: number };
+// GitHub accounts of this space's operator. Their comments are history, not news.
+export type SpaceLogins = { own?: string[] };
+export type Space = { logins?: SpaceLogins; parentSpaceId?: string; repositories?: string[]; id: string; title: string; revision: number };
 export type Position = { x: number; y: number };
 export type Layout = { position: Position | null; folded: boolean; bookmarked: boolean };
 type PlacementKey = { spaceId: string; itemId: string };
@@ -97,7 +100,7 @@ export type ItemCommand = { operation: string; id: string } & (
   | { action: 'promote'; revision: number }
   | { action: 'reparent'; revision: number; parentId: string; rowId: string; parentRevision?: number }
 );
-export type SpaceCommand = { parentSpaceId?: string | null; repositories?: string[]; operation: string; spaceId: string; title: string } & (
+export type SpaceCommand = { logins?: SpaceLogins; parentSpaceId?: string | null; repositories?: string[]; operation: string; spaceId: string; title: string } & (
   | { action: 'create-space' }
   | { action: 'rename-space'; revision: number }
 );
@@ -205,6 +208,8 @@ function canonical(input: Command): Command {
       throw Error('Invalid ID: parentSpaceId');
     (command as SpaceCommand).parentSpaceId = parent;
   }
+  if ((input.action === 'create-space' || input.action === 'rename-space') && input.logins !== undefined)
+    (command as SpaceCommand).logins = parseLogins(input.logins);
   const extra = Object.keys(input).find(key => !Object.hasOwn(command, key));
   if (extra !== undefined) throw Error('Unexpected field' + (/^[A-Za-z][A-Za-z0-9_]{0,39}$/.test(extra) ? ': ' + extra : ''));
   for (const [key, value] of Object.entries(command)) {
@@ -229,6 +234,15 @@ function canonical(input: Command): Command {
     throw Error('Invalid revision');
   }
   return command;
+}
+
+function parseLogins(input: unknown): SpaceLogins {
+  if (!input || typeof input !== 'object' || Array.isArray(input) ||
+      Object.entries(input).some(([key, list]) => key !== 'own' || !Array.isArray(list) || list.length > 64 ||
+        list.some(login => typeof login !== 'string' || !/^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,38})$/.test(login))))
+    throw Error('Invalid logins: expected up to 64 GitHub logins in own');
+  return Object.fromEntries(Object.entries(input as Record<string, string[]>)
+    .map(([key, list]) => [key, [...new Set(list.map(login => login.toLowerCase()))]]));
 }
 
 function canonicalPosition(position: Position | null): Position | null {
@@ -933,13 +947,13 @@ export class PlanningStore {
 
   // @ref LLP 0013 — the last space event already holds its metadata. Legacy
   // receipts without a parent remain roots, including in read-only stores.
-  #spaceMetadata(id: string): Pick<Space, 'repositories' | 'parentSpaceId'> {
+  #spaceMetadata(id: string): Pick<Space, 'repositories' | 'parentSpaceId' | 'logins'> {
     const row = this.#db.prepare(
       'SELECT result FROM events WHERE space=? AND item IS NULL ORDER BY revision DESC LIMIT 1'
     ).get(id);
     if (!row) return {};
-    const { repositories, parentSpaceId } = JSON.parse(String(row.result)) as Space;
-    return { ...(repositories?.length && { repositories }), ...(parentSpaceId && { parentSpaceId }) };
+    const { repositories, parentSpaceId, logins } = JSON.parse(String(row.result)) as Space;
+    return { ...(repositories?.length && { repositories }), ...(parentSpaceId && { parentSpaceId }), ...(logins && { logins }) };
   }
 
   #checkSpaceParent(id: string, parent: string) {
@@ -967,10 +981,13 @@ export class PlanningStore {
     const repositories = command.repositories ?? prior.repositories;
     const parentSpaceId = command.parentSpaceId === undefined ? prior.parentSpaceId : command.parentSpaceId;
     if (parentSpaceId && parentSpaceId !== prior.parentSpaceId) this.#checkSpaceParent(id, parentSpaceId);
+    // Lists left out of an edit keep their value. An empty list clears one.
+    const logins = Object.fromEntries(Object.entries({ ...prior.logins, ...command.logins }).filter(([, list]) => list.length));
     const revision = command.action === 'create-space' ? 1 : command.revision + 1;
     if (command.action === 'create-space') this.#db.prepare('INSERT INTO spaces VALUES (?,?,1)').run(id, title);
     else this.#db.prepare('UPDATE spaces SET title=?, revision=? WHERE id=?').run(title, revision, id);
-    return { id, title, revision, ...(repositories?.length && { repositories }), ...(parentSpaceId && { parentSpaceId }) };
+    return { id, title, revision, ...(repositories?.length && { repositories }), ...(parentSpaceId && { parentSpaceId }),
+      ...(Object.keys(logins).length && { logins }) };
   }
 
   #applyPlacement(command: PlacementCommand): Placement | RemovedPlacement {
@@ -1276,6 +1293,11 @@ export class PlanningStore {
     if (this.#archived(space)) return new Map<string, never>();
     // Compare recorded transitions without consulting the forge or its cache.
     return graph.gates(this.#db, space, () => this.#view(space, false, () => [], 'journal')!);
+  }
+
+  // Read-only signals that an observed GitHub event was already dealt with.
+  handled(): Handled {
+    return this.#transaction(() => readHandled(this.#db), 'read');
   }
 
   attention(space?: string) {

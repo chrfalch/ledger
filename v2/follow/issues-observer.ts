@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import { hasIssues, type IssueSnapshot } from './issues.js';
 import { minute, type limitedRunner } from './budget.js';
-import type { gh } from './github.js';
+import { authorFields, isOwn, type gh } from './github.js';
 
 type Source = {
   repo: string;
@@ -14,7 +14,7 @@ type Source = {
 };
 type Evidence = { repoId: string; snapshot: IssueSnapshot } | 'pull' | null;
 
-function decode(ref: Source, raw: unknown, at: number): Evidence {
+function decode(ref: Source, raw: unknown, at: number, own: ReadonlySet<string>): Evidence {
   type Connection = { totalCount: number; nodes: Record<string, string>[] };
   const data = raw as {
     id: string;
@@ -85,6 +85,12 @@ function decode(ref: Source, raw: unknown, at: number): Evidence {
       comments: createHash('sha256')
         .update(JSON.stringify([totalCount, nodes.map((n) => [n.id, n.updatedAt])]))
         .digest('hex'),
+      // An own comment on a longer issue moves the window, so authorship is unknown.
+      ...(totalCount === nodes.length && {
+        others: createHash('sha256')
+          .update(JSON.stringify(nodes.filter((n) => !isOwn(n, own)).map((n) => [n.id, n.updatedAt])))
+          .digest('hex'),
+      }),
       at,
     },
   };
@@ -92,7 +98,7 @@ function decode(ref: Source, raw: unknown, at: number): Evidence {
 
 // LedgerBatch is the primary batch operation recognised by limitedRunner.
 // Keep only counts and a fingerprint of the latest 100 comment timestamps.
-async function readIssues(group: Source[], run: typeof gh, at: number) {
+async function readIssues(group: Source[], run: typeof gh, at: number, own: ReadonlySet<string>) {
   const vars: string[] = [],
     bindings: string[] = [];
   const fields = group.map(({ repo, number }, i) => {
@@ -106,7 +112,7 @@ async function readIssues(group: Source[], run: typeof gh, at: number) {
           number title state stateReason
           labels(first:100) { totalCount nodes { name } }
           assignees(first:100) { totalCount nodes { login } }
-          comments(last:100) { totalCount nodes { id updatedAt } }
+          comments(last:100) { totalCount nodes { id updatedAt ${authorFields} } }
         }
       }
     }`;
@@ -126,7 +132,7 @@ async function readIssues(group: Source[], run: typeof gh, at: number) {
   return group.map((source, i) => {
     if (invalid.has('r' + i)) return null;
     try {
-      return decode(source, result.data['r' + i], at);
+      return decode(source, result.data['r' + i], at, own);
     } catch {
       return null;
     }
@@ -179,6 +185,7 @@ function record(db: DatabaseSync, source: Source, evidence: Evidence, at: number
       number,
       tasks,
       changes,
+      ...(changes.join() === 'comments' && old.others !== undefined && old.others === next?.others && { own: true }),
       at,
       title: next?.title ?? old.title,
       state: next?.state ?? 'unknown',
@@ -192,6 +199,7 @@ export async function observeIssues(
   db: DatabaseSync,
   plan: DatabaseSync,
   runner: ReturnType<typeof limitedRunner>,
+  own: ReadonlySet<string> = new Set(),
 ) {
   const idle = { tracked: 0, due: 0, failed: false };
   if (!hasIssues(db)) return idle;
@@ -222,7 +230,7 @@ export async function observeIssues(
   if (!group.length || !runner.available()) return stats;
   let results;
   try {
-    results = await readIssues(group, runner.run, at);
+    results = await readIssues(group, runner.run, at, own);
   } catch {
     // A transport outage is shared by every target. Keep pending requests.
     return { ...stats, failed: true };

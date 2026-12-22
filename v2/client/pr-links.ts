@@ -18,7 +18,8 @@ export function applyPrEdit(store: PlanningStore, spaceId: string, raw: Record<s
     let ref;
     try {
       const lookup = (inbox:FollowStore) => {
-        const resolved = resolvePr(inbox, link.pr.repo + '#' + link.pr.number);
+        const resolved = resolvePr(inbox, link.pr.repo + '#' + link.pr.number, undefined,
+          link.kind === 'tracking');
         return { ...resolved, record: inbox.get(resolved), afterCursor: inbox.cursor() };
       };
       ref = current ? lookup(current) : access(file,false,lookup);

@@ -1,6 +1,7 @@
 import { targetKey } from './delivery-order.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { readNpmObservation } from '../follow/npm-observer.js';
+import { awaitsOperator } from './step.js';
 import { displayStage } from './parent-progress.js';
 import type { SpaceView } from './planning.js';
 import type { Report, Update } from './progress.js';
@@ -16,10 +17,19 @@ function exists(db: DatabaseSync) {
 export function attention(db: DatabaseSync, space?: string): Attention[] {
   if (!exists(db)) return [];
   const archive = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='removed_spaces'").get();
-  return db.prepare(`SELECT id,task,space,kind,text,at FROM graph_attention
+  // A ready step of a pinned review is that review's own next step, not news.
+  // The round and the run report it. Keep the ones that wait for the operator,
+  // and every prompt from other workflows and hand-made tasks.
+  const runs = db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE name IN ('workflow_run_tasks','run_summary')").get()!;
+  const member = runs.n === 2 ? `kind='ready' AND causes='[]' AND EXISTS (SELECT 1 FROM workflow_run_tasks t
+    JOIN run_summary s ON s.run=t.run WHERE t.task=graph_attention.task AND t.space=graph_attention.space
+      AND s.repoId IS NOT NULL)` : '0';
+  return db.prepare(`SELECT id,task,space,kind,text,at,(${member}) AS step FROM graph_attention
     WHERE resolved=0 AND seen=0 AND (? IS NULL OR space=?)
     ${archive ? 'AND space NOT IN (SELECT id FROM removed_spaces)' : ''} ORDER BY id`)
-    .all(space ?? null, space ?? null) as Attention[];
+    .all(space ?? null, space ?? null)
+    .filter(row => !row.step || awaitsOperator(db, String(row.task)))
+    .map(({ step, ...row }) => row as Attention);
 }
 
 export function acknowledgeAttention(db: DatabaseSync, task: string, ids: number[], space?: string) {

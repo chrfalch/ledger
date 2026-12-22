@@ -2,7 +2,7 @@ import { visibleTaskIds } from '../core/visibility.js';
 import { pullDetail } from '../follow/detail.js';
 import { issueLinks } from '../follow/issues.js';
 import { mergeFreshnessMs } from '../follow/merge.js';
-import { quietDelivery } from '../follow/quiet.js';
+import { quietEvents } from '../follow/quiet.js';
 import { parseReference } from '../follow/reference.js';
 import { FollowStore, type Ref } from '../follow/store.js';
 import { access } from '../follow/work.js';
@@ -99,10 +99,11 @@ export function inventory(
     }
     for (const link of issueLinks(db)) typed('issue', link, link.taskId, link.removed, !link.fresh);
     routeChanges(db, requirements);
+    const quiet = quietEvents(db, store, requirements);
     for (const row of db
       .prepare(unseen + ' AND t.value IN (SELECT value FROM json_each(?)) ORDER BY c.cursor')
       .iterate(JSON.stringify([...titles.keys()]))) {
-      if (quietDelivery(row, requirements)) continue;
+      if (quiet(row)) continue;
       const { detail } = pullDetail(row, requirements.filter((link) => link.taskId === row.task));
       note(String(row.task), 'pr', Number(row.cursor), detail.label + ' · ' + detail.text);
     }

@@ -3,14 +3,17 @@ import { readBatch } from './batch.js';
 import { hour, minute } from './budget.js';
 import { readChecksEvidence } from './checks-gate.js';
 import { mergeFreshnessMs } from './merge.js';
-import type { FollowStore, Observation, Ref } from './store.js';
+import { mergeOthers, type FollowStore, type Observation, type Ref } from './store.js';
 
 type Lookup = Pick<Ref, 'repo' | 'number'>;
 type Evidence = { ref: Ref; observation: Observation };
 
 // Cache first observations separately. A preview, abandoned dialog or expired
 // planning grant must never create a standalone follow or an unread event.
-export function lookup(db: DatabaseSync, ref: Lookup, checks: boolean, dry: boolean): Evidence | undefined {
+// Tracking only needs the PR's identity, which does not expire. Pass the time of
+// a known gap so an earlier result cannot stand in for the lost PR.
+export function lookup(db: DatabaseSync, ref: Lookup, checks: boolean, dry: boolean,
+  tracking?: { after: number }): Evidence | undefined {
   if (!dry)
     db.exec(`CREATE TABLE IF NOT EXISTS pr_lookups(
     repo TEXT, number INTEGER, requested INTEGER NOT NULL, checks INTEGER NOT NULL,
@@ -24,7 +27,8 @@ export function lookup(db: DatabaseSync, ref: Lookup, checks: boolean, dry: bool
     const seen: Evidence = JSON.parse(String(row.result));
     if (
       now >= seen.observation.at &&
-      now - seen.observation.at < mergeFreshnessMs &&
+      (tracking ? seen.observation.at > tracking.after && !!seen.observation.base
+        : now - seen.observation.at < mergeFreshnessMs) &&
       (!checks || seen.observation.checksEvidence)
     )
       return seen;
@@ -45,9 +49,12 @@ export async function acquireBatch(
   store: FollowStore,
   run: (args: string[]) => Promise<string>,
   allowCheck: boolean,
+  own: ReadonlySet<string> = new Set(),
 ) {
   if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='pr_lookups'").get()) return false;
-  db.prepare('DELETE FROM pr_lookups WHERE requested<?').run(Date.now() - hour);
+  // Keep a resolved identity for a tracking link that is finished later.
+  db.prepare('DELETE FROM pr_lookups WHERE requested<? OR (result IS NULL AND requested<?)')
+    .run(Date.now() - 24 * hour, Date.now() - hour);
   const rows = db
     .prepare(
       `SELECT * FROM pr_lookups WHERE result IS NULL AND failed IS NULL AND
@@ -59,19 +66,20 @@ export async function acquireBatch(
   const refs = rows.map((r) => ({ repo: String(r.repo), number: Number(r.number), repoId: 'unresolved' }));
   const batch = await readBatch(refs, run, (i, id) => {
     refs[i].repoId = id;
-  });
+  }, own);
   let checked = false;
   for (const [i, ref] of refs.entries()) {
     const hint = batch.items[i];
     let result: Evidence | undefined;
     if (hint) {
-      const { comments, summary, updatedAt, fingerprint, ...fields } = hint;
+      const { comments, summary, updatedAt, fingerprint, others, ...fields } = hint;
       const old = store.get(ref)?.observation;
       const observation: Observation = {
         ...fields,
         comments: comments ?? old?.comments ?? 'unknown',
         reviews: old?.reviews ?? 'unknown',
         ...summary,
+        ...((old?.others || others) && { others: mergeOthers(old, others) }),
       };
       if (rows[i].checks) {
         if (!allowCheck || checked) continue;

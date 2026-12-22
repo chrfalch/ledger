@@ -5,7 +5,10 @@ import { promisify } from 'node:util';
 import { parseReference } from './reference.js';
 import { reviewStates, type ReviewState, type Observation, type Ref } from './store.js';
 
-// Query status metadata without bodies or authors. Inline comments belong to review
+export const authorFields = 'author { login } viewerDidAuthor';
+
+// Query status metadata without bodies. Authors only separate the operator's own
+// activity in memory and are never returned or stored. Inline comments belong to review
 // threads and are not part of the PR's top-level issue comments connection.
 const query = `query LedgerFollow($owner:String!, $name:String!, $number:Int!) {
   repository(owner:$owner,name:$name) {
@@ -14,10 +17,10 @@ const query = `query LedgerFollow($owner:String!, $name:String!, $number:Int!) {
       number state isDraft headRefOid title baseRefName merged
       ${reviewFields}
       commits(last:1) { nodes { commit { oid statusCheckRollup { state } } } }
-      reviews(first:100) { totalCount nodes { id state updatedAt } }
-      comments(first:100) { totalCount nodes { id updatedAt } }
+      reviews(first:100) { totalCount nodes { id state updatedAt ${authorFields} } }
+      comments(first:100) { totalCount nodes { id updatedAt ${authorFields} } }
       reviewThreads(first:100) { totalCount nodes {
-        id isResolved comments(first:100) { totalCount nodes { id updatedAt } }
+        id isResolved comments(first:100) { totalCount nodes { id updatedAt ${authorFields} } }
       } }
     }
   }
@@ -50,25 +53,47 @@ function rows(connection: unknown, fields: (node: Record<string, unknown>) => un
 function comments(connection: unknown): string[] {
   return rows(connection, n => [token(n.updatedAt)]);
 }
+// A deleted or missing author is someone else, so the event stays unread.
+export function isOwn(node: unknown, own: ReadonlySet<string>) {
+  const { author, viewerDidAuthor } = node as { author?: { login?: unknown } | null; viewerDidAuthor?: unknown };
+  return viewerDidAuthor === true || (typeof author?.login === 'string' && own.has(author.login.toLowerCase()));
+}
+function without(connection: unknown, own: ReadonlySet<string>) {
+  const nodes = (connection as { nodes: Record<string, unknown>[] }).nodes.filter(node => !isOwn(node, own));
+  return { totalCount: nodes.length, nodes };
+}
+const latest = (connection: unknown) => (connection as { nodes: { updatedAt: string }[] }).nodes
+  .map(node => Date.parse(node.updatedAt));
+function newest(times: number[]) {
+  // An unreadable time must not pass for an old one.
+  return times.length ? { at: times.every(Number.isFinite) ? Math.max(...times) : Number.MAX_SAFE_INTEGER } : {};
+}
 function digest(value: unknown) {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex');
 }
 
-export function commentSummary(connection: unknown) {
-  return digest([comments(connection), []]);
+export function commentSummary(connection: unknown, own: ReadonlySet<string>) {
+  const summary = digest([comments(connection), []]);
+  const rest = without(connection, own);
+  return { comments: summary, others: { comments: digest([comments(rest), []]), ...newest(latest(rest)) } };
 }
 
-export function reviewSummary(connection: unknown) {
-  const reviews = rows(connection, n => {
+export function reviewSummary(connection: unknown, own: ReadonlySet<string>) {
+  const read = (page: unknown) => rows(page, n => {
     const state = token(n.state) as ReviewState;
     requireData(reviewStates.includes(state));
     return [state, token(n.updatedAt)];
   });
+  const reviews = read(connection);
+  // Someone else can dismiss the operator's review.
+  const nodes = (connection as { nodes: Record<string, unknown>[] }).nodes
+    .filter(node => node.state === 'DISMISSED' || !isOwn(node, own));
   return { reviews:digest(reviews), reviewStates:reviews.map(row => JSON.parse(row)[1] as ReviewState),
-    reviewFingerprints:reviews.map(digest) };
+    reviewFingerprints:reviews.map(digest), others:{ reviews:digest(read({ totalCount:nodes.length, nodes })) } };
 }
 
-export async function readGitHub(ref: ReturnType<typeof parseReference>, run: Runner = gh):
+export async function readGitHub(ref: ReturnType<typeof parseReference>, run: Runner = gh,
+  own: ReadonlySet<string> = new Set()):
   Promise<{ ref: Ref; observation: Observation; databaseId?: number }> {
   const target = parseReference(ref.url);
   requireData(target.repo === ref.repo && target.number === ref.number && target.number <= 2147483647);
@@ -109,6 +134,14 @@ export async function readGitHub(ref: ReturnType<typeof parseReference>, run: Ru
     requireData(typeof n.isResolved === 'boolean');
     return [n.isResolved, comments(n.comments)];
   });
+  const topLevel = comments(pr.comments);
+  // Anyone may resolve a thread, so its state counts as someone else's even
+  // when the operator wrote every comment in it.
+  const discussions = (pr.reviewThreads.nodes as { isResolved: boolean; comments: { nodes: unknown[] } }[])
+    .map(thread => ({ ...thread, comments: without(thread.comments, own) }))
+    .filter(thread => thread.isResolved || thread.comments.nodes.length);
+  const rest = without(pr.comments, own);
+  const { others, ...reviews } = reviewSummary(pr.reviews, own);
   return {
     ...(Number.isSafeInteger(repo.databaseId) && repo.databaseId > 0 ? { databaseId: repo.databaseId } : {}),
     ref: { repoId, number: target.number, repo: slug },
@@ -119,7 +152,10 @@ export async function readGitHub(ref: ReturnType<typeof parseReference>, run: Ru
       ...(pr.title !== undefined && { title: pr.title }),
       ...(pr.baseRefName !== undefined && { base: pr.baseRefName }),
       ...(reviewEvidence && { reviewEvidence }),
-      ...reviewSummary(pr.reviews), comments: digest([comments(pr.comments), threads]),
+      ...reviews, comments: digest([topLevel, threads]),
+      others: { ...others, comments: digest([comments(rest), rows({ totalCount: discussions.length, nodes: discussions },
+        n => [n.isResolved, comments(n.comments)])]),
+        ...newest([rest, ...discussions.map(thread => thread.comments)].flatMap(latest)) },
     },
   };
 }

@@ -3,7 +3,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import type { SpaceView } from '../core/planning.js';
 import { visibleTaskIds } from '../core/visibility.js';
 import { parseReference } from '../follow/reference.js';
-import { prSnapshot } from '../follow/merge.js';
+import { prSnapshot, trackable } from '../follow/merge.js';
 import { issueEdit, issueLinks } from '../follow/issues.js';
 import { lookup } from '../follow/registration.js';
 import { applyPrEdit } from '../client/pr-links.js';
@@ -175,11 +175,12 @@ export function github(s: Sources, space: string, actor: string, raw: unknown, d
     if (matches.length > 1) throw Error('Ambiguous PR identity');
     let record = matches[0];
     if (
-      !prSnapshot(record).fresh ||
+      !(kind === 'tracking' ? trackable(record) : prSnapshot(record).fresh) ||
       (condition === 'checks' && !record.observation?.checksEvidence) ||
       ((condition === 'review' || condition === 'approval') && !record.observation?.reviewEvidence)
     ) {
-      const acquired = lookup(db, { repo, number }, condition === 'checks', dry);
+      const acquired = lookup(db, { repo, number }, condition === 'checks', dry,
+        kind === 'tracking' ? { after: record?.gapAt ?? -1 } : undefined);
       if (!acquired) return { status: dry ? 'preview' : 'pending', operation, unresolved: true };
       const { ref, observation } = acquired;
       if (record && record.repoId !== ref.repoId)

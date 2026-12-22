@@ -1,4 +1,4 @@
-import { quietDelivery } from './quiet.js';
+import { quietEvents } from './quiet.js';
 import { routePulls } from './routing.js';
 import { closeSync, lstatSync, openSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
@@ -77,6 +77,7 @@ function candidates(s: HistorySources, space: string, task: string, limit: numbe
   if (s.inboxFile && (!journal || journal === 'pr') && (!pr || pr.length)) database(s.inboxFile, false, db => {
     const { links } = s.store.readPrRequirements(space, task);
     routePulls(db, links);
+    const quiet = quietEvents(db, s.store, links);
     const sql = `SELECT c.cursor,c.kind,c.body, EXISTS(SELECT 1 FROM github_reads r
         WHERE r.cursor=c.cursor AND r.reader IN ('operator',?)) AS seen
       FROM github_changes c WHERE c.kind IN ('observe','gap','reconnect')
@@ -85,7 +86,7 @@ function candidates(s: HistorySources, space: string, task: string, limit: numbe
       ORDER BY c.cursor DESC LIMIT ?`;
     for (const n of db.prepare(sql).iterate('task:' + task, task, ...(before ? [before] : []), ...(pr ? [JSON.stringify(pr)] : []), limit)) {
       const event = pullDetail(n, links);
-      if (quietDelivery({ ...n, task }, links)) event.detail.quiet = true;
+      if (quiet({ ...n, task })) event.detail.quiet = true;
       rows.push({ ...event, seen: !!n.seen });
     }
   });

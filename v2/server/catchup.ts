@@ -5,7 +5,7 @@ import { mergeFreshnessMs } from '../follow/merge.js';
 import { applyHandled } from '../follow/recent.js';
 import { FollowStore } from '../follow/store.js';
 import { access, noticeColumns } from '../follow/work.js';
-import { quietDelivery } from '../follow/quiet.js';
+import { quietEvents } from '../follow/quiet.js';
 import { attentionDetail, githubRows, pulls, routeChanges, unseen, type Sources } from './changes.js';
 
 const limit = 20;
@@ -91,13 +91,14 @@ export function catchup(s: Sources, space: string, input: { cursor?: string; tas
     if (!page) snapshot.pr = new FollowStore(db, false).cursor();
     const { links } = s.store.readPrRequirements(space, task);
     routeChanges(db, links);
+    const quiet = quietEvents(db, s.store, links);
     const sql =
       unseen +
       ` AND c.cursor<=? AND t.value IN (SELECT value FROM json_each(?))
       AND (t.value,c.cursor)>(?,?) ORDER BY t.value,c.cursor`;
     const start = page && page.journal !== 'pr' ? snapshot.pr : (page?.cursor ?? 0);
     for (const n of db.prepare(sql).iterate(snapshot.pr, tasks, after, start)) {
-      if (quietDelivery(n, links)) continue;
+      if (quiet(n)) continue;
       rows.push({
         task: String(n.task),
         ...pullDetail(

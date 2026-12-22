@@ -27,13 +27,19 @@ export function prSnapshot(record: Followed | undefined, now = Date.now()): PrSn
     checks: o.checks, reviews: count === undefined ? undefined : count + (count === 1 ? ' review' : ' reviews') };
 }
 
-export function resolvePr(store: FollowStore, reference: string, now = Date.now()): Ref & { base: string } {
+// Tracking accepts a complete observation of any age. Delivery never does.
+export function trackable(record: Followed | undefined): boolean {
+  const at = record?.observation?.at;
+  return at !== undefined && at <= Date.now() && prSnapshot(record, at).fresh;
+}
+
+export function resolvePr(store: FollowStore, reference: string, now = Date.now(), tracking = false): Ref & { base: string } {
   const { repo, number } = parseReference(reference);
   const matches = store.list().filter(r => r.repo === repo && r.number === number);
   if (matches.length > 1) throw Error('Ambiguous PR identity');
   const record = matches[0];
   const snapshot = prSnapshot(record, now);
-  if (!snapshot.fresh || !snapshot.base) throw Error('Follow or refresh this PR before linking it');
+  if ((!snapshot.fresh && !(tracking && trackable(record))) || !snapshot.base) throw Error('Follow or refresh this PR before linking it');
   return { repoId: record.repoId, repo, number, base: snapshot.base };
 }
 

@@ -30,6 +30,16 @@ follows satisfaction of every registered requirement and local handoff where nee
 backport, the badge belongs on that backport. With no follow-up there is
 no badge. Never infer tasks from titles or repository conventions.
 
+The operator's own comments and reviews are history. Unknown authorship is
+not. A Verified or Abandoned report, an observed merge or close, and a round
+decision for a PR at a head each cover the events observed before them.
+Later events are news again. These rules are derived from recorded facts.
+They never write an acknowledgement on the operator's behalf.
+
+A ready step inside a pinned review run belongs to that run's next steps
+and to the round. It carries no badge until it waits for the operator's
+decision or approval. Ready still applies to every other task.
+
 ## Lifecycle
 
 Record transitions with the planning write. Existing work starts without

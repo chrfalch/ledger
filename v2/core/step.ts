@@ -105,6 +105,19 @@ export function assertStepEditable(db: DatabaseSync, id: string) {
     );
 }
 
+// Read the recorded rule and latest answer only. A signal can be met at any
+// time, so an unapproved step with one counts as waiting for the operator.
+export function awaitsOperator(db: DatabaseSync, task: string): boolean {
+  const row = db.prepare(`SELECT json_extract(result,'$.step') AS step,
+    (SELECT decision FROM workflow_decisions WHERE task=events.item ORDER BY revision DESC LIMIT 1) AS decision
+    FROM events WHERE item=? AND space IS NULL AND rowId IS NULL AND dependsOn IS NULL
+      AND json_extract(request,'$.action')='set-step' ORDER BY revision DESC LIMIT 1`).get(task);
+  if (!row?.step || row.decision === 'approve' || row.decision === 'skip') return false;
+  const rule = JSON.parse(String(row.step)) as StepRule;
+  if (rule.when && rule.decider === 'operator' && row.decision !== 'apply') return true;
+  return !!rule.approvalRequired && (!rule.when || !!rule.signal || row.decision !== null);
+}
+
 type Signal = { decision?: 'apply' | 'skip'; reason: string; identity?: unknown };
 function evidence(db: DatabaseSync, entry: Entry, links: PrLink[], records: Followed[]): Signal {
   const signal = entry.item.step?.signal;
