@@ -3,7 +3,7 @@
 **Type:** Decision
 **Status:** Accepted
 **Date:** 2026-12-18
-**Updated:** 2026-12-19
+**Updated:** 2026-12-22
 **Related:** LLP 0004, LLP 0007, LLP 0009, LLP 0010, LLP 0011
 
 ## Decision
@@ -124,6 +124,20 @@ for an unmet prerequisite with a named way to unblock it. A pending human
 decision can coexist with independent work. Time alone never verifies work.
 This is an agent instruction at a decision point, with no startup read,
 automatic wake or new scheduling authority.
+
+## Keep a chat's task current without a reminder
+
+Once a chat has a Ledger task, the agent keeps it updated without being
+asked. It reports when work starts, a PR opens, something gets blocked, the
+plan changes or work finishes. The agent that splits the work updates every
+part, and its workers report to it. This never starts a search for a task,
+so ordinary conversations still make no Ledger read.
+
+A skill alone cannot carry this, since it loads only when Ledger comes up
+and can drop out when a chat is compacted. The client installer therefore
+adds one short rule to each agent's global instructions. It uses a separate
+file where the agent supports one and a marked section otherwise. It never
+changes the operator's own text, and the operator can decline it.
 
 ## Keep unfinished delivery visible
 
