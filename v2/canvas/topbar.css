@@ -39,6 +39,8 @@
   min-width: 0;
   flex: 0 1 auto;
   display: flex;
+  /* Let the change dot extend past the button corner. */
+  overflow: visible;
   font-size: 14px;
   font-weight: 650;
   letter-spacing: -0.015em;
@@ -519,7 +521,17 @@ dialog.topbar-sheet::backdrop {
 
   .space-trigger {
     min-width: 44px;
+    /* Leave room above the corner for the change dot. */
+    min-height: 36px;
+    height: 36px;
     font-size: 14px;
+  }
+
+  /* Keep the 44px touch target. */
+  .space-trigger::after {
+    content: '';
+    position: absolute;
+    inset: -4px 0;
   }
 
   .bookmarks-trigger {
