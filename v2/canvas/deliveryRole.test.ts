@@ -17,13 +17,13 @@ test('a merge badge only suppresses wording for the satisfied owner and conditio
   assert.equal(deliveryRole(pr, undefined), undefined);
 });
 
-test('publication hides the requirement but never hides a tracking label or regression', () => {
+test('publication hides the requirement but never hides a regression. Tracking says nothing', () => {
   const owner = sourceExamples.fix.cards[0].entry;
   const npm: ExternalNode = { npm: { name: 'pkg', version: '1.2.3', status: 'published', checkedAt: 100 },
     links: [{ taskId: owner.item.id, condition: 'publication' }] };
   assert.deepEqual(deliveryRole(npm, owner), { label: 'Requires publication', satisfied: true });
   npm.links[0].condition = null;
-  assert.deepEqual(deliveryRole(npm, owner), { label: 'Tracking only', satisfied: false });
+  assert.equal(deliveryRole(npm, owner), undefined);
   npm.links[0].condition = 'publication';
   npm.npm.status = 'withdrawn';
   assert.equal(deliveryRole(npm, owner)?.satisfied, false);

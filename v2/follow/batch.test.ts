@@ -15,6 +15,7 @@ const node = (number = 1) => ({
     isDraft: true,
     merged: false,
     title: 'One',
+    author: { login: 'octo' } as { login: string } | null,
     updatedAt,
     headRefOid: head,
     baseRefName: 'main',
@@ -46,7 +47,7 @@ test('one call for 25 PRs, bound variables, stable identities, rate metadata and
     assert.deepEqual(args.slice(0, 4), ['api', 'graphql', '--hostname', 'github.com']);
     assert.match(args[5], /r24: repository/);
     // Only the login, account type and link are read.
-    assert.doesNotMatch(args[5].replaceAll('author { __typename login } viewerDidAuthor url', ''), /team|mutation|author|email|body/i);
+    assert.doesNotMatch(args[5].replaceAll('author { __typename login } viewerDidAuthor url', '').replaceAll('title author { login }', '').replaceAll('authorAssociation', ''), /team|mutation|author|email|body/i);
     assert.ok(args.includes('number24=25'));
     return JSON.stringify({
       data: {

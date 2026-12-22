@@ -10,7 +10,15 @@ export type Feedback = {
 export type FeedbackRead = { comments?: Feedback[]; reviews?: Feedback[] };
 export const evidenceLimit = 10;
 
+// Null when the account was deleted or its name is not one GitHub gives out.
+export function loginOf(author: unknown): string | null {
+  const login = (author as { login?: unknown } | null | undefined)?.login;
+  return validLogin(login) ? login : null;
+}
+export const validLogin = (login: unknown): login is string =>
+  typeof login === 'string' && /^[\w-]{1,64}(\[bot\])?$/.test(login);
 export const authorFields = 'author { __typename login } viewerDidAuthor url';
+export const reviewerFields = authorFields + ' submittedAt authorAssociation';
 export const checkFields = `statusCheckRollup { state contexts(first:100) {
   checkRunCountsByState { state count } statusContextCountsByState { state count }
   nodes { __typename ... on CheckRun { name conclusion detailsUrl } ... on StatusContext { context state targetUrl } }
@@ -60,13 +68,34 @@ export function readFeedback(kind: Feedback['kind'], nodes: unknown[], isOwn: (n
     .flatMap(node => {
       const at = Date.parse(String(node.updatedAt));
       if (!Number.isSafeInteger(at) || at < 0 || (kind === 'review' && node.state === 'PENDING')) return [];
-      const login = node.author?.login;
-      const author = typeof login === 'string' && /^[\w-]{1,64}(\[bot\])?$/.test(login) ? login : null;
+      const author = loginOf(node.author);
       return [{ kind, at, author, bot: node.author?.__typename === 'Bot' || /(^|[-_])bot$|\[bot\]$/i.test(author ?? ''),
         ...(isOwn(node) && { own: true as const }),
         ...(kind === 'review' && { state: node.state as ReviewState }), ...link(node.url) }];
     });
 }
+
+// People whose latest decision on the PR is an approval, newest first. Comments
+// do not withdraw one, a dismissal does. `team` is what GitHub reports. It can
+// miss private members, so the lists on spaces add to it.
+export type Approval = { login: string; team: boolean };
+export function readApprovals(nodes: unknown[]): Approval[] {
+  const last = new Map<string, Approval & { at: number; state: unknown }>();
+  for (const node of nodes as { submittedAt?: unknown; authorAssociation?: unknown }[]) {
+    const [review] = readFeedback('review', [{ ...node, updatedAt: node.submittedAt }], () => false);
+    if (!review?.author || review.bot || review.state === 'COMMENTED') continue;
+    const { author: login, at, state } = review;
+    if ((last.get(login)?.at ?? -1) > at) continue;
+    last.set(login, { login, at, state, team: ['OWNER', 'MEMBER', 'COLLABORATOR'].includes(String(node.authorAssociation)) });
+  }
+  return [...last.values()].filter(item => item.state === 'APPROVED').sort((a, b) => b.at - a.at)
+    .slice(0, evidenceLimit).map(({ login, team }) => ({ login, team }));
+}
+export function validApprovals(value: unknown): value is Approval[] {
+  return Array.isArray(value) && value.length <= evidenceLimit &&
+    value.every(item => validLogin(item?.login) && typeof item.team === 'boolean');
+}
+
 export function latestFeedback(items: Feedback[], limit = evidenceLimit) {
   return [...items].sort((a, b) => b.at - a.at).slice(0, limit);
 }

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { authorFields, checkFields, labelFields, labelledMerged, readChecks, type Failed, type FeedbackRead } from './evidence.js';
+import { authorFields, checkFields, labelFields, labelledMerged, loginOf, readApprovals, readChecks, reviewerFields, type Approval, type Failed, type FeedbackRead } from './evidence.js';
 import { commentSummary, gh, reviewSummary } from './github.js';
 import { parseReference } from './reference.js';
 import { parseReviewEvidence, reviewFields, type ReviewEvidence } from './review-gate.js';
@@ -15,6 +15,8 @@ export type Hint = {
   merged: boolean;
   landed?: true;
   title: string;
+  author: string | null;
+  approvals?: Approval[];
   checks: string;
   failed?: Failed;
   comments?: string;
@@ -30,8 +32,8 @@ type Batch = { items: (Hint | null)[]; remaining?: number; resetAt?: number };
 const fields = (i: number) => `
   id databaseId nameWithOwner
   pullRequest(number: $number${i}) {
-    number state isDraft headRefOid baseRefName merged title updatedAt ${labelFields}
-    ${reviewFields.replace('submittedAt', `submittedAt updatedAt ${authorFields}`)}
+    number state isDraft headRefOid baseRefName merged title author { login } updatedAt ${labelFields}
+    ${reviewFields.replace('submittedAt', `updatedAt ${reviewerFields}`)}
     commits(last: 1) { nodes { commit { oid ${checkFields} } } }
     comments(first:10) { totalCount nodes { id updatedAt ${authorFields} } }
     reviewThreads { totalCount }
@@ -58,6 +60,7 @@ function decode(ref: Ref, data: unknown, at: number, own: ReadonlySet<string>): 
       merged: boolean;
       labels?: { nodes?: unknown } | null;
       title: string;
+      author?: unknown;
       updatedAt: string;
       reviewDecision: string | null;
       commits: { nodes: { commit: { oid: string; statusCheckRollup: { state: string } | null } }[] };
@@ -126,7 +129,7 @@ function decode(ref: Ref, data: unknown, at: number, own: ReadonlySet<string>): 
         pr.gateReviews.totalCount,
         // A renamed or deleted author is not a change to the review.
         pr.gateReviews.nodes
-          .map((node) => JSON.stringify({ ...(node as object), author: undefined, viewerDidAuthor: undefined, url: undefined }))
+          .map((node) => JSON.stringify({ ...(node as object), author: undefined, viewerDidAuthor: undefined, authorAssociation: undefined, url: undefined }))
           .sort(),
         pr.reviewThreads.totalCount,
       ]),
@@ -153,7 +156,9 @@ function decode(ref: Ref, data: unknown, at: number, own: ReadonlySet<string>): 
       /* Request details separately when the comment page is incomplete. */
     }
   }
-  return { at, ...hint, ...(failed && { failed }), comments, fingerprint, summary, others, feedback, ...(reviewEvidence && { reviewEvidence }) };
+  // The author stays out of the fingerprint. A rename is not a change to the PR.
+  return { at, ...hint, author: loginOf(pr.author),
+    ...(pr.gateReviews.totalCount <= 100 && { approvals: readApprovals(pr.gateReviews.nodes) }), ...(failed && { failed }), comments, fingerprint, summary, others, feedback, ...(reviewEvidence && { reviewEvidence }) };
 }
 
 export async function readBatch(refs: Ref[], run = gh, discover?: (i:number, repoId:string)=>void,

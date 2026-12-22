@@ -41,6 +41,9 @@
   overflow: hidden;
 }
 .pull-signals svg { width: 13px; height: 13px; vertical-align: -2px; margin-right: 4px; }
+.team-approved { color: light-dark(#116329, #56d364); }
+.team-approved svg { margin: 0 0 0 5px; }
+.pull-tip-signals .approvers { white-space: normal; overflow-wrap: anywhere; }
 .tracking .react-flow__edge-path { stroke: var(--muted); stroke-dasharray: 2 5; }
 
 .pull-node .pr-reference { gap: 3px; font-size: 12px; white-space: nowrap; }
@@ -92,6 +95,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.pull-author { color: var(--muted); font: 12px/16px system-ui; display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .resource-role { color: var(--muted); font: 11px/16px system-ui; display: block; }
 /* Aged checks and long local date formats can exceed a single line. */
 .pull-signals > :last-child { white-space: normal; text-wrap: balance; }

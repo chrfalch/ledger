@@ -1506,7 +1506,10 @@ export class PlanningStore {
     const records = hasDelivery ? observe?.(requirements.links) ?? [] : [];
     if (hasDelivery) {
       const now = Date.now();
-      const nodes = projectPrNodes(requirements.links.filter(link => visible.has(link.taskId)), records, now);
+      // Display only, so a teammate listed on any space counts on every card.
+      const spaces = this.listSpaces();
+      const nodes = projectPrNodes(requirements.links.filter(link => visible.has(link.taskId)), records, now,
+        login => spaces.some(space => isInternal(space, login)));
       if (observe && nodes.length) view.prNodes = nodes;
       for (const [id, delivery] of deliveries(requirements, records, now)) entries.get(id)!.delivery = delivery;
       const handoffs = new Map(requirements.handoffs.map(h => [h.taskId, h.localWorkComplete]));

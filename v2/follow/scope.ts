@@ -65,6 +65,8 @@ export type Slot = {
   lastChecks?: number;
 };
 export function delay(target: Target, observation = target.record.observation) {
+  // Read a finished PR once more if its author was never stored.
+  if (target.linked && observation && observation.author === undefined) return 10 * minute;
   if (!target.live && !target.record.standalone) return Infinity;
   if (!target.live && observation?.state === 'merged') return Infinity;
   if (!target.live && observation?.state === 'closed') return 6 * hour;
