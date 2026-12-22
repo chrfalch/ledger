@@ -16,9 +16,13 @@
   pointer-events: none;
 }
 .space-trigger > .change-dot {
-  font: inherit;
-  min-width: 1ex;
-  height: 1ex;
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform: translate(-50%, -50%);
+  box-shadow: 0 0 0 1.5px var(--surface);
+  min-width: 8px;
+  height: 8px;
   padding: 0;
 }
 .card > .change-dot {

@@ -40,6 +40,39 @@ try {
   });
   await page.goto(url + '/#canvas');
   const menu = page.locator('.space-trigger');
+  await menu.locator('.change-dot').waitFor();
+  const desktop = page.viewportSize()!;
+  for (const viewport of [{ width: 375, height: 730 }, desktop]) {
+    await page.setViewportSize(viewport);
+    const { dx, dy, inside, unclipped, touch, shown, hidden } = await menu.evaluate(button => {
+      const dot = button.querySelector<HTMLElement>('.change-dot')!;
+      const corner = button.getBoundingClientRect();
+      const r = dot.getBoundingClientRect();
+      const [shown, hidden] = ['', 'none'].map(display => {
+        dot.style.display = display;
+        return ['.space-title', '.space-caret'].map(selector => {
+          const { x, y, width } = button.querySelector(selector)!.getBoundingClientRect();
+          return { x, y, width };
+        });
+      });
+      dot.style.display = '';
+      let unclipped = true;
+      for (let el: Element | null = button; el; el = el.parentElement) {
+        const box = el.getBoundingClientRect();
+        if (getComputedStyle(el).overflow !== 'visible' && (r.x < box.x || r.y < box.y)) unclipped = false;
+      }
+      const middle = corner.y + corner.height / 2;
+      return {
+        dx: r.x + r.width / 2 - corner.x, dy: r.y + r.height / 2 - corner.y,
+        inside: r.x >= 0 && r.y >= 0, unclipped, shown, hidden,
+        touch: [-21, 21].every(y => button.contains(document.elementFromPoint(corner.x + 20, middle + y))),
+      };
+    });
+    assert.ok(Math.abs(dx) < 1 && Math.abs(dy) < 1, `Center the space dot on the corner: ${dx}, ${dy}`);
+    assert.ok(inside && unclipped, 'Show the whole space dot');
+    assert.deepEqual(shown, hidden, 'The space dot takes no layout space');
+    if (viewport.width === 375) assert.ok(touch, 'Keep the 44px touch target');
+  }
   await menu.click();
   assert.deepEqual(await page.locator('.space-option .change-dot').allTextContents(), ['1', '1']);
   await page.keyboard.press('Escape');
