@@ -16,7 +16,9 @@ space from a checkout. Read access to a space does not grant edits.
 
 When asked which subscriptions are signed in or what is left, run
 `subscriptions` on that machine. Report limits per account and per model.
-Count a repeated `account` once. Treat unknown as unknown. Mention a login
+Count a repeated `account` once. Treat unknown as unknown and pass on its
+reason. Say how old a `cached` or `lastKnown` reading is and avoid repeated
+`--fresh` reads, since Claude refuses frequent requests. Mention a login
 that ends within a week. A reading never proves which account a running
 worker uses and grants no permission to start or move work.
 On request, `subscriptions add claude ~/DIR --label LABEL` remembers another

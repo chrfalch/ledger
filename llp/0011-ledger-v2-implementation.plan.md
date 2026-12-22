@@ -819,6 +819,20 @@ copy a login between machines. Ledger may choose among them for a new
 session without asking each time. It never moves a running session. Using
 Claude does not extend a login, so show when each one ends.
 
+**Mixed logins.** On 22 December 2026 one machine showed Main's identity with
+Extra's usage. An SSH sign-in had saved a file while an older Keychain login
+remained. A new local sign-in fixed it. That the CLI used the Keychain login
+is inferred. Ledger now reports unknown for that state, for a saved login
+from another organization and for two accounts with the same usage. It
+refuses an SSH sign-in where the Keychain already holds a login. It compares
+dates only and never reads either secret. An account missing from the list
+can still go unnoticed. Comparing one account across machines is stronger
+evidence and belongs to the combined view.
+
+**Request limits.** Claude refused usage requests after repeated checks.
+Reuse a reading for 5 minutes, always with its age. When it refuses, show
+the previous reading separately and keep the status unknown.
+
 **Missing data.** The Claude report type is marked experimental and the
 other formats can change. Treat an absent, malformed, stale or changed
 field as unknown, never as free capacity. Without an account identity show
@@ -832,12 +846,12 @@ Deliver in this order.
 
 1. **Discover.** The read-only `ledger-v2 subscriptions` command lists
    profiles, plans, limits, reset times and when each was read. Implemented
-   for Codex and Claude in `v2/everywhere/subscriptions.mjs` and run on one
-   machine. `add` keeps Ledger's own list of accounts, so T3 is optional.
+   for Codex and Claude in `v2/everywhere/subscriptions.mjs` and run on all
+   four machines with three Claude accounts. `add` keeps Ledger's own list of accounts, so T3 is optional.
    `login` runs each provider's own sign-in in the operator's terminal,
    here and with `--on` over SSH, and checks that each label reaches the
-   same account everywhere. Still open are the other three machines, a second signed-in
-   Claude account and the Antigravity format.
+   same account everywhere. Still open are a second Claude account under T3
+   and the Antigravity format.
 2. **Observe.** Collect fresh readings across machines and group profiles
    that share an account.
 3. **Recommend.** Feed fresh evidence to D.18 for a task's requested model.
