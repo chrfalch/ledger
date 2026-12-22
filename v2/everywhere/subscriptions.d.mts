@@ -10,6 +10,15 @@ export function claudeReading(before: unknown, usage: unknown, after: unknown, n
 export function codexReading(before: unknown, rates: unknown, after: unknown, now: number): Reading;
 export function profiles(args: string[], env: NodeJS.ProcessEnv, home: string, settings: unknown, saved?: Account[]): Profile[];
 export function rejectCopies<T extends Reading & { provider: string }>(results: T[]): T[];
+export function antigravityReading(value: unknown, now: number): Reading;
+type Entry = Reading & { provider: string; label?: string; directory: string; checkedAt?: string };
+export type Overview = {
+  accounts: (Reading & { provider: string; account: string; label?: string; checkedAt?: string; readOn?: string;
+    machines: { machine: string; directory: string; status: string; reason?: string; loginExpiresAt?: string }[] })[];
+  unidentified: { machine: string; provider: string; label?: string; directory: string; status: string; reason?: string; checkedAt?: string; limits?: Limit[] }[];
+  machines: { machine: string; status: string; reason?: string }[] };
+export function combine(machines: { machine: string; status: string; reason?: string; profiles?: Entry[] }[]): Overview;
+export function table(view: Overview, now: number): string;
 export type Inventory = { profiles: (Reading & { provider: string; label?: string; directory: string; sources: string[]; checkedAt: string })[];
   shared?: { account: string; directories: string[] }[] };
 export type Added = { added: string; provider: string; directory: string; linked?: string[]; kept?: string[]; next: string };
@@ -18,4 +27,5 @@ export type SignedIn = { accounts: { label: string; status: string; reason?: str
 type Rest = [env?: NodeJS.ProcessEnv, home?: string, terminal?: boolean, say?: (line: string) => void];
 export function subscriptions(args: ['add', ...string[]], ...rest: Rest): Promise<Added>;
 export function subscriptions(args: ['login', ...string[]], ...rest: Rest): Promise<SignedIn>;
+export function subscriptions(args: ['all', ...string[]], ...rest: Rest): Promise<Overview>;
 export function subscriptions(args: string[], ...rest: Rest): Promise<Inventory>;

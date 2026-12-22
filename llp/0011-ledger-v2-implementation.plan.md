@@ -776,7 +776,7 @@ gets one small adapter that runs its unmodified, signed-in CLI.
 |---|---|---|---|
 | Codex | `codex app-server`, `account/rateLimits/read` | Workspace ID from `account/read`, behind `experimentalApi` | `v2/subscriptions/codex.ts` returned a verified reading on CLI 0.179.0 |
 | Claude | `claude -p "/usage" --output-format stream-json --verbose`, field `usage_report.rate_limits.limits` | `orgId` and `subscriptionType` from `claude auth status --json` | CLI 2.1.354 returned session, weekly and model-scoped weekly limits with zero tokens |
-| Antigravity | `agy usage --json`, v1.5.22 or later | None documented | Google documents the command. Not run here and its JSON fields are undocumented |
+| Antigravity | `agy usage --json`, v1.5.22 or later, field `command.data.groups` | None | CLI 1.6.2 returned weekly and 5-hour fractions remaining per model group. The fields are undocumented. A read can start its updater unless `AGY_CLI_DISABLE_AUTO_UPDATE=1` is set |
 
 **Credential boundary.** Call only the official CLIs. Never read, copy,
 store or send provider tokens or browser cookies, and never call internal
@@ -850,10 +850,12 @@ Deliver in this order.
    four machines with three Claude accounts. `add` keeps Ledger's own list of accounts, so T3 is optional.
    `login` runs each provider's own sign-in in the operator's terminal,
    here and with `--on` over SSH, and checks that each label reaches the
-   same account everywhere. Still open are a second Claude account under T3
-   and the Antigravity format.
-2. **Observe.** Collect fresh readings across machines and group profiles
-   that share an account.
+   same account everywhere. Still open is a second Claude account under T3.
+2. **Observe.** `ledger-v2 subscriptions all` reads the listed machines over
+   SSH and shows each account once with its newest reading. It sets aside a
+   machine whose weekly reset disagrees. A Keychain-only login can be hidden
+   from SSH and is then unknown. Implemented with fake machines in tests.
+   The run across the real machines is still open.
 3. **Recommend.** Feed fresh evidence to D.18 for a task's requested model.
 4. **Balance.** Reserve and distribute automatically only after the
    readings and worker bindings prove reliable. Keep it disabled until then.

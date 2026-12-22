@@ -5,7 +5,7 @@ import { chmodSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSyn
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 
-const version = '0.37.0';
+const version = '0.38.0';
 const legacy = ['install.mjs', 'client.mjs', 'skill/SKILL.md'];
 const previousFiles = [...legacy, 'spaces.mjs'];
 const beforeSubscriptions = [...previousFiles, 'rules.mjs', 'distribute.mjs'];
@@ -121,7 +121,8 @@ async function main(args) {
 }
 try {
   if (Number(process.versions.node.split('.')[0]) < 22) throw Error('Node 22 or newer required');
-  console.log(JSON.stringify(await main(process.argv.slice(2))));
+  const result = await main(process.argv.slice(2));
+  console.log(typeof result === 'string' ? result : JSON.stringify(result));
 } catch (error) {
   console.error(error.message);
   process.exitCode = 1;

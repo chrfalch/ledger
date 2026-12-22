@@ -15,7 +15,8 @@ unique full title. Use the same ID for prepare and submit. Never infer a
 space from a checkout. Read access to a space does not grant edits.
 
 When asked which subscriptions are signed in or what is left, run
-`subscriptions` on that machine. Report limits per account and per model.
+`subscriptions` on that machine, or `subscriptions all` for every machine the
+operator listed. Only the operator chooses those hosts. Report limits per account and per model.
 Count a repeated `account` once. Treat unknown as unknown and pass on its
 reason. Say how old a `cached` or `lastKnown` reading is and avoid repeated
 `--fresh` reads, since Claude refuses frequent requests. Mention a login

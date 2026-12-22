@@ -4,12 +4,13 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { lstatSync, mkdirSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import { homedir, hostname, tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 
 export const subscriptionSchema = {
-  usage: 'subscriptions [--fresh] [--claude DIR]... [--codex DIR]...',
+  usage: 'subscriptions [--fresh | --max-age MINUTES] [--claude DIR]... [--codex DIR]...',
+  all: 'subscriptions all [--on HOST,HOST] [--fresh] [--table | --json]. One view of this machine and the listed ones over SSH, each account once. --on remembers the hosts for next time. Other machines may answer with readings up to an hour old. Accounts carry usedPercent. The table shows what is left.',
   add: 'subscriptions add claude|codex DIR|default --label LABEL [--share-instructions]. Remembers a config directory on this machine. Prepares a Claude directory with the Ledger skill and, on request, links to CLAUDE.md and rules.',
   login: 'subscriptions login [LABEL]... [--on HOST,HOST]. Operator only, in a terminal. Signs in every listed account that is signed out or ends within 7 days, or the named ones. --on repeats this over SSH on each host. Over SSH a Claude login already in the Keychain is refused as needs-local-terminal.',
   forget: 'subscriptions forget LABEL. Removes the entry only. The directory and sign-in stay.',
@@ -17,7 +18,7 @@ export const subscriptionSchema = {
   status: 'ok | signed-out | not-installed | no-subscription | unknown. Only ok carries limits. Unknown is never free capacity. Claude is unknown when its saved login or usage may belong to another account.',
   age: 'checkedAt is when the usage was read. Claude readings are reused for 5 minutes and marked cached. --fresh reads again. If Claude refuses, lastKnown holds the previous reading. Never treat it as current.',
   account: 'Fingerprint of the signed-in account. The same value on two profiles or machines is one shared allowance. Never add them together.',
-  limits: 'usedPercent per window with resetsAt. A limit with model applies to that model only. usedPercent null means unknown.',
+  limits: 'usedPercent per window with resetsAt. A limit with model applies to that model only. usedPercent null means unknown. Antigravity limits apply per model group and it never names its account, so readings from two machines may be one allowance.',
   rules: 'Reading is local, uses no model tokens, sends nothing to the Ledger host and prints no email, token or raw account ID. Never run login for the operator or handle a sign-in code. A reading does not prove which account a running worker uses.',
 };
 
@@ -72,6 +73,18 @@ export function claudeReading(before, usage, after, now) {
   return { status: 'ok', ...base, limits, ...(missing.length ? { missing } : {}) };
 }
 
+// Reports what remains per model group and never names the account.
+export function antigravityReading(value, now) {
+  const groups = value?.status === 'SUCCESS' && value.command?.name === 'usage' ? value.command.data?.groups : null;
+  if (!Array.isArray(groups) || !groups.length) return unknown('Not signed in, or its usage could not be read');
+  const kinds = { '5h': 'session', weekly: 'weekly_all' };
+  return { status: 'ok', limits: groups.flatMap(group => (Array.isArray(group?.buckets) ? group.buckets : [null]).map(bucket => {
+    const rest = bucket?.remaining_fraction;
+    return limit(Object.hasOwn(kinds, bucket?.window ?? '') ? kinds[bucket.window] : 'unrecognised',
+      typeof rest === 'number' ? Math.round((1 - rest) * 1000) / 10 : null, bucket?.reset_time, now, label(group?.name) ?? 'unrecognised');
+  })) };
+}
+
 const codexIdentity = value => {
   const workspace = value?.workspaceRouting?.chatgptAccountId;
   return value?.account?.type === 'chatgpt' && text(value.userId) && text(workspace) ? value.userId + '\0' + workspace : null;
@@ -106,9 +119,9 @@ export function codexReading(before, rates, after, now) {
 }
 
 // Resolves to stdout and the exit code. Provider errors are never echoed.
-function run(command, args, env) {
+function run(command, args, env, timeout = 20_000) {
   return new Promise(done => {
-    const child = spawn(command, args, { env, cwd: tmpdir(), stdio: ['ignore', 'pipe', 'ignore'], timeout: 20_000, killSignal: 'SIGKILL' });
+    const child = spawn(command, args, { env, cwd: tmpdir(), stdio: ['ignore', 'pipe', 'ignore'], timeout, killSignal: 'SIGKILL' });
     let out = '';
     child.stdout.setEncoding('utf8').on('data', chunk => { if (out.length < 4_000_000) out += chunk; });
     child.on('error', error => done({ missing: error.code === 'ENOENT', out: '' }));
@@ -138,7 +151,7 @@ function remember(home, changes) {
   const next = { ...cached(home), ...changes };
   if (JSON.stringify(next) !== JSON.stringify(cached(home))) writePrivate(cachePath(home), { version: 1, profiles: next });
 }
-const reuseMs = 5 * 60_000;
+const minute = 60_000;
 const usable = (entry, now) => Array.isArray(entry.limits) && Date.parse(entry.checkedAt) <= now &&
   entry.limits.every(item => object(item) && (item.resetsAt === null || Date.parse(item.resetsAt) > now));
 
@@ -157,7 +170,7 @@ export function rejectCopies(results) {
   });
 }
 
-async function readClaude(env, home, last, fresh) {
+async function readClaude(env, home, last, maxAge) {
   const status = () => run('claude', ['auth', 'status', '--json'], env);
   const first = await status();
   if (first.missing) return { status: 'not-installed' };
@@ -170,7 +183,7 @@ async function readClaude(env, home, last, fresh) {
       (logins.file > logins.keychain + 1000 || last?.split === logins.file))
     return { ...unknown('Two saved logins. The Keychain may still hold an older account. ' + signInHere), ...base, split: logins.file };
   const known = last?.account === base.account && usable(last, Date.now()) ? last : undefined;
-  if (known && !fresh && Date.now() - Date.parse(known.checkedAt) < reuseMs)
+  if (known && Date.now() - Date.parse(known.checkedAt) < maxAge)
     return { status: 'ok', ...base, limits: known.limits, checkedAt: known.checkedAt, cached: true };
   // Skip user hooks and MCP servers. The report is local to the CLI and uses no tokens.
   const report = await run('claude', ['-p', '/usage', '--output-format', 'stream-json', '--verbose',
@@ -208,6 +221,14 @@ async function readCodex(env) {
   finally { lines.close(); child.stdin.end(); child.kill(); }
   if (missing) return { status: 'not-installed' };
   return codexReading(results[0], results[1], results[2], Date.now());
+}
+
+async function readAntigravity(env, last, maxAge) {
+  if (last && usable(last, Date.now()) && Date.now() - Date.parse(last.checkedAt) < maxAge)
+    return { status: 'ok', limits: last.limits, checkedAt: last.checkedAt, cached: true };
+  // Reading usage would otherwise start its updater. Each run also adds a log file.
+  const { missing, out } = await run('agy', ['usage', '--json'], { ...env, AGY_CLI_DISABLE_AUTO_UPDATE: '1' });
+  return missing ? { status: 'not-installed' } : antigravityReading(parse(out), Date.now());
 }
 
 const variable = { claude: 'CLAUDE_CONFIG_DIR', codex: 'CODEX_HOME' };
@@ -261,21 +282,24 @@ const validEntry = item => object(item) && Object.hasOwn(variable, item.provider
   directoryPattern.test(item.directory) && !item.directory.split('/').includes('..') &&
   (item.account === undefined || /^(?:claude|codex)-[a-f0-9]{64}$/.test(item.account));
 
-export function savedAccounts(home) {
+const hostPattern = /^(?:[A-Za-z0-9_][A-Za-z0-9._-]*@)?[A-Za-z0-9][A-Za-z0-9._-]*$/;
+function stored(home) {
   let raw;
   try { raw = readFileSync(storePath(home), 'utf8'); } catch (error) {
-    if (error.code === 'ENOENT') return [];
+    if (error.code === 'ENOENT') return { accounts: [], machines: [] };
     throw Error('Cannot read ' + storePath(home));
   }
   const data = parse(raw);
   if (data?.version !== 1 || !Array.isArray(data.accounts) || !data.accounts.every(validEntry) ||
       new Set(data.accounts.map(item => item.label.toLowerCase())).size !== data.accounts.length ||
-      new Set(data.accounts.map(item => item.provider + item.directory)).size !== data.accounts.length)
+      new Set(data.accounts.map(item => item.provider + item.directory)).size !== data.accounts.length ||
+      (data.machines !== undefined && !(Array.isArray(data.machines) && data.machines.every(host => typeof host === 'string' && hostPattern.test(host)))))
     throw Error('Invalid account list at ' + storePath(home) + '. Fix or remove it.');
-  return data.accounts;
+  return { accounts: data.accounts, machines: data.machines ?? [] };
 }
-function save(home, accounts) {
-  writePrivate(storePath(home), { version: 1, accounts });
+export const savedAccounts = home => stored(home).accounts;
+function save(home, accounts, machines = stored(home).machines) {
+  writePrivate(storePath(home), { version: 1, accounts, ...(machines.length ? { machines } : {}) });
 }
 function writePrivate(path, data) {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
@@ -348,7 +372,7 @@ async function signIn(names, env, home, say) {
   for (const item of chosen) {
     const childEnv = environment(item, env, home);
     const key = item.directory === 'default' ? 'default' : expand(item.directory, home);
-    const read = last => item.provider === 'claude' ? readClaude(childEnv, home, last, true) : readCodex(childEnv);
+    const read = last => item.provider === 'claude' ? readClaude(childEnv, home, last, 0) : readCodex(childEnv);
     let reading = await read(cached(home)[key]);
     const ends = reading.loginExpiresAt ? Date.parse(reading.loginExpiresAt) - Date.now() : Infinity;
     if (reading.status === 'signed-out' || reading.split || ((names.length || ends < 7 * 86_400_000) && reading.status !== 'not-installed')) {
@@ -404,13 +428,91 @@ async function login(args, env, home, terminal, say) {
     if (args[i] === '--on') hosts.push(...(args[++i] ?? '').split(','));
     else names.push(args[i]);
   }
-  if (names.some(name => !labelPattern.test(name)) || hosts.some(host => !/^(?:[A-Za-z0-9_][A-Za-z0-9._-]*@)?[A-Za-z0-9][A-Za-z0-9._-]*$/.test(host)) ||
+  if (names.some(name => !labelPattern.test(name)) || hosts.some(host => !hostPattern.test(host)) ||
       (args.includes('--on') && !hosts.length)) throw Error('Expected ' + subscriptionSchema.login);
   if (!terminal) throw Error('Sign-in needs the operator. Run this command yourself in a terminal.');
   const accounts = await signIn(names, env, home, say);
   const remote = [];
   for (const host of new Set(hosts)) remote.push(await signInRemotely(host, names, env, home, say));
   return { accounts, ...(remote.length ? { hosts: remote } : {}) };
+}
+
+const weekly = item => item.limits?.find(entry => entry.kind === 'weekly_all' && !entry.model)?.resetsAt ?? null;
+const newest = items => items.toSorted((a, b) => Date.parse(b.checkedAt) - Date.parse(a.checkedAt))[0];
+
+// One entry per account. Readings are compared across machines and never summed.
+export function combine(machines) {
+  const profiles = machines.flatMap(({ machine, profiles = [] }) => profiles.map(item => ({ machine, ...item })))
+    .filter(item => item.status !== 'not-installed');
+  const groups = Object.values(Object.groupBy(profiles.filter(item => item.account), item => item.account));
+  const accounts = groups.map(items => {
+    // One account has one weekly reset. A reading that differs came from another login.
+    const resets = Object.values(Object.groupBy(items.filter(item => item.status === 'ok' && weekly(item)), weekly)).toSorted((a, b) => b.length - a.length);
+    const agreed = resets.length < 2 ? null : resets[0].length > resets[1].length ? weekly(resets[0][0]) : 'none';
+    const checked = items.map(item => !agreed || item.status !== 'ok' || !weekly(item) || weekly(item) === agreed ? item :
+      { ...item, ...unknown('Its usage differs from this account on other machines, so the login may be wrong. ' + signInHere) });
+    const best = newest(checked.filter(item => item.status === 'ok'));
+    const old = best ? undefined : newest(checked.flatMap(item => item.lastKnown ?? []));
+    const { provider, account, plan } = best ?? items[0];
+    const names = [...new Set(items.map(item => item.label).filter(Boolean))];
+    return { provider, account, ...(names.length ? { label: names.join('/') } : {}), plan: plan ?? null,
+      ...(best ? { status: 'ok', checkedAt: best.checkedAt, readOn: best.machine, ...(best.held ? { held: true } : {}), limits: best.limits } :
+        { status: 'unknown', reason: checked.find(item => item.reason)?.reason, ...(old ? { lastKnown: old } : {}) }),
+      machines: checked.map(({ machine, directory, status, reason, loginExpiresAt }) =>
+        ({ machine, directory, status, ...(reason ? { reason } : {}), ...(loginExpiresAt ? { loginExpiresAt } : {}) })) };
+  });
+  return { accounts: rejectCopies(accounts),
+    unidentified: profiles.filter(item => !item.account).map(({ machine, provider, label: name, directory, status, reason, checkedAt, limits }) =>
+      ({ machine, provider, ...(name ? { label: name } : {}), directory, status, ...(reason ? { reason } : {}), ...(limits ? { checkedAt, limits } : {}) })),
+    machines: machines.map(({ machine, status, reason }) => ({ machine, status, ...(reason ? { reason } : {}) })) };
+}
+
+const short = host => host.split('@').at(-1).split('.')[0].toLowerCase();
+async function overview(args, env, home) {
+  const fail = () => { throw Error('Expected ' + subscriptionSchema.all); };
+  const flags = args.filter(arg => ['--fresh', '--table', '--json'].includes(arg));
+  const rest = args.filter(arg => !flags.includes(arg));
+  if (rest.length && (rest.length !== 2 || rest[0] !== '--on')) fail();
+  const saved = stored(home);
+  const hosts = rest.length ? [...new Set(rest[1].split(','))] : saved.machines;
+  if (hosts.some(host => !hostPattern.test(host))) fail();
+  if (rest.length) save(home, saved.accounts, hosts);
+  const here = short(hostname());
+  const remote = async host => {
+    const { out } = await run('ssh', ['-nT', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', '--', host,
+      'exec "$SHELL" -lc ' + quote('~/.local/bin/ledger-v2 subscriptions --max-age 60')], env, 45_000);
+    const list = out.split('\n').map(parse).find(value => Array.isArray(value?.profiles))?.profiles.filter(object);
+    return list ? { machine: short(host), status: 'ok', profiles: list } :
+      { machine: short(host), status: 'unknown', reason: 'No answer over SSH, or ledger-v2 there is older than 0.38' };
+  };
+  const view = combine(await Promise.all([
+    subscriptions(flags.includes('--fresh') ? ['--fresh'] : [], env, home).then(({ profiles }) => ({ machine: here, status: 'ok', profiles })),
+    ...hosts.filter(host => short(host) !== here).map(remote)]));
+  return flags.includes('--table') || (process.stdout.isTTY && !flags.includes('--json')) ? table(view, Date.now()) : view;
+}
+
+export function table(view, now) {
+  const when = value => value ? new Date(value).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '-';
+  const left = entry => !entry ? '-' : entry.usedPercent === null ? '?' : Math.round((100 - entry.usedPercent) * 10) / 10 + '%';
+  const age = value => { const minutes = Math.max(0, Math.round((now - Date.parse(value)) / minute)); return minutes < 1 ? 'now' : minutes < 60 ? minutes + ' min' : Math.round(minutes / 60) + ' h'; };
+  const row = (item, name, where, group) => {
+    const find = kind => item.limits?.find(entry => entry.kind === kind && entry.model === group);
+    const models = (group ? [] : item.limits ?? []).filter(entry => entry.model).map(entry => entry.model + ' ' + left(entry)).join(', ');
+    return [name, item.plan ?? '-', item.limits ? left(find('session')) : item.status, left(find('weekly_all')), models || '-',
+      when(find('weekly_all')?.resetsAt), item.checkedAt ? age(item.checkedAt) : '-', where];
+  };
+  const title = item => item.provider + (item.label ? ' ' + item.label : '');
+  const rows = [['Account', 'Plan', '5h left', 'Week left', 'Per model', 'Week resets', 'Read', 'Machines'],
+    ...view.accounts.map(item => row(item, title(item), item.machines.filter(entry => entry.status === 'ok').map(entry => entry.machine).join(', ') || '-')),
+    ...view.unidentified.filter(item => item.limits).flatMap(item => [...new Set(item.limits.map(entry => entry.model))]
+      .map(group => row(item, title(item) + (group ? ' ' + group : ''), item.machine, group)))];
+  const widths = rows[0].map((_, column) => Math.max(...rows.map(cells => cells[column].length)));
+  const notes = [...view.machines.filter(item => item.reason).map(item => item.machine + ': ' + item.reason),
+    ...view.accounts.flatMap(item => item.machines.filter(entry => entry.reason).map(entry => entry.machine + ', ' + title(item) + ': ' + entry.reason)),
+    ...view.accounts.filter(item => item.reason && !item.machines.some(entry => entry.reason === item.reason)).map(item => title(item) + ': ' + item.reason),
+    ...view.unidentified.filter(item => !item.limits).map(item => item.machine + ', ' + title(item) + ': ' + (item.reason ?? item.status))];
+  if (view.unidentified.filter(item => item.limits).length > 1) notes.push('Antigravity does not name its account. Its rows may be one shared allowance.');
+  return [...rows.map(cells => cells.map((cell, column) => cell.padEnd(widths[column])).join('  ').trimEnd()), ...(notes.length ? ['', ...notes] : [])].join('\n');
 }
 
 export async function subscriptions(args, env = process.env, home = homedir(),
@@ -424,7 +526,15 @@ export async function subscriptions(args, env = process.env, home = homedir(),
     save(home, left);
     return { forgotten: args[1], note: 'The directory and its sign-in were left in place' };
   }
-  const fresh = args.includes('--fresh');
+  if (args[0] === 'all') return overview(args.slice(1), env, home);
+  let maxAge = 5 * minute;
+  const aged = args.indexOf('--max-age');
+  if (aged >= 0) {
+    if (!/^\d{1,4}$/.test(args[aged + 1] ?? '')) throw Error('Expected ' + subscriptionSchema.usage);
+    maxAge = Number(args[aged + 1]) * minute;
+    args = args.toSpliced(aged, 2);
+  }
+  if (args.includes('--fresh')) maxAge = 0;
   args = args.filter(arg => arg !== '--fresh');
   const saved = savedAccounts(home), last = cached(home);
   const list = profiles(args, env, home, t3Settings(env, home), saved);
@@ -432,10 +542,13 @@ export async function subscriptions(args, env = process.env, home = homedir(),
     const child = { ...env };
     delete child[variable[provider]];
     if (dir) child[variable[provider]] = dir;
-    const reading = blocked ? unknown(blocked) : await (provider === 'claude' ? readClaude(child, home, last[dir ?? 'default'], fresh) : readCodex(child));
-    return { provider, ...(name ? { label: name } : {}), directory: dir ?? 'default', sources, checkedAt: stamp(Date.now()), ...reading };
+    const reading = blocked ? unknown(blocked) : await (provider === 'claude' ? readClaude(child, home, last[dir ?? 'default'], maxAge) : readCodex(child));
+    // macOS can hide a Keychain login from an SSH session.
+    const hidden = env.SSH_CONNECTION && reading.status === 'signed-out' ?
+      unknown('Looks signed out over SSH, which can hide a Keychain login. Check on that machine.') : reading;
+    return { provider, ...(name ? { label: name } : {}), directory: dir ?? 'default', sources, checkedAt: stamp(Date.now()), ...hidden };
   };
-  const [readings, agy] = await Promise.all([Promise.all(list.map(read)), run('agy', ['--version'], { ...env, AGY_CLI_DISABLE_AUTO_UPDATE: '1' })]);
+  const [readings, agy] = await Promise.all([Promise.all(list.map(read)), readAntigravity(env, last.antigravity, maxAge)]);
   const changes = {};
   const results = rejectCopies(readings).map(({ split, ...item }) => {
     if (item.provider === 'claude' && split) changes[item.directory] = { split };
@@ -443,9 +556,12 @@ export async function subscriptions(args, env = process.env, home = homedir(),
       changes[item.directory] = { account: item.account, checkedAt: item.checkedAt, limits: item.limits };
     return item;
   });
+  if (agy.status !== 'not-installed') {
+    const item = { provider: 'antigravity', directory: 'default', sources: ['default'], checkedAt: stamp(Date.now()), ...agy };
+    if (item.status === 'ok' && !item.cached) changes.antigravity = { checkedAt: item.checkedAt, limits: item.limits };
+    results.push(item);
+  }
   remember(home, changes);
-  if (!agy.missing) results.push({ provider: 'antigravity', directory: 'default', sources: ['default'],
-    checkedAt: stamp(Date.now()), ...unknown('Installed. Its usage format is not verified yet') });
   const shared = Object.entries(Object.groupBy(results.filter(item => item.account), item => item.account))
     .filter(([, items]) => items.length > 1)
     .map(([account, items]) => ({ account, directories: items.map(item => item.directory) }));
