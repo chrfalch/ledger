@@ -97,3 +97,11 @@ export function validFeedback(value: unknown): value is FeedbackRead {
         typeof item.bot === 'boolean' && (item.author === null || typeof item.author === 'string') &&
         (item.state === undefined || reviewStates.includes(item.state)) && validLink(item.url)))));
 }
+
+// Some repositories import a PR elsewhere, close it and label it Merged. This
+// is a hint for a person. It never proves a merge.
+export const labelFields = 'labels(first:20) { nodes { name } }';
+export function labelledMerged(pr: { state?: unknown; labels?: { nodes?: unknown } | null }) {
+  const nodes = pr.labels?.nodes;
+  return pr.state === 'CLOSED' && Array.isArray(nodes) && nodes.some(n => n?.name === 'Merged');
+}

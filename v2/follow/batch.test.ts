@@ -134,3 +134,14 @@ test('unscoped failures stay opaque', async () => {
     await assert.rejects(readBatch([ref], run), { message: 'GitHub batch read failed' });
   }
 });
+
+test('only a closed PR with the Merged label is marked as possibly landed', async () => {
+  const read = async (state: string, ...names: string[]) => {
+    const value = node();
+    Object.assign(value.pullRequest, { state, merged: state === 'MERGED', isDraft: false, labels: { nodes: names.map(name => ({ name })) } });
+    return (await readBatch([ref], async () => JSON.stringify({ data: { r0: value } }))).items[0];
+  };
+  assert.equal((await read('CLOSED', 'CLA Signed', 'Merged'))?.landed, true);
+  for (const [state, name] of [['CLOSED', 'CLA Signed'], ['OPEN', 'Merged'], ['MERGED', 'Merged']])
+    assert.equal((await read(state, name))?.landed, undefined);
+});

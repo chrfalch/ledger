@@ -118,7 +118,7 @@ type PrIdentity = { repo: string; repoId: string; number: number };
 export type ResolvedPr = PrIdentity & { base: string };
 export type PrEdit = { operation: string; taskId: string; revision: number } & (
   | { action: 'link-pr'; pr: PrIdentity; kind: 'tracking' }
-  | { action: 'link-pr'; pr: PrIdentity; kind: 'delivery'; condition: PrCondition; base: string }
+  | { action: 'link-pr'; pr: PrIdentity; kind: 'delivery'; condition: PrCondition; base: string; stacked?: true }
   | { action: 'unlink-pr'; pr: Omit<PrIdentity, 'repo'> }
   | { action: 'set-pr-handoff'; localWorkComplete: boolean });
 export type TaskPrLink = PrLink & { evidence?: PrSnapshot & Partial<Pick<MergeEvaluation, 'outcome' | 'reason'>> };

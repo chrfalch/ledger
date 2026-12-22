@@ -123,3 +123,37 @@ test('the immediate wait follows the current PR revision while the requirement s
   assert.equal(reason({ ...approved, head:'b'.repeat(40) }), 'Waiting for review');
   assert.equal(reason({ ...approved, draft:true }), 'Waiting to be marked ready for review');
 });
+
+test('a stacked PR waits on another branch and finishes only in the final one', () => {
+  const at = (o: Partial<Observation>, now = 30, stacked = true) =>
+    evaluateMerge({ ...ref, observation: { ...observation, draft: false, ...o }, tasks: [], standalone: true, active: true, gapAt: null },
+      { ...expected, ...(stacked && { stacked: true as const }) }, now);
+  assert.deepEqual([at({ base: 'parent' }).outcome, at({ base: 'parent' }).reason], ['waiting', 'Targets parent, must reach main']);
+  assert.equal(at({ base: 'parent', draft: true }).outcome, 'waiting');
+  // GitHub retargets the PR once its parent merges. The same requirement continues.
+  assert.equal(at({}).reason, 'Waiting for merge into main');
+  const merged = { state: 'merged' as const, merged: true };
+  assert.equal(at(merged).outcome, 'satisfied');
+  assert.equal(at({ base: 'parent', state: 'closed' }).outcome, 'blocked');
+  for (const now of [30, 12 + mergeFreshnessMs]) {
+    const elsewhere = at({ ...merged, base: 'parent' }, now);
+    assert.equal(elsewhere.outcome, 'blocked');
+    assert.match(elsewhere.reason, /^Merged into parent, not main/);
+  }
+  assert.equal(at({ base: 'parent' }, 12 + mergeFreshnessMs).outcome, 'unknown');
+  // Links without the flag keep the exact-base rule.
+  for (const o of [{ base: 'parent' }, { ...merged, base: 'parent' }]) assert.equal(at(o, 30, false).outcome, 'unknown');
+});
+
+test('a closed PR labelled Merged asks for confirmation and never satisfies', t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  const store = new FollowStore(db);
+  store.follow(ref);
+  store.observe(ref, { ...observation, draft: false, state: 'closed', landed: true });
+  const closed = evaluateMerge(store.get(ref), expected, 30);
+  assert.equal(closed.outcome, 'blocked');
+  assert.match(closed.reason, /labelled Merged. Confirm/);
+  store.observe(ref, { ...observation, at: 11, draft: false, landed: true });
+  assert.equal(store.get(ref)?.observation?.landed, undefined);
+});

@@ -169,7 +169,17 @@ ages. Registration, checks, review and approval still require fresh evidence
 within 15 minutes. Future observations, gaps, missing fields, a different
 repository or number, and base drift leave the outcome unknown. Refresh
 legacy follows explicitly before registration. The freshness limit does
-not start a timer or authorize a GitHub action. Review counts and check
+not start a timer or authorize a GitHub action.
+
+A stacked delivery (`link-pr ... --base main --stacked`) pins the final
+branch. While the open PR targets another branch it waits with “Targets X,
+must reach main”. The same link continues when GitHub retargets the PR. A
+merge into any other branch blocks the link and names that branch. Links
+without `--stacked` keep the exact-base rule.
+
+Some repositories import a PR, close it and add a “Merged” label. The
+observer stores that label as `landed` on a closed PR and asks a person to
+confirm. It never satisfies a requirement. Review counts and check
 summaries are informational. Completion follows LLP 0017.
 
 ### Review, approval and required checks

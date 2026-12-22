@@ -51,9 +51,10 @@ type Command = {
   kind?: string;
   condition?: string;
   base?: string;
+  stacked?: boolean;
 };
 function parse(input: Command) {
-  const { action, ref, revision, operation, taskId, kind, base, condition } = input;
+  const { action, ref, revision, operation, taskId, kind, base, condition, stacked } = input;
   const issue = ['link-issue', 'unlink-issue', 'refresh-issue'].includes(action);
   if (
     !id(operation) ||
@@ -64,7 +65,7 @@ function parse(input: Command) {
     !Number.isSafeInteger(revision) ||
     revision < 0 ||
     Object.keys(input).some(
-      (k) => !['action', 'operation', 'taskId', 'revision', 'ref', 'kind', 'base', 'condition'].includes(k),
+      (k) => !['action', 'operation', 'taskId', 'revision', 'ref', 'kind', 'base', 'condition', 'stacked'].includes(k),
     )
   )
     throw invalid();
@@ -74,6 +75,7 @@ function parse(input: Command) {
   if (condition !== undefined && !['merge', 'review', 'approval', 'checks'].includes(condition)) throw invalid();
   if (base !== undefined && (typeof base !== 'string' || !base || base.length > 1024 || /\s/.test(base)))
     throw invalid();
+  if (stacked !== undefined && (stacked !== true || !base || (condition ?? 'merge') !== 'merge')) throw invalid();
   if (issue && ref.startsWith('https://') && !/^https:\/\/github\.com\/[^/]+\/[^/]+\/issues\/[1-9]\d*$/.test(ref))
     throw invalid();
   const { repo, number } = parseReference(issue ? ref.replace(/\/issues\/(?=[1-9]\d*$)/, '/pull/') : ref);
@@ -111,7 +113,7 @@ export function github(s: Sources, space: string, actor: string, raw: unknown, d
       if (!prior || dry || Object.keys(input).length !== 2) throw Error('Unknown link operation');
       cmd = JSON.parse(String(prior.command));
     }
-    const { taskId, action, revision, kind, base, condition } = cmd;
+    const { taskId, action, revision, kind, base, condition, stacked } = cmd;
     if (!id(taskId)) throw invalid();
     const placement = store.getPlacement(space, taskId);
     if (!placement || 'removed' in placement || store.get(taskId)?.kind !== 'task') throw Error('Unknown task');
@@ -128,6 +130,7 @@ export function github(s: Sources, space: string, actor: string, raw: unknown, d
       kind,
       condition,
       base,
+      stacked,
     });
     if (prior && prior.command !== request) {
       const old = JSON.parse(String(prior.command));
@@ -193,7 +196,7 @@ export function github(s: Sources, space: string, actor: string, raw: unknown, d
     }
     const target = record.observation!.base;
     if (kind === 'delivery' && !base) return { status: dry ? 'preview' : 'pending', operation, base: target };
-    if ((base && base !== target) || (prev && prev.pr.repoId !== record.repoId))
+    if ((base && !stacked && base !== target) || (prev && prev.pr.repoId !== record.repoId))
       throw Error('PR identity or base differs from the latest observation');
     if (!dry)
       applyPrEdit(
@@ -205,11 +208,13 @@ export function github(s: Sources, space: string, actor: string, raw: unknown, d
           kind,
           ...(condition && { condition }),
           ...(base && { base }),
+          ...(stacked && { stacked }),
         },
         inboxFile,
         inbox,
       );
-    return { status: dry ? 'preview' : 'linked', operation, revision: revision + 1, base: target };
+    return { status: dry ? 'preview' : 'linked', operation, revision: revision + 1, base: target,
+      ...(stacked && { stacked, finalBase: base }) };
   });
   if (result === null) throw Error('GitHub observation store unavailable');
   return result;

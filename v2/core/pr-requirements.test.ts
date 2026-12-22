@@ -187,3 +187,17 @@ test('store preview rolls back PR links, handoffs and retry receipts together', 
   store.applyPrRequirement({ ...link, kind: 'tracking' });
   assert.equal(store.readPrRequirements('s').links[0].condition, null);
 });
+
+test('a stacked delivery needs a merge condition and its final base', (t) => {
+  const { apply, read } = fixture(t);
+  for (const bad of [{ stacked: true }, { base: 'main', stacked: false }, { base: 'main', stacked: true, condition: 'review' },
+    { kind: 'tracking', stacked: true }])
+    assert.throws(() => apply({ ...link, ...bad } as PrCommand), /stacked link|Tracking links/);
+  const tracking = apply({ ...link, kind: 'tracking' });
+  assert.equal(tracking.revision, 1);
+  apply({ ...link, operation: 'convert', revision: 1, base: 'main', stacked: true });
+  const [stored] = read().links;
+  assert.deepEqual([stored.kind, stored.condition, stored.base, stored.stacked], ['delivery', 'merge', 'main', true]);
+  apply({ ...link, operation: 'plain', revision: 2, base: 'main' });
+  assert.equal(read().links[0].stacked, undefined);
+});

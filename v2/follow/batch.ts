@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { authorFields, checkFields, readChecks, type Failed, type FeedbackRead } from './evidence.js';
+import { authorFields, checkFields, labelFields, labelledMerged, readChecks, type Failed, type FeedbackRead } from './evidence.js';
 import { commentSummary, gh, reviewSummary } from './github.js';
 import { parseReference } from './reference.js';
 import { parseReviewEvidence, reviewFields, type ReviewEvidence } from './review-gate.js';
@@ -13,6 +13,7 @@ export type Hint = {
   draft: boolean;
   base: string;
   merged: boolean;
+  landed?: true;
   title: string;
   checks: string;
   failed?: Failed;
@@ -29,7 +30,7 @@ type Batch = { items: (Hint | null)[]; remaining?: number; resetAt?: number };
 const fields = (i: number) => `
   id databaseId nameWithOwner
   pullRequest(number: $number${i}) {
-    number state isDraft headRefOid baseRefName merged title updatedAt
+    number state isDraft headRefOid baseRefName merged title updatedAt ${labelFields}
     ${reviewFields.replace('submittedAt', `submittedAt updatedAt ${authorFields}`)}
     commits(last: 1) { nodes { commit { oid ${checkFields} } } }
     comments(first:10) { totalCount nodes { id updatedAt ${authorFields} } }
@@ -55,6 +56,7 @@ function decode(ref: Ref, data: unknown, at: number, own: ReadonlySet<string>): 
       headRefOid: string;
       baseRefName: string;
       merged: boolean;
+      labels?: { nodes?: unknown } | null;
       title: string;
       updatedAt: string;
       reviewDecision: string | null;
@@ -110,6 +112,7 @@ function decode(ref: Ref, data: unknown, at: number, own: ReadonlySet<string>): 
     draft: pr.isDraft,
     base: pr.baseRefName,
     merged: pr.merged,
+    ...(labelledMerged(pr) && { landed: true as const }),
     title: pr.title,
     checks,
     updatedAt: pr.updatedAt,

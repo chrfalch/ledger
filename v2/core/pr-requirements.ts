@@ -8,7 +8,7 @@ export type PrCondition = 'merge' | 'review' | 'approval' | 'checks';
 type Scope = { operation: string; spaceId: string; taskId: string; revision: number };
 export type PrCommand = Scope &
   (
-    | { action: 'link-pr'; pr: PrRef; kind: 'tracking' | 'delivery'; condition?: PrCondition; base?: string }
+    | { action: 'link-pr'; pr: PrRef; kind: 'tracking' | 'delivery'; condition?: PrCondition; base?: string; stacked?: true }
     | { action: 'unlink-pr'; pr: PrKey }
     | { action: 'set-pr-handoff'; localWorkComplete: boolean }
   );
@@ -20,6 +20,8 @@ export type PrLink = {
   kind: 'tracking' | 'delivery';
   condition: PrCondition | null;
   base?: string;
+  // The PR may target another branch in a stack until it reaches base.
+  stacked?: true;
   baseline?: number;
   afterCursor?: number;
 };
@@ -68,13 +70,13 @@ function canonical(input: PrCommand): PrCommand {
     fields(input, [...keys, 'pr']);
     return { ...scope, action, pr: key };
   }
-  fields(input, [...keys, 'pr', 'kind', 'condition', 'base']);
+  fields(input, [...keys, 'pr', 'kind', 'condition', 'base', 'stacked']);
   const { kind, condition } = input;
   if (typeof input.pr.repo !== 'string') throw Error('Invalid PR repository');
   const { repo } = parseReference(input.pr.repo + '#' + number);
   const pr = { ...key, repo };
   if (kind === 'tracking') {
-    if (input.base !== undefined || condition !== undefined) throw Error('Tracking links cannot require an outcome');
+    if (input.base !== undefined || condition !== undefined || input.stacked !== undefined) throw Error('Tracking links cannot require an outcome');
     return { ...scope, action, pr, kind };
   }
   if (kind !== 'delivery') throw Error('Expected tracking or delivery');
@@ -82,7 +84,10 @@ function canonical(input: PrCommand): PrCommand {
     throw Error('Invalid PR condition');
   if (input.base !== undefined && (typeof input.base !== 'string' || !input.base.trim() || input.base.length > 1024))
     throw Error('Invalid PR base');
-  return { ...scope, action, pr, kind, condition: condition ?? 'merge', ...(input.base && { base: input.base }) };
+  if (input.stacked !== undefined && (input.stacked !== true || !input.base || (condition ?? 'merge') !== 'merge'))
+    throw Error('A stacked link requires a merge and its final base');
+  return { ...scope, action, pr, kind, condition: condition ?? 'merge', ...(input.base && { base: input.base }),
+    ...(input.stacked && { stacked: true }) };
 }
 
 function exists(db: DatabaseSync, table: string) {
@@ -150,7 +155,7 @@ export function applyPrRequirement(db: DatabaseSync, input: PrCommand, verify?: 
     // Lost acknowledgements can be replayed after the observation expires.
     const afterCursor = verify?.(command);
     result = { ...next, pr: command.pr, kind: command.kind, condition: command.condition ?? null,
-      removed: false, ...(typeof afterCursor === 'number' && { afterCursor }), ...(command.base && { base: command.base }),
+      removed: false, ...(typeof afterCursor === 'number' && { afterCursor }), ...(command.base && { base: command.base }), ...(command.stacked && { stacked: true }),
       ...(command.condition === 'review' && { baseline: Date.now() }) };
   }
   db.prepare('INSERT INTO pr_events(operation,taskId,edge,revision,request,result) VALUES (?,?,?,?,?,?)').run(

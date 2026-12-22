@@ -203,7 +203,8 @@ function Pulls({ entry, view, disabled, save, refresh, addRequest }: Props) {
         const link = { ...scope, action: 'link-pr' as const, revision, pr: { repo, repoId, number } };
         if (current.choice === 'tracking') return { ...link, kind: 'tracking' };
         const base = editing.base ?? (await resolvePr(spaceId, item.id, urlOf(editing.pr))).base;
-        return { ...link, kind: 'delivery', condition: current.choice, base };
+        return { ...link, kind: 'delivery', condition: current.choice, base,
+          ...(editing.stacked && current.choice === 'merge' && { stacked: true as const }) };
       });
     }
   }

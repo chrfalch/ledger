@@ -328,6 +328,13 @@ registered on that space. Use `schema COMMAND` offline for exact flags.
   with the actual intended base. Merge is the default. Use `--require review`,
   `--require approval` or `--require checks` instead of `--delivery` when requested.
   A pasted URL is passive. See `schema apply set-pr-handoff`.
+- For a PR in a stack that targets another PR's branch, add `--stacked` and
+  name the final branch, as in `--delivery --base main --stacked`. The task
+  waits until that PR merges into `main`, also after GitHub retargets it. A
+  merge into another branch blocks the task. Convert a tracking link by
+  repeating `link-pr` with its current `--revision N`.
+- “Closed on GitHub but labelled Merged” means a bot may have landed the
+  change elsewhere. Ask the operator to confirm. Never treat it as merged.
 - Preview edits with `--dry-run`. An unresolved preview queues nothing.
   Use a unique `--operation ID` and retain it for retries. Supply the latest
   `--revision N` for existing or removed links, including `unlink-pr TASK REF`,

@@ -21,6 +21,7 @@ const requirementRule = 'One per category, e.g. repo.owner.name, runtime.node22,
 const knownErrors = new Set([
   'Invalid GitHub command','Unknown link operation','Invalid cursor','Invalid request',
   'Register this repository on the space before linking','GitHub observation store unavailable',
+  'A stacked link requires a merge and its final base',
   'PR unavailable. Check repository access and reference before retrying.',
   'Required check evidence unavailable. Retry later.', 'Expected a GitHub issue. Use link-pr for pull requests.',
   'Issue unavailable. Verify repository access and retry with a new operation ID.',
@@ -792,7 +793,8 @@ const applyShapes = {
   'refresh-npm': npmEdge,
   'link-pr': { ...prEdge, pr: { ...prKey, repo: 'owner/repo' }, kind: 'tracking | delivery',
     'condition?': 'merge (delivery default) | review | approval | checks. Omit for tracking.',
-    'base?': 'Target branch required for delivery. Omit for tracking.' },
+    'base?': 'Target branch required for delivery. Omit for tracking.',
+    'stacked?': 'true when the PR may target another branch until it reaches base. Merge condition only.' },
   'unlink-pr': { ...prEdge, pr: prKey },
   'set-pr-handoff': { taskId: 'ID', revision: 'handoff revision from pr-links or npm-links, or 0 for first handoff', localWorkComplete: 'boolean' },
   ...shared, ...placements('spaceId'),
@@ -1099,7 +1101,7 @@ export function workflowArgs([action, ...args]) {
 }
 
 const githubCommands = {
-  'link-pr':'TASK REF (--track | --require merge|review|approval|checks | --delivery) [--base BRANCH] [--wait]',
+  'link-pr':'TASK REF (--track | --require merge|review|approval|checks | --delivery) [--base BRANCH [--stacked]] [--wait]',
   'unlink-pr':'TASK REF --revision N',
   'link-issue':'TASK REF',
   'unlink-issue':'TASK REF --revision N',
@@ -1148,7 +1150,7 @@ export function githubArgs(args) {
   }
   const ref=words.shift();
   if(!ref || ref.startsWith('-')) throw usage();
-  let revision, operation, kind, condition, base;
+  let revision, operation, kind, condition, base, stacked;
   while(words.length){
     const flag=words.shift();
     if(flag==='--revision' && revision===undefined && /^(0|[1-9]\d*)$/.test(words[0])) revision=Number(words.shift());
@@ -1158,11 +1160,13 @@ export function githubArgs(args) {
     else if(action==='link-pr' && !kind && flag==='--require' && ['merge','review','approval','checks'].includes(words[0])){
       kind='delivery'; condition=words.shift();
     } else if(action==='link-pr' && !base && flag==='--base' && words[0] && !words[0].startsWith('-')) base=words.shift();
+    else if(action==='link-pr' && !stacked && flag==='--stacked') stacked=true;
     else throw usage();
   }
   if((action==='link-pr' && !kind) || (base && kind!=='delivery') ||
+     (stacked && (!base || (condition && condition!=='merge'))) ||
      (revision===undefined && !action.startsWith('link-')) || !Number.isSafeInteger(revision??0)) throw usage();
-  return {action,taskId,ref,operation:operation??randomUUID(),revision:revision??0,kind,condition,base};
+  return {action,taskId,ref,operation:operation??randomUUID(),revision:revision??0,kind,condition,base,...(stacked && {stacked})};
 }
 
 const llpGuidance = {
@@ -1185,7 +1189,8 @@ export function schema(args = []) {
       ...(edit && {ref:'owner/repo#N or GitHub URL in a registered repository. Add --revision N for an existing or removed link. First revision is 0.',
         pending:'Run link-status OPERATION after the next observer tick to finish a pending edit. For a pending base, repeat link-pr with the same --operation and --base BRANCH. Preview never queues a read.'}),
       ...(['link-pr','link-status'].includes(command) && {wait:'--wait retries link-status once after 65 seconds if evidence is pending. It can commit the original edit. No --dry-run. A pending result still needs follow-up. Confirm any proposed base explicitly.'}),
-      ...(command==='link-pr' && {delivery:'--delivery defaults to merge. --track adds no requirement.'}),
+      ...(command==='link-pr' && {delivery:'--delivery defaults to merge. --track adds no requirement.',
+        stacked:'For a PR in a stack that targets another branch now, pass --stacked with --base set to the final branch. Only a merge into that branch finishes it. Convert an existing link with its current --revision.'}),
       ...(command==='changes' && {read:'Up to 20 actionable updates. Pass cursor to continue. Task transitions can resolve attention. Use mark-seen only with approval and the displayed task and through token. feedback names who commented or reviewed, bot or human, with a link. failed names failing jobs. For current PR status read evidence in reconcile TASK or pr-links TASK before GitHub.'}),
       ...(command==='link-status' && {effect:'Reauthorizes and completes a pending registration if evidence is ready.'})};
   }
@@ -1235,7 +1240,7 @@ export function schema(args = []) {
   }
   const rules = 'edit-row needs at least one of title, link or completed. edit-row and delete-row require an unpromoted inline row and its current revision. For a promoted row, update the child task instead. A Verified child report counts toward parent progress.';
   if (command === 'apply') {
-    const prRules = 'Read pr-links TASK_ID first. Use link-pr to attach or change a PR. Use a fresh, explicitly refreshed observation for the repository ID and delivery base. Delivery defaults to merge. Review requires a new submission after registration. Approval and checks require current policy evidence. Tracking imposes no requirement. Description URLs are passive.';
+    const prRules = 'Read pr-links TASK_ID first. Use link-pr to attach or change a PR. Use a fresh, explicitly refreshed observation for the repository ID and delivery base. Delivery defaults to merge. Review requires a new submission after registration. Approval and checks require current policy evidence. Tracking imposes no requirement. A stacked delivery names the final base and waits while the PR targets another branch. Description URLs are passive.';
     if (['link-npm', 'unlink-npm', 'refresh-npm'].includes(name)) return { ...info, types, rules: npmRules, actions };
     if (name === 'set-delivery-order') return { ...info, types, rules: orderRules, actions,
       example: { action: name, operation: 'release-after-merge', revision: 0,

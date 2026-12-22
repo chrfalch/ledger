@@ -24,6 +24,8 @@ export type Observation = {
   others?: { comments?: string; reviews?: string; at?: number };
   // When the first observation could not read comments, the time it was made.
   commentsSince?: number;
+  // Closed without a GitHub merge, but labelled Merged by the repository's bot.
+  landed?: true;
   // Failing jobs, and the latest comments and reviews by author and link.
   failed?: Failed;
   feedback?: FeedbackRead;
@@ -308,6 +310,7 @@ export class FollowStore {
       if (base !== undefined) next.base = base;
       if (title !== undefined) next.title = title;
       if (merged !== undefined) next.merged = merged;
+      if (input.landed && state === 'closed') next.landed = true;
       if (states) next.reviewStates = states;
       if (prints) next.reviewFingerprints = prints;
       if (others) next.others = others;

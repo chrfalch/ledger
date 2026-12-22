@@ -25,7 +25,7 @@ export function applyPrEdit(store: PlanningStore, spaceId: string, raw: Record<s
       ref = current ? lookup(current) : access(file,false,lookup);
     } catch { ref = null; }
     if (!ref) throw Error('Refresh the followed PR before linking');
-    if (ref.repoId !== link.pr.repoId || (link.kind === 'delivery' && ref.base !== link.base))
+    if (ref.repoId !== link.pr.repoId || (link.kind === 'delivery' && !link.stacked && ref.base !== link.base))
       throw Error('PR identity or base differs from the latest observation');
     if (link.condition && link.condition !== 'merge') {
       // Probe support against the current observation. The actual review

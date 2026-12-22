@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 import { parseReference } from './reference.js';
 import { reviewStates, type ReviewState, type Observation, type Ref } from './store.js';
-import { authorFields, checkFields, latestFeedback, readChecks, readFeedback } from './evidence.js';
+import { authorFields, checkFields, labelFields, labelledMerged, latestFeedback, readChecks, readFeedback } from './evidence.js';
 
 // Query status metadata without bodies. Inline comments belong to review
 // threads and are not part of the PR's top-level issue comments connection.
@@ -12,7 +12,7 @@ const query = `query LedgerFollow($owner:String!, $name:String!, $number:Int!) {
   repository(owner:$owner,name:$name) {
     id databaseId nameWithOwner
     pullRequest(number:$number) {
-      number state isDraft headRefOid title baseRefName merged
+      number state isDraft headRefOid title baseRefName merged ${labelFields}
       ${reviewFields}
       commits(last:1) { nodes { commit { oid ${checkFields} } } }
       reviews(first:100) { totalCount nodes { id state updatedAt ${authorFields} } }
@@ -152,6 +152,7 @@ export async function readGitHub(ref: ReturnType<typeof parseReference>, run: Ru
       at, head, state: pr.state.toLowerCase(), ...checks,
       ...(pr.isDraft !== undefined && { draft: pr.isDraft }),
       ...(pr.merged !== undefined && { merged: pr.merged }),
+      ...(labelledMerged(pr) && { landed: true as const }),
       ...(pr.title !== undefined && { title: pr.title }),
       ...(pr.baseRefName !== undefined && { base: pr.baseRefName }),
       ...(reviewEvidence && { reviewEvidence }),

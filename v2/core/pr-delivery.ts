@@ -13,10 +13,10 @@ export type Delivery = {
 };
 
 export function evaluateDelivery(link: PrLink, record: Followed | undefined, now: number): MergeEvaluation {
-  const { base, condition, baseline } = link;
+  const { base, condition, baseline, stacked } = link;
   if (base && !link.removed && link.kind === 'delivery') {
     const expected = { ...link.pr, base };
-    if (condition === 'merge') return evaluateMerge(record, expected, now);
+    if (condition === 'merge') return evaluateMerge(record, { ...expected, stacked }, now);
     if (condition === 'checks') return evaluateChecks(record, expected, now);
     if (condition === 'approval' || (condition === 'review' && baseline !== undefined))
       return evaluateReview(record, { ...expected, condition, baseline: baseline ?? 0 }, now);

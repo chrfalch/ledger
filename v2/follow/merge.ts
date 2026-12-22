@@ -57,8 +57,9 @@ export type MergeEvaluation = PrSnapshot & {
 };
 
 // Called only for delivery links requiring merge. Never apply this to a
-// tracking link, an approval gate, or a task's human-readable URL.
-export function evaluateMerge(record: Followed | undefined, expected: Key & { base: string },
+// tracking link, an approval gate, or a task's human-readable URL. A stacked
+// link accepts another destination while open. Only a merge into base satisfies it.
+export function evaluateMerge(record: Followed | undefined, expected: Key & { base: string; stacked?: true },
   now = Date.now()): MergeEvaluation {
   if (!record || record.repoId !== expected.repoId || record.number !== expected.number)
     return { state: 'unknown', fresh: false, outcome: 'unknown', reason: 'No matching repository and PR number' };
@@ -66,20 +67,28 @@ export function evaluateMerge(record: Followed | undefined, expected: Key & { ba
   // Age invalidates mutable checks and reviews, but cannot undo an observed
   // merge. Revalidate the original observation, including gaps and identity,
   // without making that snapshot fresh for registration or other gates.
+  const elsewhere = snapshot.base !== expected.base;
+  const strayed = 'Merged into ' + snapshot.base + ', not ' + expected.base + '. Link the PR that brings it to ' + expected.base;
   if (!snapshot.fresh && Number.isSafeInteger(now) && snapshot.observedAt !== undefined &&
-      snapshot.observedAt < now && snapshot.base === expected.base &&
+      snapshot.observedAt < now && (!elsewhere || expected.stacked) &&
       prSnapshot(record, snapshot.observedAt).state === 'merged')
-    return { ...snapshot, state: 'merged', outcome: 'satisfied', reason: 'PR merged into the required branch' };
+    return elsewhere ? { ...snapshot, state: 'merged', outcome: 'blocked', reason: strayed }
+      : { ...snapshot, state: 'merged', outcome: 'satisfied', reason: 'PR merged into the required branch' };
   if (!snapshot.fresh)
     return { ...snapshot, outcome: 'unknown', reason: 'Refresh missing, incomplete or stale PR evidence' };
-  if (snapshot.base !== expected.base)
+  if (elsewhere && !expected.stacked)
     return { ...snapshot, outcome: 'unknown', reason: 'PR destination differs from the required branch' };
   if (snapshot.state === 'closed')
-    return { ...snapshot, outcome: 'blocked', reason: 'PR closed without merging' };
+    return { ...snapshot, outcome: 'blocked', reason: record.observation?.landed
+      ? 'Closed on GitHub but labelled Merged. Confirm that it landed'
+      : 'PR closed without merging' };
+  if (elsewhere && snapshot.state === 'merged')
+    return { ...snapshot, outcome: 'blocked', reason: strayed };
   if (snapshot.state === 'merged')
     return { ...snapshot, outcome: 'satisfied', reason: 'PR merged into the required branch' };
   // Describe the next visible step. Only a confirmed merge satisfies this link.
   const waiting = (reason: string): MergeEvaluation => ({ ...snapshot, outcome: 'waiting', reason });
+  if (elsewhere) return waiting('Targets ' + snapshot.base + ', must reach ' + expected.base);
   if (snapshot.state === 'draft') return waiting('Waiting to be marked ready for review');
   const review = record.observation?.reviewEvidence;
   if (review && review.head === snapshot.head && review.base === snapshot.base &&

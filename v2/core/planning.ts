@@ -1512,7 +1512,7 @@ export class PlanningStore {
       if (link.removed || link.kind !== 'delivery') continue;
       const keys = identities.get(link.taskId) ?? [];
       keys.push(JSON.stringify('pr' in link
-        ? ['pr', link.pr.repoId, link.pr.number, link.condition, link.base, link.revision]
+        ? ['pr', link.pr.repoId, link.pr.number, link.condition, link.base, link.revision, ...(link.stacked ? ['stacked'] : [])]
         : ['npm', link.name, link.version, link.revision]));
       identities.set(link.taskId, keys);
       if (orders.length) linkProof.set(targetKey('pr' in link

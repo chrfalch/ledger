@@ -30,6 +30,12 @@ dependencies and delivery links. Missing evidence holds a gate. Missing or
 hidden targets must not disclose details. A removed link cannot silently
 satisfy a prerequisite. Keep existing unconfigured graphs unchanged.
 
+A PR in a stack can name its final branch while it targets another one. It
+waits until it merges into the final branch. A merge elsewhere blocks it,
+because the change then reaches the final branch through another PR. This
+applies only to links marked as stacked and only to the merge condition.
+A closed PR labelled “Merged” needs a person to confirm that it landed.
+
 Resolve prerequisites before a node's own condition. Preserve observations
 that arrive out of order. Never infer an instruction to repeat an action
 already observed. Respect the local handoff, manual decisions and ownership
