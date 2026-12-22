@@ -41,8 +41,7 @@
   overflow: hidden;
 }
 .pull-signals svg { width: 13px; height: 13px; vertical-align: -2px; margin-right: 4px; }
-.team-approved { color: light-dark(#116329, #56d364); }
-.team-approved svg { margin: 0 0 0 5px; }
+.approvers[data-team] svg { color: light-dark(#116329, #56d364); }
 .pull-tip-signals .approvers { white-space: normal; overflow-wrap: anywhere; }
 .tracking .react-flow__edge-path { stroke: var(--muted); stroke-dasharray: 2 5; }
 

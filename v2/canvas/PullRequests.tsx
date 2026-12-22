@@ -56,9 +56,10 @@ export function content(pr: ExternalNode) {
     author: issue ? undefined : pr.author,
     signals: issue ? <span>{issueState(issue)}</span> : <>
       <CiStatus value={status?.checks} stale={!!status && !pr.fresh} />
-      <span><Icon name="code-review" />Reviews · {status?.reviews ?? 'Unknown'}{approvals.some(a => a.team) &&
-        <i className="team-approved" role="img" aria-label="Approved by the team"><Icon name="check" /></i>}</span>
-      {approvals.length > 0 && <span className="approvers">Approved · {approvals.map(a => '@' + a.login).join(', ')}</span>}
+      <span><Icon name="code-review" />Reviews · {status?.reviews ?? 'Unknown'}</span>
+      {/* As on GitHub, the check is green once a team member approved and grey before that. */}
+      {approvals.length > 0 && <span className="approvers" data-team={approvals.some(a => a.team) || undefined}>
+        <Icon name="check" />Approved · {approvals.map(a => '@' + a.login).join(', ')}</span>}
     </>,
     // A confirmed merge is permanent. CI and review data can still age.
     cachedMerge: !issue && !pr.fresh && state === 'merged',
