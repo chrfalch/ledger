@@ -375,8 +375,13 @@ captures the work. These patterns confer no authority.
   only when work cannot start before another task finishes.
 - **Join.** If integration needs both branches complete, make it depend
   directly on both. Omit prerequisites already implied by another path.
-- **Shared delivery.** Reuse one identity. Record each task's required or
-  tracking role. Two consumers of one PR need no order between them.
+- **PR ownership.** Link a PR only to the task that delivers it. When other
+  work needs the result, use `dependsOn` on that task, not a second link to
+  its PR. If only the merge matters, set delivery order instead. A task that
+  only depends on others needs a Verified report once they are done.
+- **Shared delivery.** Share one PR only when separate tasks each require
+  its merge and neither waits for the other task's remaining work. Reuse
+  one identity and record each task's required or tracking role.
 
 **Review Tools delivery pipeline.** Under “Surface provider errors in
 Expo reviews”, the CLI fix and Expo bump are siblings. The fix owns PR

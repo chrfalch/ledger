@@ -5,7 +5,7 @@ import { chmodSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSyn
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 
-const version = '0.41.0';
+const version = '0.41.1';
 const legacy = ['install.mjs', 'client.mjs', 'skill/SKILL.md'];
 const previousFiles = [...legacy, 'spaces.mjs'];
 const beforeSubscriptions = [...previousFiles, 'rules.mjs', 'distribute.mjs'];

@@ -94,9 +94,9 @@ test('all-space planning is explicit and rollback restores the prior profile', t
   assert.equal(run(cli, 'doctor').profile, 'selected-planning');
 });
 
-test('0.41.0 ships the complete planning reference offline on read-only installations', t => {
+test('0.41.1 ships the complete planning reference offline on read-only installations', t => {
   const { cli, run, install } = fixture(t);
-  assert.equal(install().version, '0.41.0');
+  assert.equal(install().version, '0.41.1');
   assert.match(run(cli, 'schema', 'subscriptions').usage, /--claude DIR/);
   assert.equal(run(cli, 'schema', 'stage-v1').example.roots[0].slug, 'root-task');
   assert.match(run(cli, 'schema', 'import-v1').usage, /--dry-run/);

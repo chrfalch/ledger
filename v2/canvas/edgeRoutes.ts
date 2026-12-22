@@ -9,6 +9,10 @@ const turnCost = 60;
 const sharedCost = 4;
 const crampedCost = 1.5;
 const radius = 14;
+// Straight run before an arrowhead.
+const lead = 18;
+// The longest extra way that is worth keeping a line off a heading.
+const headingDetour = 600;
 // Lines run beside a box at one of these distances. The first fits between a
 // frame and its cards, the second is the middle of the gap between boxes.
 const lanes = [8, 20, 32];
@@ -19,7 +23,7 @@ const hits = (a: Point, b: Point, r: Rect, by: number) =>
   Math.max(a.y, b.y) > r.top - by && Math.min(a.y, b.y) < r.bottom + by;
 
 // Points along the curve that is drawn when nothing is in the way.
-function direct(from: Rect, to: Rect, tracking: boolean): Point[] {
+function direct(from: Rect, to: Rect, tracking: boolean, joinY = 0): Point[] {
   const x1 = (from.left + from.right) / 2, x2 = (to.left + to.right) / 2;
   const y1 = (from.top + from.bottom) / 2, y2 = (to.top + to.bottom) / 2;
   const down = y2 >= y1;
@@ -29,18 +33,23 @@ function direct(from: Rect, to: Rect, tracking: boolean): Point[] {
     const x = Math.min(from.left, to.left) - 22;
     return [{ x: from.left, y: y1 }, { x, y: y1 }, { x, y: y2 }, { x: to.left, y: y2 }];
   }
-  const [a, b] = beside
+  let [a, b] = beside
     ? [{ x: x2 > x1 ? from.right : from.left, y: y1 }, { x: x2 > x1 ? to.left : to.right, y: y2 }]
     : [{ x: x1, y: down ? from.bottom : from.top }, { x: x2, y: down ? to.top : to.bottom }];
+  const start = a;
+  // A join runs straight past its tallest sibling first. See dependencyCurve.
+  if (!beside && down) a = { x: a.x, y: Math.max(a.y, Math.min(b.y - 32, joinY)) };
   const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
   const c = beside ? { x: mx, y: a.y } : { x: a.x, y: my };
   const d = beside ? { x: mx, y: b.y } : { x: b.x, y: my };
-  return Array.from({ length: 25 }, (_, i) => {
+  return [start, ...Array.from({ length: 25 }, (_, i) => {
     const t = i / 24, s = 1 - t;
     const at = (k: 'x' | 'y') => s*s*s * a[k] + 3*s*s*t * c[k] + 3*s*t*t * d[k] + t*t*t * b[k];
     return { x: at('x'), y: at('y') };
-  });
+  })];
 }
+
+const length = (line: Point[]) => line.reduce((sum, p, i) => i ? sum + Math.abs(p.x - line[i - 1].x) + Math.abs(p.y - line[i - 1].y) : 0, 0);
 
 function ports(box: Rect, end: boolean, arrow: boolean): Port[] {
   const x = (box.left + box.right) / 2, y = (box.top + box.bottom) / 2;
@@ -48,7 +57,8 @@ function ports(box: Rect, end: boolean, arrow: boolean): Port[] {
   const bottom = { x, y: box.bottom, dx: 0, dy: 1, cost: !end && arrow ? 0 : 80 };
   const left = { x: box.left, y, dx: -1, dy: 0, cost: arrow ? 40 : 0 };
   const right = { ...left, x: box.right, dx: 1, cost: arrow ? 40 : 10 };
-  return arrow && end ? [top, left, right] : [left, right, bottom, top];
+  if (arrow && end) return [top, left, right].map(p => ({ ...p, x: p.x + p.dx * lead, y: p.y + p.dy * lead }));
+  return [left, right, bottom, top];
 }
 
 // The cheapest path along box edges, preferring few turns. Two states for each
@@ -142,8 +152,8 @@ function search(starts: Port[], ends: Port[], walls: Rect[], borders: Rect[], us
       const flags = marks[Math.min(n, next) * 2 + way];
       // A port touches its own box. Every other step keeps its distance.
       if (leaving || endAt.has(next) ? walls.some(w => hits(a, b, w, 0)) : flags & 1) continue;
-      const length = Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
-      reach(next * 2 + way, c + length * (flags & (way ? 8 : 4) ? sharedCost : flags & 2 ? crampedCost : 1) + (way === dir ? 0 : turnCost), state);
+      const step = Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
+      reach(next * 2 + way, c + step * (flags & (way ? 8 : 4) ? sharedCost : flags & 2 ? crampedCost : 1) + (way === dir ? 0 : turnCost), state);
     }
   }
   if (last < 0) return;
@@ -168,40 +178,56 @@ export function roundedPath(points: Point[]) {
   return d + ` L${end.x},${end.y}`;
 }
 
-// Take a PR, issue or release line around tasks and groups it does not belong
-// to. Lines with a clear way keep their curve. The endpoints never change.
+// Take a line around tasks and groups it does not belong to, and off the
+// headings of its own groups. Lines with a clear way keep their curve. The endpoints never change.
 export function routeEdges({ nodes, edges }: DisplayGraph, geometry: Map<string, Geometry>): Map<string, Point[]> {
   const result = new Map<string, Point[]>();
   const byId = new Map(nodes.map(node => [node.id, node]));
   const parent = (id: string) => byId.get(id)?.sideOf ?? byId.get(id)?.parentId;
   const inside = new Map<string | undefined, string[]>();
   for (const { id } of nodes) inside.set(parent(id), [...inside.get(parent(id)) ?? [], id]);
+  const joins = new Map<string, number>();
+  for (const { kind, source, target } of edges) if (kind === 'dependency') {
+    const box = geometry.get(source)!;
+    joins.set(target, Math.max(joins.get(target) ?? 0, box.y + box.height));
+  }
   const used: { source: string; line: [Point, Point] }[] = [];
   for (const edge of edges) {
-    if (edge.kind !== 'tracking' && edge.kind !== 'delivery') continue;
     const target = edge.boundaryId ?? edge.target;
     const open = new Set<string>();
     for (const end of [edge.source, target]) for (let at = parent(end); at; at = parent(at)) open.add(at);
     if (open.has(edge.source) || open.has(target)) continue;
+    // Deliveries inside one task keep their short arrows.
+    if (byId.get(edge.source)?.sideOf && parent(edge.source) === parent(target)) continue;
     // Boxes on the way: everything beside an endpoint or one of its parents.
     const others = [undefined, ...open].flatMap(id => inside.get(id) ?? [])
       .filter(id => !open.has(id) && id !== edge.source && id !== target).map(id => rect(geometry.get(id)!));
     const from = rect(geometry.get(edge.source)!), to = rect(geometry.get(target)!);
     const tracking = edge.kind === 'tracking';
-    const line = direct(from, to, tracking);
-    if (!line.some((p, i) => i && others.some(r => hits(line[i - 1], p, r, 0)))) continue;
-    const headers = [...open].flatMap(id => {
+    const headings = [...open].map(id => {
       const box = geometry.get(id)!, node = byId.get(id)!;
-      const height = node.headerHeight ?? node.height;
-      return [{ ...rect(box), bottom: box.y + height - lanes[0] }];
+      return { left: box.x, top: box.y, bottom: box.y + (node.headerHeight ?? node.height),
+        right: box.x + (node.kind === 'group' || box.stacked ? box.width : node.width) };
     });
+    const line = direct(from, to, tracking, edge.kind === 'dependency' ? joins.get(target) : undefined);
+    const over = (walls: Rect[]) => line.some((p, i) => i && walls.some(r => hits(line[i - 1], p, r, 0)));
+    const strays = over(others);
+    if (!strays && !over(headings)) continue;
     const borders = [...open].flatMap(id => {
       const r = rect(geometry.get(id)!);
       return [{ ...r, right: r.left }, { ...r, left: r.right }, { ...r, bottom: r.top }, { ...r, top: r.bottom }];
     });
-    const path = search(ports(from, false, !tracking), ports(to, true, !tracking), [...others, ...headers, from, to], borders,
+    const path = search(ports(from, false, !tracking), ports(to, true, !tracking), [...others, ...headings, from, to], borders,
       used.filter(u => u.source !== edge.source).map(u => u.line));
     if (!path) continue;
+    if (!tracking) {
+      // The search stops short of the arrowhead. Finish at the box itself.
+      const end = path.at(-1)!;
+      const tip = end.y < to.top ? { x: end.x, y: to.top } : { x: end.x < to.left ? to.left : to.right, y: end.y };
+      if (path.length > 1 && (path.at(-2)!.x === tip.x) === (end.x === tip.x) && (path.at(-2)!.y === tip.y) === (end.y === tip.y)) path.pop();
+      path.push(tip);
+    }
+    if (!strays && length(path) > length(line) + headingDetour) continue;
     result.set(edge.id, path);
     path.forEach((p, i) => { if (i) used.push({ source: edge.source, line: [path[i - 1], p] }); });
   }

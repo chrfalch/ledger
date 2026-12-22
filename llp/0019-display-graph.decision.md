@@ -116,8 +116,9 @@ it from the prerequisite delivery to the receiving task boundary when
 the target belongs to that task alone. Keep shared targets explicit.
 Keep tracking lines passive and preserve existing fold behaviour.
 
-A PR, issue or release line must not cross a task or group it does not
-belong to, because that reads as a relationship. Route it through the gaps
+A line must not cross a task or group it does not belong to, because that
+reads as a relationship. Keep it off the headings of its own groups too,
+unless the way around is much longer. Route it through the gaps
 and end at the same task, on its side if the top is not reachable. A line
 with a clear way keeps its curve. Lines from different sources stay apart.
 
@@ -133,7 +134,9 @@ Use the same modelling guide for planning, delegation and handoff. Name
 the outcome first. Give independently deliverable changes their own tasks,
 local checks inline rows, and coordination-only parents no extra work.
 Distinguish work that cannot start from a merge or publication that must
-wait. Keep parallel branches independent until a real join. Use one shared
+wait. Keep parallel branches independent until a real join. Link a PR to the
+task that delivers it, and let other work depend on that task. Share a PR
+only when separate tasks each need just its merge. Use one shared
 delivery identity with explicit roles. The A.14 arrow endpoint alone does
 not imply a start constraint.
 

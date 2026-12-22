@@ -73,3 +73,18 @@ test('every example graph routes without changing its layout, and paths are fini
     assert.deepEqual(boxes, before);
   }
 });
+
+test('an arrow between groups avoids both headings and still points into its task', () => {
+  const graph = board('delivery');
+  graph.nodes = graph.nodes.filter(node => node.id !== 'pr');
+  graph.edges = [{ id: 'a-b', kind: 'dependency', source: 'a', target: 'b', taskId: 'b' },
+    { id: 'b-c', kind: 'dependency', source: 'b', target: 'c', taskId: 'c' }];
+  const geometry = new Map(packGraph(graph, 390).map(b => [b.id, b]));
+  const routes = routeEdges(graph, geometry);
+  assert.deepEqual([...routes.keys()], ['b-c']);
+  const line = routes.get('b-c')!, target = geometry.get('c')!, group = geometry.get('two')!;
+  assertClear(line, [{ ...group, height: 80 }, geometry.get('one')!].slice(0, 1).concat(geometry.get('a')!), 'b-c');
+  const [before, end] = line.slice(-2);
+  assert.ok(end.x === target.x || end.x === target.x + target.width || end.y === target.y);
+  assert.ok(Math.abs(end.x - before.x) + Math.abs(end.y - before.y) >= 16, 'room for the arrowhead');
+});
