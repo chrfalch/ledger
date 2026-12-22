@@ -19,6 +19,10 @@ When asked which subscriptions are signed in or what is left, run
 Count a repeated `account` once. Treat unknown as unknown. Mention a login
 that ends within a week. A reading never proves which account a running
 worker uses and grants no permission to start or move work.
+On request, `subscriptions add claude ~/DIR --label LABEL` remembers another
+account's directory. Never run `subscriptions login` or handle a sign-in
+code. Give the operator the command for their own terminal, with
+`--on HOST,HOST` for machines they reach over SSH.
 
 The three digits in the toolbar address one tab. When the operator says
 “use canvas 042”, run `use-canvas 042`. This remembers the exact tab for

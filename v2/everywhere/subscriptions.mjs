@@ -1,19 +1,23 @@
-// Read-only subscription inventory for this machine. It runs only the
-// official signed-in CLIs, never reads a token and needs no Ledger host or T3.
+// Subscription accounts on this machine. It runs only the official CLIs,
+// never reads or passes on a token and needs no Ledger host or T3. Sign-in
+// is the provider's own login, attached to the operator's terminal.
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 
 export const subscriptionSchema = {
   usage: 'subscriptions [--claude DIR]... [--codex DIR]...',
+  add: 'subscriptions add claude|codex DIR|default --label LABEL [--share-instructions]. Remembers a config directory on this machine. Prepares a Claude directory with the Ledger skill and, on request, links to CLAUDE.md and rules.',
+  login: 'subscriptions login [LABEL]... [--on HOST,HOST]. Operator only, in a terminal. Signs in every listed account that is signed out or ends within 7 days, or the named ones. --on repeats this over SSH on each host.',
+  forget: 'subscriptions forget LABEL. Removes the entry only. The directory and sign-in stay.',
   profiles: 'Reads the default profiles, any profile this shell selects and the T3 provider instances on this machine. Add other config directories with --claude or --codex.',
   status: 'ok | signed-out | not-installed | no-subscription | unknown. Only ok carries limits. Unknown is never free capacity.',
   account: 'Fingerprint of the signed-in account. The same value on two profiles or machines is one shared allowance. Never add them together.',
   limits: 'usedPercent per window with resetsAt. A limit with model applies to that model only. usedPercent null means unknown.',
-  rules: 'Read-only and local. Uses no model tokens, sends nothing to the Ledger host and prints no email, token or raw account ID. A reading does not prove which account a running worker uses.',
+  rules: 'Reading is local, uses no model tokens, sends nothing to the Ledger host and prints no email, token or raw account ID. Never run login for the operator or handle a sign-in code. A reading does not prove which account a running worker uses.',
 };
 
 const object = value => !!value && typeof value === 'object' && !Array.isArray(value);
@@ -153,11 +157,12 @@ const expand = (dir, home) => resolve(dir === '~' ? home : dir.startsWith('~/') 
 
 // A null dir is the CLI's own default. Setting the variable to that same path
 // would select a different Keychain entry, so the two stay distinct.
-export function profiles(args, env, home, settings) {
+export function profiles(args, env, home, settings, saved = []) {
   const found = new Map();
-  const add = (provider, dir, source, blocked) => {
+  const add = (provider, dir, source, blocked, name) => {
     const key = JSON.stringify([provider, dir, blocked ? source : null]);
     const entry = found.get(key) ?? { provider, dir, sources: [], ...(blocked ? { blocked } : {}) };
+    if (name) entry.label = name;
     if (!entry.sources.includes(source)) entry.sources.push(source);
     found.set(key, entry);
   };
@@ -165,6 +170,7 @@ export function profiles(args, env, home, settings) {
     add(provider, null, 'default');
     if (text(env[variable[provider]])) add(provider, resolve(env[variable[provider]].trim()), 'shell');
   }
+  for (const item of saved) add(item.provider, item.directory === 'default' ? null : expand(item.directory, home), 'ledger', undefined, item.label);
   for (const [id, instance] of Object.entries(object(settings?.providerInstances) ? settings.providerInstances : {})) {
     const provider = drivers[instance?.driver];
     if (!provider || instance.enabled === false) continue;
@@ -189,14 +195,174 @@ function t3Settings(env, home) {
   try { return parse(readFileSync(join(root, 'userdata/settings.json'), 'utf8')); } catch { return undefined; }
 }
 
-export async function subscriptions(args, env = process.env, home = homedir()) {
-  const list = profiles(args, env, home, t3Settings(env, home));
-  const read = async ({ provider, dir, sources, blocked }) => {
+const storePath = home => join(home, '.config/ledger/subscriptions.json');
+const labelPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;
+const directoryPattern = /^(?:default|~\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*)$/;
+const validEntry = item => object(item) && Object.hasOwn(variable, item.provider) && labelPattern.test(item.label) &&
+  directoryPattern.test(item.directory) && !item.directory.split('/').includes('..') &&
+  (item.account === undefined || /^(?:claude|codex)-[a-f0-9]{64}$/.test(item.account));
+
+export function savedAccounts(home) {
+  let raw;
+  try { raw = readFileSync(storePath(home), 'utf8'); } catch (error) {
+    if (error.code === 'ENOENT') return [];
+    throw Error('Cannot read ' + storePath(home));
+  }
+  const data = parse(raw);
+  if (data?.version !== 1 || !Array.isArray(data.accounts) || !data.accounts.every(validEntry) ||
+      new Set(data.accounts.map(item => item.label.toLowerCase())).size !== data.accounts.length ||
+      new Set(data.accounts.map(item => item.provider + item.directory)).size !== data.accounts.length)
+    throw Error('Invalid account list at ' + storePath(home) + '. Fix or remove it.');
+  return data.accounts;
+}
+function save(home, accounts) {
+  const path = storePath(home);
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const temp = path + '.' + process.pid;
+  writeFileSync(temp, JSON.stringify({ version: 1, accounts }, null, 2) + '\n', { mode: 0o600 });
+  renameSync(temp, path);
+}
+const present = path => { try { lstatSync(path); return true; } catch { return false; } };
+
+// Links only what is absent, so an existing profile keeps its own files.
+function prepare(home, dir, share) {
+  const targets = [['skills/ledger-everywhere', join(home, '.local/share/ledger-everywhere/current/skill')],
+    ...(share ? ['CLAUDE.md', 'rules'].map(name => [name, join(home, '.claude', name)]) : [])];
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const linked = [], kept = [];
+  for (const [name, target] of targets) {
+    if (!present(target)) continue;
+    if (present(join(dir, name))) { kept.push(name); continue; }
+    mkdirSync(dirname(join(dir, name)), { recursive: true });
+    symlinkSync(target, join(dir, name));
+    linked.push(name);
+  }
+  return { linked, kept };
+}
+
+function addAccount(args, home) {
+  const fail = () => { throw Error('Expected ' + subscriptionSchema.add); };
+  const share = args.includes('--share-instructions');
+  const [provider, given, flag, name, ...rest] = args.filter(arg => arg !== '--share-instructions');
+  if (!Object.hasOwn(variable, provider ?? '') || !text(given) || flag !== '--label' || !labelPattern.test(name ?? '') || rest.length) fail();
+  let directory = given;
+  if (given !== 'default') {
+    directory = '~/' + relative(home, expand(given, home));
+    if (!directoryPattern.test(directory) || directory.split('/').includes('..'))
+      throw Error('Expected default or a directory inside your home folder, using letters, digits, dots, dashes and underscores');
+  }
+  if (share && (provider !== 'claude' || directory === 'default')) throw Error('--share-instructions applies to a separate Claude directory only');
+  const accounts = savedAccounts(home);
+  const same = accounts.find(item => item.label.toLowerCase() === name.toLowerCase());
+  if (same ? same.provider !== provider || same.directory !== directory : accounts.some(item => item.provider === provider && item.directory === directory))
+    throw Error('That label or directory is already listed. Use forget first.');
+  // Codex reads skills from ~/.agents and T3 needs shadow homes left empty.
+  const files = provider === 'claude' && directory !== 'default' ? prepare(home, expand(directory, home), share) : {};
+  if (!same) save(home, [...accounts, { provider, label: name, directory }]);
+  return { added: name, provider, directory, ...files, next: 'subscriptions login ' + name };
+}
+
+const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
+function attached(command, args, env) {
+  return new Promise(done => {
+    const child = spawn(command, args, { env, stdio: 'inherit' });
+    child.on('error', error => done(error.code === 'ENOENT' ? 'missing' : 'failed'));
+    child.on('close', code => done(code === 0 ? 'done' : 'failed'));
+  });
+}
+const environment = (item, env, home) => {
+  const child = { ...env };
+  delete child[variable[item.provider]];
+  if (item.directory !== 'default') child[variable[item.provider]] = expand(item.directory, home);
+  return child;
+};
+
+async function signIn(names, env, home, say) {
+  const accounts = savedAccounts(home);
+  const chosen = names.length ? names.map(name => accounts.find(item => item.label.toLowerCase() === name.toLowerCase()) ??
+    (() => { throw Error('Unknown account ' + name + '. Use subscriptions add first.'); })()) : accounts;
+  if (!chosen.length) throw Error('No accounts listed. Use subscriptions add first.');
+  const results = [];
+  // One at a time. Each sign-in needs the operator's terminal and browser.
+  for (const item of chosen) {
+    const childEnv = environment(item, env, home);
+    const read = () => (item.provider === 'claude' ? readClaude : readCodex)(childEnv);
+    let reading = await read();
+    const ends = reading.loginExpiresAt ? Date.parse(reading.loginExpiresAt) - Date.now() : Infinity;
+    if (reading.status === 'signed-out' || ((names.length || ends < 7 * 86_400_000) && reading.status !== 'not-installed')) {
+      say('\nSign in to ' + item.label + ' (' + item.provider + ', ' + item.directory + ')');
+      if (item.provider === 'codex' && item.directory !== 'default') mkdirSync(expand(item.directory, home), { recursive: true, mode: 0o700 });
+      const outcome = await attached(item.provider, item.provider === 'claude' ? ['auth', 'login', '--claudeai'] :
+        ['login', ...(env.SSH_CONNECTION ? ['--device-auth'] : [])], childEnv);
+      reading = await read();
+      if (outcome !== 'done' && reading.status !== 'ok') { results.push({ label: item.label, status: 'not-completed' }); continue; }
+    }
+    // The first verified sign-in fixes which account a label means.
+    const known = accounts.find(other => other !== item && other.account && other.account === reading.account);
+    const status = reading.account && item.account && reading.account !== item.account ? 'different-account' :
+      known ? 'same-account-as-' + known.label : reading.status;
+    if (status === reading.status && reading.account && !item.account) { item.account = reading.account; save(home, accounts); }
+    results.push({ label: item.label, status, ...(reading.reason ? { reason: reading.reason } : {}),
+      ...(reading.account ? { account: reading.account } : {}), ...(reading.loginExpiresAt ? { loginExpiresAt: reading.loginExpiresAt } : {}) });
+  }
+  return results;
+}
+
+async function signInRemotely(host, names, env, home, say) {
+  const accounts = savedAccounts(home);
+  const chosen = names.length ? accounts.filter(item => names.some(name => name.toLowerCase() === item.label.toLowerCase())) : accounts;
+  const cli = '~/.local/bin/ledger-v2 subscriptions ';
+  // A login shell finds node and the CLIs. Every value is validated and quoted.
+  const shell = lines => 'exec "$SHELL" -lc ' + quote(lines.join(' && '));
+  const steps = [...chosen.map(item => cli + ['add', item.provider, item.directory, '--label', item.label].map(quote).join(' ') + ' >/dev/null'),
+    cli + ['login', ...chosen.map(item => item.label)].slice(0, names.length ? undefined : 1).map(quote).join(' ')];
+  const check = await run('ssh', ['-nT', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', '--', host, shell([cli + '>/dev/null && echo ledger-ready'])], env);
+  if (!check.out.includes('ledger-ready')) return { host, status: 'unreachable', reason: 'SSH or ledger-v2 0.36 or newer is not available there. Run the same commands on that machine.' };
+  say('\n== ' + host);
+  await attached('ssh', ['-t', '-o', 'ConnectTimeout=8', '--', host, shell(steps)], env);
+  const after = await run('ssh', ['-nT', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', '--', host, shell([cli])], env);
+  const list = after.out.split('\n').map(parse).find(value => Array.isArray(value?.profiles))?.profiles ?? [];
+  return { host, status: 'checked', accounts: chosen.map(item => {
+    const found = list.find(profile => profile.label === item.label);
+    return { label: item.label, status: !found ? 'unknown' :
+      item.account && found.account && found.account !== item.account ? 'different-account' : found.status };
+  }) };
+}
+
+async function login(args, env, home, terminal, say) {
+  const hosts = [], names = [];
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--on') hosts.push(...(args[++i] ?? '').split(','));
+    else names.push(args[i]);
+  }
+  if (names.some(name => !labelPattern.test(name)) || hosts.some(host => !/^(?:[A-Za-z0-9_][A-Za-z0-9._-]*@)?[A-Za-z0-9][A-Za-z0-9._-]*$/.test(host)) ||
+      (args.includes('--on') && !hosts.length)) throw Error('Expected ' + subscriptionSchema.login);
+  if (!terminal) throw Error('Sign-in needs the operator. Run this command yourself in a terminal.');
+  const accounts = await signIn(names, env, home, say);
+  const remote = [];
+  for (const host of new Set(hosts)) remote.push(await signInRemotely(host, names, env, home, say));
+  return { accounts, ...(remote.length ? { hosts: remote } : {}) };
+}
+
+export async function subscriptions(args, env = process.env, home = homedir(),
+  terminal = !!(process.stdin.isTTY && process.stderr.isTTY), say = line => process.stderr.write(line + '\n')) {
+  if (args[0] === 'add') return addAccount(args.slice(1), home);
+  if (args[0] === 'login') return login(args.slice(1), env, home, terminal, say);
+  if (args[0] === 'forget') {
+    const accounts = savedAccounts(home);
+    const left = accounts.filter(item => item.label.toLowerCase() !== args[1]?.toLowerCase());
+    if (args.length !== 2 || left.length === accounts.length) throw Error('Expected ' + subscriptionSchema.forget);
+    save(home, left);
+    return { forgotten: args[1], note: 'The directory and its sign-in were left in place' };
+  }
+  const saved = savedAccounts(home);
+  const list = profiles(args, env, home, t3Settings(env, home), saved);
+  const read = async ({ provider, dir, sources, blocked, label: name }) => {
     const child = { ...env };
     delete child[variable[provider]];
     if (dir) child[variable[provider]] = dir;
     const reading = blocked ? unknown(blocked) : await (provider === 'claude' ? readClaude : readCodex)(child);
-    return { provider, directory: dir ?? 'default', sources, checkedAt: stamp(Date.now()), ...reading };
+    return { provider, ...(name ? { label: name } : {}), directory: dir ?? 'default', sources, checkedAt: stamp(Date.now()), ...reading };
   };
   const [results, agy] = await Promise.all([Promise.all(list.map(read)), run('agy', ['--version'], env)]);
   if (!agy.missing) results.push({ provider: 'antigravity', directory: 'default', sources: ['default'],

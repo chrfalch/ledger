@@ -833,7 +833,10 @@ Deliver in this order.
 1. **Discover.** The read-only `ledger-v2 subscriptions` command lists
    profiles, plans, limits, reset times and when each was read. Implemented
    for Codex and Claude in `v2/everywhere/subscriptions.mjs` and run on one
-   machine. Still open are the other three machines, a second signed-in
+   machine. `add` keeps Ledger's own list of accounts, so T3 is optional.
+   `login` runs each provider's own sign-in in the operator's terminal,
+   here and with `--on` over SSH, and checks that each label reaches the
+   same account everywhere. Still open are the other three machines, a second signed-in
    Claude account and the Antigravity format.
 2. **Observe.** Collect fresh readings across machines and group profiles
    that share an account.

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { codexObservation } from '../subscriptions/codex.js';
-import { claudeReading, codexReading, profiles, subscriptions } from './subscriptions.mjs';
+import { claudeReading, codexReading, profiles, savedAccounts, subscriptions } from './subscriptions.mjs';
 
 const now = Date.parse('2026-12-22T08:00:00Z');
 const later = '2026-12-25T23:00:00+00:00';
@@ -121,4 +121,92 @@ test('runs the official CLIs per profile without model prompts and marks a share
 test('no installed CLI is reported, not guessed', async () => {
   const result = await subscriptions([], { PATH: '/nonexistent' }, '/nonexistent');
   assert.deepEqual(result.profiles.map(item => item.status), ['not-installed', 'not-installed']);
+});
+
+// Fake CLIs keep one signed-in email per directory. Fake ssh runs the remote
+// command in another home, as a second machine would.
+function machine(t: import('node:test').TestContext) {
+  const root = mkdtempSync(join(tmpdir(), 'ledger-login-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const bin = join(root, 'bin'), home = join(root, 'one'), other = join(root, 'two');
+  for (const dir of [bin, join(home, '.claude/rules'), join(home, '.local/share/ledger-everywhere/current/skill'), join(other, '.local/bin')]) mkdirSync(dir, { recursive: true });
+  writeFileSync(join(home, '.claude/CLAUDE.md'), 'rules');
+  const fake = (path: string, body: string) => { writeFileSync(path, body); chmodSync(path, 0o755); };
+  const node = '#!' + process.execPath + '\n';
+  fake(join(bin, 'claude'), node + `const fs = require('fs'), p = require('path');
+    const dir = process.env.CLAUDE_CONFIG_DIR ?? p.join(process.env.HOME, '.claude'), file = p.join(dir, 'who');
+    const who = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+    if (process.argv[3] === 'login') { if (process.env.NEXT === 'fail') process.exit(1);
+      fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(file, process.env.NEXT ?? p.basename(dir)); }
+    else if (process.argv[2] === 'auth') console.log(JSON.stringify(who ? { ...${JSON.stringify(auth)}, email: who, loginExpiresAt: process.env.ENDS ?? '2099-01-01T00:00:00Z' } : { loggedIn: false }));
+    else console.log(JSON.stringify({ usage_report: { rate_limits: { limits: [{ kind: 'session', percent: 0, resets_at: null, scope: null }] } } }));`);
+  fake(join(bin, 'ssh'), node + `const { spawnSync } = require('child_process');
+    const args = process.argv.slice(2), host = args[args.indexOf('--') + 1];
+    if (host !== 'two') process.exit(255);
+    process.exit(spawnSync('/bin/sh', ['-c', args.at(-1)], { stdio: 'inherit', env: { ...process.env, HOME: ${JSON.stringify(other)}, SHELL: '/bin/sh', SSH_CONNECTION: 'x' } }).status ?? 1);`);
+  // The remote login shell may reset PATH, so the stand-in sets its own.
+  fake(join(other, '.local/bin/ledger-v2'), node + `process.env.PATH = ${JSON.stringify(bin)};
+    import(${JSON.stringify(join(import.meta.dirname, 'subscriptions.mjs'))}).then(m => m.subscriptions(process.argv.slice(3), process.env, ${JSON.stringify(other)}, true, () => {}))
+      .then(r => console.log(JSON.stringify(r)), e => { console.error(e.message); process.exit(1); });`);
+  const env: NodeJS.ProcessEnv = { PATH: bin, HOME: home };
+  const call = (...args: ['login', ...string[]]) => subscriptions(args, { ...env }, home, true, () => {});
+  return { home, other, env, call, add: (...args: string[]) => subscriptions(['add', ...args], env, home) };
+}
+
+test('listed accounts are remembered, prepared once and stay separate from sign-ins', async t => {
+  const { home, env, add } = machine(t);
+  const added = await add('claude', '~/.claude-team', '--label', 'Team', '--share-instructions');
+  assert.deepEqual(added.linked, ['skills/ledger-everywhere', 'CLAUDE.md', 'rules']);
+  assert.equal(readFileSync(join(home, '.claude-team/CLAUDE.md'), 'utf8'), 'rules');
+  assert.deepEqual((await add('claude', join(home, '.claude-team'), '--label', 'Team')).kept, ['skills/ledger-everywhere']);
+  await add('claude', 'default', '--label', 'Main');
+  assert.equal(savedAccounts(home).length, 2);
+  for (const bad of [['claude', '/etc', '--label', 'x'], ['claude', '~/../x', '--label', 'x'], ['claude', '~', '--label', 'x'],
+    ['claude', '~/a;b', '--label', 'x'], ['claude', '~/x', '--label', '-x'], ['other', '~/x', '--label', 'x'], ['claude', '~/x'],
+    ['claude', '~/x', '--label', 'team'], ['claude', '~/.claude-team', '--label', 'x'], ['codex', '~/x', '--label', 'x', '--share-instructions']])
+    await assert.rejects(add(...bad), Error, bad.join(' '));
+  const inventory = await subscriptions([], env, home);
+  assert.deepEqual(inventory.profiles.filter(item => item.label).map(item => [item.label, item.status]), [['Main', 'signed-out'], ['Team', 'signed-out']]);
+  await subscriptions(['forget', 'team'], env, home);
+  assert.deepEqual(savedAccounts(home).map(item => item.label), ['Main']);
+  assert.equal(readFileSync(join(home, '.claude-team/CLAUDE.md'), 'utf8'), 'rules');
+  writeFileSync(join(home, '.config/ledger/subscriptions.json'), '{');
+  assert.throws(() => savedAccounts(home), /Invalid account list/);
+});
+
+test('login signs in only what needs it and catches the wrong account', async t => {
+  const { home, env, call, add } = machine(t);
+  await assert.rejects(call('login'), /No accounts listed/);
+  await add('claude', '~/.claude-a', '--label', 'A');
+  await add('claude', '~/.claude-b', '--label', 'B');
+  await assert.rejects(subscriptions(['login'], env, home, false), /Run this command yourself/);
+  env.NEXT = 'fail';
+  assert.deepEqual((await call('login', 'A')).accounts, [{ label: 'A', status: 'not-completed' }]);
+  env.NEXT = 'first';
+  const [a, b] = (await call('login')).accounts;
+  assert.equal(a.status, 'ok');
+  assert.equal(b.status, 'same-account-as-A');
+  assert.equal(savedAccounts(home)[1].account, undefined);
+  env.NEXT = 'second';
+  assert.deepEqual((await call('login', 'b')).accounts.map(item => item.status), ['ok']);
+  env.NEXT = 'third';
+  assert.deepEqual((await call('login')).accounts.map(item => item.status), ['ok', 'ok']);
+  env.ENDS = new Date(Date.now() + 86_400_000).toISOString();
+  assert.deepEqual((await call('login')).accounts.map(item => item.status), ['different-account', 'different-account']);
+  assert.doesNotMatch(readFileSync(join(home, '.config/ledger/subscriptions.json'), 'utf8'), /first|second|third|secret/);
+  await assert.rejects(call('login', 'missing'), /Unknown account/);
+  for (const host of ['-oProxyCommand=x', 'a b', '', 'a;b']) await assert.rejects(call('login', '--on', host), /Expected subscriptions login/);
+});
+
+test('login repeats on reachable machines and reports the rest', async t => {
+  const { home, other, call, add } = machine(t);
+  await add('claude', '~/.claude-a', '--label', 'A');
+  await add('claude', '~/.claude-b', '--label', 'B');
+  const result = await call('login', '--on', 'two,three');
+  assert.deepEqual(result.accounts.map(item => item.status), ['ok', 'ok']);
+  assert.deepEqual(result.hosts!.map(item => [item.host, item.status]), [['two', 'checked'], ['three', 'unreachable']]);
+  assert.deepEqual(result.hosts![0].accounts, [{ label: 'A', status: 'ok' }, { label: 'B', status: 'ok' }]);
+  assert.deepEqual(savedAccounts(other), savedAccounts(home));
+  writeFileSync(join(other, '.claude-b/who'), 'someone-else');
+  assert.deepEqual((await call('login', '--on', 'two')).hosts![0].accounts!.map(item => item.status), ['ok', 'different-account']);
 });

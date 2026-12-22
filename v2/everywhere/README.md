@@ -8,6 +8,33 @@ instances. Add others with `--claude DIR` or `--codex DIR`. The same
 `account` value on two profiles or machines is one shared allowance. Only
 `status: ok` carries limits. A null percentage is unknown, never free.
 
+To use several accounts, give each its own directory and sign in once.
+
+```sh
+ledger-v2 subscriptions add claude ~/.claude-team --label Team --share-instructions
+ledger-v2 subscriptions login
+ledger-v2 subscriptions login --on mini-m5-2,mini-m4
+```
+
+`add` remembers the directory in `~/.config/ledger/subscriptions.json` and
+links the Ledger skill into it. `--share-instructions` also links your
+`~/.claude/CLAUDE.md` and `rules`. Existing files are kept. Use the
+directory `default` to label the CLI's own profile.
+
+`login` runs the provider's own sign-in for each listed account that is
+signed out or ends within 7 days. Name labels to sign in again earlier.
+It reports `different-account` or `same-account-as-LABEL` if the browser
+was signed in to the wrong one. `--on` repeats it over SSH, one machine at
+a time, adding the accounts there first. It needs SSH access as the user
+who runs the agents and this version of ledger-v2 there. Otherwise run the
+same two commands on that machine. Each machine gets its own login. No
+token, code or password passes through Ledger. Over SSH macOS may refuse
+Keychain access and Claude then stores the login in a file in that
+account's directory. `forget LABEL` removes the entry only.
+
+To add an account to T3 as well, create a provider instance with the same
+directory. Ledger matches the two.
+
 Before creating or updating a tree, compare the [six planning examples](../canvas/graphExamples.md)
 with the requested outcome. Use `create-tree --dry-run` or `update-tree --dry-run`.
 A supporting host returns `quality.findings` alongside `result`. Inspect the
