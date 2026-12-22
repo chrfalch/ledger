@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { codexObservation } from '../subscriptions/codex.js';
-import { antigravityReading, claudeReading, codexReading, combine, profiles, rejectCopies, savedAccounts, subscriptions, table } from './subscriptions.mjs';
+import { antigravityReading, claudeReading, codexReading, combine, profiles, rejectCopies, savedAccounts, subscriptions, suggest, table } from './subscriptions.mjs';
 
 const now = Date.parse('2026-12-22T08:00:00Z');
 const later = '2026-12-25T23:00:00+00:00';
@@ -380,4 +380,64 @@ test('all reads remembered machines and reports those that do not answer', async
   assert.equal(savedAccounts(other).length, 1);
   for (const bad of [['--on'], ['--on', '-oProxyCommand=x'], ['--on', 'a b'], ['x']]) await assert.rejects(subscriptions(['all', ...bad], env, home), /Expected subscriptions all/);
   for (const bad of [['--max-age'], ['--max-age', 'x'], ['--max-age', '-1']]) await assert.rejects(subscriptions(bad, env, home), /Expected subscriptions/);
+});
+
+const inDays = (days: number) => new Date(now + days * 86_400_000).toISOString();
+const holder = (name: string, session: number | null, week: number | null, days: number, extra = {}, model?: [string, number | null]) => ({
+  provider: 'claude', label: name, account: 'claude-' + name, directory: '/h/' + name, sources: ['ledger'], status: 'ok', checkedAt: inDays(0),
+  limits: [{ kind: 'session', usedPercent: session, resetsAt: inDays(0.1) }, { kind: 'weekly_all', usedPercent: week, resetsAt: inDays(days) },
+    ...(model ? [{ kind: 'weekly_scoped', model: model[0], usedPercent: model[1], resetsAt: inDays(days) }] : [])], ...extra });
+
+test('suggest picks the account that would lose the most, not the fullest', () => {
+  const view = suggest([holder('main', 20, 7, 3.5), holder('team', 7, 17, 1.6), holder('extra', 18, 3, 6.6)], 'claude', undefined, now);
+  assert.equal(view.suggested, 'team');
+  assert.equal(view.command, "CLAUDE_CONFIG_DIR='/h/team' claude");
+  assert.match(view.reason, /^83% of the week left, reset in 38 hours, about 52% a day\. 93% of the 5-hour/);
+  assert.deepEqual(view.others.map((item: { account: string }) => item.account), ['main', 'extra']);
+});
+
+test('suggest never treats unknown, held or used-up accounts as free', () => {
+  const view = suggest([
+    holder('gone', 0, 0, 1, { status: 'signed-out', limits: undefined }), holder('old', 0, 0, 1, { status: 'unknown', reason: 'Refused', lastKnown: {} }),
+    holder('null', null, 0, 1), holder('noweek', 0, null, 1), holder('spent', 0, 100, 1), holder('held', 0, 0, 1, { held: true }),
+    holder('nosession', 0, 0, 1, { limits: [{ kind: 'weekly_all', usedPercent: 0, resetsAt: null }] }),
+  ], 'claude', undefined, now);
+  assert.equal(view.suggested, null);
+  assert.equal(view.command, undefined);
+  assert.equal(view.skipped.length, 7);
+  assert.equal(suggest([], 'claude', undefined, now).suggested, null);
+});
+
+test('suggest applies a model limit only to that model', () => {
+  const list = [holder('team', 0, 10, 1, {}, ['Fable', 100]), holder('main', 0, 50, 5, {}, ['Fable', 20])];
+  assert.equal(suggest(list, 'claude', 'claude-opus-5-6', now).suggested, 'team');
+  for (const name of ['Fable', 'claude-fable-5-2']) assert.equal(suggest(list, 'claude', name, now).suggested, 'main');
+  const open = suggest(list, 'claude', undefined, now);
+  assert.equal(open.suggested, 'team');
+  assert.match(open.notes[0], /Nothing left for Fable/);
+  // A limit that cannot be named may be the requested one.
+  assert.equal(suggest([holder('odd', 0, 0, 1, {}, ['unrecognised', null])], 'claude', 'Fable', now).suggested, null);
+});
+
+test('suggest keeps low accounts for last and warns', () => {
+  const tired = holder('tired', 85, 10, 1), thin = holder('thin', 0, 97, 0.3), fine = holder('fine', 10, 60, 6);
+  assert.equal(suggest([tired, thin, fine], 'claude', undefined, now).suggested, 'fine');
+  const last = suggest([tired], 'claude', undefined, now);
+  assert.equal(last.suggested, 'tired');
+  assert.match(last.notes[0], /may stop early/);
+});
+
+test('suggest counts a shared account once, names T3 instances and quotes the directory', () => {
+  const t3 = holder('a', 0, 10, 2, { directory: "/h/it's", sources: ['t3:claude-a', 'ledger'] });
+  const view = suggest([t3, { ...t3, directory: '/h/copy' }], 'claude', undefined, now);
+  assert.deepEqual([view.t3, view.others], [['claude-a'], []]);
+  assert.equal(view.command, "CLAUDE_CONFIG_DIR='/h/it'\\''s' claude");
+  const own = { ...t3, directory: 'default' };
+  assert.equal(suggest([own], 'claude', undefined, now).command, 'claude');
+  assert.equal(suggest([own], 'claude', undefined, now, { CLAUDE_CONFIG_DIR: '/x' }).command, 'env -u CLAUDE_CONFIG_DIR claude');
+});
+
+test('suggest checks its arguments before running any CLI', async () => {
+  for (const args of [[], ['agy'], ['claude', '--model'], ['claude', '--model', '--json'], ['codex', '--fresh'], ['claude', 'extra']])
+    await assert.rejects(subscriptions(['suggest', ...args], { PATH: '/nonexistent' }, '/nonexistent'), /subscriptions suggest/);
 });

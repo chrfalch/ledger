@@ -11,6 +11,7 @@ import { createInterface } from 'node:readline';
 export const subscriptionSchema = {
   usage: 'subscriptions [--fresh | --max-age MINUTES] [--claude DIR]... [--codex DIR]...',
   all: 'subscriptions all [--on HOST,HOST] [--fresh] [--table | --json]. One view of this machine and the listed ones over SSH, each account once. --on remembers the hosts for next time. Other machines may answer with readings up to an hour old. Accounts carry usedPercent. The table shows what is left.',
+  suggest: 'subscriptions suggest claude|codex [--model NAME] [--text | --json]. Names one account on this machine for a new session, why, and the command that starts it. suggested is null when none is usable. Add your own flags, such as the model, to command. t3 lists the T3 provider instances for that account and is empty when T3 cannot use it. It starts and reserves nothing.',
   add: 'subscriptions add claude|codex DIR|default --label LABEL [--share-instructions]. Remembers a config directory on this machine. Prepares a Claude directory with the Ledger skill and, on request, links to CLAUDE.md and rules.',
   login: 'subscriptions login [LABEL]... [--on HOST,HOST]. Operator only, in a terminal. Signs in every listed account that is signed out or ends within 7 days, or the named ones. --on repeats this over SSH on each host. Over SSH a Claude login already in the Keychain is refused as needs-local-terminal.',
   forget: 'subscriptions forget LABEL. Removes the entry only. The directory and sign-in stay.',
@@ -523,6 +524,94 @@ export function table(view, now) {
   return [...rows.map(cells => cells.map((cell, column) => cell.padEnd(widths[column])).join('  ').trimEnd()), ...(notes.length ? ['', ...notes] : [])].join('\n');
 }
 
+const hour = 60 * minute;
+const day = 24 * hour;
+const lowSession = 20, lowWeek = 5;
+const percent = value => Math.round(value) + '%';
+const span = ms => ms < 2 * hour ? Math.max(1, Math.round(ms / minute)) + ' minutes' : ms < 2 * day ? Math.round(ms / hour) + ' hours' : Math.round(ms / day * 10) / 10 + ' days';
+
+// Chooses the account that would lose the most unused weekly allowance. Only
+// a current reading of every limit that applies counts. Unknown is never free.
+export function suggest(list, provider, model, now, env = {}) {
+  const words = value => value.toLowerCase().split(/[^a-z0-9]+/).filter(word => word && word !== 'claude');
+  const wanted = model && words(model);
+  // A limit Ledger cannot name may cover the requested model.
+  const covers = name => !!wanted && (name === 'unrecognised' || words(name).every(word => wanted.includes(word)));
+  const seen = new Set();
+  const skipped = [], open = [];
+  for (const item of list.filter(item => item.provider === provider && item.status !== 'not-installed')) {
+    const name = item.label ?? item.directory;
+    const skip = reason => skipped.push({ account: name, reason });
+    if (item.status !== 'ok') { skip(item.reason ?? 'Signed out'); continue; }
+    if (seen.has(item.account)) continue;
+    seen.add(item.account);
+    if (item.held) { skip('The provider is holding ordinary use of this account'); continue; }
+    const limits = item.limits.filter(entry => !entry.model || covers(entry.model));
+    const session = limits.filter(entry => entry.kind === 'session');
+    const weeks = limits.filter(entry => entry.kind.startsWith('weekly'));
+    if (!weeks.length || (provider === 'claude' && !session.length) || limits.some(entry => entry.usedPercent === null)) { skip('A limit is missing or unknown'); continue; }
+    const left = entry => 100 - entry.usedPercent;
+    const empty = limits.find(entry => left(entry) <= 0);
+    if (empty) {
+      skip('Nothing left' + (empty.model ? ' for ' + empty.model : '') + (empty.resetsAt ? ' until ' + empty.resetsAt : ''));
+      continue;
+    }
+    // A week that has not started has its whole length ahead. Near a reset the rate would explode.
+    const until = entry => entry.resetsAt ? Date.parse(entry.resetsAt) - now : 7 * day;
+    const rate = entry => left(entry) / Math.max(until(entry) / day, 0.25);
+    const week = weeks.toSorted((a, b) => rate(a) - rate(b))[0];
+    const sessionLeft = session.length ? Math.min(...session.map(left)) : null;
+    open.push({ item, name, sessionLeft, weekLeft: left(week), perDay: rate(week), resets: until(week), resetsAt: week.resetsAt, model: week.model,
+      low: (sessionLeft !== null && sessionLeft < lowSession) || Math.min(...weeks.map(left)) < lowWeek });
+  }
+  const best = open.toSorted((a, b) => a.low - b.low || b.perDay - a.perDay || b.weekLeft - a.weekLeft)[0];
+  const others = open.filter(entry => entry !== best).map(entry => ({ account: entry.name, fiveHourLeft: entry.sessionLeft, weekLeft: entry.weekLeft,
+    perDay: Math.round(entry.perDay), weekResetsAt: entry.resetsAt, ...(entry.low ? { low: true } : {}) }));
+  const base = { provider, ...(model ? { model } : {}) };
+  if (!best) return { ...base, suggested: null, reason: skipped.length ? 'No account has a usable reading with room left' : 'No ' + provider + ' account on this machine', notes: [], t3: [], others: [], skipped };
+  const { item } = best;
+  const key = variable[provider];
+  const command = item.directory !== 'default' ? key + '=' + quote(item.directory) + ' ' + provider : text(env[key]) ? 'env -u ' + key + ' ' + provider : provider;
+  const spent = wanted ? [] : item.limits.filter(entry => entry.model && entry.usedPercent === 100).map(entry => entry.model);
+  const notes = [
+    ...(spent.length ? ['Nothing left for ' + spent.join(', ') + '. Pass --model to choose for one'] : []),
+    ...(best.low ? ['Little is left, so the session may stop early'] : []),
+    ...(item.loginExpiresAt && Date.parse(item.loginExpiresAt) - now < 7 * day ? ['Its login ends ' + item.loginExpiresAt] : []),
+  ];
+  return { ...base, suggested: best.name, account: item.account, directory: item.directory, command,
+    reason: percent(best.weekLeft) + ' of the ' + (best.model ? best.model + ' ' : '') + 'week left, ' +
+      (best.resetsAt ? 'reset in ' + span(best.resets) : 'not started') + ', about ' + percent(Math.min(best.perDay, best.weekLeft)) + ' a day' +
+      (best.sessionLeft === null ? '' : '. ' + percent(best.sessionLeft) + ' of the 5-hour limit left'),
+    checkedAt: item.checkedAt, notes,
+    t3: item.sources.filter(source => source.startsWith('t3:')).map(source => source.slice(3)), others, skipped };
+}
+
+function suggestion(view) {
+  const lines = [view.suggested ? 'Use ' + view.provider + ' ' + view.suggested + ': ' + view.reason + '.' : view.reason + '.'];
+  if (view.command) lines.push('Start with: ' + view.command);
+  lines.push(...view.notes.map(note => note + '.'));
+  for (const item of view.others) lines.push('Also usable: ' + item.account + ', ' + percent(item.weekLeft) + ' of the week left, about ' +
+    percent(Math.min(item.perDay, item.weekLeft)) + ' a day' + (item.low ? ', nearly used up' : ''));
+  for (const item of view.skipped) lines.push('Skipped: ' + item.account + '. ' + item.reason);
+  return lines.join('\n');
+}
+
+async function suggestAccount(args, env, home) {
+  const fail = () => { throw Error('Expected ' + subscriptionSchema.suggest); };
+  const [provider, ...rest] = args;
+  if (!Object.hasOwn(variable, provider ?? '')) fail();
+  let model, format;
+  while (rest.length) {
+    const flag = rest.shift();
+    if (flag === '--model' && !model && label(rest[0]) && !rest[0].startsWith('-')) model = rest.shift();
+    else if ((flag === '--text' || flag === '--json') && !format) format = flag;
+    else fail();
+  }
+  const { profiles: list } = await readProfiles([], env, home, provider);
+  const view = suggest(list, provider, model, Date.now(), env);
+  return format === '--text' || (process.stdout.isTTY && !format) ? suggestion(view) : view;
+}
+
 export async function subscriptions(args, env = process.env, home = homedir(),
   terminal = !!(process.stdin.isTTY && process.stderr.isTTY), say = line => process.stderr.write(line + '\n')) {
   if (args[0] === 'add') return addAccount(args.slice(1), home);
@@ -535,6 +624,11 @@ export async function subscriptions(args, env = process.env, home = homedir(),
     return { forgotten: args[1], note: 'The directory and its sign-in were left in place' };
   }
   if (args[0] === 'all') return overview(args.slice(1), env, home);
+  if (args[0] === 'suggest') return suggestAccount(args.slice(1), env, home);
+  return readProfiles(args, env, home);
+}
+
+async function readProfiles(args, env, home, only) {
   let maxAge = 5 * minute;
   const aged = args.indexOf('--max-age');
   if (aged >= 0) {
@@ -545,7 +639,7 @@ export async function subscriptions(args, env = process.env, home = homedir(),
   if (args.includes('--fresh')) maxAge = 0;
   args = args.filter(arg => arg !== '--fresh');
   const saved = savedAccounts(home), last = cached(home);
-  const list = profiles(args, env, home, t3Settings(env, home), saved);
+  const list = profiles(args, env, home, t3Settings(env, home), saved).filter(item => !only || item.provider === only);
   const read = async ({ provider, dir, sources, blocked, label: name }) => {
     const child = { ...env };
     delete child[variable[provider]];
@@ -556,7 +650,7 @@ export async function subscriptions(args, env = process.env, home = homedir(),
       unknown('Looks signed out over SSH, which can hide a Keychain login. Check on that machine.') : reading;
     return { provider, ...(name ? { label: name } : {}), directory: dir ?? 'default', sources, checkedAt: stamp(Date.now()), ...hidden };
   };
-  const [readings, agy] = await Promise.all([Promise.all(list.map(read)), readAntigravity(env, last.antigravity, maxAge)]);
+  const [readings, agy] = await Promise.all([Promise.all(list.map(read)), only ? { status: 'not-installed' } : readAntigravity(env, last.antigravity, maxAge)]);
   const changes = {};
   const results = rejectCopies(readings).map(({ split, ...item }) => {
     if (item.provider === 'claude' && split) changes[item.directory] = { split };

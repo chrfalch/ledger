@@ -1,4 +1,4 @@
-# Ledger Everywhere 0.41.1
+# Ledger Everywhere 0.42.0
 
 Run `ledger-v2 subscriptions` to see which Claude and Codex accounts are
 signed in on this machine, how much is used and when each login ends. It works
@@ -34,6 +34,22 @@ login is reported as doubtful. Every machine needs version 0.38 or newer.
 A Codex or Claude login held only in the Keychain can look signed out over
 SSH and is then `unknown`. Antigravity reports limits per model group without
 naming its account, so its rows stay per machine and are never added up.
+
+Before starting a new session, ask which account to use.
+
+```sh
+ledger-v2 subscriptions suggest claude --model Fable
+ledger-v2 subscriptions suggest codex
+```
+
+It names one account on this machine, says why and gives the command that
+starts it. It skips accounts that are signed out, unknown or used up for the
+model. It prefers those with at least 20% of the 5-hour limit and 5% of the
+week left. Among them it picks the one with the most weekly allowance left
+per day until the reset, since that is lost first. Percentages do not show
+how large a plan is. Nothing is started or reserved, so two sessions started
+together can get the same answer. `t3` lists the T3 instances that use the
+account. If it is empty, T3 cannot start a session with it yet.
 
 To use several accounts, give each its own directory and sign in once.
 
@@ -287,8 +303,8 @@ Use Node 22+ on a trusted operator account with Tailscale access to the
 canvas. From this directory, package the release with
 
 ```sh
-COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.41.1.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs subscriptions.mjs skill/SKILL.md README.md PILOT.md
-shasum -a 256 ledger-everywhere-0.41.1.tgz
+COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.42.0.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs subscriptions.mjs skill/SKILL.md README.md PILOT.md
+shasum -a 256 ledger-everywhere-0.42.0.tgz
 ```
 
 Transfer the archive privately. Compare its SHA-256 with the approved

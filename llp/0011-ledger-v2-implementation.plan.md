@@ -857,7 +857,13 @@ Deliver in this order.
    from SSH and is then unknown. Run on all four machines on 2026-12-22.
    Codex can report the same reset a second apart, so resets within two
    minutes count as the same.
-3. **Recommend.** Feed fresh evidence to D.18 for a task's requested model.
+3. **Recommend.** `ledger-v2 subscriptions suggest claude|codex` names one
+   account on this machine for a new session and the command that starts it.
+   It skips unknown or used-up accounts and prefers at least 20% of the
+   5-hour limit and 5% of the week. It then takes the most weekly allowance
+   left per day until the reset, which would otherwise be lost. Percentages
+   do not compare plan sizes. T3 instances for several accounts and evidence
+   for D.18 remain.
 4. **Balance.** Reserve and distribute automatically only after the
    readings and worker bindings prove reliable. Keep it disabled until then.
 

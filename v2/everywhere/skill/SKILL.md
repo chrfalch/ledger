@@ -22,6 +22,17 @@ reason. Say how old a `cached` or `lastKnown` reading is and avoid repeated
 `--fresh` reads, since Claude refuses frequent requests. Mention a login
 that ends within a week. A reading never proves which account a running
 worker uses and grants no permission to start or move work.
+
+Before starting a new Claude or Codex CLI session for authorised work, run
+`subscriptions suggest claude|codex` with `--model NAME` if one is chosen.
+Start it with the returned `command` plus your own flags, and tell the
+operator which account you used and the `reason`. An account the operator
+named wins. If `suggested` is null, report `skipped` and ask. Never switch
+provider or model because of it. Inside T3 it applies only to an instance
+listed in `t3`. If that is empty, keep the current one and do not change T3
+settings. Never move a running session. A suggestion reserves nothing and
+grants no permission to start work.
+
 On request, `subscriptions add claude ~/DIR --label LABEL` remembers another
 account's directory. Never run `subscriptions login` or handle a sign-in
 code. Give the operator the command for their own terminal, with

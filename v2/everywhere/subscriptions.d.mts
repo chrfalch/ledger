@@ -19,6 +19,11 @@ export type Overview = {
   machines: { machine: string; status: string; reason?: string }[] };
 export function combine(machines: { machine: string; status: string; reason?: string; profiles?: Entry[] }[]): Overview;
 export function table(view: Overview, now: number): string;
+export type Suggestion = { provider: string; model?: string; suggested: string | null; account?: string; directory?: string; command?: string;
+  reason: string; checkedAt?: string; notes: string[]; t3: string[];
+  others: { account: string; fiveHourLeft: number | null; weekLeft: number; perDay: number; weekResetsAt: string | null; low?: true }[];
+  skipped: { account: string; reason: string }[] };
+export function suggest(list: unknown[], provider: string, model: string | undefined, now: number, env?: Record<string, string | undefined>): Suggestion;
 export type Inventory = { profiles: (Reading & { provider: string; label?: string; directory: string; sources: string[]; checkedAt: string })[];
   shared?: { account: string; directories: string[] }[] };
 export type Added = { added: string; provider: string; directory: string; linked?: string[]; kept?: string[]; next: string };
@@ -27,5 +32,6 @@ export type SignedIn = { accounts: { label: string; status: string; reason?: str
 type Rest = [env?: NodeJS.ProcessEnv, home?: string, terminal?: boolean, say?: (line: string) => void];
 export function subscriptions(args: ['add', ...string[]], ...rest: Rest): Promise<Added>;
 export function subscriptions(args: ['login', ...string[]], ...rest: Rest): Promise<SignedIn>;
+export function subscriptions(args: ['suggest', ...string[]], ...rest: Rest): Promise<Suggestion | string>;
 export function subscriptions(args: ['all', ...string[]], ...rest: Rest): Promise<Overview>;
 export function subscriptions(args: string[], ...rest: Rest): Promise<Inventory>;
