@@ -7,6 +7,9 @@ import { prSnapshot, trackable } from '../follow/merge.js';
 import { issueEdit, issueLinks } from '../follow/issues.js';
 import { lookup } from '../follow/registration.js';
 import { applyPrEdit } from '../client/pr-links.js';
+import { requestRefresh } from '../follow/queue.js';
+import { ago } from '../core/evidence-age.js';
+import { observerHealth } from './observer-health.js';
 import { access } from './pr-inbox.js';
 import { acknowledge, catchup } from './catchup.js';
 import type { Sources } from './changes.js';
@@ -83,6 +86,46 @@ function parse(input: Command) {
   return { repo, number, issue };
 }
 
+// Queue one read of a PR this task already links. The observer does the read
+// within its own budget. The link is the authority, so nothing new is granted.
+function refreshPr({ store, inboxFile }: Sources, space: string, input: Command) {
+  const { taskId, ref } = input;
+  if (Object.keys(input).length !== 3 || !id(taskId) || typeof ref !== 'string' || ref.length > 512) throw invalid();
+  const placement = store.getPlacement(space, taskId);
+  if (!placement || 'removed' in placement || store.get(taskId)?.kind !== 'task') throw Error('Unknown task');
+  const { repo, number } = parseReference(ref);
+  const result = access(inboxFile, true, (inbox, db) => {
+    // The observer follows repository renames. The link keeps the original name.
+    const matches = store.readPrRequirements(space, taskId).links
+      .filter((l) => !l.removed && l.pr.number === number)
+      .map((l) => ({ link: l, record: inbox.get(l.pr) }))
+      .filter(({ link, record }) => link.pr.repo.toLowerCase() === repo || record?.repo === repo);
+    if (!matches.length) throw Error('No active link to this PR');
+    if (matches.length > 1) throw Error('Ambiguous PR identity');
+    const [{ record }] = matches;
+    if (!record?.active) throw Error('Follow this PR before refreshing it');
+    const health = observerHealth(inboxFile);
+    if (!health || health.status === 'stale')
+      throw Error('PR observer offline. Check the activity log before retrying.');
+    const now = Date.now();
+    const answer = requestRefresh(db, record, now);
+    const at = record.observation?.at;
+    return {
+      taskId,
+      pr: record.repo + '#' + number,
+      status: answer.status,
+      lastReadAt: at === undefined ? null : new Date(at).toISOString(),
+      lastRead: at === undefined ? 'never' : ago(at, now),
+      ...('retryAt' in answer && { retryAt: new Date(answer.retryAt).toISOString() }),
+      next: answer.status === 'cooling-down'
+        ? 'Nothing queued. This PR was read or requested less than a minute ago.'
+        : 'The observer runs once a minute. Do not wait or poll. Read reconcile ' + taskId + ' later.',
+    };
+  });
+  if (result === null) throw Error('GitHub observation store unavailable');
+  return result;
+}
+
 // Both routes reauthorise the caller and hold the planning transaction. A
 // pending operation resumes only on an authorised retry, never in the observer.
 export function github(s: Sources, space: string, actor: string, raw: unknown, dry = false) {
@@ -98,6 +141,10 @@ export function github(s: Sources, space: string, actor: string, raw: unknown, d
     return action === 'changes'
       ? catchup(s, space, args, secret(inboxFile))
       : acknowledge(s, space, args, secret(inboxFile));
+  }
+  if (input.action === 'refresh-pr') {
+    if (dry) throw invalid();
+    return refreshPr(s, space, input);
   }
   const result = access(inboxFile, !dry && input.action !== 'issue-links', (inbox, db) => {
     const exists = db.prepare("SELECT 1 FROM sqlite_schema WHERE name='github_intents'").get();

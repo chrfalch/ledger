@@ -33,8 +33,13 @@ no badge. Never infer tasks from titles or repository conventions.
 The operator's own comments and reviews are history. Unknown authorship is
 not. A Verified or Abandoned report, an observed merge or close, and a round
 decision for a PR at a head each cover the events observed before them.
+A check rerun at the same head is history until its result differs from the
+last settled one.
 Later events are news again. These rules are derived from recorded facts.
 They never write an acknowledgement on the operator's behalf.
+
+A request to check notifications is permission to acknowledge what the agent
+then reports. Items that need the operator stay unread.
 
 A ready step inside a pinned review run belongs to that run's next steps
 and to the round. It carries no badge until it waits for the operator's

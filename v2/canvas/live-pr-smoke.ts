@@ -64,8 +64,14 @@ try {
   snapshot = { ...snapshot, at:Date.now(), reviewStates:['APPROVED'], reviewEvidence:{
     head:snapshot.head, base:'main', decision:'APPROVED', submittedAt:snapshot.at, approvedAt:snapshot.at } };
   await pulls.getByText('Waiting for merge into main', { exact:true }).waitFor();
+  const banner = page.locator('.task-reason');
+  await banner.getByText('Waiting for merge into main · Not merged at last check, less than a minute ago').waitFor();
+  snapshot = { ...snapshot, at:Date.now() - 6 * 60_000, reviewEvidence:{ ...snapshot.reviewEvidence!, submittedAt:1, approvedAt:1 } };
+  await banner.getByText('Not merged at last check, 6 min ago').waitFor();
+  assert.equal(await pulls.getByText(/Not merged at last check/).count(), 0);
   snapshot = { ...snapshot, at:Date.now(), state:'closed', draft:false, title:'Updated', checks:'SUCCESS' };
   await page.locator('.task-reason').getByText(/closed without merging/).waitFor();
+  assert.equal(await banner.getByText(/Not merged at last check/).count(), 0);
   await pulls.getByText('Closed',{exact:true}).waitFor();
   await pulls.getByText('CI · passed').waitFor();
   await pulls.getByText('Updated',{exact:true}).waitFor();

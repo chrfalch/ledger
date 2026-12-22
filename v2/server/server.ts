@@ -1,7 +1,8 @@
 import { session } from '../rounds/session.js';
 import { hostDiscovery, previewService, PreviewError } from '../rounds/live.js';
 import { github, addIssueNodes } from './github.js';
-import { queueRefresh } from '../follow/queue.js';
+import { requestRefresh } from '../follow/queue.js';
+import { observerHealth } from './observer-health.js';
 import { stageRequest } from '../migration/stage-request.js';
 import { stagedHistory } from '../migration/history.js';
 import { previewWorkspace, workspace } from '../client/workspace.js';
@@ -69,23 +70,6 @@ function viewTag(view: SpaceView) {
 function json(response: ServerResponse, status: number, data: unknown) {
   response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
   response.end(JSON.stringify(data));
-}
-
-// A host-wide budget is shared by every space. Never expose the raw file,
-// which may grow additional worker-only fields.
-async function observerHealth(inboxFile?: string) {
-  if (!inboxFile) return null;
-  try {
-    const path = inboxFile + '.observer.json';
-    const stat = lstatSync(path);
-    if (!stat.isFile() || stat.size > 4096) return null;
-    const { at, mode, status, requestsHour, budgetHour, nextAt } = JSON.parse(await readFile(path, 'utf8'));
-    const now = Date.now();
-    if (mode !== 'batch' || !['healthy', 'limited', 'error'].includes(status) ||
-        ![at, requestsHour, budgetHour, nextAt].every(n => Number.isSafeInteger(n) && n >= 0) ||
-        at > now || nextAt > 8.64e15) return null;
-    return { at, mode, status: now - at > 180_000 ? 'stale' : status, requestsHour, budgetHour, nextAt };
-  } catch { return null; }
 }
 
 async function readCommand(request: IncomingMessage, arrangement: boolean): Promise<FixtureCommand> {
@@ -268,7 +252,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       if (log) {
         const result = diagnostics({ store, inboxFile, workFile }, log[1]);
         if (!result) throw new RequestError(404, 'Unknown space');
-        return json(response, 200, { ...result, observer: await observerHealth(inboxFile) });
+        return json(response, 200, { ...result, observer: observerHealth(inboxFile) });
       }
       const updates = /^\/api\/spaces\/([A-Za-z0-9_-]{1,128})\/items\/([A-Za-z0-9_-]{1,128})\/updates\/(work|pr|questions|conversations|tree)(?:\?before=([1-9][0-9]*))?$/.exec(path);
       if (updates) {
@@ -440,7 +424,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       if (Object.keys(command).length !== 2 || typeof repoId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(repoId) ||
           typeof number !== 'number' || !Number.isSafeInteger(number) || number < 1)
         throw new RequestError(400, 'Expected repoId and positive PR number');
-      const health = await observerHealth(inboxFile);
+      const health = observerHealth(inboxFile);
       if (!visible({ space, task }) || !store.listSpaces().some(s => s.id === space))
         throw new RequestError(404, 'Unknown task');
       const active = store.readPrRequirements(space, task).links.some(link =>
@@ -453,8 +437,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
         const queued = access(inboxFile, true, (inbox, db) => {
           const followed = inbox.get(ref);
           if (!followed?.active) throw new RequestError(409, 'Follow this PR before refreshing it');
-          if (!followed.gapAt && followed.observation && Date.now() - followed.observation.at < 60_000) return false;
-          return queueRefresh(db, ref);
+          return requestRefresh(db, followed).status === 'queued';
         });
         if (queued === null) throw Error();
         return json(response, 200, { queued });

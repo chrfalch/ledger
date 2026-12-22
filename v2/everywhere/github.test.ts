@@ -11,9 +11,10 @@ import { PlanningStore } from '../core/planning.js';
 import { startFixtureServer } from '../server/server.js';
 import { FollowStore } from '../follow/store.js';
 import { tick } from '../follow/observer.js';
+import { finishRefresh, pendingRefreshes } from '../follow/queue.js';
 import { runLocal } from '../client/workspace.js';
 
-const { dispatch, githubRetry, schema } = await import(new URL('./client.mjs', import.meta.url).href);
+const { dispatch, githubArgs, githubRetry, schema } = await import(new URL('./client.mjs', import.meta.url).href);
 test('wait only resumes the same pending operation and never guesses a base', () => {
   for (const action of ['link-pr', 'link-status']) {
     assert.match(schema([action]).usage, /--wait/);
@@ -274,4 +275,137 @@ test('reconcile separates a published tool from its downstream bump on host and 
   assert.match(bump.advisories.join(' '), /handoff/);
   assert.equal(bump.npmLinks.length, 0);
   assert.deepEqual(await read('a'), release);
+});
+
+const open = { head: 'a'.repeat(40), state: 'open' as const, draft: false, merged: false, base: 'main',
+  title: 'Fix', checks: 'SUCCESS', reviews: 'r', comments: 'c' };
+
+test('refresh-pr queues one bounded read for an active link and reports the last one', async t => {
+  const { call, local, inbox, store, follows, dir, spaceId, grant, enable, db, url } = await fixture(t);
+  const pr = { repo: 'team/issues', repoId: '999', number: 1 };
+  const refresh = (task = 'a', ref = 'team/issues#1') => call('refresh-pr', task, ref);
+  const health = (at = Date.now()) => writeFileSync(inbox + '.observer.json', JSON.stringify({ at, mode: 'batch',
+    status: 'healthy', requestsHour: 1, budgetHour: 30, nextAt: at + 60_000 }));
+  follows.follow(pr);
+  follows.observe(pr, { ...open, at: Date.now() - 1000 });
+  await call('link-pr', 'a', 'team/issues#1', '--delivery', '--base', 'main');
+  await assert.rejects(refresh(), /observer offline/);
+  health();
+  await assert.rejects(refresh('b'), /No active link to this PR/);
+  await assert.rejects(refresh('missing'), /404/);
+  await assert.rejects(refresh('a', 'team/issues#2'), /No active link to this PR/);
+  await assert.rejects(refresh('a', 'other/issues#1'), /No active link to this PR/);
+  await assert.rejects(refresh('a', 'https://github.com/team/issues/issues/1'), /Invalid pull request reference/);
+  await assert.rejects(call('refresh-pr', 'a', 'team/issues#1', '--dry-run'), /Unsupported --dry-run/);
+  assert.throws(() => local('refresh-pr', 'a', 'team/issues#1', '--dry-run'), /Unsupported --dry-run/);
+  await assert.rejects(call('refresh-pr', 'a', 'team/issues#1', '--revision', '1'), /TASK REF/);
+  await assert.rejects(dispatch(url, spaceId, ['--space', spaceId, 'refresh-pr', 'a', 'team/issues#1'], dir, 'selected-planning', {}),
+    /all-spaces planning/);
+  const recent = await refresh();
+  assert.equal(recent.status, 'cooling-down');
+  assert.equal(recent.lastRead, 'less than a minute ago');
+  assert.ok(Date.parse(recent.retryAt) > Date.now());
+  assert.deepEqual(pendingRefreshes(db), []);
+
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 6 * 60_000 });
+  health();
+  enable();
+  const cursor = follows.cursor();
+  const revision = store.readPrRequirements(spaceId, 'a').links[0].revision;
+  const first = await refresh('a', 'https://github.com/Team/Issues/pull/1');
+  assert.deepEqual([first.status, first.pr, first.lastRead], ['queued', 'team/issues#1', '6 min ago']);
+  assert.equal(first.lastReadAt, new Date(follows.get(pr)!.observation!.at).toISOString());
+  const again = local('refresh-pr', 'a', 'team/issues#1');
+  assert.equal('data' in again && (again.data as { status: string }).status, 'already-queued');
+  const [queued] = pendingRefreshes(db);
+  assert.equal(pendingRefreshes(db).length, 1);
+  finishRefresh(db, pr, queued.requestedAt);
+  assert.equal((await refresh()).status, 'cooling-down');
+  assert.equal(follows.cursor(), cursor, 'a request is not an event');
+  assert.equal(store.readPrRequirements(spaceId, 'a').links[0].revision, revision);
+
+  writeFileSync(grant, '{}');
+  await assert.rejects(refresh(), /403/);
+  enable();
+  await call('unlink-pr', 'a', 'team/issues#1', '--revision', '1');
+  await assert.rejects(refresh(), /No active link to this PR/);
+});
+
+test('refresh-pr explains a host that does not know it', async t => {
+  const { dir, spaceId } = await fixture(t);
+  t.mock.method(globalThis, 'fetch', async (input: string | URL) => String(input).endsWith('/proposals')
+    ? Response.json({ error: 'Invalid GitHub command' }, { status: 400 })
+    : Response.json([{ id: spaceId, title: 'Test', revision: 1 }]));
+  await assert.rejects(dispatch('https://old.invalid', spaceId, ['--space', spaceId, 'refresh-pr', 'a', 'team/issues#1'],
+    dir, 'all-spaces-planning', {}), /does not support refresh-pr yet/);
+  assert.deepEqual(githubArgs(['refresh-pr', 'a', 'team/issues#1']), { action: 'refresh-pr', taskId: 'a', ref: 'team/issues#1' });
+  assert.match(schema(['refresh-pr']).effect, /cooling-down/);
+  assert.match(schema(['changes']).read, /asked to check notifications/);
+});
+
+test('reconcile dates an unmerged result and separates an unread merge from a conflict', async t => {
+  const { call, local, store, follows, spaceId } = await fixture(t);
+  const start = Date.now();
+  t.mock.timers.enable({ apis: ['Date'], now: start });
+  const pr = { repo: 'team/issues', repoId: '999', number: 1 };
+  const observe = (fields = {}) => follows.observe(pr, { ...open, at: Date.now(), ...fields });
+  const read = () => {
+    const result = local('reconcile', 'a');
+    return ('data' in result && result.data) as ReturnType<typeof import('../client/pr-links.js').reconcile>;
+  };
+  const evidence = () => read().prLinks.map(link => 'evidence' in link && link.evidence)[0] as
+    { reason?: string; lastCheck?: string };
+  const report = (stage: 'Waiting' | 'Verified') => store.report({ itemId: 'a', spaceId, agent: 'Test', stage, note: 'Done',
+    revision: read().reportRevision });
+  const unread = /has not read a merge of team\/issues#1.*refresh-pr a REF/, conflict = /Verified conflicts/;
+  follows.follow(pr);
+  observe();
+  await call('link-pr', 'a', 'team/issues#1', '--delivery', '--base', 'main');
+  local('apply', JSON.stringify({ action: 'set-pr-handoff', taskId: 'a', operation: 'done', revision: 0, localWorkComplete: true }));
+  report('Waiting');
+  t.mock.timers.tick(6 * 60_000);
+  const waiting = evidence();
+  assert.equal(waiting.lastCheck, 'Not merged at last check, 6 min ago');
+  assert.equal(waiting.reason, 'Waiting for merge into main', 'the reason itself does not age');
+  assert.deepEqual(read().completion!.reasons, ['team/issues#1 · Waiting for merge into main · Not merged at last check, 6 min ago']);
+  assert.deepEqual(store.handoffSnapshot(spaceId, 'a', () => follows.list()).completion!.reasons,
+    ['team/issues#1 · Waiting for merge into main']);
+  const links = local('pr-links', 'a');
+  assert.match(JSON.stringify(links), /Not merged at last check, 6 min ago/);
+
+  report('Verified');
+  assert.match(read().advisories.join(' '), unread);
+  assert.doesNotMatch(read().advisories.join(' '), conflict);
+  t.mock.timers.tick(60 * 60_000);
+  assert.match(read().advisories.join(' '), unread, 'stale evidence still predates the report');
+  assert.equal(evidence().lastCheck, 'Not merged at last check, 1 h ago');
+
+  observe();
+  assert.match(read().advisories.join(' '), conflict, 'still open after the report');
+  assert.doesNotMatch(read().advisories.join(' '), unread);
+  t.mock.timers.tick(1000);
+  report('Verified');
+  assert.match(read().advisories.join(' '), unread);
+  local('apply', JSON.stringify({ action: 'link-npm', taskId: 'a', operation: 'npm', revision: 0,
+    name: 'tool', version: '1.0.0', kind: 'delivery' }));
+  assert.match(read().advisories.join(' '), conflict, 'another condition is unmet');
+  local('apply', JSON.stringify({ action: 'unlink-npm', taskId: 'a', operation: 'no-npm', revision: 1, name: 'tool', version: '1.0.0' }));
+
+  for (const fields of [{ base: 'release' }, { state: 'closed' }]) {
+    t.mock.timers.tick(1000);
+    observe(fields);
+    t.mock.timers.tick(1000);
+    report('Verified');
+    assert.match(read().advisories.join(' '), conflict, JSON.stringify(fields));
+    assert.equal(evidence().lastCheck, undefined);
+  }
+  t.mock.timers.tick(1000);
+  observe({ state: 'merged', merged: true, base: 'release' });
+  t.mock.timers.tick(1000);
+  report('Verified');
+  assert.match(read().advisories.join(' '), conflict, 'merged elsewhere');
+  t.mock.timers.tick(1000);
+  observe({ state: 'merged', merged: true });
+  assert.deepEqual(read().advisories, []);
+  assert.equal(evidence().lastCheck, undefined);
 });

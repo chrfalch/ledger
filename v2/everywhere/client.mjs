@@ -20,6 +20,8 @@ const validId = value => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.t
 // diagnostics or fixed vocabulary, even for authenticated JSON responses.
 const requirementRule = 'One per category, e.g. repo.owner.name, runtime.node22, tool.xcode, tool.xcode=27.3 (exact) or tool.xcode>=27.3 (minimum). Use 1–3 numeric version components with 1–3 digits each and no leading zeros.';
 const knownErrors = new Set([
+  'No active link to this PR','Ambiguous PR identity','Follow this PR before refreshing it',
+  'PR observer offline. Check the activity log before retrying.',
   'Invalid GitHub command','Unknown link operation','Invalid cursor','Invalid request',
   'Register this repository on the space before linking','GitHub observation store unavailable',
   'A stacked link requires a merge and its final base',
@@ -419,7 +421,13 @@ export async function dispatch(origin, defaultSpace, args, root, profile, env = 
     const options=githubWait(clean,dry);
     const input=githubArgs(options.args);
     const send=command=>signedWorkspace(origin,resolved.space,'github',JSON.stringify(command),root,dry);
-    const result=await send(input);
+    const result=await send(input).catch(error => {
+      // A host older than 0.45 answers an unknown command with this refusal.
+      if(input.action==='refresh-pr' && error.message.includes('Invalid GitHub command'))
+        throw Error('This host does not support refresh-pr yet. Update the host, or use Refresh on the PR in the canvas.');
+      throw error;
+    });
+    if(input.action==='refresh-pr') check(['queued','already-queued','cooling-down'].includes(result?.status));
     const retry=options.wait && githubRetry(input,result);
     if (retry) {
       await sleep(GITHUB_WAIT_MS);
@@ -1110,6 +1118,7 @@ const githubCommands = {
   'link-issue':'TASK REF',
   'unlink-issue':'TASK REF --revision N',
   'refresh-issue':'TASK REF --revision N',
+  'refresh-pr':'TASK REF',
   'issue-links':'TASK',
   'link-status':'OPERATION [--wait]',
   changes:'[--task TASK | --cursor CURSOR]',
@@ -1154,6 +1163,10 @@ export function githubArgs(args) {
   }
   const ref=words.shift();
   if(!ref || ref.startsWith('-')) throw usage();
+  if(action==='refresh-pr'){
+    if(words.length) throw usage();
+    return {action,taskId,ref};
+  }
   let revision, operation, kind, condition, base, stacked;
   while(words.length){
     const flag=words.shift();
@@ -1196,7 +1209,9 @@ export function schema(args = []) {
       ...(['link-pr','link-status'].includes(command) && {wait:'--wait retries link-status once after 65 seconds if evidence is pending. It can commit the original edit. No --dry-run. A pending result still needs follow-up. Confirm any proposed base explicitly.'}),
       ...(command==='link-pr' && {delivery:'--delivery defaults to merge. --track adds no requirement.',
         stacked:'For a PR in a stack that targets another branch now, pass --stacked with --base set to the final branch. Only a merge into that branch finishes it. Convert an existing link with its current --revision.'}),
-      ...(command==='changes' && {read:'Up to 20 actionable updates. Pass cursor to continue. Task transitions can resolve attention. Use mark-seen only with approval and the displayed task and through token. feedback names who commented or reviewed, bot or human, with a link. failed names failing jobs. For current PR status read evidence in reconcile TASK or pr-links TASK before GitHub.'}),
+      ...(command==='changes' && {read:'Up to 20 actionable updates. Pass cursor to continue. Task transitions can resolve attention. When the operator asked to check notifications, use mark-seen for the tasks you reported in full, except those that need the operator. Otherwise it needs explicit approval. Pass the displayed task and through token. feedback names who commented or reviewed, bot or human, with a link. failed names failing jobs. For current PR status read evidence in reconcile TASK or pr-links TASK before GitHub.'}),
+      ...(command==='refresh-pr' && {ref:'owner/repo#N or GitHub URL of a PR actively linked to this task.',
+        effect:'Queues one GitHub read by the host observer, which runs once a minute. Returns queued, already-queued or cooling-down, and when the PR was last read. One request per PR per minute. No GitHub call here, no waiting and no --dry-run.'}),
       ...(command==='link-status' && {effect:'Reauthorizes and completes a pending registration if evidence is ready.'})};
   }
   if (args.length === 1 && command === 'stage-v1') return {
@@ -1222,7 +1237,7 @@ export function schema(args = []) {
   };
   if (command === 'npm-links') return { command, usage: 'npm-links TASK_ID', rules: npmRules };
   if (command === 'pr-links') return { command, usage: 'pr-links TASK_ID',
-    rules: 'Read links, removed links and local handoff revisions for one placed task. Use apply for edits.' };
+    rules: 'Read links, removed links and local handoff revisions for one placed task. evidence.lastCheck says how old an unmerged result is. Use refresh-pr to request a new read and apply for edits.' };
   const showLlp = command === 'create-tree' || (shapes && (!name || ['set-description', 'create-and-place', 'add-child'].includes(name)));
   const treePreview = command === 'create-tree' || command === 'update-tree';
   const info = { command, ...(treePreview && {

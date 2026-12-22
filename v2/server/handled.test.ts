@@ -142,3 +142,92 @@ test('clearing a handled task writes no receipt for its quiet events', t => {
   assert.deepEqual(f.unread(), []);
   assert.equal(f.db.prepare('SELECT count(*) n FROM github_reads').get()!.n, 1);
 });
+
+const failed = (...names: string[]) => ({ checks: 'FAILURE', failed: { count: names.length, jobs: names.map(name => ({ name })) } });
+const pending = { checks: 'PENDING' };
+
+test('a check rerun is news only when its settled result differs', t => {
+  const cases: [string, Partial<Observation>[], string[]][] = [
+    ['same failed jobs in any order', [failed('a', 'b'), pending, failed('b', 'a')], ['first']],
+    ['same pass', [{}, pending, {}, pending, {}], ['first']],
+    ['cancelled again', [{ checks: 'CANCELLED' }, pending, { checks: 'CANCELLED' }], ['first']],
+    ['part of the failed jobs running again', [failed('a', 'b'), { ...failed('b'), ...pending }, failed('a', 'b')], ['first']],
+    ['first result at a head', [pending, {}], ['first', 'checks']],
+    ['pass, then failure', [{}, pending, failed('a')], ['first', 'checks']],
+    ['recovery', [failed('a'), pending, {}], ['first', 'checks']],
+    ['failure after an older one was fixed', [failed('a'), {}, pending, failed('a')], ['first', 'checks', 'checks']],
+    ['another failed job', [failed('a'), pending, failed('b')], ['first', 'checks']],
+    ['one more failed job', [failed('a'), pending, failed('a', 'b')], ['first', 'checks']],
+    ['fewer failed jobs', [failed('a', 'b'), pending, failed('a')], ['first', 'checks']],
+    ['new failure while running', [{}, { ...failed('a'), ...pending }, {}], ['first', 'checks', 'checks']],
+    ['missing names', [{ checks: 'FAILURE' }, pending, { checks: 'FAILURE' }], ['first', 'checks']],
+    ['names missing before', [{ checks: 'FAILURE' }, pending, failed('a')], ['first', 'checks']],
+    ['incomplete names', [{ checks: 'FAILURE', failed: { count: 2, jobs: [{ name: 'a' }] } }, pending,
+      { checks: 'FAILURE', failed: { count: 2, jobs: [{ name: 'a' }] } }], ['first', 'checks']],
+    ['unnamed job', [failed('Unnamed job'), pending, failed('Unnamed job')], ['first', 'checks']],
+    ['unknown between', [{}, { checks: 'unknown' }, {}], ['first', 'checks', 'checks']],
+    ['new head', [failed('a'), { head: B, ...pending }, failed('a')], ['first', 'head,checks', 'checks']],
+    ['back to an earlier head', [{}, { head: B }, { head: A, ...pending }, {}], ['first', 'head', 'head,checks', 'checks']],
+    ['a comment with the rerun', [{}, { ...pending, comments: 'c2' }, { comments: 'c3' }], ['first', 'checks,comments', 'checks,comments']],
+  ];
+  for (const [name, steps, expected] of cases) {
+    const f = setup(t);
+    f.follow.follow(ref, task);
+    for (const step of steps) f.observe(step);
+    assert.deepEqual(f.unread(), expected, name);
+    t.mock.restoreAll();
+  }
+});
+
+test('every reader shares the rerun rule and it leaves no receipt', t => {
+  const f = setup(t);
+  f.follow.follow(ref, task);
+  f.observe(failed('a'));
+  const quiet = () => recent(f.sources, 'canvas', task).map(e => !!e.quiet);
+  f.observe(pending);
+  f.observe(failed('a'));
+  assert.deepEqual(quiet(), [true, true, false]);
+  assert.equal(catchup(f.sources, 'canvas', {}, 'secret').items[0].updates.length, 1);
+  assert.equal(inventory(f.sources, 'canvas', ref.repo, ref.repoId).unread.length, 1);
+  clearChanges(f.sources, changes(f.sources, task, 'canvas')!.spaces[0]);
+  assert.equal(f.db.prepare('SELECT count(*) n FROM github_reads').get()!.n, 1);
+});
+
+test('reruns compare one repository only and never hide an end, a reopening or a gap', t => {
+  const f = setup(t);
+  const other = { repo: 'other/project', repoId: '8', number: ref.number };
+  f.follow.follow(ref, task);
+  f.follow.follow(other, task);
+  f.observe();
+  f.observe(failed('a'), other);
+  f.observe(pending);
+  f.observe(failed('a'));
+  assert.deepEqual(f.unread(), ['first', 'first', 'checks']);
+  t.mock.restoreAll();
+
+  const g = setup(t);
+  g.follow.follow(ref, task);
+  g.observe(failed('a'));
+  g.observe({ ...pending, state: 'closed' });
+  g.observe({ ...failed('a'), state: 'open' });
+  assert.deepEqual(g.unread(), ['state,checks', 'state,checks']);
+  g.follow.gap(ref, Date.now() + 1);
+  g.observe({ ...pending, at: Date.now() + 2000 });
+  assert.equal(g.unread().length, 4, 'the gap and the reconnect stay unread');
+});
+
+test('required checks that fail or all pass during a rerun stay unread', t => {
+  const f = setup(t);
+  const required = (...results: ('passed' | 'pending' | 'failed')[]) => ({
+    checksEvidence: { repoId: ref.repoId, number: ref.number, base: 'main', head: A, at: 1, required: results } });
+  f.follow.follow(ref, task);
+  f.observe(required('passed'));
+  f.observe({ ...pending, ...required('pending') });
+  f.observe(required('passed'));
+  assert.deepEqual(f.unread(), ['first']);
+  f.observe({ ...pending, ...required('failed') });
+  f.observe(required('passed'));
+  assert.deepEqual(f.unread(), ['first', 'checks', 'checks']);
+  f.observe({ checks: 'SUCCESS', ...required('failed') });
+  assert.deepEqual(f.unread(), ['first', 'checks', 'checks', 'checks']);
+});

@@ -90,6 +90,7 @@ Commands (planning only — no task launches or execution):
   prefs global ACTION | --space SPACE prefs REPO ACTION   See schema prefs
   --space SPACE workflow ACTION ...                  Run schema workflow for scope and consent
   --space SPACE link-pr|link-issue TASK REF ...       Run schema COMMAND for options
+  --space SPACE refresh-pr TASK REF                   Queue one new read of a linked PR
   reconcile TASK_ID     Read effective stage, report, parent, requirements and handoff advice
   npm-links TASK_ID     Inspect public npm releases, revisions and handoff
   pr-links TASK_ID      Inspect PR links, revisions and handoff
@@ -405,7 +406,7 @@ export function runLocal(
 
   for (let i = 0; i < rest.length; i++) {
     const token = rest[i];
-    if (positionals.length && ['changes','link-pr','link-issue','unlink-pr','unlink-issue','issue-links','link-status','refresh-issue','mark-seen'].includes(positionals[0]) && token!=='--dry-run') {
+    if (positionals.length && ['changes','link-pr','link-issue','unlink-pr','unlink-issue','issue-links','link-status','refresh-issue','refresh-pr','mark-seen'].includes(positionals[0]) && token!=='--dry-run') {
       positionals.push(token);
       continue;
     }

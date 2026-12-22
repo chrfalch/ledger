@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { Key } from './store.js';
+import type { Followed, Key } from './store.js';
 
 type Request = Key & { requestedAt: number };
 const cooldown = 60_000;
@@ -18,6 +18,19 @@ export function queueRefresh(db: DatabaseSync, ref: Key, now = Date.now()) {
   return db.prepare(`INSERT INTO github_refreshes VALUES (?,?,?,1)
     ON CONFLICT(repoId, number) DO UPDATE SET requestedAt=excluded.requestedAt, pending=1
     WHERE pending=0 AND requestedAt<=?`).run(ref.repoId, ref.number, now, now - cooldown).changes === 1;
+}
+
+// Explains why nothing was queued. A just-read PR and a recent request share the
+// same cooldown. retryAt is when a new request can be accepted.
+export function requestRefresh(db: DatabaseSync, record: Followed, now = Date.now()):
+  { status: 'queued' | 'already-queued' } | { status: 'cooling-down'; retryAt: number } {
+  const readAt = record.observation?.at;
+  if (record.gapAt === null && readAt !== undefined && now - readAt < cooldown)
+    return { status: 'cooling-down', retryAt: readAt + cooldown };
+  if (queueRefresh(db, record, now)) return { status: 'queued' };
+  const row = db.prepare('SELECT requestedAt,pending FROM github_refreshes WHERE repoId=? AND number=?')
+    .get(record.repoId, record.number)!;
+  return row.pending ? { status: 'already-queued' } : { status: 'cooling-down', retryAt: Number(row.requestedAt) + cooldown };
 }
 
 export function pendingRefreshes(db: DatabaseSync): Request[] {
