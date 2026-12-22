@@ -43,7 +43,11 @@ function discover(store: PlanningStore, operator: string, space: string) {
   return { items, current: path[0] };
 }
 
-export function markRepeatable(store: PlanningStore, operator: string, view: SpaceView) {
+type Entry = SpaceView['entries'][number];
+
+// Call this before the view drops folded details, so a listed run can always
+// show its steps and approvals.
+export function markRuns(store: PlanningStore, operator: string, view: SpaceView) {
   const roots = new Map(
     store
       .runIndex()
@@ -51,23 +55,44 @@ export function markRepeatable(store: PlanningStore, operator: string, view: Spa
       .map((r) => [r.taskId, r]),
   );
   const sources = store.workflowSources(operator, view.space.id);
+  const byId = new Map(view.entries.map((e) => [e.item.id, e]));
+  const sourceOf = new Map<string, string>();
   for (const entry of view.entries) {
-    const review = roots.get(entry.item.id);
-    if (review?.trackingTaskId && review.head) {
-      const { trackingTaskId, runId, head, terminal, superseded } = review;
-      entry.reviewSubject = { trackingTaskId, runId, head, terminal, superseded };
-    }
-    if (review) {
-      const { startedAt, machine, repo, number } = review;
-      entry.run = { startedAt, ...(machine && { machine }), ...(repo && { repo, number }) };
-    }
     const id = sources.get(entry.item.id);
-    if (id) entry.repeatableId = id;
+    if (!id) continue;
+    entry.repeatableId = id;
+    sourceOf.set(id, entry.item.id);
   }
-  markTemplates(store, view);
+  const trees = new Map<string, Set<string>>();
+  for (const [taskId, review] of roots) {
+    const entry = byId.get(taskId);
+    if (!entry) continue;
+    const { trackingTaskId, runId, head, terminal, superseded, startedAt, machine, repo, number } = review;
+    if (trackingTaskId && head) entry.reviewSubject = { trackingTaskId, runId, head, terminal, superseded };
+    entry.run = { startedAt, ...(machine && { machine }), ...(repo && { repo, number }) };
+    const tree = new Set([taskId]);
+    for (const id of tree)
+      for (const row of byId.get(id)?.rows ?? []) if (row.childId) tree.add(row.childId);
+    trees.set(taskId, tree);
+  }
+  // List each run on the task it belongs to. Without that task on the board,
+  // or once the operator files the run elsewhere, it stays an ordinary card.
+  // @ref LLP 0020#runs-as-rows
+  const members = new Set([...trees.values()].flatMap((tree) => [...tree]));
+  for (const [taskId, tree] of trees) {
+    const { trackingTaskId, definitionId } = roots.get(taskId)!;
+    const owner = trackingTaskId ?? sourceOf.get(definitionId);
+    const entry = byId.get(taskId)!;
+    if (!owner || entry.item.parentId || members.has(owner) || byId.get(owner)?.item.kind !== 'task') continue;
+    entry.run!.owner = owner;
+    // A row has no branch to fold. Saved placements stay as they are.
+    for (const id of tree) {
+      const step = byId.get(id);
+      if (step) step.placement.folded = false;
+    }
+  }
 }
 
-type Entry = SpaceView['entries'][number];
 const recorded = (e: Entry) =>
   !!e.updates?.length ||
   !!e.rows?.some((row) => !row.promoted && row.completed) ||
@@ -77,7 +102,7 @@ const recorded = (e: Entry) =>
 // A source stays ordinary work once anything is recorded on it. Until then the
 // board shows it as the template. Reports, completion and settlement never read this.
 // @ref LLP 0020#templates-and-runs-on-the-board
-function markTemplates(store: PlanningStore, view: SpaceView) {
+export function markTemplates(store: PlanningStore, view: SpaceView) {
   const roots = view.entries.filter((e) => e.repeatableId && !e.run && !e.workflowRun);
   if (!roots.length) return;
   // A folded branch hides its reports from the canvas view. Check the whole tree.

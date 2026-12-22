@@ -1,7 +1,7 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { PlanningStore } from '../core/planning.js';
-import { repeat, markRepeatable, startReviewer } from './repeat.js';
+import { repeat, markRuns, markTemplates, startReviewer } from './repeat.js';
 import type { Run, RunSummary, Definition, Preview } from './types.js';
 import type { Followed } from '../follow/store.js';
 import { workflowOperator } from '../client/workspace.js';
@@ -134,8 +134,10 @@ test('direct preview is pinned, retries are idempotent and ledger signal only co
   const resume = call() as Preview;
   assert.equal(resume.resume?.runId, run.id);
   const view = store.canvasSnapshot(space, observe)!;
-  markRepeatable(store, operator, view);
+  markRuns(store, operator, view);
+  markTemplates(store, view);
   assert.equal(view.entries.find((e) => e.item.id === run.taskId)?.reviewSubject?.trackingTaskId, 'track');
+  assert.equal(view.entries.find((e) => e.item.id === run.taskId)?.run?.owner, 'track');
   assert.equal(store.readPrRequirements(space).links.length, 1);
   observation.merged = true;
   observation.state = 'merged';

@@ -22,7 +22,7 @@ import { readFile, realpath } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { resolve, dirname, join } from 'node:path';
 import { preference } from '../preferences/store.js';
-import { repeat, markRepeatable } from '../procedures/repeat.js';
+import { repeat, markRuns, markTemplates } from '../procedures/repeat.js';
 import { PlanningGraphError, type ActivityQuery, type PlanningStore, type SpaceView } from '../core/planning.js';
 import { readUsage } from '../meter/usage-report.js';
 import { lstatSync } from 'node:fs';
@@ -181,9 +181,10 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       current.repositories ?? [], input);
   }
   function canvasView(id: string): SpaceView | undefined {
-    const view=store.canvasSnapshot(id, links => observedPrs(inboxFile, links));
+    const view=store.canvasSnapshot(id, links => observedPrs(inboxFile, links),
+      grantFile ? view => markRuns(store, operator, view) : undefined);
     if(view) addIssueNodes(view,inboxFile);
-    if(view && grantFile) markRepeatable(store, operator, view);
+    if(view && grantFile) markTemplates(store, view);
     return view;
   }
   const server = createServer({ requestTimeout: 10_000, headersTimeout: 5_000 }, (request, response) => {

@@ -235,6 +235,8 @@ placement, extra PR requirement or completion gate. Use A1 bindings.
 Show unresolved work and backports even if a review is complete. Keep
 private history out of shared task metadata.
 Review phone and desktop mockups before implementing grouping.
+Reviews are now rows on the tracking card. See
+[LLP 0020](0020-repeatable-tasks.decision.md#runs-as-rows).
 
 ### Operating the first release
 

@@ -5,6 +5,7 @@ import type { FixtureCommand } from '../server/commands.js';
 import { prerequisite, promoteRow, uuid } from './api';
 import { PullLink } from './Changes';
 import { stateLabel } from './delivery';
+import { needsOperator } from './runRows';
 import { Icon } from './icons';
 import './relations.css';
 
@@ -134,7 +135,8 @@ function Subtasks({ entry, entries, disabled, save, visit, draft, edit, add }: P
         {row.promoted ? <button className="relation-target" disabled={!child}
           onClick={() => childId && visit(childId)}>
           <Icon name="branch" /><span>{child ? child.item.title : title}</span>
-          <small>{child ? stateLabel(child) : 'Outside space'}</small>
+          {child && needsOperator(child, byId) ? <span className="chip run-needs">Needs you</span> :
+            <small>{child ? stateLabel(child) : 'Outside space'}</small>}
         </button> : <>
           <label className="relation-check">
             <input type="checkbox" checked={completed} onChange={() => void save([{

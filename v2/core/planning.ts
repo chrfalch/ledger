@@ -59,7 +59,8 @@ type SpaceEntry = {
   repeatableId?: string;
   // Display only. A saved workflow's source tree with no work recorded on it.
   template?: 'root' | 'step';
-  run?: { startedAt: string; machine?: string; repo?: string; number?: number };
+  // `owner` is the placed task that lists this run as a row.
+  run?: { startedAt: string; machine?: string; repo?: string; number?: number; owner?: string };
   reviewSubject?: {trackingTaskId:string; runId:string; head:string; terminal:boolean; superseded:boolean};
   workflowRun?: boolean;
   stepState?: StepState;
@@ -1405,8 +1406,10 @@ export class PlanningStore {
     }, 'read');
   }
 
-  canvasSnapshot(spaceId: string, observe: (links: PrLink[]) => Followed[]) {
-    return this.#transaction(() => this.#view(spaceId, false, observe), 'read');
+  // `prepare` marks display data on the placed items before folded branches
+  // lose their details. It must not write.
+  canvasSnapshot(spaceId: string, observe: (links: PrLink[]) => Followed[], prepare?: (view: SpaceView) => void) {
+    return this.#transaction(() => this.#view(spaceId, false, observe, 'canvas', undefined, prepare), 'read');
   }
 
   // Tree previews compare placed tasks irrespective of presentation folds.
@@ -1427,7 +1430,7 @@ export class PlanningStore {
     return this.#transaction(() => this.#view(spaceId, true), 'read');
   }
 
-  #view(spaceId: string, pending = false, observe?: (links: PrLink[]) => Followed[], projection: 'canvas' | 'planning' | 'all' | 'journal' | 'structure' = 'canvas', roots?: string[]): SpaceView | undefined {
+  #view(spaceId: string, pending = false, observe?: (links: PrLink[]) => Followed[], projection: 'canvas' | 'planning' | 'all' | 'journal' | 'structure' = 'canvas', roots?: string[], prepare?: (view: SpaceView) => void): SpaceView | undefined {
     if (this.#archived(spaceId)) return undefined;
     const activeRowFilter = this.#hasDetachedRows() ? ' AND r.id NOT IN (SELECT rowId FROM detached_rows)' : '';
     const rows = this.#db.prepare(`
@@ -1477,6 +1480,7 @@ export class PlanningStore {
       if (row.rowId !== null) (entry.rows ??= []).push(inlineRowFromRow(row));
     }
     const view: SpaceView = { space, entries: [...entries.values()] };
+    prepare?.(view);
     if (projection === 'structure') {
       for (const [id, json] of dependencies) {
         const pairs = JSON.parse(json) as [string | null, number, number][];

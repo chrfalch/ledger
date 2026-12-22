@@ -1,13 +1,15 @@
 import { structure, type CardBox, type Frame } from './groups.js';
 import type { ExternalNode } from './flowContent.js';
+import type { RunPlace } from './runRows.js';
 import { projectGraph } from './projection.js';
 import { packGraph } from './packGraph.js';
 
 export * from './flowContent.js';
 
 // React Flow adapter. Card content stays local and is joined by stable ID.
-export function flowLayout(cards: CardBox[], prs: ExternalNode[], available: number, entries?: CardBox['entry'][]) {
-  const graph = projectGraph(cards, prs, entries);
+export function flowLayout(cards: CardBox[], prs: ExternalNode[], available: number, entries?: CardBox['entry'][],
+  places?: ReadonlyMap<string, RunPlace>) {
+  const graph = projectGraph(cards, prs, entries, places);
   const geometry = new Map(packGraph(graph, available).map(g => [g.id, g]));
   const { header } = structure(cards);
   const boxes = new Map<string, Frame>();

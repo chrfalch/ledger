@@ -7,9 +7,16 @@ in the selected space. Run history and the saved version survive subsequent
 edits. See [LLP 0020](../../llp/0020-repeatable-tasks.decision.md).
 
 On the board, a source with no recorded work is labelled **Template** and
-starts folded. It has its own entry in the state filter. A run shows its
-machine or PR and its start date. **Workflow and runs** in a source task's
-details opens the saved workflow with its run history.
+starts folded. It has its own entry in the state filter. **Workflow and
+runs** in a source task's details opens the saved workflow with its history.
+
+Each run is one row on the task it belongs to. A PR review is listed on its
+tracking card, any other run on the workflow's source card. The row shows the
+machine or reviewed head, the start time, state and progress. Open it to see
+the steps, approvals and links in the side panel. **Needs you** marks a run
+that waits for your approval or decision. Finished runs with a newer run for
+the same machine or PR move under **older runs**. A run stays an ordinary
+card when the task it belongs to is not in the space.
 
 ## Find the right version
 

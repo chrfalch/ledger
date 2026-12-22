@@ -1,5 +1,5 @@
 import type { SpaceView, Position } from '../core/planning.js';
-import type { DisplayEntry } from './reviewGroups.js';
+import type { DisplayEntry } from './runRows.js';
 import { checklistHeight } from './layout.js';
 
 type Entry = SpaceView['entries'][number];

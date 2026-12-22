@@ -1,7 +1,7 @@
 import type { Target } from '../core/delivery-order.js';
 import type { DisplayGraph, DisplayNode } from './displayGraph.js';
 import { cardLlps, deliveryRole, externalHeight, externalId, flowSummary, labelHeight, pullSize, type ExternalNode } from './flowContent.js';
-import { historyHeight } from './reviewGroups.js';
+import { runsHeight, type RunPlace } from './runRows.js';
 import { structure, type CardBox } from './groups.js';
 import { checklistHeight, width } from './layout.js';
 
@@ -19,7 +19,7 @@ function foldedStatus(resource: ExternalNode) {
 
 // Keep the content keyed separately so neither engine sees task reports, links or callbacks.
 export function projectGraph(cards: CardBox[], external: ExternalNode[],
-  entries: CardBox['entry'][] = cards.map(card => card.entry)): DisplayGraph {
+  entries: CardBox['entry'][] = cards.map(card => card.entry), places: ReadonlyMap<string, RunPlace> = new Map()): DisplayGraph {
   const { byId, header } = structure(cards);
   const groups = new Set(cards.map(c => c.entry.item.parentId));
   const owner = new Map<string, string>();
@@ -30,10 +30,10 @@ export function projectGraph(cards: CardBox[], external: ExternalNode[],
     const { id, parentId, kind } = entry.item;
     if (parentId && byId.has(parentId)) owner.set(id, parentId);
     entry.rows?.forEach((row, index) => { if (row.childId) order.set(row.childId, index); });
-    const references = (cardLlps(entry)?.length ? 32 : 0) + historyHeight(entry);
+    const references = (cardLlps(entry)?.length ? 32 : 0) + runsHeight(entry);
     const group = groups.has(id);
     const top = header(id);
-    const h = height === 52 ? 76 + labelHeight(entry) : kind === 'idea' ? height : 94 + references +
+    const h = height === 52 ? 76 + labelHeight(entry) + runsHeight(entry) : kind === 'idea' ? height : 94 + references +
       labelHeight(entry) + (flowSummary(entry) ? 54 : 0) + checklistHeight(top.rows);
     nodes.push({ id, parentId: owner.get(id), kind: group ? 'group' : kind,
       width: group ? 360 : width, height: h,
@@ -47,9 +47,11 @@ export function projectGraph(cards: CardBox[], external: ExternalNode[],
   const records = new Map(entries.map(entry => [entry.item.id, entry]));
   const endpoint = new Map<string, string>();
   for (const { item } of entries) {
-    let id: string | undefined = item.id;
+    // A run has no card of its own. Its owner stands in for every step.
+    const start = places.get(item.id)?.owner ?? item.id;
+    let id: string | undefined = start;
     while (id && !tasks.has(id)) id = records.get(id)?.item.parentId;
-    if (id && (id === item.id || tasks.get(id)?.compact)) endpoint.set(item.id, id);
+    if (id && (id === start || tasks.get(id)?.compact)) endpoint.set(item.id, id);
   }
   const drawn = new Set<string>();
   for (const entry of entries) {
@@ -105,6 +107,9 @@ export function projectGraph(cards: CardBox[], external: ExternalNode[],
     if (owners.size === 1) continue;
     for (const { taskId, condition } of links) {
       const target = endpoint.get(taskId)!;
+      // Draw one line when an owner and its runs link the same resource.
+      if (places.has(taskId) && links.some(other => other.taskId !== taskId && endpoint.get(other.taskId) === target &&
+        (!!other.condition === !!condition ? !places.has(other.taskId) || other.taskId < taskId : !!other.condition))) continue;
       edges.push({ id: id + ':' + taskId, source: id, target, kind: condition ? 'delivery' : 'tracking', taskId });
     }
   }

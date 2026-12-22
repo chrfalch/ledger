@@ -14,7 +14,7 @@ import { PullLink, WhatsNew } from './Changes';
 import { SelectForAgent } from './AgentSelection';
 import { Step } from './Step';
 import { DescriptionEditor } from './Description';
-import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from 'react';
+import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react';
 import type { FixtureCommand } from '../server/commands.js';
 import { spaceChoices } from './spaceTree';
 import type { Item, Space, SpaceView } from '../core/planning.js';
@@ -24,6 +24,9 @@ import { Icon } from './icons';
 import { cardState } from './Canvas';
 import { runLabel } from './flow';
 import { displayStage, usesChildProgress } from '../core/parent-progress.js';
+
+import { needsOperator, runPlace, runRows } from './runRows';
+import { RunRows } from './OwnedRuns';
 
 export type Panel = { type: 'add'; kind?: Item['kind'] }
   | { type: 'create-space'; parentSpaceId?: string }
@@ -210,7 +213,21 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
   const [issueRequest, setIssueRequest] = useState(0);
   const [addRequest, setAddRequest] = useState(0);
   const trail = panel.type === 'details' ? panel.trail ?? [] : [];
-  const previous = view?.entries.find(e => e.item.id === trail.at(-1));
+  const tasks = useMemo(() => new Map(view?.entries.map(e => [e.item.id, e])), [view]);
+  // A listed run opens from its owner, so it always has a way back there.
+  const place = details ? runPlace(item.id, tasks) : undefined;
+  const home = place && (item?.id === place.root ? place.owner : item?.parentId);
+  const previous = tasks.get(trail.at(-1) ?? home ?? '');
+  const inRun = !!place && !!previous && previous.item.id === home;
+  const runRoot = !!place && place.root === item?.id;
+  const [allRuns, setAllRuns] = useState(false);
+  const runs = useMemo(() => {
+    if (!details || !view || place) return;
+    const list = runRows(view.entries).entries.find(e => e.item.id === item.id)?.runs;
+    return list && { ...list, open: allRuns };
+  }, [details, view, item?.id, place?.root, allRuns]);
+  const asks = runRoot && view ? view.entries.filter(e =>
+    runPlace(e.item.id, tasks)?.root === place.root && needsOperator(e, tasks)) : [];
   const reason = details && entry && view && !entry.template ? taskReason(entry, new Map(view.entries.map(e => [e.item.id, e]))) : undefined;
   const latest = entry?.updates?.[0];
   const handoff = latest?.stage === 'Review';
@@ -269,6 +286,8 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
   const copyForT3 = useCopyForT3(space?.id, item);
   const stage = details && !entry!.template ? displayStage(entry!) : undefined;
   const label = details ? stateLabel(entry!) : undefined;
+  const description = details && entry && view && space && visible && <DescriptionEditor item={item} llps={entry.llps}
+    entries={view.entries} visit={navigate} repositories={space.repositories} disabled={disabled} save={save} />;
   const heading = {
     row: row ? 'Edit subtask' : 'Add subtask',
     add: 'Add item', 'create-space': panel.type === 'create-space' && panel.parentSpaceId ? 'New subspace' : 'New space', 'rename-space': 'Rename or move space', details: 'Item details',
@@ -338,12 +357,12 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
         <header>
           {details ? <div className={'sheet-heading ' + item!.kind}>
             <div className="task-path">
-            {previous && <button type="button" className="task-back" disabled={disabled}
+            {previous && <button type="button" className={'task-back' + (inRun ? ' run-back' : '')} disabled={disabled}
               aria-label={'Back to ' + previous.item.title} title={'Back to ' + previous.item.title}
               onClick={() => { if (canLeaveTask()) visit(previous.item.id, trail.slice(0, -1)); }}>
-              <Icon name="unfold" />Back
+              <Icon name="unfold" />{inRun ? <span>Back to {previous.item.title}</span> : 'Back'}
             </button>}
-            {parentEntry ? <button type="button" className="parent-crumb" disabled={disabled}
+            {inRun ? null : parentEntry ? <button type="button" className="parent-crumb" disabled={disabled}
               aria-label={'Parent · ' + parentEntry.item.title}
               onClick={() => navigate(parentEntry.item.id)}>
               <Icon name="branch" /><span>{parentEntry.item.title}</span>
@@ -444,12 +463,18 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
         {details && item?.kind === 'task' && space && <WhatsNew key={space.id + ':' + item.id}
           space={space.id} task={item.id} shownDelivery={reason?.delivery} automatic={explicit} entries={view!.entries}
           visit={navigate} />}
+        {asks.length > 0 && <section className="run-waiting" aria-label="Waiting for you">
+          {asks.map(step => <button type="button" key={step.item.id} disabled={disabled} onClick={() => navigate(step.item.id)}>
+            <span>{step.item.title}</span><span className="chip run-needs">Needs you</span></button>)}
+        </section>}
+        {runs && <RunRows runs={runs} disabled={disabled} open={navigate} toggle={() => setAllRuns(!allRuns)} />}
         {details && entry && <ReviewHandoff entry={entry} />}
         {details && entry?.template && <div className="task-now">
-          <p>Template · Nothing here is waiting to be done. Each run of the workflow gets its own card.</p>
+          <p>Template · Nothing here is waiting to be done. Each run of the workflow is listed here and on its card.</p>
         </div>}
         {details && entry && !entry.template && <div className="task-now">
-          {entry.run && <p>{runLabel(entry, true)}</p>}
+          {entry.run && <p>{runLabel(entry, true)}{entry.reviewSubject && <> · head <code title={entry.reviewSubject.head}>{
+            entry.reviewSubject.head.slice(0, 8)}</code>{entry.reviewSubject.superseded && ' · older head'}</>}</p>}
           {usesChildProgress(entry) && (!reason || entry.childrenProgress?.incomplete) && <p>From children · {label}{entry.childrenProgress?.incomplete && ' · Some paths are unavailable in this space'}</p>}
           {item.kind === 'task' && visible && (latest ? <>
             <p>{entry.completion && latest.stage !== label && <>Last report · {latest.stage} · </>}Reported by <b>{latest.agent}</b>{showReportedAt
@@ -509,8 +534,7 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
           </fieldset>
         </form>}
         {details && entry && view && item && space && <>
-          {visible && <DescriptionEditor item={item} llps={entry.llps} entries={view.entries} visit={navigate}
-            repositories={space.repositories} disabled={disabled} save={save} />}
+          {!runRoot && description}
           {item.link && !/^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+$/.test(item.link) &&
             <a className="task-link" href={item.link} rel="noreferrer" target="_blank">{item.link}</a>}
           {visible && <section className="task-section task-links" aria-label="Relationships">
@@ -522,6 +546,8 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
             {item.kind === 'task' && <Relations entry={entry} entries={view.entries} disabled={disabled}
               save={save} visit={navigate} addNpm={() => setNpmRequest(n => n + 1)} addIssue={() => setIssueRequest(n => n + 1)} addPull={() => setAddRequest(n => n + 1)} />}
           </section>}
+          {/* A run leads with its steps. */}
+          {runRoot && description}
           <TaskDetails entry={entry} space={space} entries={view.entries} parent={parentEntry?.item} disabled={disabled} save={save} visit={navigate}
             history={<History spaceId={space.id} itemId={item.id} revision={item.revision} />}
             technical={visible && <DescriptionEditor mode="technical" item={item} repositories={space.repositories} disabled={disabled} save={save} />}>

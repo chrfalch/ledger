@@ -18,12 +18,25 @@ function task(id: string, title: string, stage?: string, parent?: string): Entry
     placement: { itemId: id, spaceId: 's', position: null, folded: false, bookmarked: false, revision: 1 }, rows: [],
     dependencyIds: [], updates: stage ? [{ agent: 'Codex', at: day, revision: 1, stage, note: title }] : [] } as Entry;
 }
-const review = (id: string, stage: string, head: string, terminal: boolean) => ({ ...task(id, 'Review #55849', stage),
+const review = (id: string, stage: string, head: string, terminal: boolean, days: number) => ({ ...task(id, 'Review #55849', stage),
+  run: { startedAt: at(days), repo: 'expo/expo', number: 55849, owner: 'track' },
   reviewSubject: { trackingTaskId: 'track', runId: 'run-' + id, head: sha(head), terminal, superseded: false } });
-const entries = [task('track', 'Fix prebuild config merge'), review('now', 'Working', '9f2e6b10', false),
-  review('old', 'Verified', 'a41c09e2', true), review('older', 'Archived', '77d0b1f4', true), task('other', 'Unrelated task')];
-entries[1].rows = [{ rowId: 'r-ci', childId: 'ci', parentId: 'now', position: 0, revision: 1, title: 'Check CI', link: null, completed: false, promoted: true }];
-entries.push(task('ci', 'Check CI', 'Working', 'now'));
+const entries = [task('track', 'Fix prebuild config merge'), review('now', 'Waiting', '9f2e6b10', false, 0),
+  review('old', 'Verified', 'a41c09e2', true, 1), review('older', 'Archived', '77d0b1f4', true, 2), task('other', 'Unrelated task')];
+const row = (childId: string, title: string, position = 0) => ({ rowId: 'r-' + childId, childId, parentId: 'now', position,
+  revision: 1, title, link: null, completed: false, promoted: true });
+entries[1].rows = [row('ci', 'Check CI'), row('bot', 'Request the bot review', 1)];
+entries.push(task('ci', 'Check CI', 'Verified', 'now'));
+entries.at(-1)!.completion = { stage: 'Verified', reasons: [] } as unknown as Entry['completion'];
+const bot = task('bot', 'Request the bot review', undefined, 'now');
+bot.item.step = { approvalRequired: true };
+bot.workflowRun = true;
+bot.dependencyIds = ['ci'];
+bot.stepState = { status: 'waiting', reason: 'Awaiting operator approval', revision: 0, available: ['approve', 'decline', 'skip'] };
+// Another task waits for a step inside the run.
+const next = task('next', 'Ship the fix');
+next.dependencyIds = ['bot'];
+entries.push(bot, next);
 const view: SpaceView = { space: { id: 's', title: 'SDK', revision: 1, repositories: ['expo/expo'] }, entries, issueNodes: [],
   prNodes: [{ repo: 'expo/expo', repoId: '1', number: 55849, title: 'Fix prebuild config merge', state: 'open', fresh: true,
     observedAt: day, checks: 'SUCCESS', links: [{ taskId: 'track', condition: null }, { taskId: 'old', condition: null }] }] };
@@ -75,6 +88,7 @@ try {
       if (url.pathname === '/') return route.fulfill({ contentType: 'text/html', body: html });
       if (/^\/assets\/[\w-]+\.(css|js|woff2)$/.test(url.pathname)) return route.fulfill({ path: join(dist, url.pathname) });
       if (url.pathname === '/api/spaces') return route.fulfill({ json: [view.space] });
+      if (url.pathname === '/api/changes') return route.fulfill({ json: { spaces: [{ space: 's', items: [{ task: 'bot' }] }], details: [] } });
       if (url.pathname === '/api/spaces/s') return route.fulfill({ json: view });
       if (url.pathname === '/api/spaces/s/workflows') {
         const q = route.request().postDataJSON();
@@ -90,37 +104,84 @@ try {
     };
     await page.goto(origin + '/#s');
 
-    // One tracking card holds the active review and a folded list of the rest.
+    // The tracking card lists every run as one row. No run has a card.
     const node = (id: string) => page.locator('.react-flow__node[data-id="' + id + '"]');
-    await node('now').waitFor();
-    assert.equal(await node('old').count(), 0);
-    assert.equal(await node('older').count(), 0);
-    const inside = async (inner: string, outer: string) => {
-      const a = (await node(inner).boundingBox())!, b = (await node(outer).boundingBox())!;
-      return a.x >= b.x && a.y >= b.y && a.x + a.width <= b.x + b.width + 1 && a.y + a.height <= b.y + b.height + 1;
-    };
-    assert.ok(await inside('now', 'track'));
-    assert.ok(await inside('ci', 'now'));
-    assert.equal(await inside('other', 'track'), false);
-    assert.equal(await page.locator('.react-flow__edge').count(), 0, 'Grouping must not draw a dependency');
+    const run = (id: string) => node('track').locator('.owned-run[data-run="' + id + '"]');
+    await run('now').waitFor();
+    for (const id of ['now', 'ci', 'bot', 'old', 'older']) assert.equal(await node(id).count(), 0);
+    assert.match(await run('now').innerText(), /Review · 9f2e6b10\s+Needs you\s+21 Dec, .* · Approval needed/);
     assert.doesNotMatch(await node('track').innerText(), /verified/i, 'A review is not a completion requirement');
-    const toggle = node('track').getByRole('button', { name: '2 earlier reviews', exact: true });
-    await shot('grouped');
+    assert.deepEqual(await page.locator('.react-flow__edge').evaluateAll(edges => edges.map(e => [e.getAttribute('data-from'), e.getAttribute('data-to')])),
+      [['track', 'next']], 'An arrow from a run step starts at its owner');
+    assert.ok(await run('now').evaluate(el => [...el.children].every(c => c.scrollWidth <= c.clientWidth + 1)), 'No row text is cut off');
+    const inCard = async () => {
+      const box = (await node('track').boundingBox())!, list = (await node('track').locator('.run-rows').boundingBox())!;
+      return list.y >= box.y && list.y + list.height <= box.y + box.height;
+    };
+    assert.ok(await inCard());
+    // An update inside the run marks its row and its owner. Folding keeps both.
+    await run('now').locator('.run-unread').waitFor();
+    await node('track').locator('.change-dot').waitFor();
+    assert.match((await run('now').getAttribute('aria-label'))!, /Needs you.*Unread changes/);
+    const toggle = node('track').getByRole('button', { name: '2 older runs', exact: true });
+    await shot('rows');
     const before = (await node('track').boundingBox())!.height;
     await toggle.click();
-    await node('track').getByRole('button', { name: /Open review of a41c09e2/ }).waitFor();
-    assert.equal(await node('track').locator('.review-history .row').count(), 2);
+    await run('older').waitFor();
+    assert.deepEqual(await node('track').locator('.owned-run').evaluateAll(rows => rows.map(r => r.getAttribute('data-run'))), ['now', 'old', 'older']);
     assert.ok((await node('track').boundingBox())!.height > before);
-    assert.ok(await inside('now', 'track'));
-    const list = (await node('track').locator('.review-history').boundingBox())!;
-    assert.ok(list.y + list.height <= (await node('now').boundingBox())!.y + 1, 'The list must not cover the review');
-    await shot('grouped-open');
-    await node('track').getByRole('button', { name: /Open review of a41c09e2/ }).click();
+    assert.ok(await inCard());
+    await shot('rows-open');
+
+    // The run opens beside the board. Its steps and approvals live there.
     const sheet = page.locator('.item-sheet');
-    await sheet.waitFor();
-    await page.getByText('Listed as an earlier review on Fix prebuild config merge.').waitFor();
+    const camera = () => page.locator('.react-flow__viewport').getAttribute('style');
+    const place = await camera();
+    await run('now').click();
+    await sheet.getByRole('button', { name: 'Back to Fix prebuild config merge' }).waitFor();
+    await page.waitForTimeout(150);
+    // The docked panel may cover the end of the row. Only that part is revealed.
+    const opened = await camera();
+    if (name === 'phone') assert.equal(opened, place, 'Opening a run keeps the board still');
+    else assert.equal(opened!.split(', ')[1], place!.split(', ')[1], 'Opening a run never moves the board up or down');
+    assert.equal(await sheet.getByText(/Hidden by|folded branch/).count(), 0);
+    await shot('run');
+    await sheet.getByRole('region', { name: 'Waiting for you' }).getByRole('button', { name: /Request the bot review/ }).click();
+    await sheet.getByRole('button', { name: 'Approve step' }).waitFor();
+    assert.equal(await camera(), opened, 'Steps of one run share a place on the board');
+    await shot('step');
+    await sheet.getByRole('button', { name: 'Back to Review #55849' }).click();
+    await sheet.getByRole('button', { name: 'Back to Fix prebuild config merge' }).click();
+    // The owner lists the same runs, so a phone never needs the board.
+    await sheet.getByRole('heading', { name: 'Fix prebuild config merge' }).waitFor();
+    assert.equal(await sheet.locator('.owned-run').count(), 1);
+    await sheet.getByRole('button', { name: '2 older runs' }).click();
+    await sheet.locator('.owned-run[data-run="old"]').click();
+    await page.waitForFunction(() => location.hash === '#s?task=old');
     await page.keyboard.press('Escape');
     await sheet.waitFor({ state: 'hidden' });
+
+    // A direct link to a step opens that step. Focus shows the run as cards.
+    await page.goto(origin + '/#s?task=bot');
+    await sheet.getByRole('button', { name: 'Approve step' }).waitFor();
+    await sheet.getByRole('button', { name: 'Back to Review #55849' }).click();
+    await sheet.getByRole('button', { name: 'Focus on related tasks' }).click();
+    await node('bot').waitFor();
+    await page.getByRole('button', { name: 'Back to graph' }).click();
+    await run('now').waitFor();
+    assert.equal(await node('bot').count(), 0);
+
+    // No state filter can hide a run that waits for the operator.
+    const states = page.getByRole('button', { name: /state/i }).first();
+    await states.click();
+    await page.getByRole('button', { name: 'Select none' }).click();
+    await page.keyboard.press('Escape');
+    await run('now').waitFor();
+    assert.equal(await node('other').count(), 0);
+    await states.click();
+    await page.getByRole('button', { name: 'Select all' }).click();
+    await page.keyboard.press('Escape');
+    await node('other').waitFor();
 
     // Exact references lead to history. Ordinary text search is unchanged.
     calls.length = 0;

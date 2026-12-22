@@ -257,6 +257,30 @@ recorded data and leave titles, reports and history alone.
 - A run shows its machine or PR and its start date, read from the run index.
   Existing runs need no rewrite.
 
+### Runs as rows
+
+A tree per run fills the board with copies of the same steps. Show a run as
+one row inside its owner and open it in the side panel.
+
+- The owner is the review's tracking task, otherwise the workflow's source.
+  A run stays a normal card when that owner is not a task in the space, when
+  the operator filed the run under another parent, or when the owner is
+  itself part of a run. The server decides this once per read, before folded
+  branches lose their details, so a saved fold never hides an approval.
+- Rows are newest first. A finished run is collapsed only when a newer run
+  exists for the same machine or review subject. Unfinished runs stay in
+  view, including one on an older head.
+- **Needs you** means an operator approval or decision that can be answered
+  now. Decisions by an agent and steps with unmet prerequisites don't count.
+  Neither a state filter nor the older list can hide such a run.
+- Unread marks from any step appear on the row and on the owner. Arrows to
+  or from a step attach to the owner. An open PR or release that only a run
+  links stays beside the owner. Settled ones are in the panel.
+- Links, search and bookmarks open the exact step in the panel. **Focus**
+  still shows that run's steps as cards.
+- This is display only. Parents, placements, approvals, progress and
+  completion stay as stored. A run never counts towards its owner.
+
 ## Link to a definition
 
 `#SPACE?workflow=ID` opens one saved definition in the space it names. It

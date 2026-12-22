@@ -6,6 +6,7 @@ import { parseReference } from '../follow/reference.js';
 import { ChangeVisual, PrIcon, PrReference } from './ChangeVisual';
 import './changes.css';
 
+type Entry = SpaceView['entries'][number];
 type Group = { space: string; items: Receipt[] };
 type Reference = Pick<Detail, 'label' | 'state' | 'draft'>;
 type Snapshot = { references?: Reference[]; spaces: Group[]; details: Detail[] };
@@ -68,7 +69,9 @@ export function ChangeProvider({ view, children }: { view?: SpaceView; children:
         const ids = marked.get(current) ?? [];
         ids.push(task);
         marked.set(current, ids);
-        current = entries.get(current)?.item.parentId;
+        // A run without a parent is listed on its owner.
+        const entry: Entry | undefined = entries.get(current);
+        current = entry?.item.parentId ?? entry?.run?.owner;
       }
     }
     return marked;

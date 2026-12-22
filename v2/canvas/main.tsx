@@ -4,15 +4,14 @@ import { AgentSelection, AgentBadge } from './AgentSelection';
 import { loadPreferences, readRoute, savePreferences } from './navigation';
 
 import type { Viewport } from '@xyflow/react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { FixtureCommand } from '../server/commands.js';
 import { load, Rejected, send } from './api';
 import { RemovalFade } from './RemovalFade';
 import { Diagnostics } from './Diagnostics';
 import { Activity } from './Activity';
-import { groupReviews } from './reviewGroups';
-import { externalNodes } from './flow';
+import { runPlace, runRows } from './runRows';
 import { visibleTaskIds } from '../core/visibility.js';
 import { defaultStates } from '../core/preferences.js';
 import { Canvas, cardState, cardStates, type StateFilter } from './Canvas';
@@ -61,6 +60,7 @@ function App() {
   const ideas = entries.filter(entry => entry.item.kind === 'idea').length;
   const selected = panel && 'id' in panel ? entries.find(entry => entry.item.id === panel.id) : undefined;
   const disabled = busy || !!removal || !!problem?.retry;
+  const tasks = useMemo(() => new Map(entries.map(e => [e.item.id, e])), [entries]);
   const [explicit, setExplicit] = useState(false);
   const open = (id: string, user = true, trail: string[] = [], approval?: string) => {
     setExplicit(user);
@@ -79,7 +79,9 @@ function App() {
   }
 
   function visit(id: string, trail: string[] = []) {
-    jump.current?.(id);
+    // A run and its owner share one card. Moving between them keeps the board still.
+    const card = (task?: string) => task && (runPlace(task, tasks)?.owner ?? task);
+    if (panel?.type !== 'details' || card(id) !== card(panel.id)) jump.current?.(id);
     openTask(id, trail);
   }
 
@@ -267,7 +269,8 @@ function App() {
               const recent = live.get(entry.item.id);
               // Replace only the addressed approval state. A changed or missing
               // request invalidates even a decision preview already on screen.
-              const linkedApproval = panel.approval && panel.id === entry.item.id;
+              // Other tasks have no open form, so a listed run can follow its steps.
+              const linkedApproval = panel.approval || panel.id !== entry.item.id;
               return { ...entry, ...(linkedApproval && {stepState: recent?.stepState}), npmLinks: recent?.npmLinks, delivery: recent?.delivery, foldedDelivery: recent?.foldedDelivery,
                 deliverySteps: recent?.deliverySteps, completion: recent?.completion, childrenProgress: recent?.childrenProgress,
                 updates: recent?.updates, reviewSubject: recent?.reviewSubject, template: recent?.template, run: recent?.run };
@@ -335,21 +338,18 @@ function App() {
     }
   }
 
-  const hidden = panel?.type === 'details' && selected && (
-    !filter.includes(cardState(selected)) ? 'Hidden by the current task state filter.' :
-    selected.item.kind === 'task' && !visibleTaskIds(entries).has(selected.item.id) ? 'Inside a folded branch.' : undefined);
-  // Grouping only exists on screen. Explain where a grouped card went.
-  const grouped = panel?.type === 'details' && selected?.reviewSubject && !hidden
-    ? entries.find(e => e.item.id === selected.reviewSubject!.trackingTaskId) : undefined;
-  const placed = grouped && groupReviews(entries, externalNodes(view?.prNodes, view?.issueNodes, entries), { keep: related })
-    .find(e => e.item.id === selected!.item.id);
-  const reviewNotice = !grouped ? undefined : !placed ? 'Listed as an earlier review on ' + grouped.item.title + '.' :
-    placed.item.parentId === grouped.item.id && grouped.placement.folded ? 'Inside a folded branch.' : undefined;
+  // A listed run has no card. Its owner decides whether it is on the board.
+  const place = panel?.type === 'details' && selected ? runPlace(selected.item.id, tasks) : undefined;
+  const shown = panel?.type === 'details' ? place ? tasks.get(place.owner) : selected : undefined;
+  const waiting = shown && runRows(entries).entries.find(e => e.item.id === shown.item.id)?.runs?.current.some(run => run.needs);
+  const hidden = shown && (
+    !waiting && !filter.includes(cardState(shown)) ? (place ? 'Its task is hidden' : 'Hidden') + ' by the current task state filter.' :
+    shown.item.kind === 'task' && !visibleTaskIds(entries).has(shown.item.id) ? 'Inside a folded branch.' : undefined);
   const notice = problem ? <div role="alert">
     <span>{problem.message}</span>
     {problem.retry && <button onClick={problem.retry}>Retry</button>}
     <button aria-label="Dismiss" title="Dismiss" onClick={() => setProblem(undefined)}><Icon name="close" /></button>
-  </div> : (hidden || reviewNotice) && <p role="status">{hidden || reviewNotice}</p>;
+  </div> : hidden && <p role="status">{hidden}</p>;
 
   return (
     <div onInputCapture={event => { if ((event.target as Element).closest('dialog:not(.topbar-sheet, .learning)')) dirty.current = true; }} className="app" data-docked={docked || undefined} aria-busy={busy}>

@@ -1,0 +1,42 @@
+/* Heights match runsHeight in runRows.ts. */
+.card .run-rows, .details-sheet .run-rows { display: block; padding: 0; border: 0; }
+.card .run-rows { margin: 0 9px 8px; font-size: 12px; }
+.run-rows > p { height: 22px; margin: 0; padding: 0 2px; line-height: 22px; font-weight: 600; color: var(--muted); }
+.owned-run {
+  position: relative; display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; align-items: center; align-content: center;
+  gap: 1px 8px; width: 100%; height: 46px; margin-bottom: 4px; padding: 0 9px;
+  border: 1px solid var(--border-strong); border-radius: 9px;
+  background: var(--surface); color: var(--text); text-align: left; font-size: 12px;
+}
+.owned-run:hover:enabled { background: var(--muted-bg); border-color: var(--area, var(--accent)); }
+.owned-run[data-needs] { border-color: var(--attention); box-shadow: inset 3px 0 var(--attention); }
+.owned-run[data-agent-selected] { outline: 2px solid var(--accent); outline-offset: 1px; }
+.owned-run svg { width: 15px; height: 15px; }
+.owned-run > :is(b, small) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.owned-run > small { grid-column: 2 / 4; color: var(--muted); font-size: 12px; line-height: 16px; }
+.owned-run[data-tall] { height: 62px; }
+.owned-run[data-tall] > small { white-space: normal; }
+.owned-run .chip { flex: none; }
+.owned-run .run-needs, .chip.run-needs {
+  background: var(--attention); color: var(--on-attention); border-color: transparent; font-weight: 650;
+}
+.run-unread {
+  position: absolute; left: 19px; top: 8px; width: 9px; height: 9px; border-radius: 50%;
+  background: var(--red); box-shadow: 0 0 0 2px var(--surface);
+}
+.older-runs { height: 32px; padding: 0 5px; font-size: 12px; color: var(--text); }
+.older-list { max-height: 200px; overflow-y: auto; }
+.card[data-flow].task:not(.nest).folded:has(.run-rows) .content { height: calc(76px + var(--repo-height, 0px)); }
+
+.details-sheet .run-rows { margin: 0; font-size: 13px; }
+.details-sheet .owned-run { height: auto; min-height: 52px; padding-block: 5px; margin-bottom: 6px; }
+.details-sheet .older-list { max-height: none; }
+.relation-target .run-needs { flex: none; width: max-content; margin-left: auto; justify-self: end; }
+.details-sheet .run-waiting { display: grid; gap: 6px; padding: 0; border: 0; }
+.run-waiting button {
+  justify-content: space-between; width: 100%; min-height: 44px; gap: 10px; white-space: normal; text-align: left;
+  border: 1px solid var(--attention); border-radius: 9px; color: var(--text); background: var(--surface);
+}
+.details-sheet .task-path .run-back { flex: 0 1 auto; min-width: 0; }
+.run-back svg { flex: none; }
+.run-back span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

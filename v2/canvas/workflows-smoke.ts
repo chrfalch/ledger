@@ -322,7 +322,7 @@ try {
   assert.equal(store.view('canvas')!.entries.length, before + 1);
   await decide('Skip step','No longer needed');
   await page.locator('.workflow-step[data-status=skipped]').waitFor();
-  await page.locator('.card.state-skipped').first().waitFor({state:'attached'});
+  await page.locator('.owned-run .chip.Skipped').first().waitFor({state:'attached'});
   await path.locator('summary').waitFor();
   assert.equal(await path.evaluate(el => (el as HTMLDetailsElement).open), false);
   await path.locator('summary').tap();
@@ -361,12 +361,13 @@ try {
   assert.equal(store.view('canvas')!.entries.length, before + 1);
   await page.keyboard.press('Escape');
   await page.locator('.item-sheet').waitFor({state:'hidden'});
-  // The source and its run share a title. Each card must say which one it is.
+  // The run is a row on its source, not a second tree with the same title.
   const template = page.locator('.card.state-template');
   assert.equal(await template.count(), 1);
   assert.match(await template.innerText(), /Template/);
   assert.doesNotMatch(await template.innerText(), /verified|\btask\b/);
-  assert.match(await page.locator('.card.state-skipped .card-run').innerText(), /Run · mini-m4 · \d+ \w+ \d{4}/);
+  assert.match(await template.locator('.owned-run').innerText(), /mini-m4\s+Skipped\s+\d+ \w+, \d\d:\d\d/);
+  assert.equal(await page.locator('.card .card-run').count(), 0);
   await template.locator('.content').click();
   await page.locator('.item-sheet').getByText(/Nothing here is waiting/).waitFor();
   await page.getByRole('link', {name:/Workflow and runs/}).click();
@@ -498,12 +499,10 @@ try {
   await page.keyboard.press('Escape');
   await page.locator('.item-sheet').waitFor({state:'hidden'});
   const tasks = store.view('canvas')!.entries.length;
-  // The real private view puts the review inside its tracking card.
+  // The real private view lists the review on its tracking card.
   const card = (id: string) => page.locator('.react-flow__node[data-id="' + id + '"]');
-  await card(root).locator('.review-head').waitFor({state:'attached'});
-  const outer = (await card('shared-layout').boundingBox())!;
-  const innerBox = (await card(root).boundingBox())!;
-  assert.ok(innerBox.y > outer.y && innerBox.y + innerBox.height <= outer.y + outer.height + 1);
+  await card('shared-layout').locator('.owned-run[data-run="' + root + '"]').waitFor({state:'attached'});
+  assert.equal(await card(root).count(), 0);
   assert.equal(store.view('canvas')!.entries.find(e => e.item.id === root)!.item.parentId, undefined);
   await startReview('Resume review');
   await dialog.getByText(/No tasks will be created/).waitFor();

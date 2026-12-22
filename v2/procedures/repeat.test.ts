@@ -2,7 +2,7 @@ import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { PlanningStore } from '../core/planning.js';
 import { instantiate, snapshot } from './tree.js';
-import { repeat, markRepeatable } from './repeat.js';
+import { repeat, markRuns, markTemplates } from './repeat.js';
 import type { Change, RepeatRequest, Preview, Definition, Run, Catalog } from './types.js';
 
 function fixture(t: TestContext) {
@@ -74,7 +74,8 @@ test('run edits preserve inputs and original source, reject stale updates and bo
   rename(fresh.taskId, 'Clean New again');
   assert.throws(() => preview({ ...change, taskId: fresh.taskId }), /run-specific/);
   const view = store.planningSnapshot('home')!;
-  markRepeatable(store, 'me', view);
+  markRuns(store, 'me', view);
+  markTemplates(store, view);
   assert.deepEqual(
     view.entries.filter((e) => e.repeatableId).map((e) => e.item.id),
     [taskId],
@@ -87,7 +88,8 @@ test('an untouched source is a template, recorded work and runs are not', (t) =>
   const child = snapshot(store, 'home', taskId).children![0].key;
   const read = (operator = 'me') => {
     const view = store.canvasSnapshot('home', () => [])!;
-    markRepeatable(store, operator, view);
+    markRuns(store, operator, view);
+    markTemplates(store, view);
     return new Map(view.entries.map((e) => [e.item.id, e]));
   };
   const place = (folded: boolean) => {
@@ -103,7 +105,7 @@ test('an untouched source is a template, recorded work and runs are not', (t) =>
   assert.equal(view.get(run.taskId)!.template, undefined);
   assert.equal(view.get(run.taskId)!.placement.folded, false);
   assert.deepEqual(view.get(run.taskId)!.run, {
-    machine: 'Laptop', startedAt: new Date(run.startedAt).toISOString(),
+    machine: 'Laptop', startedAt: new Date(run.startedAt).toISOString(), owner: taskId,
   });
   assert.ok([...read('someone').values()].every((e) => !e.template && !e.run && !e.placement.folded));
   // Unfolding is a choice. It must survive the next read.
@@ -118,6 +120,30 @@ test('an untouched source is a template, recorded work and runs are not', (t) =>
   assert.equal(view.get(taskId)!.repeatableId, id);
 });
 
+test('a listed run keeps its details when its saved card is folded', (t) => {
+  const { store, confirm, start, taskId } = fixture(t);
+  const run = confirm(start).run;
+  const step = snapshot(store, 'home', run.taskId).children![0].key;
+  store.report({ spaceId: 'home', itemId: step, revision: 0, agent: 'Test', stage: 'Working', note: 'Measuring' });
+  store.apply({ action: 'update-placement', operation: 'fold', spaceId: 'home', itemId: run.taskId,
+    revision: 1, position: null, bookmarked: false, folded: true });
+  const read = (operator: string) => {
+    const view = store.canvasSnapshot('home', () => [], (v) => markRuns(store, operator, v))!;
+    return new Map(view.entries.map((e) => [e.item.id, e]));
+  };
+  assert.equal(read('me').get(run.taskId)!.placement.folded, false);
+  assert.equal(read('me').get(step)!.updates?.[0].note, 'Measuring');
+  const saved = store.getPlacement('home', run.taskId)!;
+  assert.ok('folded' in saved && saved.folded);
+  // Another operator has no such run. Their folded branch stays private.
+  assert.equal(read('someone').get(run.taskId)!.placement.folded, true);
+  assert.equal(read('someone').get(step)!.updates, undefined);
+  // Without the source on the board the run is an ordinary, folded card.
+  store.apply({ action: 'remove-placement', operation: 'drop', spaceId: 'home', itemId: taskId, revision: 1 });
+  assert.equal(read('me').get(run.taskId)!.run!.owner, undefined);
+  assert.equal(read('me').get(run.taskId)!.placement.folded, true);
+});
+
 test('a parent leaves templates out of its count without completing', (t) => {
   const { store, confirm } = fixture(t);
   const parent = instantiate(store, 'home', { key: 'p', title: 'Upkeep', children: [
@@ -126,7 +152,8 @@ test('a parent leaves templates out of its count without completing', (t) => {
   confirm({ action: 'save', taskId: procedure });
   store.report({ spaceId: 'home', itemId: work, revision: 0, agent: 'Test', stage: 'Verified', note: 'Done' });
   const view = store.canvasSnapshot('home', () => [])!;
-  markRepeatable(store, 'me', view);
+  markRuns(store, 'me', view);
+  markTemplates(store, view);
   const entry = view.entries.find((e) => e.item.id === parent)!;
   assert.deepEqual([entry.childrenProgress!.verified, entry.childrenProgress!.total, entry.childrenProgress!.templates], [1, 1, 1]);
   assert.notEqual(entry.completion?.stage, 'Verified');

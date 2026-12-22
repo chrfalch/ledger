@@ -12,7 +12,8 @@ import {
   useReactFlow, useUpdateNodeInternals, useViewport, type Viewport, type Edge, type EdgeProps, type Node, type NodeProps,
 } from '@xyflow/react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
-import { groupReviews, type DisplayEntry } from './reviewGroups';
+import { boardResources, runRows, type DisplayEntry } from './runRows';
+import { RunRows } from './OwnedRuns';
 import { cardStates } from '../core/preferences.js';
 import { parallelActivity } from './parallel';
 import type { SpaceView, WorkerActivity } from '../core/planning.js';
@@ -32,7 +33,7 @@ type Actions = {
   visit: (id: string) => void;
   save: (commands: FixtureCommand[]) => Promise<boolean>;
 };
-type CardNode = Node<DisplayEntry & Actions & { toggleHistory?: () => void; lane?: boolean; stacked?: boolean; resourceSummary?: { text: string; ids: string[] }; reason?: ReturnType<typeof taskReason>; worker?: WorkerActivity; parallel?: string; titles: Map<string, string>; group?: number; hiddenChildren?: { count: number; tooltip: string }; rollup?: string; autoFolded?: boolean; expand?: () => void; focused?: boolean }, 'card'>;
+type CardNode = Node<DisplayEntry & Actions & { toggleRuns?: () => void; active?: ReadonlySet<string>; lane?: boolean; stacked?: boolean; resourceSummary?: { text: string; ids: string[] }; reason?: ReturnType<typeof taskReason>; worker?: WorkerActivity; parallel?: string; titles: Map<string, string>; group?: number; hiddenChildren?: { count: number; tooltip: string }; rollup?: string; autoFolded?: boolean; expand?: () => void; focused?: boolean }, 'card'>;
 
 export { cardStates };
 type CardState = typeof cardStates[number];
@@ -128,7 +129,9 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
   const needs = data.dependencyIds?.length ?? 0;
   const state = cardState(data);
   const bookmark = bookmarked ? 'Remove bookmark' : 'Bookmark';
-  const foldLabel = folded ? 'Unfold' : 'Fold';
+  const steps = data.template === 'root' && progress?.total;
+  const foldLabel = steps ? (folded ? 'Show' : 'Hide') + ' the ' + count!.replace('step', 'template step')
+    : folded ? 'Unfold' : 'Fold';
   const prereqNames = data.dependencyIds?.map(depId => data.titles.get(depId) ?? depId).join(', ');
   const templateName = data.template && stateLabel(data);
   const summaryParts = [
@@ -145,7 +148,11 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
   const { agentSelected, toggle, multiple } = useAgentSelection(item.id);
   if (agentSelected) summaryParts.push('Selected for agent');
   const affected = useChanges().marked.get(item.id);
-  const changed = folded ? affected?.length : Number(affected?.includes(item.id) ?? false);
+  const { runs } = data;
+  // A run has no card, so its owner always carries its updates.
+  const own = new Set([item.id, ...runs ? [...runs.current, ...runs.older].flatMap(run => run.tasks) : []]);
+  const updated = folded ? affected ?? [] : affected?.filter(task => own.has(task)) ?? [];
+  const changed = updated.length;
   if (changed) summaryParts.push(changed === 1 ? '1 changed task' : changed + ' changed tasks');
   const worker = data.worker;
   const actor = worker && [worker.model ?? report?.agent ?? 'Worker', worker.machine].filter(Boolean).join(' · ');
@@ -153,16 +160,17 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
   if (data.parallel) summaryParts.push(data.parallel);
   if (data.resourceSummary) summaryParts.push(data.resourceSummary.text);
   const review = data.reviewSubject;
-  const history = data.reviewHistory;
-  const earlier = history && history.reviews.length + (history.reviews.length === 1 ? ' earlier review' : ' earlier reviews');
   if (review) summaryParts.push('Review of head ' + review.head.slice(0, 8) + (review.superseded ? ' · Superseded' : ''));
-  if (earlier) summaryParts.push(earlier);
+  if (runs) {
+    summaryParts.push(runs.current.length + runs.older.length === 1 ? '1 run' : runs.current.length + runs.older.length + ' runs');
+    if (runs.current.some(run => run.needs)) summaryParts.push('A run needs you');
+  }
   const cardLabel = summaryParts.join(' · ');
   const showProgress = !data.group && checklist.length > 0 && (!folded || (!latest && !progress));
   const showNeeds = needs > 0 && (!folded || (!latest && rows.length === 0));
   return (
     <article data-flow data-stacked={data.stacked} data-lane={data.lane || undefined} data-running={worker ? true : undefined} data-agent-selected={agentSelected || undefined} className={`card${data.group ? ' nest' : ''} state-${state} ${item.kind}${folded ? ' folded' : ''}`} data-state={state} aria-label={cardLabel}>
-      {!!changed && <ChangeBadge space={placement.spaceId} tasks={folded ? affected! : [item.id]}
+      {!!changed && <ChangeBadge space={placement.spaceId} tasks={updated}
         titles={data.titles} />}
       <Handle id="up" type="source" position={Side.Top} isConnectable={false} />
       <Handle id="below" type="target" position={Side.Bottom} isConnectable={false} />
@@ -195,7 +203,7 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
             <span className="chip-text">{label}{!folded && !derived && !actor && ' · ' + latest.agent}</span>
           </span>}
           {templateName && <span className="chip kind" title={data.template === 'root'
-            ? 'Saved as a workflow. Each run gets its own card. Nothing here is waiting to be done.'
+            ? 'Saved as a workflow. Each run is listed on this card. Nothing here is waiting to be done.'
             : 'Copied into each run of this workflow. Nothing here is waiting to be done.'}>
             <Icon name="workflow" />{templateName}</span>}
           {!latest && !folded && !templateName && <span className="chip kind"><Icon name={item.kind} />{item.kind}</span>}
@@ -206,7 +214,6 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
           {review && <span className="review-head" title={'Reviewed head ' + review.head}>
             {review.superseded && 'Superseded · '}<code>{review.head.slice(0, 8)}</code>
           </span>}
-          {folded && earlier && <span className="review-head">{earlier}</span>}
           {!!data.hiddenChildren && <span className="hidden-count" title={data.hiddenChildren.tooltip}>
             {data.hiddenChildren.count} hidden
           </span>}
@@ -228,15 +235,7 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
         {references.length > 2 && <button type="button" disabled={busy} onClick={() => open(item.id)}
           aria-label="Show all LLP references in task details">+{references.length - 2}</button>}
       </div>}
-      {!folded && history && <div className="review-history nodrag">
-        <button type="button" aria-expanded={history.open} onClick={data.toggleHistory}>
-          <Icon name={history.open ? 'fold' : 'unfold'} />{earlier}</button>
-        {history.open && <div className="rows nowheel">{history.reviews.map(past =>
-          <button type="button" className="row" key={past.id} disabled={busy} onClick={() => open(past.id)}
-            title={past.title + ' · ' + past.head} aria-label={'Open review of ' + past.head.slice(0, 8) + ' · ' + past.stage}>
-            <code>{past.head.slice(0, 8)}</code><span>{past.stage}</span></button>)}
-        </div>}
-      </div>}
+      {runs && <RunRows runs={runs} disabled={busy} open={open} toggle={data.toggleRuns!} board active={data.active} />}
       {!folded && item.kind === 'task' && rows.length > 0 && <Subtasks {...data} />}
       {data.resourceSummary && <span className="resource-summary" data-folded-ids={JSON.stringify(data.resourceSummary.ids)} title={data.resourceSummary.text}>{data.resourceSummary.text}</span>}
       <div className="card-actions nodrag">
@@ -456,13 +455,13 @@ export function Canvas({ dockedTask, workers, prNodes, issueNodes, camera, recor
       document.removeEventListener('keydown', escape);
     };
   }, [selectedEdge, hoverEdge]);
-  const [histories, setHistories] = useState<ReadonlySet<string>>(() => new Set());
-  const entries = useMemo(() => groupReviews(saved, externalNodes(prNodes, issueNodes, saved), { open: histories, keep: related }),
-    [saved, prNodes, issueNodes, histories, related]);
-  // A tracking card that holds a review is a frame, even when it is verified.
+  const [openRuns, setOpenRuns] = useState<ReadonlySet<string>>(() => new Set());
+  const { entries, all, places } = useMemo(() => runRows(saved, { open: openRuns, keep: related }), [saved, openRuns, related]);
+  const placeOf = useRef(places);
+  useLayoutEffect(() => { placeOf.current = places; }, [places]);
   const frames = useMemo(() => new Set(entries.flatMap(e => e.item.parentId ?? [])), [entries]);
   const focusCard = useRef<((id: string, reduced: boolean) => void) | null>(null);
-  useAttention(entries, cue, board, focusCard);
+  useAttention(all, cue, board, focusCard);
   // Only fold verified leaves present on entry. Keep saved placements intact.
   const [initiallyFolded, setInitiallyFolded] = useState(() => new Set(entries
     .filter(e => cardState(e) === 'verified' && !e.placement.folded && !frames.has(e.item.id) && !e.rows?.some(r => r.childId))
@@ -480,18 +479,19 @@ export function Canvas({ dockedTask, workers, prNodes, issueNodes, camera, recor
   useLayoutEffect(() => {
     previousOrder.current = new Map(allCards.map((c, index) => [c.entry.item.id, index]));
   }, [allCards]);
-  const byId = useMemo(() => new Map(entries.map(e => [e.item.id, e])), [entries]);
+  const byId = useMemo(() => new Map(all.map(e => [e.item.id, e])), [all]);
   const titles = useMemo(() => new Map(saved.map(({ item }) => [item.id, item.title])), [saved]);
   const filtered = filter.length !== cardStates.length;
   const focus = related ? entries.find(e => e.item.id === related) : undefined;
   const { marked } = useChanges();
   // A folded card carries its descendants’ badges. Expanded parents should
   // not bypass the state filter merely because a child has an update.
-  const passesState = useMemo(() => (entry: Entry) => {
-    if (filter.includes(cardState(entry))) return true;
+  const passesState = useMemo(() => (entry: DisplayEntry) => {
+    // A filter must never hide a run that waits for the operator.
+    if (filter.includes(cardState(entry)) || entry.runs?.current.some(run => run.needs)) return true;
     const affected = marked.get(entry.item.id);
-    return !!affected && (affected.includes(entry.item.id) || (!focus && entry.placement.folded));
-  }, [filter, marked, focus]);
+    return !!affected && (affected.some(id => id === entry.item.id || places.get(id)?.owner === entry.item.id) || (!focus && entry.placement.folded));
+  }, [filter, marked, focus, places]);
   // Project rows before sizing frames so excluded children don't return as
   // text links or reserve header space. Preserve checklist and out-of-space rows.
   const hidden = useMemo(() => {
@@ -521,7 +521,10 @@ export function Canvas({ dockedTask, workers, prNodes, issueNodes, camera, recor
   const subset = useMemo(() => {
     if (focus) {
       // Include direct relatives even when a saved fold hides them.
-      const included = new Set([focus.item.parentId, ...focus.dependencyIds ?? []]);
+      const onBoard = (id: string) => places.get(id)?.owner ?? id;
+      const included = new Set([focus.item.parentId, ...(focus.dependencyIds ?? []).map(onBoard)]);
+      // A run listed elsewhere can wait for this task.
+      for (const e of all) if (places.has(e.item.id) && e.dependencyIds?.includes(focus.item.id)) included.add(onBoard(e.item.id));
       return entries.filter(e => e === focus || (!hidden.excluded.has(e.item.id) &&
         (included.has(e.item.id) || e.item.parentId === related || e.dependencyIds?.includes(focus.item.id))))
         .map(e => hidden.parents.get(e.item.id)?.entry ?? e)
@@ -532,7 +535,7 @@ export function Canvas({ dockedTask, workers, prNodes, issueNodes, camera, recor
       const parent = hidden.parents.get(card.entry.item.id);
       return parent ? { ...card, entry: parent.entry, height: expandedHeight(parent.entry) } : card;
     });
-  }, [allCards, hidden, filtered, focus, entries, related]);
+  }, [allCards, hidden, filtered, focus, entries, all, places, related]);
   // Pick a lane budget on entry. Panning, zooming and opening a sheet
   // must never change the dependency ranks or wrap the active graph.
   const [flowWidth] = useState(() => Math.max(536, Math.min(1200, board.current?.clientWidth || window.innerWidth)));
@@ -540,12 +543,14 @@ export function Canvas({ dockedTask, workers, prNodes, issueNodes, camera, recor
   const measureResource = useCallback((id: string, height: number) => {
     setResourceHeights(prev => prev.get(id) === height ? prev : new Map(prev).set(id, height));
   }, []);
-  const resources = useMemo(() => externalNodes(prNodes, issueNodes, entries).map(node =>
+  const resources = useMemo(() => boardResources(externalNodes(prNodes, issueNodes, all), places).map(node =>
     ({ ...node, measuredHeight: resourceHeights.get(externalId(node)) })
-  ), [prNodes, issueNodes, entries, resourceHeights]);
-  const vertical = useMemo(() => flowLayout(subset, resources, flowWidth,
-    focus ? undefined : entries.filter(e => !hidden.excluded.has(e.item.id))),
-    [subset, resources, flowWidth, focus, entries, hidden]);
+  ), [prNodes, issueNodes, all, places, resourceHeights]);
+  const vertical = useMemo(() => {
+    const listed = all.filter(e => places.has(e.item.id));
+    return flowLayout(subset, resources, flowWidth, [
+      ...focus ? subset.map(card => card.entry) : entries.filter(e => !hidden.excluded.has(e.item.id)), ...listed], places);
+  }, [subset, resources, flowWidth, focus, entries, all, places, hidden]);
   const { cards, boxes, owner } = vertical;
   const routes = useMemo(() => routeEdges(vertical.graph, vertical.geometry), [vertical]);
   const [tick, setTick] = useState(0);
@@ -574,7 +579,8 @@ export function Canvas({ dockedTask, workers, prNodes, issueNodes, camera, recor
           next.delete(id);
           return next;
         }),
-        toggleHistory: () => setHistories(ids => {
+        active: entry.runs && new Set(active.keys()),
+        toggleRuns: () => setOpenRuns(ids => {
           const next = new Set(ids);
           if (!next.delete(id)) next.add(id);
           return next;
@@ -644,7 +650,7 @@ export function Canvas({ dockedTask, workers, prNodes, issueNodes, camera, recor
           void flow.fitView({ ...autoFit, nodes: [{ id }], duration: reduced ? 0 : 350 });
         };
         jump.current = id => {
-          const node = flow.getNode(id);
+          const node = flow.getNode(id) ?? flow.getNode(placeOf.current.get(id)?.owner ?? '');
           if (node) void flow.setCenter(node.position.x + node.width! / 2, node.position.y + node.height! / 2, { zoom: 1 });
         };
       }}
@@ -676,7 +682,7 @@ export function Canvas({ dockedTask, workers, prNodes, issueNodes, camera, recor
       {!nodes.length && <div className="empty filter-empty" role="status">
         {filter.length ? 'No visible cards match the selected states.' : 'No states selected.'} Select all states to see all cards.
       </div>}
-      <Camera dockedTask={dockedTask} recordCamera={recordCamera} restored={!!camera} readFromTop={!camera && !focus}
+      <Camera dockedTask={dockedTask && (places.get(dockedTask)?.root ?? dockedTask)} recordCamera={recordCamera} restored={!!camera} readFromTop={!camera && !focus}
         setGesturing={setGesturing} related={focus?.item.id} clearRelated={clearRelated} hidden={!nodes.length} />
     </ReactFlow>
   );
