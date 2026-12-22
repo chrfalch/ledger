@@ -116,6 +116,11 @@ it from the prerequisite delivery to the receiving task boundary when
 the target belongs to that task alone. Keep shared targets explicit.
 Keep tracking lines passive and preserve existing fold behaviour.
 
+A PR, issue or release line must not cross a task or group it does not
+belong to, because that reads as a relationship. Route it through the gaps
+and end at the same task, on its side if the top is not reachable. A line
+with a clear way keeps its curve. Lines from different sources stay apart.
+
 For Review Tools, draw CLI PR #124 → npm 0.27.1 → Expo bump task.
 Keep PR #55849 visible inside the bump. Inspection must identify the
 exact merge that waits for publication. Draft preparation can start

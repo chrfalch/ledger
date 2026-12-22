@@ -1,4 +1,5 @@
 import { dependencyCurve } from './dependencyCurve';
+import { roundedPath, routeEdges } from './edgeRoutes';
 import { taskReason } from './TaskReason';
 import { rolledUp } from './rollup';
 import { deliveryNote, stateLabel } from './delivery';
@@ -236,6 +237,7 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
 const nodeTypes = { card: Card, pull: PullRequest };
 
 function Curve({ data, sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition, markerEnd, interactionWidth }: EdgeProps) {
+  if (typeof data?.route === 'string') return <BaseEdge path={data.route} markerEnd={markerEnd} interactionWidth={interactionWidth} />;
   // A passive link can span several ranks. Take it round the left edge
   // so it cannot intercept a required arrow at the same centre port.
   if (!markerEnd && sourcePosition === Side.Left && targetPosition === Side.Left) {
@@ -530,6 +532,7 @@ export function Canvas({ dockedTask, workers, prNodes, issueNodes, camera, recor
     focus ? undefined : entries.filter(e => !hidden.excluded.has(e.item.id))),
     [subset, resources, flowWidth, focus, entries, hidden]);
   const { cards, boxes, owner } = vertical;
+  const routes = useMemo(() => routeEdges(vertical.graph, vertical.geometry), [vertical]);
   const [tick, setTick] = useState(0);
   const { active, summaries } = useMemo(() => parallelActivity(saved, workers), [saved, workers, tick]);
   useEffect(() => {
@@ -590,8 +593,9 @@ export function Canvas({ dockedTask, workers, prNodes, issueNodes, camera, recor
       ports.sourceHandle = 'left';
       ports.targetHandle = 'waits';
     }
+    const route = routes.get(id);
     return {
-      id, source, target, ...ports, data: { task: taskId, joinY: kind === 'dependency' ? joinY.get(target) : undefined },
+      id, source, target, ...ports, data: { task: taskId, route: route && roundedPath(route), joinY: kind === 'dependency' ? joinY.get(target) : undefined },
       zIndex: kind === 'dependency' ? Math.max(depths.get(source) ?? 0, depths.get(target) ?? 0) : resourceZ - 1,
       type: shared ? 'pull' : 'dependency',
       className: kind === 'tracking' ? 'tracking' : kind === 'order' ? 'flow-line delivery-order-edge' : 'flow-line',
