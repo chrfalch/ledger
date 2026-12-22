@@ -24,9 +24,11 @@ store.applyPrRequirement({ action: 'link-pr', operation: 'merge-42', spaceId: 's
   kind: 'delivery', revision: 0, pr: { forge: 'github.com', repo: 'expo/expo', repoId: 'a', number: 42 }, base: 'main' });
 store.applyPrRequirement({ action: 'set-pr-handoff', operation: 'complete', spaceId: 's', taskId: 'compile',
   revision: 0, localWorkComplete: true });
+// Cards print this time, and a longer one wraps to another line. Pin it so the exact height holds all day.
+const checkedAt = Date.parse('2026-01-05T09:05:00Z');
 const prs: PrNode[] = [
   { repoId: 'a', repo: 'expo/expo', number: 42, title: 'Compile Siri skills', state: 'draft', checks: 'Pending',
-    reviews: 'Requested', fresh: true, observedAt: Date.now(),
+    reviews: 'Requested', fresh: true, observedAt: checkedAt,
     links: [{ taskId: 'compile', condition: 'merge' }, { taskId: 'docs', condition: null }] },
   { repoId: 'a', repo: 'expo/expo', number: 43, title: 'Document Siri skills', state: 'unknown', fresh: false, lastKnown: { state: 'draft', checks: 'SUCCESS' },
     observedAt: 1000, links: [{ taskId: 'docs', condition: 'merge' }] },
@@ -38,7 +40,7 @@ const issue = {
 let showIssue = false;
 const browser = await chromium.launch();
 try {
-  const page = await browser.newPage({ hasTouch: true, viewport: { width: 1240, height: 960 } });
+  const page = await browser.newPage({ hasTouch: true, viewport: { width: 1240, height: 960 }, locale: 'en-US', timezoneId: 'UTC' });
   const errors: string[] = [];
   page.on('pageerror', e => errors.push(e.message));
   page.setDefaultTimeout(5000);
