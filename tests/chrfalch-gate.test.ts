@@ -460,10 +460,75 @@ test('--everywhere covers the PR and issue tools of T3 Code', () => {
     assert.equal(tool(name), 'ask', name);
 });
 
-test('without --everywhere other folders and the T3 Code tools stay as they were', () => {
+test('without --everywhere other folders stay as they were', () => {
   assert.equal(run(app, 'gh pr merge 1').decision, 'none');
   assert.equal(run(app, 'gh release create v1').decision, 'none');
-  const input = JSON.stringify({ tool_name: 'mcp__t3-code__pull_request_merge', tool_input: {}, cwd: feature });
+});
+
+// --- T3 Code's tools on the minis, where the folder decides who posts ---
+
+const HERE = 'env-here';
+mkdirSync(path.join(home, '.t3/userdata'), { recursive: true });
+writeFileSync(path.join(home, '.t3/userdata/environment-id'), `${HERE}\n`);
+const worktree = path.join(home, 'worktrees/expo-task');
+git(feature, 'worktree', 'add', '--quiet', '-b', 'task', worktree);
+const botWorktree = path.join(home, 'worktrees/app-task');
+git(app, 'worktree', 'add', '--quiet', '-b', 'task', botWorktree);
+
+const T3_WRITES = ['pull_request_respond', 'pull_request_review', 'pull_request_update', 'ci_rerun', 'comment_on_issue', 'create_issue', 'set_issue_state'];
+
+function t3(cwd: string, name: string, tool_input: object = {}, project?: string): Decision {
+  const input = JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: `mcp__t3-code__${name}`, tool_input, cwd });
+  const { CLAUDE_PROJECT_DIR: _, ...rest } = env;
+  const result = spawnSync(BASH, [GATE], { cwd: home, env: project ? { ...rest, CLAUDE_PROJECT_DIR: project } : rest, input, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stderr, '');
+  return result.stdout === '' ? 'none' : JSON.parse(result.stdout).hookSpecificOutput.permissionDecision;
+}
+
+for (const [label, cwd, project] of [
+  ['in a work folder', feature, undefined],
+  ['in a worktree elsewhere of a work repo', worktree, undefined],
+  ['in a session that moved out of its work folder', app, feature],
+  ['in a session that moved out of its worktree', app, worktree],
+] as const) {
+  test(`T3 Code tools ${label} act as chrfalch`, () => {
+    assert.equal(t3(cwd, 'pull_request_merge', { expectedHeadSha: 'a' }, project), 'deny');
+    assert.equal(t3(cwd, 'pull_request_merge', { expectedHeadSha: 'a', auto: true }, project), 'deny');
+    assert.equal(t3(cwd, 'pull_request_create', { title: 't', body: 'b', draft: true }, project), 'none');
+    assert.equal(t3(cwd, 'pull_request_create', { title: 't', body: 'b' }, project), 'ask');
+    assert.equal(t3(cwd, 'pull_request_create', { title: 't', body: 'b', draft: true, labels: ['x'] }, project), 'ask');
+    for (const name of T3_WRITES) assert.equal(t3(cwd, name, {}, project), 'ask', name);
+  });
+}
+
+test('T3 Code tools elsewhere act as the bot and run', () => {
+  for (const cwd of [app, botWorktree, home])
+    for (const name of ['pull_request_merge', 'pull_request_create', ...T3_WRITES]) {
+      assert.equal(t3(cwd, name), 'none', `${name} in ${cwd}`);
+      assert.equal(t3(cwd, name, { environmentId: HERE, repository: 'chrfalch/ledger' }), 'none', `${name} in ${cwd}`);
+    }
+});
+
+test('T3 Code tools aimed at another machine or project from elsewhere follow the rules for chrfalch', () => {
+  for (const target of [{ environmentId: 'env-laptop' }, { projectId: 'other' }]) {
+    assert.equal(t3(app, 'pull_request_merge', { expectedHeadSha: 'a', ...target }), 'deny');
+    for (const name of T3_WRITES) assert.equal(t3(app, name, target), 'ask', name);
+  }
+});
+
+test('T3 Code tools aimed at an expo or react repo from elsewhere are denied', () => {
+  for (const repository of ['expo/expo', 'facebook/react-native', 'react/react', 'github.com/expo/expo']) {
+    assert.equal(t3(app, 'pull_request_merge', { expectedHeadSha: 'a', repository }), 'deny', repository);
+    assert.equal(t3(app, 'pull_request_respond', { body: 'x', repository }), 'deny', repository);
+  }
+  assert.equal(t3(app, 'comment_on_issue', { body: 'x', url: 'https://github.com/expo/expo/issues/1' }), 'deny');
+  assert.equal(t3(app, 'comment_on_issue', { body: 'see https://github.com/expo/expo/issues/1' }), 'none');
+  assert.equal(t3(app, 'pull_request_respond', { body: 'x', repository: 'someone/expo' }), 'none');
+});
+
+test('tools of other servers run', () => {
+  const input = JSON.stringify({ tool_name: 'mcp__other__pull_request_merge', tool_input: {}, cwd: feature });
   assert.equal(spawnSync(BASH, [GATE], { cwd: home, env, input, encoding: 'utf8' }).stdout, '');
 });
 

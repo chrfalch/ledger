@@ -1,5 +1,5 @@
 #!/bin/bash
-# PreToolUse gate on Bash. In ~/work/expo and ~/work/react, git and gh act as chrfalch
+# PreToolUse gate on Bash and T3 Code's GitHub tools. In ~/work/expo and ~/work/react, git and gh act as chrfalch
 # (see ~/bin/gh and ~/.config/git/chrfalch.gitconfig). Anything they post there is posted
 # in the operator's own name and cannot be taken back, so:
 #   - merging as chrfalch is denied; the operator merges in the browser;
@@ -9,8 +9,9 @@
 #   - every other push, PR, review, comment or API write asks the operator first;
 #   - posting to expo/ or react/ repos as chrfalch-bot from elsewhere is denied.
 # With --everywhere, for a Mac where git and gh always act as chrfalch, every folder counts as
-# one of those two. More of gh's writes ask, and T3 Code's own PR and issue tools are covered,
-# since they never pass through Bash. Without the flag, the blocks marked everywhere do nothing.
+# one of those two and more of gh's writes ask. Without the flag, the blocks marked everywhere do
+# nothing. T3 Code's own PR and issue tools never pass through Bash, so they need a matcher of their
+# own in settings.json; the same rules hold for them.
 # Grammars anchored to the whole command text recognise the two commands. Nothing is split
 # or unquoted first: any gap between this gate's reading of the quotes and the shell's would
 # let a second command run unseen.
@@ -43,19 +44,59 @@ decide() {
 
 ask="This posts to GitHub as chrfalch (the operator's own account). Approve only if the text and target are right."
 no_merge="Merging as chrfalch is not allowed from this machine. Give the operator the PR link to merge in the browser."
+bot_target="This would post as chrfalch-bot to a repo where the bot has no rights. Run it from ~/work/expo or ~/work/react so it posts as chrfalch, after the operator approves."
 
-# everywhere: T3 Code's tools, by name. A draft PR without labels runs, like a plain draft from gh.
-if $everywhere; then
-  tool=$(printf '%s' "$input" | jq -r '.tool_name // ""')
-  case $tool in
-    mcp__t3-code__pull_request_merge) decide deny "$no_merge" ;;
-    mcp__t3-code__pull_request_create)
-      printf '%s' "$input" | jq -e '.tool_input | .draft == true and (has("labels") | not)' >/dev/null && exit 0
+# Resolved, so that a work folder reached through a symlink still counts.
+work_roots=()
+for folder in expo react; do
+  root=$(cd -P "$HOME/work/$folder" 2>/dev/null && pwd -P) && work_roots+=("$root")
+done
+
+under_work() {
+  local real root
+  real=$(cd -P "$1" 2>/dev/null && pwd -P) || return 1
+  for root in "${work_roots[@]}"; do
+    case $real/ in "$root"/*) return 0 ;; esac
+  done
+  return 1
+}
+
+# T3 Code's PR and issue tools, by name. T3 runs gh itself, in the folder of the thread or of its
+# project, so they act as chrfalch where gh does. A draft PR without labels runs, like a plain draft
+# from gh.
+tool=$(printf '%s' "$input" | jq -r '.tool_name // ""')
+
+# t3_as_chrfalch: whether the tool acts as chrfalch. The session may have moved to another folder, a
+# worktree elsewhere belongs to a project here, and another project or machine has its own account.
+t3_as_chrfalch() {
+  local dir common machine
+  $everywhere && return 0
+  for dir in "$cwd" "${CLAUDE_PROJECT_DIR:-$cwd}"; do
+    under_work "$dir" && return 0
+    common=$(cd -P "$dir" 2>/dev/null && cd -P "$(git rev-parse --git-common-dir 2>/dev/null || echo .)" 2>/dev/null && pwd -P)
+    [ -n "$common" ] && under_work "$common" && return 0
+  done
+  machine=$(cat "$HOME/.t3/userdata/environment-id" 2>/dev/null)
+  printf '%s' "$input" | jq -e --arg here "$machine" \
+    '.tool_input | (.projectId // "") != "" or ((.environmentId // $here) != $here)' >/dev/null
+}
+
+case $tool in
+  mcp__t3-code__*)
+    if t3_as_chrfalch; then
+      case $tool in
+        *__pull_request_merge) decide deny "$no_merge" ;;
+        *__pull_request_create)
+          printf '%s' "$input" | jq -e '.tool_input | .draft == true and (has("labels") | not)' >/dev/null && exit 0
+          ;;
+      esac
       decide ask "$ask"
-      ;;
-    mcp__t3-code__*) decide ask "$ask" ;;
-  esac
-fi
+    fi
+    printf '%s' "$input" | jq -e '.tool_input | [.repository, .url, .key, .scope] | map(strings)
+      | any(test("(^|github\\.com[/:])(expo|react|facebook)/"; "i"))' >/dev/null && decide deny "$bot_target"
+    exit 0
+    ;;
+esac
 
 merge='gh +pr +merge|gh +api .*/merge([^a-z]|$)'
 # git's global options can come before push. Only those that take a value as the next word may
@@ -169,21 +210,6 @@ classify='
     elif draft_like then "draft-like"
     else "other" end'
 
-# Resolved, so that a work folder reached through a symlink still counts.
-work_roots=()
-for folder in expo react; do
-  root=$(cd -P "$HOME/work/$folder" 2>/dev/null && pwd -P) && work_roots+=("$root")
-done
-
-under_work() {
-  local real root
-  real=$(cd -P "$1" 2>/dev/null && pwd -P) || return 1
-  for root in "${work_roots[@]}"; do
-    case $real/ in "$root"/*) return 0 ;; esac
-  done
-  return 1
-}
-
 # push_dir <path>: the folder that `git -C <path>` runs in. A leading ~ is expanded as the
 # shell does; any other ~ form fails rather than guess. The ./ keeps cd from reading CDPATH
 # or taking - as the previous folder.
@@ -280,5 +306,5 @@ if $as_chrfalch; then
 fi
 
 printf '%s' "$flat" | grep -qE "(-R|--repo)[ =]+(expo|react|facebook)/" &&
-  decide deny "This would post as chrfalch-bot to a repo where the bot has no rights. Run it from ~/work/expo or ~/work/react so it posts as chrfalch, after the operator approves."
+  decide deny "$bot_target"
 exit 0
