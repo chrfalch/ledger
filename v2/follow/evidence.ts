@@ -75,21 +75,30 @@ export function readFeedback(kind: Feedback['kind'], nodes: unknown[], isOwn: (n
     });
 }
 
-// People whose latest decision on the PR is an approval, newest first. Comments
-// do not withdraw one, a dismissal does. `team` is what GitHub reports. It can
-// miss private members, so the lists on spaces add to it.
+// Each reviewer's latest decision on the PR, newest first. Comments do not
+// withdraw one, a dismissal does. Bots can ask for changes but not approve.
+// `team` is what GitHub reports. It can miss private members, so the lists on
+// spaces add to it.
 export type Approval = { login: string; team: boolean };
-export function readApprovals(nodes: unknown[]): Approval[] {
-  const last = new Map<string, Approval & { at: number; state: unknown }>();
+export type Decisions = { approvals: Approval[]; changesRequested: string[] };
+export function readDecisions(nodes: unknown[]): Decisions {
+  const last = new Map<string, Approval & { at: number; state: unknown; bot: boolean }>();
   for (const node of nodes as { submittedAt?: unknown; authorAssociation?: unknown }[]) {
     const [review] = readFeedback('review', [{ ...node, updatedAt: node.submittedAt }], () => false);
-    if (!review?.author || review.bot || review.state === 'COMMENTED') continue;
-    const { author: login, at, state } = review;
+    if (!review?.author || review.state === 'COMMENTED') continue;
+    const { author: login, at, state, bot } = review;
     if ((last.get(login)?.at ?? -1) > at) continue;
-    last.set(login, { login, at, state, team: ['OWNER', 'MEMBER', 'COLLABORATOR'].includes(String(node.authorAssociation)) });
+    last.set(login, { login, at, state, bot, team: ['OWNER', 'MEMBER', 'COLLABORATOR'].includes(String(node.authorAssociation)) });
   }
-  return [...last.values()].filter(item => item.state === 'APPROVED').sort((a, b) => b.at - a.at)
-    .slice(0, evidenceLimit).map(({ login, team }) => ({ login, team }));
+  const decided = [...last.values()].sort((a, b) => b.at - a.at);
+  return {
+    approvals: decided.filter(item => item.state === 'APPROVED' && !item.bot).slice(0, evidenceLimit)
+      .map(({ login, team }) => ({ login, team })),
+    changesRequested: decided.filter(item => item.state === 'CHANGES_REQUESTED').slice(0, evidenceLimit).map(item => item.login),
+  };
+}
+export function validLogins(value: unknown): value is string[] {
+  return Array.isArray(value) && value.length <= evidenceLimit && value.every(validLogin);
 }
 export function validApprovals(value: unknown): value is Approval[] {
   return Array.isArray(value) && value.length <= evidenceLimit &&

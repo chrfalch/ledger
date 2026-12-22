@@ -48,7 +48,7 @@ function example(entries: Entry[], prs: PrNode[] = [], issues: SpaceView['issueN
 
 function pr(taskId: string, number: number, title: string, overrides: Partial<PrNode> = {}): PrNode {
   return { repo, repoId: '1', number, title, state: 'open', observedAt: at, fresh: true,
-    checks: 'SUCCESS', reviews: '1 review', links: [{ taskId, condition: 'merge' }], ...overrides };
+    checks: 'SUCCESS', approvals: [], changesRequested: [], links: [{ taskId, condition: 'merge' }], ...overrides };
 }
 
 function step(source: Source, requires: Source, nextAction: string): DeliveryStep {
@@ -59,7 +59,7 @@ function step(source: Source, requires: Source, nextAction: string): DeliverySte
 const fix = example([
   task('fix', 'Preserve settings on upgrade', { stage: 'Working', repository: repo,
     checklist: [['Reproduce the reset', true], ['Add a migration test', true], ['Check an older profile', false]] }),
-], [pr('fix', 42, 'Migrate saved settings before applying defaults', { state: 'draft', checks: 'PENDING', reviews: '0 reviews' })]);
+], [pr('fix', 42, 'Migrate saved settings before applying defaults', { state: 'draft', checks: 'PENDING', approvals: [], changesRequested: [] })]);
 
 const release: Source = { type: 'npm', taskId: 'cli', name: '@expo/code-review-cli', version: '0.27.1' };
 const cli = task('cli', 'Quote the provider error when a review pass stalls', {
@@ -74,7 +74,7 @@ const reviewTools = example([
     steps: [step({ type: 'pr', taskId: 'bump', repoId: '3', number: 55849 }, release, 'Wait for publication before merging')] }),
 ], [
   pr('cli', 124, 'Quote the provider error on a stalled pass', { repo: 'expo/code-review-cli', repoId: '2' }),
-  pr('bump', 55849, 'Bump the review CLI to 0.27.1', { repo: 'expo/expo', repoId: '3', state: 'draft', checks: 'PENDING', reviews: '0 reviews' }),
+  pr('bump', 55849, 'Bump the review CLI to 0.27.1', { repo: 'expo/expo', repoId: '3', state: 'draft', checks: 'PENDING', approvals: [], changesRequested: [] }),
 ]);
 
 // The same pipeline when adoption belongs to the fix itself. Keep the
@@ -117,8 +117,8 @@ const stacked = example([
 const onCall = example([
   task('triage', 'Triage startup crashes', { stage: 'Working' }),
 ], [pr('triage', 64, 'Guard the startup path', { links: [{ taskId: 'triage', condition: null }],
-  fresh: false, state: 'unknown', checks: undefined, reviews: undefined,
-  lastKnown: { state: 'open', checks: 'FAILURE', reviews: '2 reviews' } })],
+  fresh: false, state: 'unknown', checks: undefined,
+  lastKnown: { state: 'open', checks: 'FAILURE', approvals: [], changesRequested: ['reviewer'] } })],
 [{ repo, repoId: '1', number: 63, taskId: 'triage', taskIds: ['triage'], title: 'Crash on first run',
   labels: ['bug'], assignees: [], revision: 1, removed: false, afterCursor: 0, observedAt: at, fresh: true, state: 'open' }]);
 
@@ -168,7 +168,7 @@ const mixed = example([
     checklist: [['Apply format', false], ['Test timeouts', false]],
   }), '@acme/cli', '0.27.1', 124),
 ], [pr('cli', 124, 'Format provider errors', {
-  repo: 'acme/cli', state: 'draft', checks: 'PENDING', reviews: '0 reviews',
+  repo: 'acme/cli', state: 'draft', checks: 'PENDING', approvals: [], changesRequested: [],
 })]);
 
 function largeProject() {

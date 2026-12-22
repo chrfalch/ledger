@@ -138,7 +138,7 @@ try {
   await row(9).getByText('CI · passed').waitFor();
   await row(9).getByText('Ready for review').waitFor();
   await row(9).getByText('Improve release notes').waitFor();
-  await row(9).getByText('0 reviews').waitFor();
+  assert.equal(await row(9).getByText(/\d reviews?/).count(), 0);
   assert.equal(await pulls.getByRole('link', { name: 'team/project#9' }).count(), 1);
   assert.equal(await row(9).getByRole('link').getAttribute('href'), url(9));
   assert.equal(await pulls.locator('.description-pulls').count(), 0);

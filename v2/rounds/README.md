@@ -38,7 +38,9 @@ listed author can only be skipped, parked or carried. The list grants no access.
 
 PR cards name everyone whose latest decision is an approval. The
 check is green once a team member approved and grey otherwise. A login on any
-space's list counts as a team member there. Bots are left out.
+space's list counts as a team member there. Approvals by bots are left out. An
+unfinished PR also names everyone, bots included, whose latest decision is a
+request for changes. Without a decision an open PR is waiting for review.
 
 ```sh
 ledger-v2 --space canvas schema apply rename-space

@@ -3,7 +3,7 @@ import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { projectPrNodes } from '../core/pr-graph.js';
 import { readBatch } from './batch.js';
-import { readApprovals } from './evidence.js';
+import { readDecisions } from './evidence.js';
 import { delay } from './scope.js';
 import { FollowStore, type Observation } from './store.js';
 
@@ -11,14 +11,16 @@ const review = (login: string | null, state: string, day: number, authorAssociat
   id: login + state + day, state, authorAssociation, submittedAt: `2026-12-${day}T10:00:00Z`, updatedAt: `2026-12-${day}T10:00:00Z`,
   author: login && { __typename: type, login }, commit: { oid: 'a'.repeat(40) } });
 
-test('only a person\'s latest decision counts as an approval', () => {
-  assert.deepEqual(readApprovals([
+test('only the latest decision counts, and a bot can ask for changes but not approve', () => {
+  assert.deepEqual(readDecisions([
     review('kept', 'APPROVED', 10), review('kept', 'COMMENTED', 12),
     review('withdrawn', 'APPROVED', 10), review('withdrawn', 'CHANGES_REQUESTED', 11),
     review('dismissed', 'DISMISSED', 10),
-    review('expo-bot', 'APPROVED', 10), review('app', 'APPROVED', 10, 'NONE', 'Bot'), review(null, 'APPROVED', 10),
+    review('expo-bot', 'APPROVED', 10), review('check-bot', 'CHANGES_REQUESTED', 12), review('check-bot', 'COMMENTED', 13),
+    review('fixed-bot', 'CHANGES_REQUESTED', 10), review('fixed-bot', 'APPROVED', 11), review('app', 'APPROVED', 10, 'NONE', 'Bot'), review(null, 'APPROVED', 10),
     review('visitor', 'APPROVED', 13, 'CONTRIBUTOR'), review('returned', 'APPROVED', 14), review('returned', 'CHANGES_REQUESTED', 11),
-  ]), [{ login: 'returned', team: true }, { login: 'visitor', team: false }, { login: 'kept', team: true }]);
+  ]), { approvals: [{ login: 'returned', team: true }, { login: 'visitor', team: false }, { login: 'kept', team: true }],
+    changesRequested: ['check-bot', 'withdrawn'] });
 });
 
 const key = { repoId: 'R_1', number: 1 };
@@ -34,7 +36,7 @@ test('the author and approvals reach the card, and the space can name a team mem
   const store = follow();
   store.observe(key, seen());
   const cursor = store.cursor();
-  store.observe(key, seen({ at: 11, author: 'octo', approvals: [{ login: 'Visitor', team: false }, { login: 'Private', team: false }] }));
+  store.observe(key, seen({ at: 11, author: 'octo', approvals: [{ login: 'Visitor', team: false }, { login: 'Private', team: false }], changesRequested: ['expo-bot'] }));
   assert.equal(store.cursor(), cursor, 'learning the author is not news');
   const link = { pr: { ...key, repo: 'team/app' }, taskId: 'task', condition: null } as unknown as Parameters<typeof projectPrNodes>[0][number];
   const card = (now: number) => projectPrNodes([link], store.list(), now, login => login === 'Private')[0];
@@ -44,6 +46,8 @@ test('the author and approvals reach the card, and the space can name a team mem
   const stale = card(10 ** 9);
   assert.equal(stale.approvals, undefined);
   assert.deepEqual(stale.lastKnown?.approvals, approvals);
+  assert.deepEqual([card(12).changesRequested, stale.lastKnown?.changesRequested], [['expo-bot'], ['expo-bot']]);
+  assert.throws(() => store.observe(key, seen({ at: 13, changesRequested: ['<b>'] })), /metadata/);
   store.observe(key, seen({ at: 13 }));
   assert.equal(card(14).author, 'octo');
   assert.throws(() => store.observe(key, seen({ at: 15, author: '<b>' })), /metadata/);

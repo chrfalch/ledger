@@ -28,7 +28,7 @@ store.applyPrRequirement({ action: 'set-pr-handoff', operation: 'complete', spac
 const checkedAt = Date.parse('2026-01-05T09:05:00Z');
 const prs: PrNode[] = [
   { repoId: 'a', repo: 'expo/expo', number: 42, title: 'Compile Siri skills', author: 'octo-author', state: 'draft', checks: 'Pending',
-    reviews: 'Requested', approvals: [{ login: 'team-mate', team: true }, { login: 'visitor', team: false }], fresh: true, observedAt: checkedAt,
+    changesRequested: ['expo-bot'], approvals: [{ login: 'team-mate', team: true }, { login: 'visitor', team: false }], fresh: true, observedAt: checkedAt,
     links: [{ taskId: 'compile', condition: 'merge' }, { taskId: 'docs', condition: null }] },
   { repoId: 'a', repo: 'expo/expo', number: 43, title: 'Document Siri skills', state: 'unknown', fresh: false, lastKnown: { state: 'draft', checks: 'SUCCESS', approvals: [{ login: 'visitor', team: false }] },
     observedAt: 1000, links: [{ taskId: 'docs', condition: 'merge' }] },
@@ -76,9 +76,9 @@ try {
   assert.match(await second.innerText(), /Draft/);
   assert.match(await second.innerText(), /Last CI · passed/);
   assert.equal(await second.locator('.ci-status').getAttribute('data-tone'), 'neutral');
-  assert.deepEqual(await first.evaluate(el => [el.clientWidth,el.clientHeight]), [186,156]);
+  assert.deepEqual(await first.evaluate(el => [el.clientWidth,el.clientHeight]), [186,172]);
   assert.match(await first.innerText(), /CI · pending/);
-  assert.match(await first.innerText(), /Reviews · Requested/);
+  assert.match(await first.innerText(), /Changes requested · @expo-bot/);
   assert.match(await first.innerText(), /@octo-author/);
   assert.match(await first.innerText(), /Approved · @team-mate, @visitor/);
   assert.equal(await first.locator('.approvers[data-team] svg').count(), 1);

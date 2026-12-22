@@ -6,6 +6,7 @@ import type { FixtureCommand } from '../server/commands.js';
 import { editGithub, type GithubEdit, loadPrLinks, requestPrRefresh, Rejected, resolvePr, sendPr, uuid, type PrEdit, type TaskPrLink, type TaskPrLinks } from './api';
 import { CiStatus, PrReference } from './ChangeVisual';
 import { PullLink } from './Changes';
+import { ReviewStatus } from './PullRequests';
 import { DescriptionEditor } from './Description';
 import { Icon } from './icons';
 import './task-pulls.css';
@@ -75,7 +76,7 @@ function Pulls({ entry, view, disabled, save, refresh, addRequest }: Props) {
   const nodes = (view.prNodes ?? []).filter(node => node.links.some(link => link.taskId === item.id));
   // The space view carries the same evidence. Reload when it moves.
   const signature = JSON.stringify([entry.delivery, nodes.map(node => [node.repoId, node.number, node.state,
-    node.checks, node.reviews, node.fresh, node.title, node.observedAt, node.lastKnown, node.links.find(link => link.taskId === item.id)?.condition])]);
+    node.checks, node.approvals, node.changesRequested, node.fresh, node.title, node.observedAt, node.lastKnown, node.links.find(link => link.taskId === item.id)?.condition])]);
   useEffect(() => {
     if (!task) return;
     const controller = new AbortController();
@@ -257,7 +258,7 @@ function Pulls({ entry, view, disabled, save, refresh, addRequest }: Props) {
         {(evidence?.title || node?.title) && <strong className="pull-title">{evidence?.title || node?.title}</strong>}
         {status && <div className="pull-results">
           <CiStatus value={status.checks} stale={!evidence?.fresh} />
-          <span className="pull-reviews">{status.reviews ?? 'Reviews unknown'}</span>
+          <ReviewStatus status={node?.fresh ? node : node?.lastKnown} />
         </div>}
         <small>{link.kind !== 'delivery' ? 'Tracking only' :
           link.condition === 'merge' && evidence?.outcome === 'waiting' ? evidence.reason :

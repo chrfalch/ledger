@@ -6,7 +6,7 @@ import type { FollowStore, Followed, Key, Ref } from './store.js';
 export const mergeFreshnessMs = 15 * 60 * 1000;
 export type PrSnapshot = {
   state: 'open' | 'draft' | 'closed' | 'merged' | 'unknown';
-  title?: string; author?: string; approvals?: Approval[]; checks?: string; reviews?: string; observedAt?: number;
+  title?: string; author?: string; approvals?: Approval[]; changesRequested?: string[]; checks?: string; reviews?: string; observedAt?: number;
   fresh: boolean; head?: string; base?: string;
   // The earliest planned read. Budget limits and outages can delay it.
   nextCheckAt?: number;
@@ -33,7 +33,8 @@ export function prSnapshot(record: Followed | undefined, now = Date.now()): PrSn
   const count = o.reviewStates?.length;
   return { ...info, state: o.state === 'open' && o.draft ? 'draft' : o.state, fresh: true,
     checks: o.checks, reviews: count === undefined ? undefined : count + (count === 1 ? ' review' : ' reviews'),
-    ...(o.approvals?.length && { approvals: o.approvals }),
+    ...(o.approvals && { approvals: o.approvals }),
+    ...(o.changesRequested && { changesRequested: o.changesRequested }),
     ...(o.failed && { failed: o.failed }), ...(feedback.length && { feedback }),
     ...((o.commentsDue || !o.feedback?.comments || !o.feedback.reviews) && { feedbackIncomplete: true as const }) };
 }

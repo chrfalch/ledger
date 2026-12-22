@@ -41,6 +41,9 @@
   overflow: hidden;
 }
 .pull-signals svg { width: 13px; height: 13px; vertical-align: -2px; margin-right: 4px; }
+span.approvers[data-changes] { color: var(--red); }
+/* The card is too narrow for the words and a name. Keep both readable. */
+.pull-signals .approvers[data-changes] { white-space: normal; padding-left: 17px; text-indent: -17px; }
 .approvers[data-team] svg { color: light-dark(#116329, #56d364); }
 .pull-tip-signals .approvers { white-space: normal; overflow-wrap: anywhere; }
 .tracking .react-flow__edge-path { stroke: var(--muted); stroke-dasharray: 2 5; }
