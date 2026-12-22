@@ -41,8 +41,11 @@ export type InlineRow = {
   title: string; link: string | null; completed: boolean; promoted: boolean; childId?: string;
 };
 export type RowPromotion = { row: InlineRow; child: Item };
-// GitHub accounts of this space's operator. Their comments are history, not news.
-export type SpaceLogins = { own?: string[] };
+// GitHub accounts. Comments by `own` are history, not news. PRs by either list
+// are internal to this space's rounds. Neither grants access to anything.
+export type SpaceLogins = { own?: string[]; internal?: string[] };
+export const isInternal = (space: Pick<Space, 'logins'> | undefined, author: string) =>
+  [...(space?.logins?.own ?? []), ...(space?.logins?.internal ?? [])].includes(author.toLowerCase());
 export type Space = { logins?: SpaceLogins; parentSpaceId?: string; repositories?: string[]; id: string; title: string; revision: number };
 export type Position = { x: number; y: number };
 export type Layout = { position: Position | null; folded: boolean; bookmarked: boolean };
@@ -238,9 +241,9 @@ function canonical(input: Command): Command {
 
 function parseLogins(input: unknown): SpaceLogins {
   if (!input || typeof input !== 'object' || Array.isArray(input) ||
-      Object.entries(input).some(([key, list]) => key !== 'own' || !Array.isArray(list) || list.length > 64 ||
+      Object.entries(input).some(([key, list]) => !['own', 'internal'].includes(key) || !Array.isArray(list) || list.length > 64 ||
         list.some(login => typeof login !== 'string' || !/^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,38})$/.test(login))))
-    throw Error('Invalid logins: expected up to 64 GitHub logins in own');
+    throw Error('Invalid logins: expected up to 64 GitHub logins in own or internal');
   return Object.fromEntries(Object.entries(input as Record<string, string[]>)
     .map(([key, list]) => [key, [...new Set(list.map(login => login.toLowerCase()))]]));
 }

@@ -1078,3 +1078,33 @@ test('an issue link finishes after its lookup resolved, however late the round r
   t.mock.timers.tick(20 * 60_000);
   assert.deepEqual((await f.run('link', waiting.token)).pendingLinks, []);
 });
+
+test('listed internal and own logins are internal in this space, whatever GitHub reports', async (t) => {
+  const f = setup(t);
+  f.observations.push({ ...f.observations[0], number: 3, author: 'Teammate' }, { ...f.observations[0], number: 4, author: 'me' },
+    { ...f.observations[0], number: 5, author: 'Teammate', kind: 'issue', head: undefined });
+  const numbers = async () => {
+    const round = await f.run();
+    await f.run('cancel', round.token);
+    return round.queue.map((i: { number: number }) => i.number).sort();
+  };
+  const preview = previewService(f.sources, f.discover, () => f.now);
+  const query = new URLSearchParams({ repo, since: String(f.now - 86400000) }).toString();
+  assert.equal((await preview(space, query)).excluded.internal, 0);
+  const { store } = f.sources;
+  const logins = (value: object, operation: string) => {
+    const { title, revision } = store.listSpaces().find((s) => s.id === space)!;
+    store.apply({ action: 'rename-space', operation, spaceId: space, title, revision, logins: value });
+  };
+  logins({ internal: ['TeamMate'] }, 'internal');
+  logins({ own: ['me'] }, 'own');
+  assert.deepEqual(store.listSpaces()[0].logins, { internal: ['teammate'], own: ['me'] });
+  assert.deepEqual(store.listSpaces()[0].repositories, [repo]);
+  // The cached GitHub read is shared. Only this space's view of it changes.
+  assert.equal((await preview(space, query)).excluded.internal, 2);
+  assert.deepEqual(await numbers(), [1, 2, 5]);
+  assert.throws(() => logins({ internal: ['not a login'] }, 'bad'), /Invalid logins/);
+  assert.throws(() => logins({ friends: [] }, 'other'), /Invalid logins/);
+  logins({ internal: [], own: [] }, 'clear');
+  assert.equal(store.listSpaces()[0].logins, undefined);
+});

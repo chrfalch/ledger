@@ -1,4 +1,5 @@
 import { withObserverState } from '../follow/observer-state.js';
+import { isInternal } from '../core/planning.js';
 import type { Sources } from '../server/changes.js';
 import { discoverWithBudget, type Discovery, type ReadOptions, type Scan } from './discovery.js';
 import { inventory } from './inventory.js';
@@ -82,17 +83,24 @@ export function previewService(sources: Sources, discover: Discover, clock = Dat
       list.push(link);
       links.set(id, list);
     }
+    // GitHub hides private memberships, so the space can name its colleagues.
+    // Leave the shared read and any saved scan as GitHub reported them.
+    const settings = sources.store.listSpaces().find((s) => s.id === space);
+    const classify = (item: Discovery['prs'][number]) =>
+      item.kind === 'pr' && isInternal(settings, item.author) ? { ...item, external: false } : item;
+    const prs = data.prs.map(classify);
+    const updated = (data.updated ?? []).map(classify);
     const excluded = {
-      draft: data.prs.filter((item) => item.draft).length,
-      internal: data.prs.filter((item) => !item.draft && item.external === false).length,
-      unknownAuthor: data.prs.filter((item) => !item.draft && item.external === null).length,
+      draft: prs.filter((item) => item.draft).length,
+      internal: prs.filter((item) => !item.draft && item.external === false).length,
+      unknownAuthor: prs.filter((item) => !item.draft && item.external === null).length,
     };
     // Only a shared round includes older, already tracked PRs with a new update.
     const updates = includeUpdates
-      ? (data.updated ?? []).filter((i) => links.get('pr:' + i.number)?.some((l) => !l.passive))
+      ? updated.filter((i) => links.get('pr:' + i.number)?.some((l) => !l.passive))
       : [];
     const targets = options?.refresh;
-    const queue = [...data.prs, ...(targets ? (data.updated ?? []) : updates), ...data.issues]
+    const queue = [...prs, ...(targets ? updated : updates), ...data.issues]
       .filter((item) =>
         targets
           ? targets.some((t) => t.kind === item.kind && t.number === item.number)

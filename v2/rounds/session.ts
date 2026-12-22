@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { preference } from '../preferences/store.js';
+import { isInternal } from '../core/planning.js';
 import type { Sources } from '../server/changes.js';
 import { github } from '../server/github.js';
 import { hasIssues } from '../follow/issues.js';
@@ -73,10 +74,10 @@ const trim = (i: Item) => {
   i.author = i.author.slice(0, 128);
   return i;
 };
-function retainArrivals(j: Journal) {
+function retainArrivals(j: Journal, internal: (author: string) => boolean) {
   const saved = (j.recovery ??= []);
   for (const i of j.scan?.rows ?? []) {
-    if (!i.open || (i.kind === 'pr' && (i.draft || !i.external || i.event.startsWith('updated-')))) continue;
+    if (!i.open || (i.kind === 'pr' && (i.draft || !i.external || internal(i.author) || i.event.startsWith('updated-')))) continue;
     if (!saved.some((s) => same(i, s))) saved.push({ kind: i.kind, number: i.number, carried: true });
   }
 }
@@ -113,6 +114,7 @@ export async function session(
   valid(operator && Number.isSafeInteger(offset) && offset >= 0 && (!offset || action === 'open'));
   const scope = JSON.stringify([operator, space, repo]);
   const log = store.roundLog();
+  const internal = (author: string) => isInternal(store.listSpaces().find((s) => s.id === space), author);
   const key = (id: string) => stableScope(operator, space, id);
   function attempt(round: Round, item: Item) {
     if (item.head)
@@ -486,7 +488,7 @@ export async function session(
           (!journal.repoId || !snapshot.repoId || journal.repoId === snapshot.repoId),
         'Round scope changed',
       );
-      if (journal.scan?.stopped) retainArrivals(journal);
+      if (journal.scan?.stopped) retainArrivals(journal, internal);
       if (snapshot.repoId && !journal.repoId) {
         const existing = store.roundCheckpoint(key(snapshot.repoId));
         if (existing) {
@@ -603,7 +605,7 @@ export async function session(
   return store.writeBatch(() => {
     const journal = read();
     if (action === 'cancel' && journal.scan && token && journal.token === token) {
-      retainArrivals(journal);
+      retainArrivals(journal, internal);
       delete journal.scan;
       delete journal.token;
       journal.last = randomUUID();

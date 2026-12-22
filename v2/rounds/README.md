@@ -30,6 +30,16 @@ unread mark until one waits for the operator. Workflow, Skip and Done also
 cover the earlier GitHub events of that PR at that head. See
 [what stays quiet](../follow/README.md#what-stays-quiet).
 
+GitHub reports a colleague with a private membership as an outside contributor.
+List such logins on the space as `logins.internal`. Their PRs, and those of
+`logins.own`, count as internal in that space's rounds. Issues are unaffected.
+Change the list between rounds. In an active round, a refreshed PR by a newly
+listed author can only be skipped, parked or carried. The list grants no access.
+
+```sh
+ledger-v2 --space canvas schema apply rename-space
+```
+
 A pending tracking link finishes on any later `link` once the host has looked
 up the PR or issue, even if that evidence has since aged.
 
