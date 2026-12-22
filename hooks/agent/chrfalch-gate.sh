@@ -16,13 +16,28 @@
 # let a second command run unseen.
 everywhere=false
 [ "${1:-}" = --everywhere ] && everywhere=true
-input=$(cat)
-command=$(printf '%s' "$input" | jq -r '.tool_input.command // ""')
-cwd=$(printf '%s' "$input" | jq -r '.cwd // ""')
+
+# The system's own tools come first: a version manager's shim for jq fails in a folder whose config
+# it does not trust. Git stays the caller's, since its settings decide where a push goes.
+caller_path=$PATH
+PATH=/usr/bin:/bin:$PATH
+git() { /usr/bin/env PATH="$caller_path" git "$@"; }
+
+# Without a working jq or grep nothing below can be trusted, and no output would let the command
+# run. This answer needs neither.
+unreadable() {
+  printf '%s\n' '{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask", "permissionDecisionReason": "The GitHub gate could not read this command, so it cannot tell whether it posts to GitHub. Approve only if it does not merge or post anything you have not checked."}}'
+  exit 0
+}
+
+input=$(cat) || unreadable
+command=$(printf '%s' "$input" | jq -er '.tool_input | .command // ""') || unreadable
+cwd=$(printf '%s' "$input" | jq -er '.cwd // ""') || unreadable
+printf 'x' | grep -qE 'x' || unreadable
 
 decide() {
   jq -n --arg d "$1" --arg r "$2" \
-    '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: $d, permissionDecisionReason: $r}}'
+    '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: $d, permissionDecisionReason: $r}}' || unreadable
   exit 0
 }
 

@@ -466,3 +466,31 @@ test('without --everywhere other folders and the T3 Code tools stay as they were
   const input = JSON.stringify({ tool_name: 'mcp__t3-code__pull_request_merge', tool_input: {}, cwd: feature });
   assert.equal(spawnSync(BASH, [GATE], { cwd: home, env, input, encoding: 'utf8' }).stdout, '');
 });
+
+// --- a gate that cannot read the command must not let it run ---
+
+const brokenTools = path.join(home, 'broken-tools');
+mkdirSync(brokenTools);
+for (const tool of ['jq', 'grep', 'sed', 'cat']) writeFileSync(path.join(brokenTools, tool), '#!/bin/sh\necho "config is not trusted" >&2\nexit 1\n', { mode: 0o755 });
+
+for (const flags of [[], ['--everywhere']]) {
+  const gate = (input: string, PATH = env.PATH): Decision => {
+    const result = spawnSync(BASH, [GATE, ...flags], { cwd: home, env: { ...env, PATH }, input, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout === '' ? 'none' : JSON.parse(result.stdout).hookSpecificOutput.permissionDecision;
+  };
+  const call = (command: string): string => JSON.stringify({ tool_name: 'Bash', tool_input: { command }, cwd: feature });
+  const label = flags[0] ?? 'no flag';
+
+  test(`${label}: broken tools first on PATH do not switch the gate off`, () => {
+    const PATH = `${brokenTools}:${env.PATH}`;
+    assert.equal(gate(call('gh pr merge 1'), PATH), 'deny');
+    assert.equal(gate(call('gh pr comment 1 --body x'), PATH), 'ask');
+    assert.equal(gate(call('git push'), PATH), 'none');
+    assert.equal(gate(call('ls'), PATH), 'none');
+  });
+
+  test(`${label}: input the gate cannot read asks`, () => {
+    for (const input of ['', 'not json', '{"tool_input": "gh pr', '[]']) assert.equal(gate(input), 'ask', input);
+  });
+}
