@@ -36,9 +36,9 @@ List such logins on the space as `logins.internal`. Their PRs, and those of
 Change the list between rounds. In an active round, a refreshed PR by a newly
 listed author can only be skipped, parked or carried. The list grants no access.
 
-On PR cards, a green check after the reviews means a team member's latest
-decision is an approval. A login on any space's list counts as a team member
-there too. Other people who approved are named without the check. Bots are left out.
+PR cards name everyone whose latest decision is an approval. The
+check is green once a team member approved and grey otherwise. A login on any
+space's list counts as a team member there. Bots are left out.
 
 ```sh
 ledger-v2 --space canvas schema apply rename-space

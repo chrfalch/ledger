@@ -81,9 +81,9 @@ try {
   assert.match(await first.innerText(), /Reviews · Requested/);
   assert.match(await first.innerText(), /@octo-author/);
   assert.match(await first.innerText(), /Approved · @team-mate, @visitor/);
-  assert.equal(await first.getByRole('img', { name: 'Approved by the team' }).count(), 1);
+  assert.equal(await first.locator('.approvers[data-team] svg').count(), 1);
   assert.match(await second.innerText(), /Approved · @visitor/);
-  assert.equal(await second.getByRole('img', { name: 'Approved by the team' }).count(), 0);
+  assert.equal(await second.locator('.approvers[data-team]').count(), 0);
   assert.equal(await second.locator('.pull-author').count(), 0);
   assert.match(await first.innerText(), /Checked ·/);
   assert.equal(await page.locator('.pull-condition').count(), 0);
