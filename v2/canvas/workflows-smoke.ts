@@ -361,6 +361,18 @@ try {
   assert.equal(store.view('canvas')!.entries.length, before + 1);
   await page.keyboard.press('Escape');
   await page.locator('.item-sheet').waitFor({state:'hidden'});
+  // The source and its run share a title. Each card must say which one it is.
+  const template = page.locator('.card.state-template');
+  assert.equal(await template.count(), 1);
+  assert.match(await template.innerText(), /Template/);
+  assert.doesNotMatch(await template.innerText(), /verified|\btask\b/);
+  assert.match(await page.locator('.card.state-skipped .card-run').innerText(), /Run · mini-m4 · \d+ \w+ \d{4}/);
+  await template.locator('.content').click();
+  await page.locator('.item-sheet').getByText(/Nothing here is waiting/).waitFor();
+  await page.getByRole('link', {name:/Workflow and runs/}).click();
+  await dialog.getByText('Runs · 1').waitFor();
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({state:'hidden'});
   await page.goto(url + '/#child');
   await page.waitForFunction(() => document.querySelector('header')?.textContent?.includes('Child'));
   await open();

@@ -76,7 +76,7 @@ export async function capture(view: SpaceView, tasks: string[], options: { phone
         ? { ...view, prNodes: [], issueNodes: [], entries: view.entries.map(e => ({ ...e, npmLinks: [] })) }
         : view});
       if (path === '/api/preferences/' + view.space.id)
-        return route.fulfill({json:{stateVersion:3, states, collapsed:false}});
+        return route.fulfill({json:{stateVersion:4, states, collapsed:false}});
       return route.fulfill({status:404, json:{}});
     });
     await page.goto(origin + '/#' + view.space.id);

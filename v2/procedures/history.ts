@@ -292,13 +292,11 @@ export class RunIndex {
       run.subject = { repoId: row.repoId, number: row.num, trackingTaskId: row.tracking ?? undefined };
     return run;
   }
-  groups(operator: string, space: string) {
+  roots(operator: string, space: string) {
     if (!this.exists()) return [];
     return (
       this.db
-        .prepare(
-          'SELECT * FROM run_summary WHERE operator=? AND space=? AND tracking IS NOT NULL ORDER BY seq DESC',
-        )
+        .prepare('SELECT * FROM run_summary WHERE operator=? AND space=? ORDER BY seq DESC')
         .all(operator, space) as Row[]
     ).map(summary);
   }

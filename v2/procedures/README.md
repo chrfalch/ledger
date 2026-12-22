@@ -6,6 +6,11 @@ run gets a fresh root, descendants, checklist state and internal dependencies
 in the selected space. Run history and the saved version survive subsequent
 edits. See [LLP 0020](../../llp/0020-repeatable-tasks.decision.md).
 
+On the board, a source with no recorded work is labelled **Template** and
+starts folded. It has its own entry in the state filter. A run shows its
+machine or PR and its start date. **Workflow and runs** in a source task's
+details opens the saved workflow with its run history.
+
 ## Find the right version
 
 Open **More options → Workflows** and choose a definition. Arrows point

@@ -1,10 +1,10 @@
 // View settings belong to one browser and space. Shared task placements stay
 // in the planning log and are never accepted through this channel.
 export type FilterLayout = [id: string, x: number, y: number][];
-export const cardStates = ['idea', 'planned', 'working', 'review', 'waiting', 'blocked', 'deferred', 'verified', 'skipped', 'archived', 'abandoned'] as const;
+export const cardStates = ['idea', 'template', 'planned', 'working', 'review', 'waiting', 'blocked', 'deferred', 'verified', 'skipped', 'archived', 'abandoned'] as const;
 export const defaultStates = cardStates.filter(state => state !== 'archived' && state !== 'abandoned');
 export type Preferences = {
-  stateVersion?: 2 | 3;
+  stateVersion?: 2 | 3 | 4;
   flow?: boolean;
   flowCamera?: Preferences['camera'];
   filterLayout?: FilterLayout;
@@ -21,7 +21,7 @@ export function validPreferences(value: unknown): value is Preferences {
       Object.keys(value).some(key => !['stateVersion', 'flow', 'flowCamera', 'filterLayout', 'camera', 'states', 'collapsed', 'related', 'selected', 'panel'].includes(key))) return false;
   const { filterLayout, camera, flow, flowCamera, states, collapsed, related, selected, panel } = value as Preferences;
   const known: readonly string[] = cardStates;
-  if ('stateVersion' in value && value.stateVersion !== 2 && value.stateVersion !== 3) return false;
+  if ('stateVersion' in value && ![2, 3, 4].some(version => version === value.stateVersion)) return false;
   return typeof collapsed === 'boolean' && Array.isArray(states) && states.every(s => known.includes(s))
     && (filterLayout === undefined || (Array.isArray(filterLayout)
       && states.length < known.length && filterLayout.every(point => Array.isArray(point) && point.length === 3

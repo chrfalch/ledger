@@ -57,6 +57,9 @@ export type Dependency = DependencyEdge & { revision: number; removed?: never };
 export type RemovedDependency = DependencyEdge & { revision: number; removed: true };
 type SpaceEntry = {
   repeatableId?: string;
+  // Display only. A saved workflow's source tree with no work recorded on it.
+  template?: 'root' | 'step';
+  run?: { startedAt: string; machine?: string; repo?: string; number?: number };
   reviewSubject?: {trackingTaskId:string; runId:string; head:string; terminal:boolean; superseded:boolean};
   workflowRun?: boolean;
   stepState?: StepState;
@@ -69,7 +72,7 @@ type SpaceEntry = {
   delivery?: Delivery;
   npmLinks?: NpmEvidence[];
   foldedDelivery?: { stage?: Update['stage'] | 'Skipped'; ready?: boolean };
-  childrenProgress?: { ready?: boolean; verified: number; skipped?: number; total: number; incomplete?: boolean; inherited?: Update['stage'] | 'Skipped' };
+  childrenProgress?: { templates?: number; ready?: boolean; verified: number; skipped?: number; total: number; incomplete?: boolean; inherited?: Update['stage'] | 'Skipped' };
   item: Item;
   placement: Placement;
   rows?: InlineRow[];

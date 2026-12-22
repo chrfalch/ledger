@@ -153,11 +153,9 @@ function App() {
         preferences.current = saved === undefined || !nextSpace ? null : { space: nextSpace, value };
         // Extend prior defaults while preserving explicitly narrowed filters.
         const states = new Set(value.states);
-        if (saved && saved.stateVersion !== 3 && defaultStates.every(s =>
-          s === 'skipped' || (!saved.stateVersion && s === 'waiting') || states.has(s))) {
-          states.add('skipped');
-          if (!saved.stateVersion) states.add('waiting');
-        }
+        const added: Partial<Record<StateFilter[number], number>> = { waiting: 2, skipped: 3, template: 4 };
+        const newer = saved ? defaultStates.filter(s => (added[s] ?? 0) > (saved.stateVersion ?? 1)) : [];
+        if (defaultStates.every(s => newer.includes(s) || states.has(s))) newer.forEach(s => states.add(s));
         setFilter(cardStates.filter(s => states.has(s)));
         setRelated(snapshot.view?.entries.find(e => e.item.id === value.related)?.item.id);
         // Only resume on entry. Following history back to the bare current
@@ -225,7 +223,7 @@ function App() {
     const old = active.value;
     const changedGraph = old.related !== related || old.states.join() !== filter.join();
     if (!changedGraph && old.panel === drawer && old.selected === detailId) return;
-    active.value = { ...old, stateVersion: 3, collapsed: old.collapsed, states: [...filter], related, selected: detailId, panel: drawer,
+    active.value = { ...old, stateVersion: 4, collapsed: old.collapsed, states: [...filter], related, selected: detailId, panel: drawer,
       filterLayout: changedGraph ? undefined : old.filterLayout,
       flowCamera: old.related !== related ? undefined : old.flowCamera };
     savePreferences(active.space, active.value);
@@ -272,7 +270,7 @@ function App() {
               const linkedApproval = panel.approval && panel.id === entry.item.id;
               return { ...entry, ...(linkedApproval && {stepState: recent?.stepState}), npmLinks: recent?.npmLinks, delivery: recent?.delivery, foldedDelivery: recent?.foldedDelivery,
                 deliverySteps: recent?.deliverySteps, completion: recent?.completion, childrenProgress: recent?.childrenProgress,
-                updates: recent?.updates, reviewSubject: recent?.reviewSubject };
+                updates: recent?.updates, reviewSubject: recent?.reviewSubject, template: recent?.template, run: recent?.run };
             });
             return { ...current, view: { ...current.view, entries, workers: observed.workers, prNodes: observed.prNodes, issueNodes: observed.issueNodes } };
           });

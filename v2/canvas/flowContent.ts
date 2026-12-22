@@ -41,6 +41,19 @@ export function cardRepository({ item }: CardBox['entry']) {
   return item.kind === 'task' ? item.description?.repository : undefined;
 }
 
+// Identify a run by what it was started for. Titles are often identical.
+export function runLabel({ run }: CardBox['entry'], time = false) {
+  if (!run) return;
+  const date = new Date(run.startedAt).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric',
+    ...(time && { hour: '2-digit', minute: '2-digit' }) });
+  const subject = run.machine ?? (run.repo && run.repo + '#' + run.number);
+  return ['Run', subject, date].filter(Boolean).join(' · ');
+}
+
+// Two optional lines above the state. Reserve the same height the card styles use.
+export const labelHeight = (entry: CardBox['entry'], group = false) =>
+  (!group && cardRepository(entry) ? 22 : 0) + (entry.run ? 22 : 0);
+
 export function flowSummary({ item, updates, completion, stepState }: CardBox['entry']) {
   if (item.kind !== 'task') return '';
   if (stepState && stepState.status !== 'ready') return stepState.reason;

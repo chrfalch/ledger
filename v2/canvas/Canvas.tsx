@@ -20,7 +20,7 @@ import type { FixtureCommand } from '../server/commands.js';
 import { update, uuid } from './api';
 import { expandedHeight, layout } from './layout';
 import { LlpLink } from './Llp';
-import { cardLlps, cardRepository, externalId, externalNodes, flowLayout, flowSummary } from './flow';
+import { cardLlps, cardRepository, externalId, externalNodes, flowLayout, flowSummary, runLabel } from './flow';
 import { installTouchNavigation } from './touch-navigation';
 import { useAttention } from './attention';
 import { Icon } from './icons';
@@ -40,6 +40,7 @@ export type StateFilter = readonly CardState[];
 
 export function cardState(entry: Entry): CardState {
   if (entry.item.kind === 'idea') return 'idea';
+  if (entry.template) return 'template';
   const stage = displayStage(entry);
   return stage === 'Skipped' ? 'skipped' : stage ? stageState[stage] : 'planned';
 }
@@ -92,20 +93,25 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
   const references = folded ? undefined : cardLlps(data);
   const repository = !data.group && cardRepository(data);
   const summary = !folded && !data.group && flowSummary(data);
-  const reason = data.stepState && data.stepState.status !== 'ready'
+  const run = runLabel(data);
+  const reason = data.template ? undefined : data.stepState && data.stepState.status !== 'ready'
     ? {text:data.stepState.reason,short:data.stepState.reason, delivery:undefined}
     : data.reason;
   const progress = data.childrenProgress;
   // A visible child carries the badge. The parent only counts it.
   const rollup = data.group && (!data.stepState || data.stepState.status === 'ready') && !reason?.delivery ? data.rollup : undefined;
-  const stage = displayStage(data);
+  const stage = data.template ? undefined : displayStage(data);
   // The activity line already separates active runs, working and waiting children.
   const suffix = stage === 'Waiting' || stage === 'Working' ? undefined : rollup;
-  const count = progress && (progress.skipped
-    ? `${progress.verified} verified · ${progress.skipped} skipped · ${progress.total} total`
+  const templates = progress?.templates && progress.templates + (progress.templates === 1 ? ' template' : ' templates');
+  const count = progress && (data.template
+    ? progress.total + (progress.total === 1 ? ' step' : ' steps')
+    : templates && !progress.total ? templates
+    : progress.skipped
+    ? `${progress.verified} verified · ${progress.skipped} skipped · ${progress.total} total${templates ? ' · ' + templates : ''}`
     : data.group
-    ? `${progress.verified} of ${progress.total} verified${suffix ? ' · ' + suffix : ''}`
-    : `${progress.verified}/${progress.total} verified`);
+    ? `${progress.verified} of ${progress.total} verified${suffix ? ' · ' + suffix : ''}${templates ? ' · ' + templates : ''}`
+    : `${progress.verified}/${progress.total} verified${templates ? ' · ' + templates : ''}`);
   const label = data.stepState?.status === 'pending' ? 'Decision pending' :
     data.stepState?.status === 'ready' && !stage ? 'Step ready' : stateLabel(data);
   const report = data.updates?.[0];
@@ -124,10 +130,12 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
   const bookmark = bookmarked ? 'Remove bookmark' : 'Bookmark';
   const foldLabel = folded ? 'Unfold' : 'Fold';
   const prereqNames = data.dependencyIds?.map(depId => data.titles.get(depId) ?? depId).join(', ');
+  const templateName = data.template && stateLabel(data);
   const summaryParts = [
     item.title,
-    latest ? `${label} (${latest.agent})` : item.kind === 'idea' ? 'Idea' : 'Task',
+    latest ? `${label} (${latest.agent})` : item.kind === 'idea' ? 'Idea' : templateName ?? 'Task',
   ];
+  if (run) summaryParts.push(run);
   if (repository) summaryParts.push(repository);
   if (reason) summaryParts.push(reason.text);
   if (count) summaryParts.push(count);
@@ -168,7 +176,10 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
         aria-description={item.kind === 'task' ? 'Shift-click to toggle agent selection' : undefined}
         onClick={event => (multiple || event.shiftKey) && item.kind === 'task' ? toggle() : open(item.id)}
         title={latest ? `${item.title}\n${label} · ${latest.agent}: ${latest.note}` : item.title}>
-        <strong>{data.repeatableId && <span title="Repeatable task" aria-label="Repeatable task">↻ </span>}{item.title}</strong>
+        <strong>{data.repeatableId && !data.template && <span title="Repeatable task" aria-label="Repeatable task">↻ </span>}{item.title}</strong>
+        {run && <span className="card-repository card-run" title={runLabel(data, true)}>
+          <Icon name="workflow" /><span>{run}</span>
+        </span>}
         {repository && <span className="card-repository" title={repository}>
           <Icon name="repository" /><span>{repository}</span>
         </span>}
@@ -183,7 +194,11 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
           {latest && !rollup && <span className={'chip report ' + latest.stage} title={`${label} · ${latest.agent}: ${latest.note}`}>
             <span className="chip-text">{label}{!folded && !derived && !actor && ' · ' + latest.agent}</span>
           </span>}
-          {!latest && !folded && <span className="chip kind"><Icon name={item.kind} />{item.kind}</span>}
+          {templateName && <span className="chip kind" title={data.template === 'root'
+            ? 'Saved as a workflow. Each run gets its own card. Nothing here is waiting to be done.'
+            : 'Copied into each run of this workflow. Nothing here is waiting to be done.'}>
+            <Icon name="workflow" />{templateName}</span>}
+          {!latest && !folded && !templateName && <span className="chip kind"><Icon name={item.kind} />{item.kind}</span>}
           {data.group && reason && !rollup && <span className="card-reason" title={reason.text}>{reason.short}</span>}
           {progress && <span className="progress child-progress" title={count}>
             {count}

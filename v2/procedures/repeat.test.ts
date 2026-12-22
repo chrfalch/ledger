@@ -81,6 +81,57 @@ test('run edits preserve inputs and original source, reject stale updates and bo
   );
 });
 
+test('an untouched source is a template, recorded work and runs are not', (t) => {
+  const { store, confirm, start, taskId, id } = fixture(t);
+  const run = confirm(start).run;
+  const child = snapshot(store, 'home', taskId).children![0].key;
+  const read = (operator = 'me') => {
+    const view = store.canvasSnapshot('home', () => [])!;
+    markRepeatable(store, operator, view);
+    return new Map(view.entries.map((e) => [e.item.id, e]));
+  };
+  const place = (folded: boolean) => {
+    const { revision } = store.getPlacement('home', taskId)!;
+    store.apply({ action: 'update-placement', operation: 'fold-' + revision, spaceId: 'home', itemId: taskId,
+      revision, position: null, bookmarked: false, folded });
+  };
+  let view = read();
+  assert.equal(view.get(taskId)!.template, 'root');
+  assert.equal(view.get(child)!.template, 'step');
+  assert.equal(view.get(taskId)!.placement.folded, true);
+  assert.equal(store.getPlacement('home', taskId)!.revision, 1);
+  assert.equal(view.get(run.taskId)!.template, undefined);
+  assert.equal(view.get(run.taskId)!.placement.folded, false);
+  assert.deepEqual(view.get(run.taskId)!.run, {
+    machine: 'Laptop', startedAt: new Date(run.startedAt).toISOString(),
+  });
+  assert.ok([...read('someone').values()].every((e) => !e.template && !e.run && !e.placement.folded));
+  // Unfolding is a choice. It must survive the next read.
+  place(false);
+  assert.equal(read().get(taskId)!.placement.folded, false);
+  assert.equal(read().get(taskId)!.template, 'root');
+  // Work reported under a folded branch still counts as work.
+  place(true);
+  store.report({ spaceId: 'home', itemId: child, revision: 0, agent: 'Test', stage: 'Verified', note: 'Done' });
+  view = read();
+  assert.equal(view.get(taskId)!.template, undefined);
+  assert.equal(view.get(taskId)!.repeatableId, id);
+});
+
+test('a parent leaves templates out of its count without completing', (t) => {
+  const { store, confirm } = fixture(t);
+  const parent = instantiate(store, 'home', { key: 'p', title: 'Upkeep', children: [
+    { key: 'a', title: 'Procedure' }, { key: 'b', title: 'Work' }] }, 'parent');
+  const [procedure, work] = snapshot(store, 'home', parent).children!.map((c) => c.key);
+  confirm({ action: 'save', taskId: procedure });
+  store.report({ spaceId: 'home', itemId: work, revision: 0, agent: 'Test', stage: 'Verified', note: 'Done' });
+  const view = store.canvasSnapshot('home', () => [])!;
+  markRepeatable(store, 'me', view);
+  const entry = view.entries.find((e) => e.item.id === parent)!;
+  assert.deepEqual([entry.childrenProgress!.verified, entry.childrenProgress!.total, entry.childrenProgress!.templates], [1, 1, 1]);
+  assert.notEqual(entry.completion?.stage, 'Verified');
+});
+
 test('discovery follows ancestry and operator, local history survives moving away', (t) => {
   const { store, call, id, confirm, start } = fixture(t);
   for (const [space, operator] of [

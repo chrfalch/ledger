@@ -1,6 +1,6 @@
 import type { Target } from '../core/delivery-order.js';
 import type { DisplayGraph, DisplayNode } from './displayGraph.js';
-import { cardLlps, cardRepository, deliveryRole, externalHeight, externalId, flowSummary, pullSize, type ExternalNode } from './flowContent.js';
+import { cardLlps, deliveryRole, externalHeight, externalId, flowSummary, labelHeight, pullSize, type ExternalNode } from './flowContent.js';
 import { historyHeight } from './reviewGroups.js';
 import { structure, type CardBox } from './groups.js';
 import { checklistHeight, width } from './layout.js';
@@ -33,11 +33,11 @@ export function projectGraph(cards: CardBox[], external: ExternalNode[],
     const references = (cardLlps(entry)?.length ? 32 : 0) + historyHeight(entry);
     const group = groups.has(id);
     const top = header(id);
-    const h = height === 52 ? 76 + (cardRepository(entry) ? 22 : 0) : kind === 'idea' ? height : 94 + references +
-      (cardRepository(entry) ? 22 : 0) + (flowSummary(entry) ? 54 : 0) + checklistHeight(top.rows);
+    const h = height === 52 ? 76 + labelHeight(entry) : kind === 'idea' ? height : 94 + references +
+      labelHeight(entry) + (flowSummary(entry) ? 54 : 0) + checklistHeight(top.rows);
     nodes.push({ id, parentId: owner.get(id), kind: group ? 'group' : kind,
       width: group ? 360 : width, height: h,
-      ...(group && { headerHeight: top.height + 40 + references }), compact: height === 52 });
+      ...(group && { headerHeight: top.height + 40 + references + labelHeight(entry, true) }), compact: height === 52 });
   }
   const tasks = new Map(nodes.map(node => [node.id, node]));
   for (const node of nodes) if (node.parentId) node.row = order.get(node.id);

@@ -22,6 +22,7 @@ import { visibleTaskIds } from '../core/visibility.js';
 import { loadHistory, newItem, uuid, type ItemHistoryEntry } from './api';
 import { Icon } from './icons';
 import { cardState } from './Canvas';
+import { runLabel } from './flow';
 import { displayStage, usesChildProgress } from '../core/parent-progress.js';
 
 export type Panel = { type: 'add'; kind?: Item['kind'] }
@@ -210,7 +211,7 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
   const [addRequest, setAddRequest] = useState(0);
   const trail = panel.type === 'details' ? panel.trail ?? [] : [];
   const previous = view?.entries.find(e => e.item.id === trail.at(-1));
-  const reason = details && entry && view ? taskReason(entry, new Map(view.entries.map(e => [e.item.id, e]))) : undefined;
+  const reason = details && entry && view && !entry.template ? taskReason(entry, new Map(view.entries.map(e => [e.item.id, e]))) : undefined;
   const latest = entry?.updates?.[0];
   const handoff = latest?.stage === 'Review';
   const showReportedAt = !handoff || (latest.review && latest.review.since !== latest.at);
@@ -266,7 +267,7 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
   }, [more]);
   const [sharing, setSharing] = useState(false);
   const copyForT3 = useCopyForT3(space?.id, item);
-  const stage = details ? displayStage(entry!) : undefined;
+  const stage = details && !entry!.template ? displayStage(entry!) : undefined;
   const label = details ? stateLabel(entry!) : undefined;
   const heading = {
     row: row ? 'Edit subtask' : 'Add subtask',
@@ -347,7 +348,8 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
               onClick={() => navigate(parentEntry.item.id)}>
               <Icon name="branch" /><span>{parentEntry.item.title}</span>
             </button> : <span className="kind"><Icon name={item!.kind} />{item!.kind}</span>}
-            {entry?.repeatableId && <span className="kind">↻ Repeatable</span>}
+            {entry?.repeatableId && <a className="kind" href={'#' + space?.id + '?workflow=' + entry.repeatableId}
+              title="Open the saved workflow and its runs">↻ Workflow and runs</a>}
             </div>
             <div className="task-title-row">
               <h2 id="heading" className={draftTitle !== undefined ? 'sr-only' : undefined}>{item!.title}</h2>
@@ -373,7 +375,8 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
             aria-label={item!.kind === 'task' ? 'Task actions' : 'Idea actions'}>
             {stage ? <span className={'chip report ' + stage} title={'State · ' + label}>
               <span className="chip-text">{label}</span>
-            </span> : item!.kind === 'task' && <span className="chip" title="State · Planned">Planned</span>}
+            </span> : item!.kind === 'task' && <span className="chip" title={'State · ' + (entry!.template ? 'Template' : 'Planned')}>
+              {entry!.template ? <><Icon name="workflow" />Template</> : 'Planned'}</span>}
             {item!.kind === 'task' ? <button type="button" aria-label="Focus on related tasks"
               title="Focus on related tasks" disabled={disabled} onClick={() => { if (canLeaveTask()) showRelated(item!.id); }}>
               <Icon name="branch" />Focus
@@ -442,7 +445,11 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
           space={space.id} task={item.id} shownDelivery={reason?.delivery} automatic={explicit} entries={view!.entries}
           visit={navigate} />}
         {details && entry && <ReviewHandoff entry={entry} />}
-        {details && entry && <div className="task-now">
+        {details && entry?.template && <div className="task-now">
+          <p>Template · Nothing here is waiting to be done. Each run of the workflow gets its own card.</p>
+        </div>}
+        {details && entry && !entry.template && <div className="task-now">
+          {entry.run && <p>{runLabel(entry, true)}</p>}
           {usesChildProgress(entry) && (!reason || entry.childrenProgress?.incomplete) && <p>From children · {label}{entry.childrenProgress?.incomplete && ' · Some paths are unavailable in this space'}</p>}
           {item.kind === 'task' && visible && (latest ? <>
             <p>{entry.completion && latest.stage !== label && <>Last report · {latest.stage} · </>}Reported by <b>{latest.agent}</b>{showReportedAt

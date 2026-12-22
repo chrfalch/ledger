@@ -47,7 +47,7 @@ export function markRepeatable(store: PlanningStore, operator: string, view: Spa
   const roots = new Map(
     store
       .runIndex()
-      .groups(operator, view.space.id)
+      .roots(operator, view.space.id)
       .map((r) => [r.taskId, r]),
   );
   const sources = store.workflowSources(operator, view.space.id);
@@ -57,8 +57,50 @@ export function markRepeatable(store: PlanningStore, operator: string, view: Spa
       const { trackingTaskId, runId, head, terminal, superseded } = review;
       entry.reviewSubject = { trackingTaskId, runId, head, terminal, superseded };
     }
+    if (review) {
+      const { startedAt, machine, repo, number } = review;
+      entry.run = { startedAt, ...(machine && { machine }), ...(repo && { repo, number }) };
+    }
     const id = sources.get(entry.item.id);
     if (id) entry.repeatableId = id;
+  }
+  markTemplates(store, view);
+}
+
+type Entry = SpaceView['entries'][number];
+const recorded = (e: Entry) =>
+  !!e.updates?.length ||
+  !!e.rows?.some((row) => !row.promoted && row.completed) ||
+  !!e.delivery?.requirements.length ||
+  !!e.npmLinks?.length;
+
+// A source stays ordinary work once anything is recorded on it. Until then the
+// board shows it as the template. Reports, completion and settlement never read this.
+// @ref LLP 0020#templates-and-runs-on-the-board
+function markTemplates(store: PlanningStore, view: SpaceView) {
+  const roots = view.entries.filter((e) => e.repeatableId && !e.run && !e.workflowRun);
+  if (!roots.length) return;
+  // A folded branch hides its reports from the canvas view. Check the whole tree.
+  const all = new Map(
+    store.workflowEntries(view.space.id, roots.map((e) => e.item.id)).map((e) => [e.item.id, e]),
+  );
+  const shown = new Map(view.entries.map((e) => [e.item.id, e]));
+  for (const root of roots) {
+    const tree = new Set([root.item.id]);
+    for (const id of tree)
+      for (const row of all.get(id)?.rows ?? []) if (row.childId) tree.add(row.childId);
+    if ([...tree].some((id) => !all.has(id) || recorded(all.get(id)!))) continue;
+    for (const id of tree) shown.get(id)!.template ??= 'step';
+    root.template = 'root';
+    // Start folded until the operator first changes this card.
+    if (root.placement.revision === 1) root.placement.folded = true;
+  }
+  for (const entry of view.entries) {
+    if (!entry.childrenProgress || entry.template) continue;
+    const templates = entry.rows?.filter((row) => row.childId && shown.get(row.childId)?.template).length;
+    if (!templates) continue;
+    entry.childrenProgress.templates = templates;
+    entry.childrenProgress.total -= templates;
   }
 }
 

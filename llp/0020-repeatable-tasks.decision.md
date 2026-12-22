@@ -238,6 +238,25 @@ can be removed. Avoid repeating a dismissed suggestion without new evidence.
 [LLP 0021](0021-on-call-rounds.plan.md) proposes a scoped resume check for
 SDK reviews, durable round history and bounded evidence reads. Workflows with neither a reviewer binding nor a sole machine input start fresh. Direct reviewer starts share the round guard. A review may span several rounds.
 
+## Templates and runs on the board
+
+The source of a saved workflow and a finished run share a title. The source
+then looks like abandoned work beside its own result. Label both from
+recorded data and leave titles, reports and history alone.
+
+- A source with nothing recorded on its tree is shown as **Template** with a
+  step count. A report, a ticked checklist row or a delivery link anywhere in
+  the tree makes it ordinary work again, with its usual state and progress.
+- Template is its own choice in the state filter, never part of Planned. A
+  parent's visible count leaves templates out and names them separately.
+- This is display only. A parent holding a template still cannot verify
+  automatically. Definitions are private to one operator and completion is a
+  shared record, so [LLP 0017](0017-automatic-completion.decision.md) stands.
+- A template starts folded until the operator first changes that card's
+  placement. Any later fold or unfold is kept.
+- A run shows its machine or PR and its start date, read from the run index.
+  Existing runs need no rewrite.
+
 ## Link to a definition
 
 `#SPACE?workflow=ID` opens one saved definition in the space it names. It
