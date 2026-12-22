@@ -9,8 +9,10 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 const hash = (text) => createHash('sha256').update(text).digest('hex');
 const stat = (path) => fs.lstatSync(path, { throwIfNoEntry: false });
 const marker = 'ledger-operator-preferences';
-const section =
-  /<!-- ledger-operator-preferences v1 (new|existing) (0|1) ([a-f0-9]{64}) -->\n([\s\S]*?)\n<!-- \/ledger-operator-preferences -->\n/;
+const section = (name) =>
+  new RegExp(
+    '<!-- ' + name + ' v1 (new|existing) (0|1) ([a-f0-9]{64}) -->\\n([\\s\\S]*?)\\n<!-- /' + name + ' -->\\n',
+  );
 
 function checkDirectory(path) {
   const parent = dirname(path);
@@ -19,7 +21,7 @@ function checkDirectory(path) {
   if (info && !info.isDirectory()) throw Error('Unexpected provider directory or symlink at ' + path);
 }
 
-function read(path) {
+export function read(path) {
   checkDirectory(dirname(path));
   const info = stat(path);
   if (!info) return { path, text: null, mode: 0o600 };
@@ -37,12 +39,12 @@ function read(path) {
   return { path, text, mode: info.mode & 0o777 };
 }
 
-function change({ path, text }, block) {
+export function change({ path, text }, block, marker) {
   let prefix = text ?? '',
     suffix = '',
     origin = text === null ? 'new' : 'existing';
   if (prefix.includes(marker)) {
-    const found = section.exec(prefix);
+    const found = section(marker).exec(prefix);
     if (
       !found ||
       hash(found[2] + found[1] + found[4]) !== found[3] ||
@@ -116,7 +118,7 @@ function plan(home, env, block) {
     read(join(gemini, 'AGENTS.md')),
   ];
   const edits = files.map((before, i) => {
-    const next = change(before, block);
+    const next = change(before, block, marker);
     const action =
       next === before.text ? 'unchanged' : next === null ? 'remove' : before.text === null ? 'create' : 'update';
     return {
@@ -136,7 +138,7 @@ export function preview(home, env, block) {
 // Atomic per file, with compensating writes on ordinary failures. Requires
 // trusted local directories. No lock against unrelated processes, no crash
 // transaction across homes. Re-preview after interruptions or partial rollout.
-function replace(before, text, created, outputMode = before.mode) {
+export function replace(before, text, created, outputMode = before.mode) {
   const { path, mode } = before;
   const parent = dirname(path);
   checkDirectory(parent);

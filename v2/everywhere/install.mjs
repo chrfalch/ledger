@@ -4,13 +4,15 @@ import { chmodSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSyn
   realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
-const version = '0.43.0';
+const version = '0.44.0';
 const legacy = ['install.mjs', 'client.mjs', 'skill/SKILL.md'];
 const previousFiles = [...legacy, 'spaces.mjs'];
 const beforeSubscriptions = [...previousFiles, 'rules.mjs', 'distribute.mjs'];
 const beforeMachine = [...beforeSubscriptions, 'subscriptions.mjs'];
-const files = [...beforeMachine, 'machine.mjs'];
+const beforeAgentRules = [...beforeMachine, 'machine.mjs'];
+const files = [...beforeAgentRules, 'agent-rules.mjs'];
 const root = join(realpathSync(homedir()), '.local/share/ledger-everywhere');
 const current = join(root, 'current');
 const links = [
@@ -32,7 +34,8 @@ function readRelease(path) {
   config(data.origin, data.space);
   for (const name of (/^0\.[1-5]\.0$/.test(data.version) ? legacy : /^0\.(?:[6-9]|1[0-6])\./.test(data.version) ? previousFiles :
     /^0\.(?:1[7-9]|2\d|3[0-5])\./.test(data.version) ? beforeSubscriptions :
-    /^0\.(?:3[6-9]|4[0-2])\./.test(data.version) ? beforeMachine : files)) {
+    /^0\.(?:3[6-9]|4[0-2])\./.test(data.version) ? beforeMachine :
+    /^0\.43\./.test(data.version) ? beforeAgentRules : files)) {
     const file = join(path, name);
     if (!stat(file)?.isFile() || hash(file) !== data.hashes[name]) throw Error('Release mismatch in ' + name);
   }
@@ -51,16 +54,26 @@ function activate(path) {
   try { renameSync(temp, current); }
   finally { if (stat(temp)) unlinkSync(temp); }
 }
-function install(args) {
+// The rule tells agents to report progress, which only this profile can do.
+async function syncAgentRules(release, data) {
+  const wanted = Boolean(data?.allSpaces && data.agentRules);
+  // A restored release puts its own wording back.
+  const from = wanted ? release : import.meta.dirname;
+  const { sync } = await import(pathToFileURL(join(from, 'agent-rules.mjs')).href);
+  return sync(realpathSync(homedir()), wanted);
+}
+async function install(args) {
+  const agentRules = !args.includes('--no-agent-rules');
+  args = args.filter(arg => arg !== '--no-agent-rules');
   const rollback = args.length === 1 && args[0] === '--rollback';
   const planning = args.length === 5 && args[4] === '--planning';
   const canvasControl = args.length === 5 && args[4] === '--canvas-control';
   const allSpaces = args.length === 5 && args[4] === '--all-spaces-planning';
   if (planning || canvasControl || allSpaces) args = args.slice(0, 4);
   if (!rollback && (args.length !== 4 || args[0] !== '--url' || args[2] !== '--space')) {
-    throw Error('Usage: node install.mjs --url https://HOST.TAILNET.ts.net:8444 --space ID [--canvas-control | --planning | --all-spaces-planning] | --rollback');
+    throw Error('Usage: node install.mjs --url https://HOST.TAILNET.ts.net:8444 --space ID [--canvas-control | --planning | --all-spaces-planning [--no-agent-rules]] | --rollback');
   }
-  const settings = rollback ? null : { ...config(args[1], args[3]), planning, canvasControl, allSpaces };
+  const settings = rollback ? null : { ...config(args[1], args[3]), planning, canvasControl, allSpaces, agentRules };
   const hashes = Object.fromEntries(files.map(name => [name, hash(join(import.meta.dirname, name))]));
   mkdirSync(root, { recursive: true, mode: 0o700 });
   const lock = join(root, 'install.lock');
@@ -74,15 +87,17 @@ function install(args) {
       if (!old.previous) {
         for (const [path] of links) unlinkSync(path);
         unlinkSync(current);
-        return { active: false, retained: prior };
+        return { active: false, retained: prior, agentRules: await syncAgentRules() };
       }
       const previous = readRelease(old.previous);
       activate(old.previous);
-      return { active: true, version: previous.version, release: old.previous };
+      return { active: true, version: previous.version, release: old.previous,
+        agentRules: await syncAgentRules(old.previous, previous) };
     }
     if (old && old.origin === settings.origin && old.space === settings.space && !!old.planning === planning &&
-        !!old.canvasControl === canvasControl && !!old.allSpaces === allSpaces &&
-        files.every(name => old.hashes[name] === hashes[name])) return { version, unchanged: true, release: prior };
+        !!old.canvasControl === canvasControl && !!old.allSpaces === allSpaces && old.agentRules === agentRules &&
+        files.every(name => old.hashes[name] === hashes[name])) return {
+          version, unchanged: true, release: prior, agentRules: await syncAgentRules(prior, old) };
     const path = mkdtempSync(join(root, 'release-'));
     const created = [];
     try {
@@ -104,7 +119,7 @@ function install(args) {
       rmSync(path, { recursive: true });
       throw error;
     }
-    return { version, ...settings, release: path };
+    return { version, ...settings, release: path, agentRules: await syncAgentRules(path, settings) };
   } finally { rmSync(lock, { recursive: true }); }
 }
 async function main(args) {
@@ -116,6 +131,10 @@ async function main(args) {
   const profile = release.allSpaces === true ? 'all-spaces-planning' :
     release.planning === true ? 'selected-planning' : release.canvasControl === true ? 'canvas-control' : 'read-only';
   const status = { version, origin, space, hashes, profile, links: links.map(([path]) => path) };
+  if (args[0] === 'doctor') {
+    const { check } = await import('./agent-rules.mjs');
+    status.agentRules = check(realpathSync(homedir()), Boolean(release.allSpaces && release.agentRules));
+  }
   if (args.length === 1 && args[0] === 'doctor') return status;
   const { dispatch } = await import('./client.mjs');
   const result = await dispatch(origin, space, args, root, profile);

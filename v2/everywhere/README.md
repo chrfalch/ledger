@@ -1,4 +1,4 @@
-# Ledger Everywhere 0.43.0
+# Ledger Everywhere 0.44.0
 
 Run `ledger-v2 subscriptions` to see which Claude and Codex accounts are
 signed in on this machine, how much is used and when each login ends. It works
@@ -219,7 +219,8 @@ unrecognised managed edits and stale previews. A failed write attempts
 local rollback. After interruption, inspect each target before retrying.
 Restore with a confirmed `rollback VERSION` followed by a fresh, approved
 distribution. Version 0 removes managed rules. The client installer and
-its rollback never change global provider files by themselves.
+its rollback never change these preferences. They manage only the separate
+[task rule](#keep-tasks-updated).
 
 ## Named guidance
 
@@ -341,8 +342,8 @@ Use Node 22+ on a trusted operator account with Tailscale access to the
 canvas. From this directory, package the release with
 
 ```sh
-COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.43.0.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs subscriptions.mjs machine.mjs skill/SKILL.md README.md PILOT.md
-shasum -a 256 ledger-everywhere-0.43.0.tgz
+COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.44.0.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs subscriptions.mjs machine.mjs agent-rules.mjs skill/SKILL.md README.md PILOT.md
+shasum -a 256 ledger-everywhere-0.44.0.tgz
 ```
 
 Transfer the archive privately. Compare its SHA-256 with the approved
@@ -360,6 +361,34 @@ The command and both skill links follow a shared current pointer under
 ~/.local/share/ledger-everywhere. The installer refuses conflicting files.
 It leaves earlier local planning skills and Quick Work alone. Check for
 overlapping instructions when qualifying each harness.
+
+## Keep tasks updated
+
+An install with `--all-spaces-planning` also gives the agents on the account
+one fixed rule. It asks them to keep a chat's existing Ledger task updated
+and never to look for one. Other profiles cannot report progress, so they
+do not get it. The wording is in [agent-rules.mjs](agent-rules.mjs).
+
+| Agent | Where it goes |
+|---|---|
+| Claude Code | Its own file, `~/.claude/rules/ledger.md` |
+| Codex | A marked section in `~/.codex/AGENTS.md`, or in `AGENTS.override.md` if that file has text |
+| Antigravity | A marked section in `~/.gemini/AGENTS.md` |
+
+Codex reads only one global file. Antigravity supports separate rule files,
+but T3 Code gives it a home that links only `AGENTS.md`. An agent without a folder in the home directory is left out. Run the same
+install command again after adding one. Alternate provider homes are not
+covered.
+
+The installer changes only its own section and keeps everything around it.
+It skips a linked file, an edited section and a `ledger.md` it did not
+create, and prints the path and reason under `agentRules`. A skipped file
+never stops the install. `ledger-v2 doctor` shows the same list, where
+`unchanged` means the rule is in place.
+
+Add `--no-agent-rules` to install without the rule or to remove it. Repeat
+the flag on each upgrade. Rollback restores the earlier version's rule, or
+removes it if there was none. New sessions pick up a change.
 
 ## Conditional work
 

@@ -8,6 +8,12 @@ description: Use for “on-call round” requests, teaching and recalling operat
 Read only on request. Skip startup checks, ordinary project questions and
 Quick Work. Never add hooks or poll in the background.
 
+Once a chat has a task, keeping that task current counts as requested. Report
+when work starts, a PR opens, something gets blocked, the plan changes or
+work finishes. Do it before telling the operator. After splitting work, the
+agent that split it updates every part. A worker reports to that agent.
+Keep the task links when the chat is compacted.
+
 Run `~/.local/bin/ledger-v2` with the smallest command that answers the question.
 The installation has a default space. Use `spaces` only for explicit discovery
 or to resolve a requested space. Prefix commands with `--space ID` or a

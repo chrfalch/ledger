@@ -17,6 +17,11 @@ never edit live data during a discussion.
 - **No startup reads.** Do not read Ledger on startup, when opening a project,
   in ordinary conversation, or for agreed Quick Work. Read only on explicit
   task or planning intent.
+- **Keep a known task current.** Once a chat has a task, keeping that task current counts as requested. Report
+  when work starts, a PR opens, something gets blocked, the plan changes or
+  work finishes. Do it before telling the operator. After splitting work, the
+  agent that split it updates every part. A worker reports to that agent.
+  Keep the task links when the chat is compacted.
 - **No automatic enumeration.** Do not list spaces, dump all items, scan for
   databases or probe host wrappers automatically. Start with the explicit store
   and target task ID.
