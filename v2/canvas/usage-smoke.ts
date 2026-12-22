@@ -111,7 +111,8 @@ try {
   assert.equal(await root.getAttribute('data-unsaved-requirements'), 'false');
   await placement.getByText('None selected').waitFor();
   await pencil.click();
-  await placement.getByRole('region', { name: 'Start preview' }).locator('strong', { hasText: 'desk' }).waitFor();
+  await placement.getByLabel('Node runtime').waitFor();
+  await placement.locator('option', { hasText: 'Node 26' }).waitFor({ state: 'attached' });
   assert.ok(fleetRequests > 0);
   assert.equal(await root.getAttribute('data-unsaved-requirements'), 'false');
   await placement.getByLabel('Node runtime').selectOption('runtime.node26');

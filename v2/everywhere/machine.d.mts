@@ -1,0 +1,16 @@
+import type { Inventory } from './subscriptions.mjs';
+type Limit = { kind: string; model?: string; usedPercent: number | null; resetsAt: string | null };
+export type ReportedProfile = { provider: string; label?: string; t3?: string[]; status: string; reason?: string; account?: string;
+  plan?: string; loginExpiresAt?: string; held?: true; checkedAt?: string; limits?: Limit[]; lastKnown?: { checkedAt: string; limits: Limit[] } };
+export type MachineReport = { version: string; runs: number | null; profiles: ReportedProfile[] };
+type Signer = (root: string, name: string) => Promise<{ keyId: string; publicKey: string; signature(body: string): string }>;
+type Context = { origin: string; space: string; root: string; env: NodeJS.ProcessEnv; signer: Signer;
+  home?: string; version?: string; control?: (args: string[]) => Promise<boolean> };
+export const machineSchema: Record<string, string>;
+export function describe(profiles: Inventory['profiles']): ReportedProfile[];
+export function countRuns(row: unknown, now: number): number | null;
+export function job(home: string, shell?: string): string;
+export function report(context: Context & { home: string; version: string }, sources?: { now?: () => number;
+  read?: () => Promise<{ profiles: Inventory['profiles'] }>; runs?: () => Promise<number | null> | number | null;
+  send?: (report: MachineReport) => Promise<string | null> }): Promise<{ sent: boolean; reason?: string }>;
+export function machine(args: string[], context: Context): Promise<Record<string, unknown>>;

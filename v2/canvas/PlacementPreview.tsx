@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useState } from 'react';
 import type { SpaceView } from '../core/planning.js';
 import { requirements, validXcodeVersion } from '../core/requirements.js';
-import { advise, capabilityName } from '../placement/advice.js';
+import { capabilityName } from '../placement/advice.js';
 import type { FixtureCommand } from '../server/commands.js';
 import { uuid } from './api';
 import { Icon } from './icons';
@@ -73,8 +73,7 @@ export function PlacementPreview({ entry, disabled, save, draft }: {
   const xcode = caps.find(c => c.startsWith('tool.xcode'));
   const invalid = !!xcode && (!!version || exact) && !validXcodeVersion(version);
   const canSave = dirty || item.requirements === undefined;
-  const machines = feed && feed !== 'error' ? feed.fleet.machines : [];
-  const advice = !invalid && feed && feed !== 'error' ? advise(machines, feed.now, required) : undefined;
+  const machines = feed && feed !== 'error' ? feed.machines : [];
   const labels = [...new Set([...required, ...machines.flatMap(m => m.capabilities)])].sort();
   const open = rows.filter(r => !r.promoted && !r.completed);
   const prompt = [item.title, ...open.map(row => '- ' + row.title)].join('\n');
@@ -86,8 +85,6 @@ export function PlacementPreview({ entry, disabled, save, draft }: {
       {dirty && <span className="requirements-draft">Unsaved draft</span>}
       <button type="button" className="inline-edit" aria-label="Edit requirements" title="Edit requirements"
         aria-expanded={editing} disabled={disabled} onClick={() => {
-          // Edits show their machine suggestion straight away.
-          if (!editing) setPreview(true);
           setEditing(!editing);
         }}><Icon name="edit" /></button>
     </div>
@@ -96,8 +93,8 @@ export function PlacementPreview({ entry, disabled, save, draft }: {
         {(['repo.', 'runtime.node'] as const).map(prefix => {
           const options = labels.filter(c => c.startsWith(prefix));
           const [label, help] = prefix === 'repo.'
-            ? ['Local checkout', 'Suggests only machines that report this checkout.']
-            : ['Node runtime', 'Suggests only machines that report this Node version.'];
+            ? ['Local checkout', 'A project the task needs on its machine.']
+            : ['Node runtime', 'The Node version the task needs.'];
           return <div className="placement-field" key={prefix}>
             <label>{label}
               <select aria-describedby={fieldId + prefix} value={required.find(c => c.startsWith(prefix)) ?? ''} onChange={e => {
@@ -140,10 +137,8 @@ export function PlacementPreview({ entry, disabled, save, draft }: {
       {preview && <section className="start-preview" aria-label="Start preview">
         <p>Proposed defaults · New T3 thread · Codex · Astra 6.3 · High · Approval required</p>
         <div className="machine-advice" role="status">
-          <strong>{advice?.picks.join(' or ') || 'No suggestion yet'}</strong>
-          <p>{invalid ? 'Check the Xcode version.' : advice?.reason ?? (feed === 'error' ? 'Fleet unavailable. Retrying…' : 'Checking machines…')}</p>
-          {advice?.rows.map(row => <p key={row.id}><b>{row.id}</b> · {row.reason ??
-            (row.load + ' active ' + (row.load === 1 ? 'run' : 'runs') + ' · ' + row.quota + '% Codex left')}</p>)}
+          <strong>Choose the machine yourself</strong>
+          <p>{invalid ? 'Check the Xcode version.' : 'Ledger does not check which machine meets these requirements. Machines in the toolbar shows what each account has left.'}</p>
         </div>
         <p>Requirements · {required.map(capabilityName).join(' · ') || 'None selected'}</p>
         <h4>Proposed first message</h4>
@@ -151,7 +146,6 @@ export function PlacementPreview({ entry, disabled, save, draft }: {
         <div className="start-notes">
           {dependencyIds.length > 0 && <p>Visible prerequisites to verify: {dependencyIds.join(', ')}.</p>}
           {!required.some(c => c.startsWith('repo.')) && <p>No target repository selected.</p>}
-          {advice && advice.picks.length > 1 && <p>Target machine undecided.</p>}
           <p>Launch disabled. All prerequisites, target account, runtime permissions and capacity still need verification. No work is reserved.</p>
         </div>
       </section>}

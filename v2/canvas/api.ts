@@ -1,6 +1,7 @@
 import type { OrderCommand, Rule } from '../core/delivery-order.js';
 import type { ActivityPage, Command, InlineRow, Item, Layout, Placement, Space, SpaceView } from '../core/planning.js';
 import type { Fleet } from '../server/fleet.js';
+import type { MachinesView } from '../server/machines.js';
 import type { FixtureCommand } from '../server/commands.js';
 import type { PrCondition, PrHandoff, PrLink } from '../core/pr-requirements.js';
 import type { MergeEvaluation, PrSnapshot } from '../follow/merge.js';
@@ -52,6 +53,10 @@ export async function load(spaceId?: string, signal?: AbortSignal) {
 
 export async function loadFleet(signal: AbortSignal) {
   return (await request<Fleet>('/api/fleet', { signal })).data;
+}
+
+export async function loadMachines(signal: AbortSignal) {
+  return (await request<MachinesView>('/api/machines', { signal })).data;
 }
 
 export async function loadActivity(spaceId: string, viewTag: string, signal: AbortSignal, before?: number) {

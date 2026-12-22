@@ -6,7 +6,7 @@ import { stageRequest } from '../migration/stage-request.js';
 import { stagedHistory } from '../migration/history.js';
 import { previewWorkspace, workspace } from '../client/workspace.js';
 import { applySignedTree } from './signed-tree.js';
-import { signedProposal } from './planning-grant.js';
+import { signedProposal, signedReport } from './planning-grant.js';
 import { historyPage, type Journal } from '../follow/recent.js';
 import { changes, clearChanges, diagnostics } from './changes.js';
 import { pending, see, type Notice } from '../follow/work.js';
@@ -28,6 +28,7 @@ import { readUsage } from '../meter/usage-report.js';
 import { lstatSync } from 'node:fs';
 import { executionSnapshot, workerActivity } from './worker-activity.js';
 import { readFleet } from './fleet.js';
+import { acceptReport, machinesView, ReportError } from './machines.js';
 import { applyFixtureCommand, type FixtureCommand } from './commands.js';
 
 const loopback = '127.0.0.1';
@@ -308,6 +309,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
         if (value === undefined) throw new RequestError(404, 'Unknown space');
         return json(response, 200, value);
       }
+      if (path === '/api/machines') return json(response, 200, machinesView(grantFile, Date.now()));
       if (path === '/api/fleet') {
         const fleet = await readFleet(fleetFile).catch(() => { throw new RequestError(503, 'Machine feed unavailable'); });
         return json(response, 200, fleet);
@@ -546,6 +548,16 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
         const input = JSON.parse(authorize().argument ?? 'null');
         return json(response, 200, await session({store,inboxFile,workFile,handledFile}, previewRound,
           operator, dirname(grantFile), proposals[1], input, authorize));
+      }
+      if (proposals && (command as { command?: { action?: string } })?.command?.action === 'machine-report') {
+        const signed = signedReport(grantFile, request, origin, proposals[1], command);
+        if (!grantFile || !signed) throw new RequestError(403, 'Invalid planning grant or signature');
+        try { acceptReport(grantFile, signed, Date.now()); }
+        catch (error) {
+          if (error instanceof ReportError) throw new RequestError(error.status, error.message);
+          throw error;
+        }
+        return json(response, 200, { accepted: true });
       }
       if (operatorRoute) {
         return json(response, 200, operatorPreferences(operatorRoute[1], command));

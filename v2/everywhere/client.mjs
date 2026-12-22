@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { resolveArgs, resolveSpace } from './spaces.mjs';
 import { subscriptionSchema, subscriptions } from './subscriptions.mjs';
+import { machine, machineSchema } from './machine.mjs';
 
 // Dependency-free pilot client. Configuration is validated by the launcher.
 function check(ok) {
@@ -339,9 +340,11 @@ export async function dispatch(origin, defaultSpace, args, root, profile, env = 
   if (args[0] === 'schema') return schema(args.slice(1));
   // Local to this machine. No host request and no planning permission.
   if (args[0] === 'subscriptions') return subscriptions(args.slice(1), env);
+  // Reports with its own key, which cannot edit planning.
+  if (args[0] === 'machine') return machine(args.slice(1), { origin, space: defaultSpace, root, env, signer });
   if (args.length === 1 && ['--help', '-h', 'help'].includes(args[0]))
     return { usage: 'ledger-v2 [--space SPACE | --canvas NUMBER] COMMAND', planning: schema([]),
-      profile, discovery: 'doctor, subscriptions, spaces, find TEXT, show ID, tree ID, recap, selected, status' };
+      profile, discovery: 'doctor, subscriptions, machine, spaces, find TEXT, show ID, tree ID, recap, selected, status' };
   const explicit = args[0] === '--canvas';
   const ref = explicit ? args[1] : undefined;
   if (explicit) args = args.slice(2);
@@ -705,16 +708,17 @@ export async function planning(origin, space, args, root, canvas) {
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 
-async function signer(root) {
+async function signer(root, name = 'planning-key.pem') {
   const { createPrivateKey, createPublicKey, sign } = await import('node:crypto');
-  const keyFile = join(root, 'planning-key.pem');
+  const keyFile = join(root, name);
   const info = lstatSync(keyFile);
   if (!info.isFile() || (info.mode & 0o077) !== 0 || info.uid !== process.getuid())
-    throw Error('Expected a private planning key');
+    throw Error('Expected a private key file');
   const key = createPrivateKey(readFileSync(keyFile));
   if (key.asymmetricKeyType !== 'ed25519') throw Error('Expected Ed25519');
-  const keyId = hash(createPublicKey(key).export({ type: 'spki', format: 'der' }));
-  return { keyId, signature: body => sign(null, Buffer.from(body), key).toString('base64') };
+  const open = createPublicKey(key);
+  const keyId = hash(open.export({ type: 'spki', format: 'der' }));
+  return { keyId, publicKey: open.export({ type: 'spki', format: 'pem' }), signature: body => sign(null, Buffer.from(body), key).toString('base64') };
 }
 
 async function signedWorkspace(origin, spaceId, verb, argument, root, dryRun) {
@@ -1177,12 +1181,13 @@ const llpGuidance = {
 export function schema(args = []) {
   args = args.flatMap(arg => arg.trim().split(/\s+/));
   const [command, name] = args;
-  const usage = 'schema [subscriptions | prefs | workflow | on-call-round | apply|update-tree [ACTION] | create-tree | report | pr-links | npm-links | reconcile | stage-v1 | import-v1 | v1-history]';
+  const usage = 'schema [subscriptions | machine | prefs | workflow | on-call-round | apply|update-tree [ACTION] | create-tree | report | pr-links | npm-links | reconcile | stage-v1 | import-v1 | v1-history]';
   if (args.length === 1 && command === 'subscriptions') return subscriptionSchema;
+  if (args.length === 1 && command === 'machine') return machineSchema;
   if (args.length === 1 && command === 'prefs') return preferenceSchema;
   if (args.length === 1 && command === 'workflow') return workflowSchema;
   if (args.length === 1 && command === 'on-call-round') return roundSchema;
-  const commands = ['subscriptions', 'prefs', 'workflow', 'on-call-round', ...Object.keys(githubCommands),'apply', 'update-tree', 'create-tree', 'report', 'pr-links', 'npm-links', 'reconcile', 'stage-v1', 'import-v1', 'v1-history'];
+  const commands = ['subscriptions', 'machine', 'prefs', 'workflow', 'on-call-round', ...Object.keys(githubCommands),'apply', 'update-tree', 'create-tree', 'report', 'pr-links', 'npm-links', 'reconcile', 'stage-v1', 'import-v1', 'v1-history'];
   if(args.length===1 && Object.hasOwn(githubCommands,command)){
     const edit=['link-pr','link-issue','unlink-pr','unlink-issue','refresh-issue'].includes(command);
     return {usage:'--space SPACE '+command+' '+githubCommands[command]+(edit?' [--operation ID] [--dry-run]':''),

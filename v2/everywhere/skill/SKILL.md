@@ -33,6 +33,10 @@ listed in `t3`. If that is empty, keep the current one and do not change T3
 settings. Never move a running session. A suggestion reserves nothing and
 grants no permission to start work.
 
+`machine preview` shows what this machine reports to the canvas and `machine
+status` how the last report went. Run `machine install` or `machine remove`
+only after the operator approves it for that machine.
+
 On request, `subscriptions add claude ~/DIR --label LABEL` remembers another
 account's directory. Never run `subscriptions login` or handle a sign-in
 code. Give the operator the command for their own terminal, with

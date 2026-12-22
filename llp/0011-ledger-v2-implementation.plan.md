@@ -864,6 +864,11 @@ Deliver in this order.
    left per day until the reset, which would otherwise be lost. Percentages
    do not compare plan sizes. T3 instances for several accounts and evidence
    for D.18 remain.
+   The canvas Machines view shows the same readings and suggestion. Each
+   machine reports its own with `ledger-v2 machine report`, from launchd every
+   5 minutes, over the signed route with a key that can only report. SSH
+   collection was rejected because it can hide a Keychain login. Usage is
+   read at most every 30 minutes. This replaces the m5-1 and m5-2 trial feed.
 4. **Balance.** Reserve and distribute automatically only after the
    readings and worker bindings prove reliable. Keep it disabled until then.
 

@@ -14,3 +14,4 @@ export function roundArgs(args:string[]):
 export const GITHUB_WAIT_MS: number;
 export function githubWait(args: string[], dryRun: boolean): { args: string[]; wait: boolean };
 export function githubRetry(input: {action: string; operation?: string}, result: unknown): { action: 'link-status'; operation: string } | undefined;
+export function dispatch(origin: string, defaultSpace: string, args: string[], root: string, profile: string, env?: NodeJS.ProcessEnv): Promise<unknown>;

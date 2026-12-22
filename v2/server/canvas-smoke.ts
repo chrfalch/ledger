@@ -21,13 +21,8 @@ try {
   const historyRequests: string[] = [];
   const activityRequests: string[] = [];
   let staleViews = 0;
-  let fleetErrors = 0;
   page.on('response', response => {
     const pathname = new URL(response.url()).pathname;
-    if (pathname === '/api/fleet' && response.status() === 503) {
-      fleetErrors++;
-      return;
-    }
     if (pathname === '/api/commands') actions.push(response.request().postDataJSON().action);
     if (pathname.endsWith('/activity')) {
       activityRequests.push(response.url());
@@ -51,7 +46,7 @@ try {
   await writeFile(timeline, JSON.stringify({ run: '12121212-1234-5678-9012-121212121212', events: [] }));
   let fleetReads = 0;
   page.on('request', request => {
-    if (new URL(request.url()).pathname === '/api/fleet') fleetReads++;
+    if (['/api/fleet', '/api/machines'].includes(new URL(request.url()).pathname)) fleetReads++;
   });
   const card = page.locator('[data-id="shared-layout"]');
   const title = 'Review shared canvas placement';
@@ -581,62 +576,13 @@ try {
       const toggle = button('Machines');
       const panel = page.getByRole('complementary', { name: 'Machines' });
       await toggle.press('Enter');
-      await panel.getByText('No machine feed yet.').waitFor();
-      const now = await page.evaluate(() => Date.now());
-      await writeFile(fleetFile, JSON.stringify({
-        machines: [
-          { id: 'desk', lastSeen: now, capabilities: ['build', 'test', 'codex.quota'], runningTasks: 0, subscriptionRemaining: 0 },
-          { id: 'lab', lastSeen: now - 120000, capabilities: [], runningTasks: null, subscriptionRemaining: null },
-        ],
-        events: [
-          { id: 'old', at: now - 65000, from: 'desk', to: 'lab', state: 'queued', body: 'private' },
-          { id: 'new', at: now, from: 'lab', to: 'desk', state: 'delivered', token: 'private' },
-        ],
-      }));
-      await page.clock.fastForward(3000);
-      await panel.getByText('build · test').waitFor();
-      const advice = panel.getByRole('region', { name: 'Placement suggestion' });
-      await advice.getByText('No suggestion yet').waitFor();
-      await panel.getByText('No Codex quota left').waitFor();
-      const machines = panel.locator('ul li');
-      assert.match(await machines.first().innerText(), /Active T3 runs 0\s+Codex quota left 0%/);
-      assert.match(await machines.last().innerText(), /Stale · 2m ago/);
-      assert.match(await machines.last().innerText(), /Active T3 runs Unknown\s+Codex quota left Unknown/);
-      assert.match(await panel.locator('ol li').first().innerText(), /lab → desk\s+delivered/);
-      assert.doesNotMatch(await panel.innerText(), /private/);
-      assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth));
-      await page.clock.fastForward(60000);
-      await machines.first().getByText('Stale · 1m ago').waitFor();
-      assert.match(await machines.first().innerText(), /Active T3 runs Unknown\s+Codex quota left Unknown/);
-      const recovered = await page.evaluate(() => Date.now());
-      await writeFile(fleetFile, JSON.stringify({
-        machines: [
-          { id: 'desk', lastSeen: recovered, capabilities: ['codex.quota'], runningTasks: 2, subscriptionRemaining: 81 },
-          { id: 'lab', lastSeen: recovered + 60000, capabilities: [], runningTasks: 0, subscriptionRemaining: 100 },
-        ],
-        events: [],
-      }));
-      await page.clock.fastForward(3000);
-      await machines.first().getByText(/Reporting ·/).waitFor();
-      await advice.getByText('desk', { exact: true }).waitFor();
-      assert.match(await machines.first().innerText(), /Active T3 runs 2\s+Codex quota left 81%/);
-      assert.match(await machines.last().innerText(), /Clock ahead/);
-      assert.match(await machines.last().innerText(), /Active T3 runs Unknown\s+Codex quota left Unknown/);
-      await writeFile(fleetFile, '{"private":');
-      await page.clock.fastForward(3000);
-      await panel.getByText('Machine feed unavailable. Retrying…').waitFor();
-      assert.doesNotMatch(await panel.innerText(), /private|desk/);
-      assert.equal(await advice.count(), 0);
-      assert.ok(fleetErrors > 0);
-      await rm(fleetFile);
-      await page.clock.fastForward(3000);
-      await panel.getByText('No machine feed yet.').waitFor();
+      await panel.getByText('No machine is set up to report yet.').waitFor();
       await page.keyboard.press('Escape');
       await panel.waitFor({ state: 'detached' });
       assert.ok(await toggle.evaluate(el => el === document.activeElement));
       const before = fleetReads;
       const resumed = page.waitForResponse('**/api/spaces');
-      await page.clock.fastForward(5000);
+      await page.clock.fastForward(15000);
       await resumed;
       assert.equal(fleetReads, before);
 
@@ -656,23 +602,19 @@ try {
         await preview.getByLabel('Local checkout').waitFor();
       };
       await openPreview();
-      await preview.locator('strong').filter({ hasText: /^desk$/ }).waitFor();
       await preview.getByLabel('Local checkout').selectOption('repo.org.app');
       await preview.getByLabel('Require Xcode').check();
-      assert.equal(await preview.locator('strong').innerText(), 'lab');
       const minimum = preview.getByLabel('Xcode version');
       await minimum.fill('27.');
       assert.ok(await preview.getByRole('button', { name: 'Save requirements' }).isDisabled());
       await minimum.fill('27.11');
-      assert.equal(await preview.locator('strong').innerText(), 'No suggestion yet');
       await minimum.fill('27.3');
-      assert.equal(await preview.locator('strong').innerText(), 'lab');
       await preview.getByLabel('Match exactly').check();
-      assert.equal(await preview.locator('strong').innerText(), 'No suggestion yet');
       await preview.getByLabel('Match exactly').uncheck();
       await preview.getByLabel('Node runtime').selectOption('runtime.node26');
-      assert.equal(await preview.locator('strong').innerText(), 'No suggestion yet');
+      await preview.getByText(/^Start preview/).click();
       const start = preview.getByRole('region', { name: 'Start preview' });
+      await start.getByText('Choose the machine yourself').waitFor();
       assert.ok((await start.locator('pre').innerText()).startsWith(title));
       await start.getByText(/Launch disabled/).waitFor();
       await preview.getByRole('button', { name: 'Save requirements' }).click();

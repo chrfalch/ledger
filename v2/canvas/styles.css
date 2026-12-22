@@ -577,17 +577,35 @@ dialog.details-sheet::backdrop { background: transparent; }
 .react-flow { overscroll-behavior: contain; touch-action: none; }
 
 .machines .drawer-body { padding-inline: 20px; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
-.machines :is(ul, ol) { list-style: none; padding: 0; margin: 0; }
-.machines ul li { padding: 12px 0; border-bottom: 1px solid var(--border); }
-.machines p { font-size: 12px; margin-top: 3px; }
-.machines h3 { margin: 20px 0 6px; font-size: 14px; }
-.machines ol li { padding: 6px 0; }
-.machine-line, .machine-metrics { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
-.machine-line strong { font-size: 14px; }
-.machine-line > span:last-child { flex: none; color: var(--muted); font-size: 12px; }
-.machine-line > span.stale { color: var(--danger); }
-.machine-metrics { flex-wrap: wrap; margin-top: 8px; font-size: 12px; color: var(--muted); }
-.machines b { color: var(--text); font-weight: 600; }
+.machines p { font-size: 12px; margin-top: 2px; }
+.machines h3 { margin: 22px 0 4px; font-size: 14px; }
+.machine-line { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.machine-line > :last-child { flex: none; color: var(--muted); font-size: 12px; }
+.machines details { border-bottom: 1px solid var(--border); }
+.machines summary { list-style: none; cursor: pointer; padding: 11px 0; border-radius: 6px; }
+.machines summary::-webkit-details-marker { display: none; }
+.machines summary strong { font-size: 14px; }
+.machines summary strong::after { content: '›'; display: inline-block; margin-left: 7px; color: var(--muted); font-weight: 400; }
+.machines details[open] summary strong::after { transform: rotate(90deg); }
+.machines .low { color: var(--amber); }
+.machine-dot { display: inline-block; width: 7px; height: 7px; margin-right: 6px; border: 1.5px solid var(--muted); border-radius: 50%; }
+.machine-dot.on { background: var(--green); border-color: var(--green); }
+.machine-limit { display: grid; grid-template-columns: 52px 1fr 66px; gap: 3px 10px; align-items: center; margin-top: 7px; font-size: 12px; color: var(--muted); }
+.machine-limit b { text-align: right; color: var(--text); font-weight: 600; }
+.machine-limit small { grid-column: 2 / 4; font-size: 12px; }
+.machine-limit i { height: 6px; border-radius: 3px; background: var(--muted-bg); overflow: hidden; }
+.machine-limit i > span { display: block; height: 100%; border-radius: 3px; background: var(--accent); }
+.machines .machine-limit.low { color: var(--muted); }
+.machine-limit.low b { color: var(--amber); }
+.machine-limit.low i > span { background: var(--amber); }
+.machines dl { display: block; padding-bottom: 12px; font-size: 12px; }
+.machines dl > div { display: flex; justify-content: space-between; gap: 14px; padding: 3px 0; }
+.machines dt { flex: none; max-width: 45%; }
+.machines dd { text-align: right; }
+.machine-pick { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.machine-pick div { display: flex; gap: 2px; }
+.machine-pick button { min-height: 28px; padding: 0 9px; font-size: 12px; }
+.machine-pick button[aria-pressed=true] { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); font-weight: 600; }
 .machine-advice {
   margin: 12px 0 4px;
   padding: 12px 14px;
@@ -595,7 +613,9 @@ dialog.details-sheet::backdrop { background: transparent; }
   background: color-mix(in srgb, var(--accent) 8%, var(--surface));
   border: 1px solid color-mix(in srgb, var(--accent) 24%, var(--border));
 }
-.machines .machine-advice h3 { margin: 0 0 4px; font-size: 12px; color: var(--muted); }
+.machines .machine-advice h3 { margin: 0; font-size: 12px; font-weight: 400; color: var(--muted); }
+.machines .machine-advice > strong { display: block; margin-top: 4px; }
+.machines .machine-advice .reason { color: var(--text); }
 .machine-advice strong { font-size: 17px; color: var(--accent); }
 /* Run: one rule above each block, shared disclosure rows and a readable measure on wide sheets. */
 .run-section { --run-measure: 720px; grid-template-columns: minmax(0, 1fr); }

@@ -1,4 +1,4 @@
-# Ledger Everywhere 0.42.0
+# Ledger Everywhere 0.43.0
 
 Run `ledger-v2 subscriptions` to see which Claude and Codex accounts are
 signed in on this machine, how much is used and when each login ends. It works
@@ -297,14 +297,52 @@ read `workflow versions ID` for versions and pending proposals and
 `workflow revise ID REVISION_JSON` previews a new version. Confirm only
 after explicit approval. The signed request must fit 16 KiB.
 
+## Show this machine on the canvas
+
+Machines in the canvas toolbar shows who is reporting, the installed version,
+T3 runs and what each account has left. Each machine sends its own report.
+
+```sh
+ledger-v2 machine preview
+ledger-v2 machine install
+ledger-v2 machine status
+ledger-v2 machine remove
+```
+
+`preview` prints the exact report and sends nothing. `install` needs operator
+approval. It creates two files and starts one launchd job.
+
+- `~/Library/LaunchAgents/local.ledger-v2.machine.plist` runs
+  `ledger-v2 machine report` every 5 minutes and at login. It keeps no log.
+- `~/.local/share/ledger-everywhere/report-key.pem` is a private key that can
+  only send reports. The last readings are kept beside it in
+  `machine-state.json`.
+
+On the canvas host, back up `planning-grants.json` and add the printed
+`keyId`. The name shown in the canvas comes from here, not from the machine.
+
+```json
+"KEY_ID": { "access": "machine-report", "name": "Mini M4", "publicKey": "-----BEGIN PUBLIC KEY-----...", "expiresAt": 1830000000000 }
+```
+
+Write the file beside the original and rename it. No restart is needed. The
+host keeps only the latest report per machine, in `machine-reports.json`.
+Until the key is allowed, a machine sends one refused request per run and
+reads no usage. An offline or sleeping machine does the same or nothing.
+Usage is read with the official CLIs at most every 30 minutes. No agent or
+model runs. A machine counts as reporting for 15 minutes and a reading as
+current for 45. `remove` stops the job and deletes all three files. Remove
+the key from the host too, which also hides the machine. Run `remove` before
+rolling back to a version older than 0.43.0.
+
 ## Prepare and install
 
 Use Node 22+ on a trusted operator account with Tailscale access to the
 canvas. From this directory, package the release with
 
 ```sh
-COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.42.0.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs subscriptions.mjs skill/SKILL.md README.md PILOT.md
-shasum -a 256 ledger-everywhere-0.42.0.tgz
+COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.43.0.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs subscriptions.mjs machine.mjs skill/SKILL.md README.md PILOT.md
+shasum -a 256 ledger-everywhere-0.43.0.tgz
 ```
 
 Transfer the archive privately. Compare its SHA-256 with the approved
