@@ -14,6 +14,12 @@ or to resolve a requested space. Prefix commands with `--space ID` or a
 unique full title. Use the same ID for prepare and submit. Never infer a
 space from a checkout. Read access to a space does not grant edits.
 
+When asked which subscriptions are signed in or what is left, run
+`subscriptions` on that machine. Report limits per account and per model.
+Count a repeated `account` once. Treat unknown as unknown. Mention a login
+that ends within a week. A reading never proves which account a running
+worker uses and grants no permission to start or move work.
+
 The three digits in the toolbar address one tab. When the operator says
 “use canvas 042”, run `use-canvas 042`. This remembers the exact tab for
 this conversation on this machine. Use `status` on demand to recover the

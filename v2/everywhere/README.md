@@ -1,4 +1,12 @@
-# Ledger Everywhere 0.35.0
+# Ledger Everywhere 0.36.0
+
+Run `ledger-v2 subscriptions` to see which Claude and Codex accounts are
+signed in on this machine, what is left and when each login ends. It works
+in any terminal, needs no T3 or canvas host and uses no model tokens. It
+reads the default profiles, the one your shell selects and T3's provider
+instances. Add others with `--claude DIR` or `--codex DIR`. The same
+`account` value on two profiles or machines is one shared allowance. Only
+`status: ok` carries limits. A null percentage is unknown, never free.
 
 Before creating or updating a tree, compare the [six planning examples](../canvas/graphExamples.md)
 with the requested outcome. Use `create-tree --dry-run` or `update-tree --dry-run`.
@@ -223,8 +231,8 @@ Use Node 22+ on a trusted operator account with Tailscale access to the
 canvas. From this directory, package the release with
 
 ```sh
-COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.35.0.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs skill/SKILL.md README.md PILOT.md
-shasum -a 256 ledger-everywhere-0.35.0.tgz
+COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.36.0.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs subscriptions.mjs skill/SKILL.md README.md PILOT.md
+shasum -a 256 ledger-everywhere-0.36.0.tgz
 ```
 
 Transfer the archive privately. Compare its SHA-256 with the approved

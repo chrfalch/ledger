@@ -50,6 +50,10 @@ These findings decide the design. They come from the T3 sources at tag
   [#28212](https://github.com/pingdotgg/t3code/pull/28212),
   [#31644](https://github.com/pingdotgg/t3code/pull/31644) and
   [#36478](https://github.com/pingdotgg/t3code/pull/36478).
+  Superseded on 2026-12-19:
+  [#13920](https://github.com/pingdotgg/t3code/pull/13920) added
+  `t3 usage limits`, first released after v0.1.17. It needs a running T3
+  server, prints cached readings and merges instances that share an account.
 - **Instance ids belong to one machine.** An id is a slug key in that
   machine's `~/.t3/userdata/settings.json`, made from the label the operator
   types and the order the instances were added. Nothing syncs them between
@@ -148,6 +152,11 @@ its own `writtenAt`; it wins over the file's.
   statusline, with a `usageFile` that names the file Ledger reads. A
   malformed block there writes nothing. The writer leaves a symlink or a
   folder at the `usageFile` path alone.
+- **A later finding (2026-12-22).** `claude -p "/usage" --output-format
+  stream-json --verbose` returns the same limits from the official binary,
+  with no tokens used and no T3 or statusline. It could replace the separate
+  tracker. The reader is not built. D.2 in
+  [LLP 0011](0011-ledger-v2-implementation.plan.md) carries the design.
 - **No lock.** The statusline writer takes no lock. It writes a temporary
   file and renames it over the old one. When another session or the
   tracker writes at the same moment, the later write wins, and the entry
@@ -275,7 +284,8 @@ anyway: a switch there gains little and risks a stuck thread.
   T3 refuses the configure while the turn runs, and the clear point runs
   inside the turn. Doing it from outside would need a resident watcher that
   waits for the turn to end; a new thread needs none.
-- **Read usage from T3.** T3 has no usage over MCP or the CLI.
+- **Read usage from T3.** T3 had no usage over MCP or the CLI when this was
+  decided. `t3 usage limits` now exists, but needs a running T3 server.
 - **Read usage with the account's OAuth token.** It would call an API with
   a borrowed token, which this design rules out.
 - **The statusline as the only writer.** It does not run under T3.

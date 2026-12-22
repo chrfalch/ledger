@@ -5,10 +5,11 @@ import { chmodSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSyn
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 
-const version = '0.35.0';
+const version = '0.36.0';
 const legacy = ['install.mjs', 'client.mjs', 'skill/SKILL.md'];
 const previousFiles = [...legacy, 'spaces.mjs'];
-const files = [...previousFiles, 'rules.mjs', 'distribute.mjs'];
+const beforeSubscriptions = [...previousFiles, 'rules.mjs', 'distribute.mjs'];
+const files = [...beforeSubscriptions, 'subscriptions.mjs'];
 const root = join(realpathSync(homedir()), '.local/share/ledger-everywhere');
 const current = join(root, 'current');
 const links = [
@@ -28,7 +29,8 @@ function readRelease(path) {
       !stat(path)?.isDirectory()) throw Error('Unmanaged release');
   const data = JSON.parse(readFileSync(join(path, 'release.json'), 'utf8'));
   config(data.origin, data.space);
-  for (const name of (/^0\.[1-5]\.0$/.test(data.version) ? legacy : /^0\.(?:[6-9]|1[0-6])\./.test(data.version) ? previousFiles : files)) {
+  for (const name of (/^0\.[1-5]\.0$/.test(data.version) ? legacy : /^0\.(?:[6-9]|1[0-6])\./.test(data.version) ? previousFiles :
+    /^0\.(?:1[7-9]|2\d|3[0-5])\./.test(data.version) ? beforeSubscriptions : files)) {
     const file = join(path, name);
     if (!stat(file)?.isFile() || hash(file) !== data.hashes[name]) throw Error('Release mismatch in ' + name);
   }

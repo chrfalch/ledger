@@ -6,6 +6,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { resolveArgs, resolveSpace } from './spaces.mjs';
+import { subscriptionSchema, subscriptions } from './subscriptions.mjs';
 
 // Dependency-free pilot client. Configuration is validated by the launcher.
 function check(ok) {
@@ -335,9 +336,11 @@ export function roundArgs(args) {
 
 export async function dispatch(origin, defaultSpace, args, root, profile, env = process.env, sleep = delay) {
   if (args[0] === 'schema') return schema(args.slice(1));
+  // Local to this machine. No host request and no planning permission.
+  if (args[0] === 'subscriptions') return subscriptions(args.slice(1), env);
   if (args.length === 1 && ['--help', '-h', 'help'].includes(args[0]))
     return { usage: 'ledger-v2 [--space SPACE | --canvas NUMBER] COMMAND', planning: schema([]),
-      profile, discovery: 'doctor, spaces, find TEXT, show ID, tree ID, recap, selected, status' };
+      profile, discovery: 'doctor, subscriptions, spaces, find TEXT, show ID, tree ID, recap, selected, status' };
   const explicit = args[0] === '--canvas';
   const ref = explicit ? args[1] : undefined;
   if (explicit) args = args.slice(2);
@@ -1150,11 +1153,12 @@ const llpGuidance = {
 export function schema(args = []) {
   args = args.flatMap(arg => arg.trim().split(/\s+/));
   const [command, name] = args;
-  const usage = 'schema [prefs | workflow | on-call-round | apply|update-tree [ACTION] | create-tree | report | pr-links | npm-links | reconcile | stage-v1 | import-v1 | v1-history]';
+  const usage = 'schema [subscriptions | prefs | workflow | on-call-round | apply|update-tree [ACTION] | create-tree | report | pr-links | npm-links | reconcile | stage-v1 | import-v1 | v1-history]';
+  if (args.length === 1 && command === 'subscriptions') return subscriptionSchema;
   if (args.length === 1 && command === 'prefs') return preferenceSchema;
   if (args.length === 1 && command === 'workflow') return workflowSchema;
   if (args.length === 1 && command === 'on-call-round') return roundSchema;
-  const commands = ['prefs', 'workflow', 'on-call-round', ...Object.keys(githubCommands),'apply', 'update-tree', 'create-tree', 'report', 'pr-links', 'npm-links', 'reconcile', 'stage-v1', 'import-v1', 'v1-history'];
+  const commands = ['subscriptions', 'prefs', 'workflow', 'on-call-round', ...Object.keys(githubCommands),'apply', 'update-tree', 'create-tree', 'report', 'pr-links', 'npm-links', 'reconcile', 'stage-v1', 'import-v1', 'v1-history'];
   if(args.length===1 && Object.hasOwn(githubCommands,command)){
     const edit=['link-pr','link-issue','unlink-pr','unlink-issue','refresh-issue'].includes(command);
     return {usage:'--space SPACE '+command+' '+githubCommands[command]+(edit?' [--operation ID] [--dry-run]':''),

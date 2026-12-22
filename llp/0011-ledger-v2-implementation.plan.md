@@ -3,7 +3,7 @@
 **Type:** Plan
 **Status:** Draft
 **Date:** 2026-12-16
-**Updated:** 2026-12-21
+**Updated:** 2026-12-22
 **Related:** LLP 0002, LLP 0008, LLP 0009, LLP 0010, LLP 0012
 
 ## Development roadmap
@@ -746,7 +746,7 @@ Keep the existing task IDs and links to the original experiments.
 | Child | Production evidence still needed | Earlier work |
 |---|---|---|
 | D.1 Reservations | Fair readiness and atomic claims under contention, with fresh budgets and no dispatch on capacity return | R1, O2 |
-| D.2 Subscriptions | Verify the actual worker binding, reserve once across hosts and require authorised handoff to a fresh session | R2b |
+| D.2 Subscriptions | Read quota through each official CLI without depending on T3, verify the actual worker binding, reserve once across hosts and require authorised handoff to a fresh session | R2b |
 | D.3 Delegation receipts | One intent, signed current-owner assessment or visible hold, no duplicate delegation or release. Independent worker evidence is optional under LLP 0012 | W1a, R2 |
 | D.4 Continuation | One applied answer and a fenced checkpoint across reset and takeover without automatic wake | O1 |
 | D.5 Access | Enrolment, scoped reads, browser confinement and live revocation | P1, S1, C2 |
@@ -765,6 +765,87 @@ Keep the existing task IDs and links to the original experiments.
 See the [production readiness review](../docs/ledger-v2-readiness-2026-12-19.md) for the v2.0 trusted planning decision. D.15 requires explicit tree enrolment
 and updated writers. D.16 qualifies a disposable receiver only. Keep D.2,
 D.5 and D.8 disabled for v2.0 and revisit their evidence in v2.1.
+
+#### D.2 · Read subscriptions from the official CLIs (proposed)
+
+Ledger must work from a plain terminal and other harnesses. T3 is one way
+to launch a worker and never the source of quota or identity. Each provider
+gets one small adapter that runs its unmodified, signed-in CLI.
+
+| Provider | Quota | Account identity | Evidence on 22 December 2026 |
+|---|---|---|---|
+| Codex | `codex app-server`, `account/rateLimits/read` | Workspace ID from `account/read`, behind `experimentalApi` | `v2/subscriptions/codex.ts` returned a verified reading on CLI 0.179.0 |
+| Claude | `claude -p "/usage" --output-format stream-json --verbose`, field `usage_report.rate_limits.limits` | `orgId` and `subscriptionType` from `claude auth status --json` | CLI 2.1.354 returned session, weekly and model-scoped weekly limits with zero tokens |
+| Antigravity | `agy usage --json`, v1.5.22 or later | None documented | Google documents the command. Not run here and its JSON fields are undocumented |
+
+**Credential boundary.** Call only the official CLIs. Never read, copy,
+store or send provider tokens or browser cookies, and never call internal
+endpoints. [Anthropic](https://code.claude.com/docs/en/legal-and-compliance)
+bars developers from collecting, storing or intermediating Claude.ai
+credentials. [Google](https://antigravity.google/terms) bars using
+Antigravity credentials in third-party software and permits headless CLI
+use. This excludes CodexBar as a dependency, since it uses such sources
+for Claude and Codex.
+
+**Login profile.** Bind a reading to the machine, CLI and config directory
+(`CLAUDE_CONFIG_DIR` or `CODEX_HOME`).
+
+- When Ledger starts a worker, read the profile and launch with the same one.
+- For a session started by hand, a session-start hook could report its
+  profile. This is untested.
+- T3 keeps each account as a provider instance. Claude uses a config
+  directory per account. Codex can share one `CODEX_HOME` and keep each
+  account in a shadow home, which then identifies the login. Ledger reads
+  the directories from T3's local settings and leaves account setup to T3.
+  Check the reading against a running T3 worker.
+- `t3 usage limits`, first released after v0.1.17, is a cross-check only.
+  It needs a T3 server, prints cached readings and merges instances that
+  share an account.
+- The default profile and the same path set explicitly are different
+  macOS Keychain logins. Leave the variable unset for the default.
+
+A profile is evidence, not proof. A login can change during a session and
+an API key in the environment can override it. Recheck identity and quota
+at pickup. Profiles with the same account identity share one allowance
+across machines and are never summed. A Claude account is its organisation
+and email together, so two seats in one team stay separate and show the
+same `organization` fingerprint. Whether such seats share a limit is
+unverified. Export only fingerprints, as the Codex probe does.
+
+**Several accounts.** On 22 December 2026 the operator confirmed that
+several Claude accounts may be used alongside a team seat. Sign in to each
+account through the official CLI on every machine that needs it and never
+copy a login between machines. Ledger may choose among them for a new
+session without asking each time. It never moves a running session. Using
+Claude does not extend a login, so show when each one ends.
+
+**Missing data.** The Claude report type is marked experimental and the
+other formats can change. Treat an absent, malformed, stale or changed
+field as unknown, never as free capacity. Without an account identity show
+quota for that machine only and exclude it from shared reservations.
+
+**Model limits.** Keep model-scoped limits separate. An account with weekly
+quota left can still have none for the requested model. Choosing the model
+stays a separate decision from choosing the machine.
+
+Deliver in this order.
+
+1. **Discover.** The read-only `ledger-v2 subscriptions` command lists
+   profiles, plans, limits, reset times and when each was read. Implemented
+   for Codex and Claude in `v2/everywhere/subscriptions.mjs` and run on one
+   machine. Still open are the other three machines, a second signed-in
+   Claude account and the Antigravity format.
+2. **Observe.** Collect fresh readings across machines and group profiles
+   that share an account.
+3. **Recommend.** Feed fresh evidence to D.18 for a task's requested model.
+4. **Balance.** Reserve and distribute automatically only after the
+   readings and worker bindings prove reliable. Keep it disabled until then.
+
+Test each adapter with captured fixtures for a signed-out CLI, an API key
+login, a missing limit, a passed reset, a changed account between reads and
+an unknown format. Run the command from a plain shell with no T3 variables.
+Assert that reading consumes no model tokens and that output contains no
+token, email or raw account ID.
 
 #### D.17 · Explain progress where the operator is looking (proposed)
 
