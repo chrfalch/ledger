@@ -47,14 +47,18 @@ export function content(pr: ExternalNode) {
   const issue = pr.issue;
   const status = pr.fresh ? pr : pr.lastKnown;
   const state = status?.state ?? 'unknown';
+  const approvals = status?.approvals ?? [];
   return {
     kind: issue ? 'issue' : 'pr', label: (issue ? 'Issue ' : '') + reference(pr), title: pr.title || 'Title unavailable',
     header: issue ? <IssueReference issue={issue} compact /> : <PrReference label={'#' + pr.number} url={'https://github.com/' + pr.repo + '/pull/' + pr.number}
       openLabel="Ready for review"
       state={state === 'draft' ? 'open' : state === 'unknown' ? undefined : state} draft={state === 'draft'} />,
-    signals: issue ? <><span>{issueState(issue)}</span><span>Tracking only</span></> : <>
+    author: issue ? undefined : pr.author,
+    signals: issue ? <span>{issueState(issue)}</span> : <>
       <CiStatus value={status?.checks} stale={!!status && !pr.fresh} />
-      <span><Icon name="code-review" />Reviews · {status?.reviews ?? 'Unknown'}</span>
+      <span><Icon name="code-review" />Reviews · {status?.reviews ?? 'Unknown'}{approvals.some(a => a.team) &&
+        <i className="team-approved" role="img" aria-label="Approved by the team"><Icon name="check" /></i>}</span>
+      {approvals.length > 0 && <span className="approvers">Approved · {approvals.map(a => '@' + a.login).join(', ')}</span>}
     </>,
     // A confirmed merge is permanent. CI and review data can still age.
     cachedMerge: !issue && !pr.fresh && state === 'merged',
@@ -63,7 +67,7 @@ export function content(pr: ExternalNode) {
 }
 
 export function PullRequest({ data: { pr, role, measure, compact }, id }: NodeProps<PullNode>) {
-  const { label, kind, title, header, signals, releaseStatus, fresh, cachedMerge, date: observedAt } = content(pr);
+  const { label, kind, title, header, author, signals, releaseStatus, fresh, cachedMerge, date: observedAt } = content(pr);
   const card = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
     const el = card.current;
@@ -100,6 +104,7 @@ export function PullRequest({ data: { pr, role, measure, compact }, id }: NodePr
   const checked = date ? freshness + ' · ' + date.toLocaleString() : freshness;
   return <article data-compact={compact || undefined} data-stale={(!fresh && !cachedMerge) || undefined} ref={card} className={`pull-node nodrag nopan ${kind}-node`} aria-label={label}>
     {header}
+    {author && !compact && <span className="pull-author" aria-label={'Author ' + author}>@{author}</span>}
     {role && !role.satisfied && <span className="resource-role">{role.label}</span>}
     <button type="button" className="pull-summary" aria-label={'Details for ' + label} aria-description={role?.label} aria-describedby={tip ? tipId : undefined}
       onPointerEnter={e => { if (e.pointerType === 'mouse') show(); }}
@@ -109,7 +114,7 @@ export function PullRequest({ data: { pr, role, measure, compact }, id }: NodePr
       onClick={e => { if (tip && (touch.current || !e.detail)) setTip(undefined); else show(); }}>
       <strong>{compact && 'npm' in pr ? reference(pr) : title}</strong>
       {compact && kind === 'pr' && !fresh && !cachedMerge && <span>{freshness}</span>}
-      {compact && 'issue' in pr && pr.issue && <span>{issueState(pr.issue)} · Tracking only</span>}
+      {compact && 'issue' in pr && pr.issue && <span>{issueState(pr.issue)}</span>}
       {!compact && <span className="pull-signals">
         {signals}
         <span>{date ? freshness + ' · ' + date.toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' }) : freshness}</span>
@@ -120,7 +125,7 @@ export function PullRequest({ data: { pr, role, measure, compact }, id }: NodePr
       ...(tip.top > window.innerHeight / 2 ? { bottom: window.innerHeight - tip.top + 8 } : { top: tip.bottom + 8 }),
     }}>
       <strong>{label}</strong>{kind !== 'npm' && title}
-      <small className="pull-tip-signals">{role && <span>{role.label}</span>}{signals}{releaseStatus && <span>{releaseStatus}</span>}<span>{checked}</span></small>
+      <small className="pull-tip-signals">{author && <span>@{author}</span>}{role && <span>{role.label}</span>}{signals}{releaseStatus && <span>{releaseStatus}</span>}<span>{checked}</span></small>
     </div>, document.body)}
     {Object.entries(orderPorts).map(([port, [type, position]]) =>
       <Handle key={port} className="order-port" id={port} type={type} position={position} isConnectable={false} />)}

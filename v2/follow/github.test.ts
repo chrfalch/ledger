@@ -27,7 +27,8 @@ test('one github.com read with bound variables, stable identity and no bodies', 
     assert.deepEqual(args.slice(0, 4), ['api', 'graphql', '--hostname', 'github.com']);
     assert.deepEqual(args.slice(-6), ['-f', 'owner=team', '-f', 'name=demo', '-F', 'number=1']);
     assert.match(args[5], /isDraft/);
-    assert.doesNotMatch(args[5].replaceAll('author { __typename login } viewerDidAuthor url', ''), /mutation|body|author|email/i);
+    assert.doesNotMatch(args[5].replaceAll('author { __typename login } viewerDidAuthor url', '').replaceAll('authorAssociation', '')
+      .replaceAll('title author { login }', ''), /mutation|body|author|email/i);
     return json({ ...fixture(), state: 'CLOSED', body: 'secret' });
   });
   assert.equal(calls, 1);

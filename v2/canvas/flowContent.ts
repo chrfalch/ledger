@@ -68,8 +68,8 @@ export function flowSummary({ item, updates, completion, stepState }: CardBox['e
 // different base). Use that task's evaluation, never the badge alone.
 export function deliveryRole(node: ExternalNode, owner?: CardBox['entry']) {
   const link = node.links.find(l => l.taskId === owner?.item.id);
-  if (!link || ('issue' in node && node.issue)) return;
-  if (!link.condition) return { label: 'Tracking only', satisfied: false };
+  // A link without a condition asks nothing of the task, so there is nothing to say.
+  if (!link?.condition || ('issue' in node && node.issue)) return;
   const satisfied = 'npm' in node ? node.npm.status === 'published' :
     owner?.delivery?.requirements.some(gate => gate.repo === node.repo && gate.number === node.number &&
       gate.condition === link.condition && gate.outcome === 'satisfied') ?? false;

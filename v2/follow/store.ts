@@ -1,6 +1,6 @@
 import { validReviewEvidence, type ReviewEvidence } from './review-gate.js';
 import { validChecksEvidence, type ChecksEvidence } from './checks-gate.js';
-import { newFeedback, validFailed, validFeedback, type Failed, type FeedbackRead, type Feedback } from './evidence.js';
+import { newFeedback, validApprovals, validFailed, validLogin, validFeedback, type Approval, type Failed, type FeedbackRead, type Feedback } from './evidence.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { parseReference } from './reference.js';
 
@@ -15,6 +15,9 @@ export type Observation = {
   checksEvidence?: ChecksEvidence;
   draft?: boolean;
   base?: string; title?: string; merged?: boolean;
+  // Null when GitHub no longer names one. Absent when it was never read.
+  author?: string | null;
+  approvals?: Approval[];
   reviewStates?: ReviewState[];
   reviewFingerprints?: string[];
   at: number; head: string; state: 'open' | 'closed' | 'merged';
@@ -276,6 +279,8 @@ export class FollowStore {
         (merged !== undefined && merged !== (state === 'merged')) ||
         (base !== undefined && (typeof base !== 'string' || !base || /[\x00-\x20\x7f]/.test(base))) ||
         (title !== undefined && typeof title !== 'string') ||
+        (input.author !== undefined && input.author !== null && !validLogin(input.author)) ||
+        (input.approvals !== undefined && !validApprovals(input.approvals)) ||
         (draft !== undefined && typeof draft !== 'boolean') ||
         (states !== undefined && (!Array.isArray(states) || states.length > 100 ||
           !Array.from(states).every(state => reviewStates.includes(state)))) ||
@@ -309,6 +314,9 @@ export class FollowStore {
       if (draft !== undefined) next.draft = draft;
       if (base !== undefined) next.base = base;
       if (title !== undefined) next.title = title;
+      const author = input.author === undefined ? old?.author : input.author;
+      if (author !== undefined) next.author = author;
+      if (input.approvals) next.approvals = input.approvals;
       if (merged !== undefined) next.merged = merged;
       if (input.landed && state === 'closed') next.landed = true;
       if (states) next.reviewStates = states;
