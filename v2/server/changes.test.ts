@@ -89,7 +89,7 @@ test('explicit PR routing starts at registration, deduplicates and keeps receipt
   assert.match(sheet.details[0].deliveryReason!, /closed without merging/);
   assert.equal(sheet.details[0].url, 'https://github.com/team/project/pull/9');
   assert.equal(changes(sources)!.spaces.length, 2);
-  assert.equal(diagnostics(sources, 'release')!.lines.at(-1)?.text, sheet.details[0].text);
+  assert.equal(diagnostics(sources, 'release')!.lines.filter(line => line.source === 'PR').at(-1)?.text, sheet.details[0].text);
   clearChanges(sources, sheet.spaces[0]);
   assert.deepEqual(changes(sources)!.spaces, []);
   const history = recent(sources, 'canvas', task);
@@ -104,4 +104,54 @@ test('explicit PR routing starts at registration, deduplicates and keeps receipt
   assert.match(reopened[0].deliveryReason!, /Waiting for merge/);
   follow.observe(ref, { ...current, at: current.at + 3, state: 'merged', merged: true });
   assert.match(recent(sources, 'canvas', task)[0].deliveryReason!, /merged into/);
+});
+
+test('the live log puts undated plan edits first and dates new ones among observations', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'live-log-'));
+  openFixture(dir).close();
+  const legacy = new DatabaseSync(join(dir, 'planning.sqlite'));
+  legacy.exec('ALTER TABLE events DROP COLUMN at');
+  legacy.close();
+  const store = openFixture(dir);
+  const inboxFile = join(dir, 'pr'), workFile = join(dir, 'work');
+  const db = new DatabaseSync(inboxFile);
+  t.after(() => { db.close(); store.close(); rmSync(dir, { recursive: true, force: true }); });
+  let now = Date.UTC(2026, 11, 22, 12);
+  t.mock.method(Date, 'now', () => now);
+  const follow = new FollowStore(db);
+  postNotice(workFile, { id: 'n', space: 'canvas', task, kind: 'ready', message: 'Build ready' });
+  store.report({ itemId: task, spaceId: 'canvas', revision: 0, stage: 'Working', agent: 'Tester', note: 'Started' });
+  now += 1000;
+  store.apply({ action: 'create-row', operation: 'row', parentId: task, rowId: 'row', title: 'Subtask', revision: 0 });
+  now += 1000;
+  follow.follow(ref, task);
+  follow.observe(ref, { ...obs, at: now });
+  now += 1000;
+  store.applyPrRequirement({ action: 'link-pr', operation: 'link', spaceId: 'canvas', taskId: task, revision: 0,
+    kind: 'tracking', pr: { ...ref, forge: 'github.com' } });
+  now += 1000;
+  db.prepare("INSERT INTO github_changes(kind,body) VALUES ('issue',?)").run(JSON.stringify({
+    repo: 'team/project', repoId: 'team', number: 12, tasks: ['keyboard'], state: 'closed', changes: ['closed'], at: now }));
+  db.exec(`CREATE TABLE issue_links (taskId TEXT, repo TEXT, number INTEGER, repoId TEXT, revision INTEGER,
+      removed INTEGER, afterCursor INTEGER, PRIMARY KEY(taskId,repo,number));
+    CREATE TABLE issue_sources (repo TEXT, number INTEGER, repoId TEXT, snapshot TEXT, gapAt INTEGER);
+    INSERT INTO issue_links VALUES ('keyboard','team/project',12,'team',1,0,0)`);
+  const { lines, unavailable } = diagnostics({ store, inboxFile, workFile }, 'canvas')!;
+  assert.deepEqual(unavailable, []);
+  const undated = lines.filter(line => line.at === undefined);
+  assert.deepEqual(lines.slice(0, undated.length), undated);
+  const plan = undated.map(line => line.sequence!);
+  assert.ok(plan.length > 3);
+  assert.deepEqual(plan, [...plan].sort((a, b) => a - b));
+  assert.deepEqual(lines.slice(undated.length).map(line => [line.source, line.subject, line.pull?.label]), [
+    ['Work', undefined, undefined], ['Agent', undefined, undefined], ['Plan', 'row', undefined], ['PR', undefined, 'team/project#9'],
+    ['Plan', 'pr', 'team/project#9'], ['Issue', undefined, 'team/project#12'],
+  ]);
+  const old = new DatabaseSync(workFile);
+  old.exec('ALTER TABLE notices DROP COLUMN sentAt; ALTER TABLE notices DROP COLUMN answeredAt');
+  old.close();
+  const earlier = diagnostics({ store, inboxFile, workFile }, 'canvas')!;
+  assert.deepEqual(earlier.unavailable, []);
+  assert.equal(earlier.lines.find(line => line.source === 'Work')!.at, undefined);
+  assert.equal(lines.at(-2)!.pull!.state, undefined, 'a link edit does not claim a PR state');
 });

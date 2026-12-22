@@ -134,7 +134,9 @@ if (latest?.nextBefore !== undefined) {
 safe integer. Only pages with more visible events include `nextBefore`.
 It is the last returned SQLite event sequence. Appending events or retrying
 a command leaves the older page boundary intact. Sequences are fixture-wide
-and can have gaps. The journal records order only, with no timestamps or actors.
+and can have gaps. The journal records a time with each new event for the live
+log, but an entry carries neither times nor actors. Events from earlier
+releases stay undated.
 
 Each `ActivityEntry` carries `sequence`, `action`, `itemId` and the resulting
 `revision` of the item, row or dependency pair that changed.

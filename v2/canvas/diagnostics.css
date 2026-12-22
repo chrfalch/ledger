@@ -18,16 +18,20 @@ main > .activity .drawer-body { min-height: 80px; }
 .log-tools button:hover { background: #333c4b; }
 .log-tools input { width: min(240px, 30vw); min-width: 0; margin-left: auto; color: inherit; font: inherit; background: #10141b; border: 1px solid #404a59; padding: 3px 7px; }
 .log-lines { flex: 1; min-height: 0; overflow: auto; overflow-anchor: none; overscroll-behavior: contain; padding: 6px 12px; }
-.log-line { display: grid; grid-template-columns: 10ch minmax(0, 1fr); white-space: nowrap; align-items: center; }
+.log-line { display: grid; grid-template-columns: 19ch 16px minmax(0, 1fr); column-gap: 1ch; white-space: nowrap; align-items: center; }
 .log-message { overflow-x: auto; scrollbar-width: none; }
 .log-message .pr-reference { white-space: nowrap; max-width: none; }
 .log-message::-webkit-scrollbar { display: none; }
 .log-line:hover { background: #1c2431; }
-.log-line > span { color: #9caac0; }
+.log-time { color: #9caac0; }
+.log-time[data-unknown] { color: #657186; }
+.log-icon { display: inline-flex; color: #9caac0; }
+.log-line .change-mark[data-tone=neutral] { color: #9caac0; }
+.log-icon[data-tone=agent] { color: #79e2bf; }
+.log-icon[data-tone=issue] { color: #79c0ff; }
 .log-line b { color: #bbc2ff; }
 .diagnostics [role=status] { color: #ffd08b; }
-.log-agent, .log-line[data-source=Work] b { color: #79e2bf; }
-.log-agent svg { vertical-align: middle; }
+.log-line[data-source=Work] b { color: #79e2bf; }
 .log-line div > a { color: #8dcaff; text-underline-offset: 3px; }
 @media (max-width: 600px) {
   .log-tools { gap: 3px; padding: 3px 6px; }

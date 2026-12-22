@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { ensureEventTimes, hasEventTimes } from './event-time.js';
 import { parseReference } from '../follow/reference.js';
 import type { Key, Ref } from '../follow/store.js';
 
@@ -123,7 +124,7 @@ export function applyPrRequirement(db: DatabaseSync, input: PrCommand, verify?: 
   db.exec(`CREATE TABLE IF NOT EXISTS pr_events (
     sequence INTEGER PRIMARY KEY, operation TEXT NOT NULL UNIQUE,
     taskId TEXT NOT NULL REFERENCES items(id), edge TEXT NOT NULL,
-    revision INTEGER NOT NULL, request TEXT NOT NULL, result TEXT NOT NULL,
+    revision INTEGER NOT NULL, request TEXT NOT NULL, result TEXT NOT NULL, at INTEGER,
     UNIQUE(taskId, edge, revision)
   ) STRICT`);
   const request = JSON.stringify(command);
@@ -158,15 +159,27 @@ export function applyPrRequirement(db: DatabaseSync, input: PrCommand, verify?: 
       removed: false, ...(typeof afterCursor === 'number' && { afterCursor }), ...(command.base && { base: command.base }), ...(command.stacked && { stacked: true }),
       ...(command.condition === 'review' && { baseline: Date.now() }) };
   }
-  db.prepare('INSERT INTO pr_events(operation,taskId,edge,revision,request,result) VALUES (?,?,?,?,?,?)').run(
+  ensureEventTimes(db, 'pr_events');
+  db.prepare('INSERT INTO pr_events(operation,taskId,edge,revision,request,result,at) VALUES (?,?,?,?,?,?,?)').run(
     operation,
     taskId,
     edge,
     next.revision,
     request,
     JSON.stringify(result),
+    Date.now(),
   );
   return result;
+}
+
+// Link edits with a recorded time, for the live log. Older edits were never
+// listed there and have no time to place them by, so leave them out.
+export function readPrEvents(db: DatabaseSync, tasks: string) {
+  if (!hasEventTimes(db, 'pr_events')) return [];
+  return db.prepare(`SELECT sequence,taskId,revision,at,json_extract(request,'$.action') AS action,
+      json_extract(result,'$.pr.repo') AS repo, json_extract(result,'$.pr.number') AS number
+    FROM pr_events WHERE at IS NOT NULL AND taskId IN (SELECT value FROM json_each(?))
+    ORDER BY sequence DESC LIMIT 60`).all(tasks);
 }
 
 // Tombstones supply the revision for reattachment. Consumers must omit

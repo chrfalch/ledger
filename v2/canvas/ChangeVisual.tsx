@@ -72,12 +72,12 @@ export function PrIcon(props: PrState) {
   </span>;
 }
 
-export function PrReference({ label, url, compact, openLabel, hideState, ...props }: PrState & {
-  label: string; url?: string; compact?: boolean; openLabel?: string; hideState?: boolean;
+export function PrReference({ label, url, compact, openLabel, hideState, hideIcon, ...props }: PrState & {
+  label: string; url?: string; compact?: boolean; openLabel?: string; hideState?: boolean; hideIcon?: boolean;
 }) {
   const [name, state, tone] = lifecycle(props);
   return <span className="change-mark pr-reference" data-tone={tone}>
-    <Icon name={name} />
+    {!hideIcon && <Icon name={name} />}
     {url && !compact ? <a href={url} target="_blank" rel="noopener noreferrer">{label}</a> : <span>{label}</span>}
     {!hideState && <span className="pr-state">{state === 'Open' && openLabel ? openLabel : state}</span>}
   </span>;

@@ -1,9 +1,10 @@
+import { parseReference } from '../follow/reference.js';
 import { issueLinks } from '../follow/issues.js';
 import { routePulls } from '../follow/routing.js';
 import { lstatSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import type { PlanningStore } from '../core/planning.js';
-import { access } from '../follow/work.js';
+import { access, noticeColumns } from '../follow/work.js';
 import { pullDetail, pullReference, workDetail, type Projected, type PullReference } from '../follow/detail.js';
 import { applyHandled } from '../follow/recent.js';
 import { FollowStore } from '../follow/store.js';
@@ -153,7 +154,10 @@ export function clearChanges({ store, inboxFile, workFile }: Sources, input: unk
 // A bounded, read-only view of this space. Never return raw journal payloads,
 // standalone watches, unrelated task IDs or the contents of private answers.
 export type LogLine = {
-  key: string; source: 'Plan' | 'Space' | 'Agent' | 'Work' | 'PR';
+  key: string; source: 'Plan' | 'Space' | 'Agent' | 'Work' | 'PR' | 'Issue' | 'Release';
+  // What a plan edit changed. Other sources name their own subject.
+  subject?: 'task' | 'idea' | 'row' | 'dependency' | 'step' | 'pr';
+  // Absent when the journal recorded no time. Never estimate one.
   at?: number; sequence?: number; text: string; tasks: { id: string; title: string }[];
   pull?: import('../follow/detail.js').Detail;
 };
@@ -161,7 +165,8 @@ export type LogLine = {
 export function diagnostics({ store, inboxFile, workFile }: Sources, space: string) {
   const snapshot = store.activitySnapshot(space);
   if (!snapshot) return;
-  const { cards, edits, spaceEvents } = snapshot;
+  const { cards, edits, times, spaceEvents, prEvents } = snapshot;
+  const kinds = new Map(cards.map(({ item }) => [item.id, item.kind]));
   const titles = new Map(cards.map(({ item }) => [item.id, item.title]));
   const tasks = (...ids: string[]) => ids.filter(id => titles.has(id)).map(id => ({ id, title: titles.get(id)! }));
   const scope = JSON.stringify(cards.filter(e => e.item.kind === 'task').map(e => e.item.id));
@@ -172,21 +177,36 @@ export function diagnostics({ store, inboxFile, workFile }: Sources, space: stri
     const action = event.action.replaceAll('-', ' ');
     const detail = 'completed' in event ? ' · ' + event.title + (event.completed ? ' (done)' : ' (open)') :
       'title' in event ? ' · ' + event.title : '';
-    lines.push({ key: 'edit-' + event.sequence, source: 'Plan', sequence: event.sequence,
+    const subject = 'dependsOn' in event ? 'dependency' : event.action === 'set-step' ? 'step' :
+      event.action.endsWith('-row') ? 'row' : 'kind' in event ? event.kind : kinds.get(event.itemId);
+    lines.push({ key: 'edit-' + event.sequence, source: 'Plan', sequence: event.sequence, subject,
+      at: times.get(event.sequence) ?? undefined,
       text: action + ' · r' + event.revision + detail, tasks: tasks(event.itemId, ...related) });
   }
   for (const row of spaceEvents) {
     lines.push({ key: 'space-' + row.sequence, source: 'Space', sequence: Number(row.sequence),
+      at: row.at === null ? undefined : Number(row.at),
       text: String(row.action).replaceAll('-', ' ') + ' · r' + row.revision, tasks: tasks(String(row.item ?? '')) });
   }
   lines.sort((a,b) => a.sequence! - b.sequence!);
+  for (const row of prEvents.reverse()) {
+    const label = row.repo + '#' + row.number;
+    const text = String(row.action).replaceAll('-', ' ').replace('pr', 'PR') + ' · r' + row.revision;
+    lines.push({ key: 'link-' + row.sequence, source: 'Plan', sequence: Number(row.sequence), at: Number(row.at),
+      subject: 'pr', text, tasks: tasks(String(row.taskId)),
+      ...(row.number !== null && { pull: { label, text, url: parseReference(label).url } }) });
+  }
   const unavailable: string[] = [];
   try {
     if (workFile) access(workFile, 'read', db => {
-      const rows = db.prepare(`SELECT cursor,task,kind,message,answer IS NOT NULL AS answered FROM notices
+      const columns = noticeColumns(db);
+      const sent = columns.has('sentAt') ? 'sentAt' : 'NULL';
+      const answered = columns.has('answeredAt') ? 'answeredAt' : 'NULL';
+      const rows = db.prepare(`SELECT cursor,task,kind,message,answer IS NOT NULL AS answered,
+        CASE WHEN answer IS NULL THEN ${sent} ELSE ${answered} END AS at FROM notices
         WHERE space=? AND task IN (SELECT value FROM json_each(?)) ORDER BY cursor DESC LIMIT 60`).all(space, scope);
       for (const row of rows.reverse()) lines.push({ key: 'notice-' + row.cursor + '-' + row.answered,
-        source: 'Work', sequence: Number(row.cursor), tasks: tasks(String(row.task)),
+        source: 'Work', sequence: Number(row.cursor), at: row.at === null ? undefined : Number(row.at), tasks: tasks(String(row.task)),
         text: row.kind + (row.answered ? ' (answered)' : '') + ' · ' + row.message });
     });
   } catch { unavailable.push('Work'); }
@@ -195,20 +215,24 @@ export function diagnostics({ store, inboxFile, workFile }: Sources, space: stri
     timed.push({ key: 'report-' + item.id + '-' + u.revision, source: 'Agent', at: u.at,
       text: u.agent + ' · ' + u.stage + ' · ' + u.note, tasks: tasks(item.id) });
   }
+  for (const { item, npmLinks } of cards) for (const release of npmLinks ?? []) {
+    const text = release.name + '@' + release.version + ' · ' + release.status;
+    timed.push({ key: 'release-' + item.id + '-' + text + '@' + release.checkedAt, source: 'Release',
+      at: release.checkedAt ?? undefined, text, tasks: tasks(item.id) });
+  }
   try {
     pulls(inboxFile, false, db => {
       const { links } = store.readPrRequirements(space);
-      const routes = routePulls(db, links);
+      const routes = routeChanges(db, links);
       const recorded = new Set<string>();
-      const rows = db.prepare(`SELECT cursor,kind,body FROM github_changes
-        WHERE kind IN ('observe','gap','reconnect') AND EXISTS
-        (SELECT 1 FROM json_each(ledger_tasks(body,cursor)) WHERE value IN (SELECT value FROM json_each(?)))
-        ORDER BY cursor DESC LIMIT 60`).all(scope);
+      const rows = db.prepare(`SELECT cursor,kind,body,json_group_array(task) AS tasks FROM
+        (SELECT DISTINCT * FROM (${githubRows})) WHERE task IN (SELECT value FROM json_each(?))
+        GROUP BY cursor ORDER BY cursor DESC LIMIT 60`).all(scope);
       for (const row of rows.reverse()) {
         const pull = pullDetail(row, links).detail;
         recorded.add(pull.label + '@' + pull.observedAt);
-        timed.push({ key: 'pr-' + row.cursor, source: 'PR', at: pull.observedAt, pull,
-          text: pull.text, tasks: tasks(...routes.tasks(JSON.parse(String(row.body)), Number(row.cursor))) });
+        timed.push({ key: 'pr-' + row.cursor, source: pull.issue ? 'Issue' : 'PR', at: pull.observedAt, pull,
+          text: pull.text, tasks: tasks(...JSON.parse(String(row.tasks))) });
       }
       // Unchanged polls advance the latest observation without emitting a notification.
       for (const record of new FollowStore(db, false).list()) {
@@ -223,5 +247,8 @@ export function diagnostics({ store, inboxFile, workFile }: Sources, space: stri
       }
     });
   } catch { unavailable.push('PR'); }
-  return { lines: lines.concat(timed.sort((a,b) => (a.at ?? 0) - (b.at ?? 0)).slice(-120)), unavailable };
+  // Bound observations before merging, so a burst of plan edits cannot push
+  // them out. The sort is stable: undated lines keep their journal order first.
+  const byTime = (a: LogLine, b: LogLine) => (a.at ?? 0) - (b.at ?? 0);
+  return { lines: lines.concat(timed.sort(byTime).slice(-120)).sort(byTime), unavailable };
 }

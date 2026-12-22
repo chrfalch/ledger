@@ -9,8 +9,9 @@ import { applyNpmRequirement, readNpmRequirements, hasNpmLinks, type NpmCommand,
 import { coordinatorSnapshot, guardReport, reportRoot } from './report-owner.js';
 import { CanvasRegistry } from './canvas-registry.js';
 import { validateProposal, validateScope, type TreeProposal, type Proposal } from './proposal.js';
+import { ensureEventTimes, hasEventTimes } from './event-time.js';
 import { description, validateLink, type Description } from './description.js';
-import { applyPrRequirement, readPrRequirements, type PrCommand } from './pr-requirements.js';
+import { applyPrRequirement, readPrEvents, readPrRequirements, type PrCommand } from './pr-requirements.js';
 import { deliveries, type Delivery } from './pr-delivery.js';
 import { projectPrNodes } from './pr-graph.js';
 import type { Followed } from '../follow/store.js';
@@ -453,7 +454,7 @@ export class PlanningStore {
             sequence INTEGER PRIMARY KEY, operation TEXT UNIQUE NOT NULL,
             item TEXT REFERENCES items(id), space TEXT REFERENCES spaces(id),
             rowId TEXT, dependsOn TEXT, revision INTEGER NOT NULL,
-            request TEXT NOT NULL, result TEXT NOT NULL,
+            request TEXT NOT NULL, result TEXT NOT NULL, at INTEGER,
             CHECK (item IS NOT NULL OR space IS NOT NULL),
             CHECK (rowId IS NULL OR (space IS NULL AND item IS NOT NULL)),
             CHECK (dependsOn IS NULL OR (space IS NULL AND rowId IS NULL AND item IS NOT NULL)),
@@ -853,9 +854,10 @@ export class PlanningStore {
       space = command.spaceId;
       result = this.#applySpace(command);
     }
-    this.#db.prepare('INSERT INTO events(operation,item,space,rowId,dependsOn,revision,request,result) VALUES (?,?,?,?,?,?,?,?)')
+    ensureEventTimes(this.#db, 'events');
+    this.#db.prepare('INSERT INTO events(operation,item,space,rowId,dependsOn,revision,request,result,at) VALUES (?,?,?,?,?,?,?,?,?)')
       .run(operation, item, space, rowId, dependsOn, 'row' in result ? result.row.revision : result.revision,
-        request, JSON.stringify(result));
+        request, JSON.stringify(result), Date.now());
     if (['add-dependency','add-placement','reparent','promote-row'].includes(command.action))
       validateOrders(this.#db);
     if (['add-dependency','remove-dependency','remove-placement','add-placement','reparent',
@@ -1158,13 +1160,20 @@ export class PlanningStore {
       if (!view) return;
       const visible = visibleTaskIds(view.entries);
       const cards = view.entries.filter(e => e.item.kind === 'idea' || visible.has(e.item.id));
+      const ids = JSON.stringify(cards.map(e => e.item.id));
+      const at = hasEventTimes(this.#db, 'events') ? 'at' : 'NULL AS at';
       const spaceEvents = this.#db.prepare(`
-        SELECT sequence, item, revision, json_extract(request, '$.action') AS action FROM events
+        SELECT sequence, item, revision, ${at}, json_extract(request, '$.action') AS action FROM events
         WHERE space=? AND (item IS NULL OR item IN (SELECT value FROM json_each(?))
           OR json_extract(request, '$.action')='remove-placement')
         ORDER BY sequence DESC LIMIT 60
-      `).all(spaceId, JSON.stringify(cards.map(e => e.item.id)));
-      return { cards, spaceEvents, edits: this.activity(spaceId, { limit: 100 })!.entries };
+      `).all(spaceId, ids);
+      const edits = this.activity(spaceId, { limit: 100 })!.entries;
+      // Keep times out of ActivityEntry, which other clients read.
+      const times = new Map(this.#db.prepare(`SELECT sequence, ${at} FROM events
+        WHERE sequence IN (SELECT value FROM json_each(?))`).all(JSON.stringify(edits.map(e => e.sequence)))
+        .map(row => [Number(row.sequence), row.at as number | null]));
+      return { cards, spaceEvents, edits, times, prEvents: readPrEvents(this.#db, ids) };
     }, 'read');
   }
 

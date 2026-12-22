@@ -48,9 +48,12 @@ links open details without acknowledging updates. PR links open GitHub.
 The panel never initiates a remote check.
 
 `GET /api/spaces/:spaceId/diagnostics` returns a bounded snapshot of visible
-plan edits, placements, progress, notices, recorded PR changes and latest
-check results. Untimed rows show journal sequence numbers. After the initial
-snapshot, new lines appear in discovery order. Unchanged checks replace the
+plan edits, placements, PR link edits, progress, notices, recorded PR and
+issue changes, and latest PR and npm release checks. Each line shows its local
+date and time, one icon for its subject, and its text. Plan edits and notices
+made before times were recorded show a placeholder instead. Its tooltip gives
+the journal sequence number. Undated lines come first in journal order, then
+dated lines by time. After the initial snapshot, new lines appear in discovery order. Unchanged checks replace the
 previous latest result. This log is for inspection and does not guarantee
 a complete audit trail.
 

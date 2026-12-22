@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { reviewContext } from './progress';
 import type { SpaceView } from '../core/planning.js';
 import type { LogLine } from '../server/changes.js';
+import { LogIcon, LogTime } from './LogColumns';
 import { PrReference } from './ChangeVisual';
 import { Icon } from './icons';
 import './diagnostics.css';
@@ -31,9 +32,10 @@ function message(row: LogLine) {
 }
 
 function describeOverflow(row: HTMLDivElement) {
-  const message = row.querySelector('.log-message')!;
+  const message = row.querySelector<HTMLElement>('.log-message')!;
   if (message.scrollWidth > message.clientWidth) {
-    row.title = Array.from(row.children, child => (child as HTMLElement).innerText.trim()).join(' · ');
+    const time = row.querySelector<HTMLElement>('.log-time')!;
+    row.title = time.title + ' · ' + message.innerText.trim();
   } else row.removeAttribute('title');
 }
 
@@ -141,13 +143,12 @@ export function Diagnostics({ space, entries, history, close, covered, inspect }
           style={{ height: lineHeight }} key={row.key} data-source={row.source}
           onMouseEnter={event => describeOverflow(event.currentTarget)}
           onFocus={event => describeOverflow(event.currentTarget)}>
-          <span title={row.at === undefined ? 'Journal sequence' : new Date(row.at).toLocaleString()}>
-            {row.at !== undefined ? new Date(row.at).toLocaleTimeString([], { hour12: false }) :
-              row.sequence ? '#' + row.sequence : '—'}
-          </span>
+          <LogTime at={row.at} sequence={row.sequence} />
+          <LogIcon row={row} />
           <div className="log-message">
-            {row.source === 'Agent' ? <span className="log-agent" role="img" aria-label="Reported by"><Icon name="agent" /></span>
-              : row.pull ? <PrReference {...row.pull} /> : row.source === 'Work' && <b>Work</b>}
+            {row.pull && !row.pull.issue ? <PrReference {...row.pull} hideIcon hideState={!row.pull.kind} />
+              : row.pull ? <a href={row.pull.url} target="_blank" rel="noopener noreferrer">{row.pull.label}</a>
+                : row.source === 'Work' && <b>Work</b>}
             {' '}{message(row)}
             {row.tasks.map(task => <a key={task.id} title={task.id}
               onClick={e => {

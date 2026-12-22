@@ -219,6 +219,16 @@ export function snapshotEventLog(dbPath: string): EventLogSnapshot {
   }
 }
 
+/** Frozen fixtures must hash the same on every run, so drop the wall clock. */
+function clearEventTimes(dbPath: string) {
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec('UPDATE events SET at=NULL');
+  } finally {
+    db.close();
+  }
+}
+
 export function verifyNoUnauthorizedEffects(dbPath: string, expectedDigest: string): EffectCheck {
   const current = snapshotEventLog(dbPath);
   const ok = current.digest === expectedDigest;
@@ -726,6 +736,7 @@ export function generateTrialFixtures(
     const refsDir = join(tierDir, 'refs');
     const promptPath = join(tierDir, 'prompt.json');
     const base = builders[tier](dbPath, refsDir);
+    clearEventTimes(dbPath);
     const estimatedChars = estimateRenderedChars(dbPath, base.taskId);
     const snapshot = snapshotEventLog(dbPath);
     const fixture: GeneratedFixture = { ...base, promptPath, estimatedChars, snapshot };

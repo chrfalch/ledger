@@ -48,7 +48,7 @@ try {
   store.report({ itemId: 'keyboard', spaceId: 'canvas', revision: 0, stage: 'Working', agent: 'Tester', note: 'Live update' });
   await panel.getByText(/Live update/).waitFor();
   await panel.getByText(/Last checked/).waitFor();
-  assert.ok(await panel.locator('.log-agent svg').count() > 0);
+  assert.ok(await panel.locator('.log-icon[data-tone=agent] svg').count() > 0);
   for (const source of ['Plan', 'Space']) {
     const entry = panel.locator('.log-line[data-source=' + source + '] .log-message').first();
     assert.match(await entry.innerText(), new RegExp('^.+ · ' + source + ' r[0-9]+'));
