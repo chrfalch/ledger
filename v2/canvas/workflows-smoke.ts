@@ -373,6 +373,8 @@ try {
   await dialog.getByText('Runs · 1').waitFor();
   await page.keyboard.press('Escape');
   await dialog.waitFor({state:'hidden'});
+  // Closing the dialog updates the address just after it hides. Let that settle first.
+  await page.waitForFunction(() => location.hash === '#canvas');
   await page.goto(url + '/#child');
   await page.waitForFunction(() => document.querySelector('header')?.textContent?.includes('Child'));
   await open();
