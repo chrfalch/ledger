@@ -8,9 +8,14 @@
 #     a draft PR in any form but the plain one;
 #   - every other push, PR, review, comment or API write asks the operator first;
 #   - posting to expo/ or react/ repos as chrfalch-bot from elsewhere is denied.
+# With --everywhere, for a Mac where git and gh always act as chrfalch, every folder counts as
+# one of those two. More of gh's writes ask, and T3 Code's own PR and issue tools are covered,
+# since they never pass through Bash. Without the flag, the blocks marked everywhere do nothing.
 # Grammars anchored to the whole command text recognise the two commands. Nothing is split
 # or unquoted first: any gap between this gate's reading of the quotes and the shell's would
 # let a second command run unseen.
+everywhere=false
+[ "${1:-}" = --everywhere ] && everywhere=true
 input=$(cat)
 command=$(printf '%s' "$input" | jq -r '.tool_input.command // ""')
 cwd=$(printf '%s' "$input" | jq -r '.cwd // ""')
@@ -21,12 +26,45 @@ decide() {
   exit 0
 }
 
+ask="This posts to GitHub as chrfalch (the operator's own account). Approve only if the text and target are right."
+no_merge="Merging as chrfalch is not allowed from this machine. Give the operator the PR link to merge in the browser."
+
+# everywhere: T3 Code's tools, by name. A draft PR without labels runs, like a plain draft from gh.
+if $everywhere; then
+  tool=$(printf '%s' "$input" | jq -r '.tool_name // ""')
+  case $tool in
+    mcp__t3-code__pull_request_merge) decide deny "$no_merge" ;;
+    mcp__t3-code__pull_request_create)
+      printf '%s' "$input" | jq -e '.tool_input | .draft == true and (has("labels") | not)' >/dev/null && exit 0
+      decide ask "$ask"
+      ;;
+    mcp__t3-code__*) decide ask "$ask" ;;
+  esac
+fi
+
 merge='gh +pr +merge|gh +api .*/merge([^a-z]|$)'
 # git's global options can come before push. Only those that take a value as the next word may
 # skip a word, so `git commit -m "push fix"` never reads as a push.
 value="(\"[^\"]*\"|'[^']*'|[^ \"'])+"
 git_option="-[cC] +$value|--(git-dir|work-tree|namespace|config-env|attr-source)( +|=)$value|--[a-z-]+(=$value)?|-[A-Za-z]"
 post="git( +($git_option))* +push|gh +pr +(create|comment|review|edit|close|reopen|ready)|gh +issue +(create|comment|edit|close|reopen)|gh +api .*(-X *|--method[ =]*)(POST|PATCH|PUT|DELETE)|gh +api .*(^| )(-f|-F|--field|--raw-field|--input)( |=)"
+
+if $everywhere; then
+  # gh takes -R and other flags between the group and the verb too.
+  flags="( +(-R|--repo)( +|=)$value| +-[^ ]+)*"
+  api_merge='/merge([^a-z]|$)|mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest'
+  merge="gh +pr$flags +merge|gh +api .*($api_merge)"
+  verbs="gh +pr$flags +(create|comment|review|edit|close|reopen|ready|lock|unlock|revert|update-branch)"
+  verbs="$verbs|gh +issue$flags +(create|comment|edit|close|reopen|delete|transfer|lock|unlock|pin|unpin|develop)"
+  verbs="$verbs|gh +release$flags +(create|edit|delete|delete-asset|upload)"
+  verbs="$verbs|gh +repo$flags +(create|delete|edit|rename|archive|unarchive|fork|sync|deploy-key)"
+  verbs="$verbs|gh +(workflow|run)$flags +(run|enable|disable|rerun|cancel|delete)"
+  verbs="$verbs|gh +(gist|label|secret|variable)$flags +(create|edit|delete|rename|set|remove|clone)"
+  verbs="$verbs|gh +api .*mutation"
+  # Every write except the last kind in post, a field passed to gh api.
+  writes="${post%|gh +api *}|$verbs"
+  post="$post|$verbs"
+fi
 
 # The shell joins a line that ends in \ with the next one and splits words at tabs as at spaces, and a
 # quoted value can span lines. The path, merge and bot checks read the text that way, as one line; the
@@ -36,7 +74,23 @@ flat=${flat//$'\t'/ }
 flat=${flat//$'\n'/ }
 printf '%s' "$flat" | grep -qE "$merge|$post" || exit 0
 
-ask="This posts to GitHub as chrfalch (the operator's own account). Approve only if the text and target are right."
+if $everywhere; then
+  # A GraphQL query passes its text as a field, as a write would. It only reads when that text is
+  # right here, holds no mutation, and nothing else in the command posts.
+  unseen='--input|query=["'\'']?[@$]|\$\(|`'
+  if printf '%s' "$flat" | grep -qE 'gh +api +graphql( |$)' &&
+    [ "$(printf '%s' "$flat" | grep -oE 'gh +api' | wc -l)" -eq 1 ] &&
+    ! printf '%s' "$flat" | grep -qE -e "$merge|$writes" -e "$unseen"; then
+    exit 0
+  fi
+  # Naming a merge inside quotes, as a search or a commit message does, asks. Running one is denied.
+  bare=$(printf '%s' "$flat" | sed -E "s/'[^']*'//g; s/\"[^\"]*\"//g")
+  if printf '%s' "$bare" | grep -qE "$merge" ||
+    { printf '%s' "$bare" | grep -qE 'gh +api' && printf '%s' "$flat" | grep -qE "gh +api .*($api_merge)"; }; then
+    decide deny "$no_merge If this command only mentions a merge in text, write that text with the file tools instead."
+  fi
+fi
+
 alone="Run \`git push\` or \`gh pr create --draft …\` as a Bash call of its own, with nothing chained before or after it. Then a push of a feature branch and a draft PR run without asking; anything else that posts goes to the operator to approve. If this command is already alone, a ;, &, | or line break outside quotes still reads as a chain: quote it, or pass a PR body with --body-file <file>."
 plain_draft="A draft PR runs without asking only in its plain form, with nothing after the flags but an optional 2>&1. Write the PR body to a file inside the repo and pass --body-file <path>, a relative path with no .. in it. Put the title in single quotes, or in double quotes with no \$, \` or \\ inside. Use only these flags or their one-letter forms: --draft, --title, --body, --body-file, --base, --head, --milestone, --project, --repo, --template, --fill, --fill-first, --fill-verbose, --no-maintainer-edit, --dry-run, --editor, --web. To add reviewers, assignees or labels, leave out --draft: the operator is then asked to approve."
 
@@ -175,11 +229,14 @@ feature_push() {
 }
 
 as_chrfalch=false
+$everywhere && as_chrfalch=true
 under_work "$cwd" && as_chrfalch=true
 printf '%s' "$flat" | grep -qiE 'work/+(\.?/+)*(expo|react)' && as_chrfalch=true
 
-$as_chrfalch && printf '%s' "$flat" | grep -qE "$merge" &&
-  decide deny "Merging as chrfalch is not allowed from this machine. Give the operator the PR link to merge in the browser."
+if $as_chrfalch && printf '%s' "$flat" | grep -qE "$merge"; then
+  $everywhere && decide ask "$ask"
+  decide deny "$no_merge"
+fi
 
 { read -r kind; read -r path; read -r remote; read -r refspec; } <<<"$(jq -rn --arg text "$command" --arg push "$push_grammar" \
   --arg token "$token" --arg relpath "$relpath" --arg quoted "$quoted" "$classify")"

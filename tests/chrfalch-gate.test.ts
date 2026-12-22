@@ -362,3 +362,107 @@ test('a lone draft PR in another form is denied with its own hint, which lists o
     assert.doesNotMatch(reason, /--reviewer|--assignee|--label|--recover|--attach/);
   }
 });
+
+// --- --everywhere, for the operator's own laptop ---
+
+function runEverywhere(cwd: string, tool_name: string, tool_input: object): Decision {
+  const input = JSON.stringify({ hook_event_name: 'PreToolUse', tool_name, tool_input, cwd });
+  const result = spawnSync(BASH, [GATE, '--everywhere'], { cwd: home, env, input, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stderr, '');
+  return result.stdout === '' ? 'none' : JSON.parse(result.stdout).hookSpecificOutput.permissionDecision;
+}
+
+const app = repository('elsewhere/laptop-app', 'feature-l');
+
+const everywhereCases: [cwd: string, command: string, expected: Decision][] = [
+  // Merges are denied in every folder, wherever gh's flags stand.
+  [app, 'gh pr merge 1', 'deny'],
+  [app, 'gh pr merge --help', 'deny'],
+  [app, 'gh pr merge 1 --auto --squash', 'deny'],
+  [app, 'gh pr -R o/r merge 1', 'deny'],
+  [app, 'gh pr --repo=o/r merge 1', 'deny'],
+  [app, 'npm test && gh pr merge 1', 'deny'],
+  [app, 'gh api -X PUT repos/o/r/pulls/1/merge', 'deny'],
+  [app, 'gh api -X PUT "repos/o/r/pulls/1/merge"', 'deny'],
+  [app, "gh api graphql -f query='mutation { mergePullRequest(input: {}) { clientMutationId } }'", 'deny'],
+  [app, "gh api graphql -f query='mutation { enablePullRequestAutoMerge(input: {}) { clientMutationId } }'", 'deny'],
+  // Text that names a merge asks, and so does a merge run from inside quotes.
+  [app, 'git commit -m "Explain gh pr merge"', 'ask'],
+  [app, "grep -rn 'gh pr merge' docs", 'ask'],
+  [app, 'bash -c "gh pr merge 1"', 'ask'],
+  // Posts ask.
+  [app, 'gh pr comment 1 --body x', 'ask'],
+  [app, 'gh pr -R o/r comment 1 --body x', 'ask'],
+  [app, 'gh pr comment 1 -R expo/expo --body x', 'ask'],
+  [app, 'gh pr review 1 --approve', 'ask'],
+  [app, 'gh pr ready 1', 'ask'],
+  [app, 'gh pr create --title t --body b', 'ask'],
+  [app, 'gh issue create --title t --body b', 'ask'],
+  [app, 'gh issue comment 1 --body x', 'ask'],
+  [app, 'gh issue delete 1', 'ask'],
+  [app, 'gh release create v1', 'ask'],
+  [app, 'gh repo delete o/r --yes', 'ask'],
+  [app, 'gh workflow run ci.yml', 'ask'],
+  [app, 'gh run rerun 1', 'ask'],
+  [app, 'gh secret set X', 'ask'],
+  [app, 'gh api -X POST repos/o/r/issues/1/comments -f body=x', 'ask'],
+  [app, 'gh api repos/o/r/issues/1/comments -f body=x', 'ask'],
+  [app, "gh api graphql -f query='mutation { addComment(input: {}) { clientMutationId } }'", 'ask'],
+  [app, 'gh api graphql -F query=@q.graphql', 'ask'],
+  [app, 'gh api graphql -f query="$QUERY"', 'ask'],
+  [app, 'gh api graphql -f query="$(cat q)"', 'ask'],
+  [app, 'gh api graphql --input q.json', 'ask'],
+  [app, "gh api graphql -f query='{ viewer { login } }' && gh pr comment 1 --body x", 'ask'],
+  [app, "gh api graphql -f query='{ viewer { login } }' && gh api repos/o/r/issues -f title=x", 'ask'],
+  // Pushes follow the same rules as on the minis.
+  [app, 'git push', 'none'],
+  [app, 'git push -u origin HEAD', 'none'],
+  [app, 'git push origin main', 'ask'],
+  [app, 'git push --force-with-lease', 'ask'],
+  [app, 'git push origin --delete old', 'ask'],
+  [unrelated, 'git push', 'ask'],
+  [app, 'git add -A && git commit -m x && git push', 'deny'],
+  [app, 'gh pr create --draft --title t --body b', 'none'],
+  // Reading and local work run.
+  [app, 'gh pr view 1 --json title', 'none'],
+  [app, 'gh pr diff 1', 'none'],
+  [app, 'gh pr checks 1', 'none'],
+  [app, 'gh pr list -R expo/expo', 'none'],
+  [app, 'gh issue view 1 --comments', 'none'],
+  [app, 'gh issue list', 'none'],
+  [app, 'gh run view 1 --log-failed', 'none'],
+  [app, 'gh run list', 'none'],
+  [app, 'gh workflow list', 'none'],
+  [app, 'gh release view v1', 'none'],
+  [app, 'gh repo view o/r', 'none'],
+  [app, 'gh repo clone o/r', 'none'],
+  [app, 'gh api repos/o/r/pulls/1', 'none'],
+  [app, "gh api graphql -f query='query($n: Int!) { repository(owner: \"o\", name: \"r\") { pullRequest(number: $n) { title } } }' -F n=1", 'none'],
+  [app, 'git merge main', 'none'],
+  [app, 'git commit -m "Merge the two lists"', 'none'],
+  [app, 'git pull && npm test', 'none'],
+];
+
+for (const [cwd, command, expected] of everywhereCases) {
+  test(`--everywhere ${path.relative(home, cwd)}: ${command} -> ${expected}`, () => {
+    assert.equal(runEverywhere(cwd, 'Bash', { command }), expected);
+  });
+}
+
+test('--everywhere covers the PR and issue tools of T3 Code', () => {
+  const tool = (name: string, input: object = {}): Decision => runEverywhere(app, `mcp__t3-code__${name}`, input);
+  assert.equal(tool('pull_request_merge', { expectedHeadSha: 'a' }), 'deny');
+  assert.equal(tool('pull_request_create', { title: 't', body: 'b', draft: true }), 'none');
+  assert.equal(tool('pull_request_create', { title: 't', body: 'b' }), 'ask');
+  assert.equal(tool('pull_request_create', { title: 't', body: 'b', draft: true, labels: ['x'] }), 'ask');
+  for (const name of ['pull_request_respond', 'pull_request_review', 'pull_request_update', 'ci_rerun', 'comment_on_issue', 'create_issue', 'set_issue_state'])
+    assert.equal(tool(name), 'ask', name);
+});
+
+test('without --everywhere other folders and the T3 Code tools stay as they were', () => {
+  assert.equal(run(app, 'gh pr merge 1').decision, 'none');
+  assert.equal(run(app, 'gh release create v1').decision, 'none');
+  const input = JSON.stringify({ tool_name: 'mcp__t3-code__pull_request_merge', tool_input: {}, cwd: feature });
+  assert.equal(spawnSync(BASH, [GATE], { cwd: home, env, input, encoding: 'utf8' }).stdout, '');
+});
