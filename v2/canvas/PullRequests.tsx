@@ -5,6 +5,7 @@ import { IssueReference, issueState } from './IssueReference';
 import { CiStatus, Icon, PrReference } from './ChangeVisual';
 import './pull-requests.css';
 
+import type { PrNode } from '../core/pr-graph.js';
 import { deliveryRole, externalId, type flowLayout, type ExternalNode } from './flow';
 
 type Measure = (id: string, height: number) => void;
@@ -47,7 +48,6 @@ export function content(pr: ExternalNode) {
   const issue = pr.issue;
   const status = pr.fresh ? pr : pr.lastKnown;
   const state = status?.state ?? 'unknown';
-  const approvals = status?.approvals ?? [];
   return {
     kind: issue ? 'issue' : 'pr', label: (issue ? 'Issue ' : '') + reference(pr), title: pr.title || 'Title unavailable',
     header: issue ? <IssueReference issue={issue} compact /> : <PrReference label={'#' + pr.number} url={'https://github.com/' + pr.repo + '/pull/' + pr.number}
@@ -56,15 +56,26 @@ export function content(pr: ExternalNode) {
     author: issue ? undefined : pr.author,
     signals: issue ? <span>{issueState(issue)}</span> : <>
       <CiStatus value={status?.checks} stale={!!status && !pr.fresh} />
-      <span><Icon name="code-review" />Reviews · {status?.reviews ?? 'Unknown'}</span>
-      {/* As on GitHub, the check is green once a team member approved and grey before that. */}
-      {approvals.length > 0 && <span className="approvers" data-team={approvals.some(a => a.team) || undefined}>
-        <Icon name="check" />Approved · {approvals.map(a => '@' + a.login).join(', ')}</span>}
+      <ReviewStatus status={status} />
+      {state === 'open' && !status?.approvals?.length && !status?.changesRequested?.length &&
+        <span><Icon name="code-review" />{status?.changesRequested ? 'Waiting for review' : 'Reviews unknown'}</span>}
     </>,
     // A confirmed merge is permanent. CI and review data can still age.
     cachedMerge: !issue && !pr.fresh && state === 'merged',
     fresh: pr.fresh, date: pr.observedAt,
   };
+}
+
+// Who decided what. As on GitHub, the check is green once a team member approved
+// and grey before that. A request for changes no longer matters after the end.
+export function ReviewStatus({ status }: { status?: PrNode['lastKnown'] }) {
+  const { approvals = [], changesRequested = [], state } = status ?? {};
+  return <>
+    {approvals.length > 0 && <span className="approvers" data-team={approvals.some(a => a.team) || undefined}>
+      <Icon name="check" />Approved · {approvals.map(a => '@' + a.login).join(', ')}</span>}
+    {changesRequested.length > 0 && (state === 'open' || state === 'draft') && <span className="approvers" data-changes>
+      <Icon name="x" />Changes requested · {changesRequested.map(login => '@' + login).join(', ')}</span>}
+  </>;
 }
 
 export function PullRequest({ data: { pr, role, measure, compact }, id }: NodeProps<PullNode>) {

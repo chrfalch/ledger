@@ -1,6 +1,6 @@
 import { validReviewEvidence, type ReviewEvidence } from './review-gate.js';
 import { validChecksEvidence, type ChecksEvidence } from './checks-gate.js';
-import { newFeedback, validApprovals, validFailed, validLogin, validFeedback, type Approval, type Failed, type FeedbackRead, type Feedback } from './evidence.js';
+import { newFeedback, validApprovals, validLogins, validFailed, validLogin, validFeedback, type Approval, type Failed, type FeedbackRead, type Feedback } from './evidence.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { parseReference } from './reference.js';
 
@@ -18,6 +18,7 @@ export type Observation = {
   // Null when GitHub no longer names one. Absent when it was never read.
   author?: string | null;
   approvals?: Approval[];
+  changesRequested?: string[];
   reviewStates?: ReviewState[];
   reviewFingerprints?: string[];
   at: number; head: string; state: 'open' | 'closed' | 'merged';
@@ -281,6 +282,7 @@ export class FollowStore {
         (title !== undefined && typeof title !== 'string') ||
         (input.author !== undefined && input.author !== null && !validLogin(input.author)) ||
         (input.approvals !== undefined && !validApprovals(input.approvals)) ||
+        (input.changesRequested !== undefined && !validLogins(input.changesRequested)) ||
         (draft !== undefined && typeof draft !== 'boolean') ||
         (states !== undefined && (!Array.isArray(states) || states.length > 100 ||
           !Array.from(states).every(state => reviewStates.includes(state)))) ||
@@ -317,6 +319,7 @@ export class FollowStore {
       const author = input.author === undefined ? old?.author : input.author;
       if (author !== undefined) next.author = author;
       if (input.approvals) next.approvals = input.approvals;
+      if (input.changesRequested) next.changesRequested = input.changesRequested;
       if (merged !== undefined) next.merged = merged;
       if (input.landed && state === 'closed') next.landed = true;
       if (states) next.reviewStates = states;

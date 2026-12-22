@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { authorFields, checkFields, labelFields, labelledMerged, loginOf, readApprovals, readChecks, reviewerFields, type Approval, type Failed, type FeedbackRead } from './evidence.js';
+import { authorFields, checkFields, labelFields, labelledMerged, loginOf, readChecks, readDecisions, reviewerFields, type Approval, type Failed, type FeedbackRead } from './evidence.js';
 import { commentSummary, gh, reviewSummary } from './github.js';
 import { parseReference } from './reference.js';
 import { parseReviewEvidence, reviewFields, type ReviewEvidence } from './review-gate.js';
@@ -17,6 +17,7 @@ export type Hint = {
   title: string;
   author: string | null;
   approvals?: Approval[];
+  changesRequested?: string[];
   checks: string;
   failed?: Failed;
   comments?: string;
@@ -158,7 +159,7 @@ function decode(ref: Ref, data: unknown, at: number, own: ReadonlySet<string>): 
   }
   // The author stays out of the fingerprint. A rename is not a change to the PR.
   return { at, ...hint, author: loginOf(pr.author),
-    ...(pr.gateReviews.totalCount <= 100 && { approvals: readApprovals(pr.gateReviews.nodes) }), ...(failed && { failed }), comments, fingerprint, summary, others, feedback, ...(reviewEvidence && { reviewEvidence }) };
+    ...(pr.gateReviews.totalCount <= 100 && readDecisions(pr.gateReviews.nodes)), ...(failed && { failed }), comments, fingerprint, summary, others, feedback, ...(reviewEvidence && { reviewEvidence }) };
 }
 
 export async function readBatch(refs: Ref[], run = gh, discover?: (i:number, repoId:string)=>void,
