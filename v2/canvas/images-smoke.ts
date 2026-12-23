@@ -61,6 +61,8 @@ try {
   await count(1);
   assert.equal(await images.locator('img').getAttribute('src'), '/assets/ux-mock-inbox.png');
   await page.getByRole('link', { name: 'https://example.org/other.png' }).waitFor();
+  // The picture is on screen, so its link needs only a name.
+  await page.getByRole('link', { name: 'ux-mock-inbox.png', exact: true }).waitFor();
 
   // Paste from the real clipboard with nothing focused.
   await page.evaluate(async data => {

@@ -2,6 +2,7 @@ import { PullLink } from './Changes';
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { description } from '../core/description.js';
 import { LlpLink, documentLabel } from './Llp';
+import { linkedImage } from './TaskImages';
 import { parseLlp, type LlpReference } from '../core/llp.js';
 import type { Item, SpaceView } from '../core/planning.js';
 import type { FixtureCommand } from '../server/commands.js';
@@ -179,7 +180,7 @@ export function DescriptionEditor({ item, llps, entries, visit, repositories, di
         {field === 'repository' ? <a href={'https://github.com/' + value} target="_blank" rel="noreferrer">{value}</a> :
           field === 'pullRequest' ? <><PullLink url={value}/><small>Reference only</small></> :
           ref ? <LlpLink reference={ref} /> :
-          field === 'links' ? <a href={value} target="_blank" rel="noreferrer">{value}</a> : <p>{value}</p>}
+          field === 'links' ? <a href={value} target="_blank" rel="noreferrer" title={value}>{linkedImage(value)?.split('/').at(-1) ?? value}</a> : <p>{value}</p>}
       </div>
       <button type="button" data-field={field} data-url={link ? value : undefined} aria-label={ref ? 'Edit ' + documentLabel(ref) : 'Edit ' + label.toLowerCase() + (link ? ' ' + value : '')}
         onClick={event => start(event.currentTarget,field,value)}><Icon name="edit"/></button>
