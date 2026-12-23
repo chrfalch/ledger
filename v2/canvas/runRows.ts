@@ -1,5 +1,6 @@
 import type { SpaceView } from '../core/planning.js';
-import { displayStage } from '../core/parent-progress.js';
+import { displayStage, needsOperator } from '../core/parent-progress.js';
+export { needsOperator } from '../core/parent-progress.js';
 import { stateLabel } from './delivery.js';
 import type { ExternalNode } from './flowContent.js';
 
@@ -22,20 +23,6 @@ export const tallRow = (run: RunRow) => !!run.needs || !!run.superseded;
 const height = (list: RunRow[]) => list.reduce((sum, run) => sum + (tallRow(run) ? 66 : 50), 0);
 export const runsHeight = ({ runs }: DisplayEntry) => !runs ? 0 : label + gap + height(runs.current) +
   (runs.older.length ? toggle + (runs.open ? Math.min(200, height(runs.older)) : 0) : 0);
-
-// Only an operator can answer these, and only once earlier work is done.
-export function needsOperator(entry: Entry, byId: Tasks): RunRow['needs'] {
-  const { stepState: state, item: { step } } = entry;
-  if (!state || !step || entry.missingDependency) return;
-  const stage = displayStage(entry);
-  if (stage === 'Verified' || closed.has(stage ?? '')) return;
-  if (entry.dependencyIds?.some(id => {
-    const other = byId.get(id)?.completion?.stage;
-    return other !== 'Verified' && other !== 'Skipped';
-  })) return;
-  if (state.status === 'pending') return step.decider === 'operator' ? 'Decision' : undefined;
-  if (state.status === 'waiting' && state.approval !== 'declined' && state.available?.includes('approve')) return 'Approval';
-}
 
 // Where a task of a listed run appears on the board.
 export function runPlace(id: string, byId: Tasks): RunPlace | undefined {

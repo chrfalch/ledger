@@ -270,6 +270,13 @@ intent only. It does not start work, grant access or approve changes.
 
 ### On-demand follow-up and usage
 
+**Inbox** covers all spaces. Its number counts tasks that need you. The panel
+lists those first, then tasks that are ready to start and tasks that are
+stuck. Other unread updates are behind **Everything**. **Done** applies to one
+report, and agents can see it. Done, Dismiss, **Mark seen** and the ✓✓ button
+offer Undo. Use the arrow keys, Enter and Escape. See
+[LLP 0014](../llp/0014-actionable-attention.decision.md#operator-inbox).
+
 A red dot on the space chooser indicates unseen changes in any space.
 Each space in the list shows the number of distinct tasks with unread changes.
 Task cards retain numbered badges.

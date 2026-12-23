@@ -10,6 +10,7 @@ import { spaceChoices } from './spaceTree';
 import { Learning } from './Learning';
 import { Search } from './Search';
 import type { SubjectRef } from '../search/reference.js';
+import { InboxButton } from './Inbox';
 import { SpaceUpdates, useChanges } from './Changes';
 import './topbar.css';
 
@@ -33,6 +34,7 @@ type TopBarProps = {
   drawerOpen: boolean;
   machinesOpen: boolean;
   activityOpen: boolean;
+  inbox: { count: number; open: boolean; toggle: () => void; trigger: RefObject<HTMLButtonElement | null> };
   machinesButton: RefObject<HTMLButtonElement | null>;
   activityButton: RefObject<HTMLButtonElement | null>;
   overflowButton: RefObject<HTMLButtonElement | null>;
@@ -425,6 +427,7 @@ export function TopBar({
   drawerOpen,
   machinesOpen,
   activityOpen,
+  inbox,
   machinesButton,
   activityButton,
   overflowButton,
@@ -592,6 +595,8 @@ export function TopBar({
           </div>
         )}
 
+        <InboxButton {...inbox} disabled={disabled} />
+
         {!compact && (
           <>
             <button
@@ -662,11 +667,11 @@ export function TopBar({
           aria-expanded={openMenu === 'overflow'}
           aria-label="More options"
           title="More options"
-          data-active={compact && (drawerOpen || activityOpen) ? 'true' : undefined}
+          data-active={compact && ((drawerOpen && !inbox.open) || activityOpen) ? 'true' : undefined}
           onClick={() => toggle('overflow')}
         >
           <MoreIcon />
-          {compact && (drawerOpen || activityOpen) && <span className="filter-dot" aria-hidden="true" />}
+          {compact && ((drawerOpen && !inbox.open) || activityOpen) && <span className="filter-dot" aria-hidden="true" />}
         </button>
       </div>
 

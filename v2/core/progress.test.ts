@@ -69,3 +69,21 @@ test('the report note limit counts 240 UTF-16 units, including surrogate pairs',
   }
   assert.deepEqual(store.reportHistory('s', 't'), []);
 });
+
+test('a request is validated, repeated safely and only allowed while work is open', () => {
+  const store = PlanningStore.memory();
+  store.apply({ action: 'create-space', spaceId: 's', title: 'S', operation: 's' });
+  store.createAndPlace({ action: 'create', id: 't', title: 'T', kind: 'task', operation: 't' }, 's', 'p');
+  const base = { itemId: 't', spaceId: 's', agent: 'Test', stage: 'Waiting' as const, note: 'Update', revision: 0 };
+  const latest = () => store.view('s')!.entries[0].updates![0];
+  for (const needs of ['', ' ', 'two\nlines', 'x'.repeat(241)])
+    assert.throws(() => store.report({ ...base, needs }), /^Error: needs must be one nonblank line/);
+  assert.throws(() => store.report({ ...base, stage: 'Verified', needs: 'Merge it' }), /^Error: needs must be omitted for Verified/);
+  assert.equal(store.report({ ...base, needs: 'Merge it' }), 1);
+  assert.equal(store.report({ ...base, needs: 'Merge it' }), 1);
+  assert.throws(() => store.report(base), /Stale/);
+  assert.equal(latest().needs, 'Merge it');
+  store.report({ ...base, revision: 1 });
+  assert.equal(latest().needs, undefined);
+  store.close();
+});

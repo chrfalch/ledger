@@ -1,5 +1,5 @@
 import { createContext, useMemo, useId, useLayoutEffect, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
-import type { Detail, Receipt } from '../server/changes.js';
+import type { Detail, Receipt, SeenUndo } from '../server/changes.js';
 import type { SpaceView } from '../core/planning.js';
 import { createPortal } from 'react-dom';
 import { parseReference } from '../follow/reference.js';
@@ -12,8 +12,9 @@ type Reference = Pick<Detail, 'label' | 'state' | 'draft'>;
 type Snapshot = { references?: Reference[]; spaces: Group[]; details: Detail[] };
 const Context = createContext<{
   references: Reference[]; spaces: Group[]; marked: Map<string, string[]>; failed: boolean;
-  clear: (group: Group) => Promise<void>;
-}>({ references: [], spaces: [], marked: new Map(), failed: false, clear: async () => {} });
+  clear: (group: Group) => Promise<SeenUndo | undefined>;
+  offerUndo: (undo: SeenUndo) => void;
+}>({ references: [], spaces: [], marked: new Map(), failed: false, clear: async () => undefined, offerUndo: () => {} });
 export const useChanges = () => useContext(Context);
 
 async function load(path: string, signal: AbortSignal): Promise<Snapshot> {
@@ -26,7 +27,9 @@ async function load(path: string, signal: AbortSignal): Promise<Snapshot> {
   return value;
 }
 
-export function ChangeProvider({ view, children }: { view?: SpaceView; children: ReactNode }) {
+export function ChangeProvider({ view, children, revision = 0, offerUndo }: {
+  view?: SpaceView; children: ReactNode; revision?: number; offerUndo: (undo: SeenUndo) => void;
+}) {
   const [references, setReferences] = useState<Reference[]>([]);
   const [spaces, setSpaces] = useState<Group[]>([]);
   const [failed, setFailed] = useState(false);
@@ -50,15 +53,17 @@ export function ChangeProvider({ view, children }: { view?: SpaceView; children:
     }
     void poll();
     return () => { c.abort(); clearTimeout(timer); };
-  }, [epoch, view?.space.id]);
+  }, [epoch, revision, view?.space.id]);
 
   async function clear(group: Group) {
     const result = await fetch('/api/changes/seen', {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Ledger-Fixture': '1' },
       body: JSON.stringify(group), signal: AbortSignal.timeout(10000),
     });
-    if (!result.ok || !(await result.json())?.seen) throw Error();
+    const body = result.ok ? await result.json() : undefined;
+    if (!body?.seen) throw Error();
     refresh(n => n + 1);
+    return body.undo as SeenUndo | undefined;
   }
   const marked = useMemo(() => {
     const marked = new Map<string, string[]>();
@@ -76,11 +81,11 @@ export function ChangeProvider({ view, children }: { view?: SpaceView; children:
     }
     return marked;
   }, [spaces, view]);
-  return <Context.Provider value={{ references, spaces, marked, failed, clear }}>{children}</Context.Provider>;
+  return <Context.Provider value={{ references, spaces, marked, failed, clear, offerUndo }}>{children}</Context.Provider>;
 }
 
 export function SpaceUpdates({ space, compact = false }: { space: SpaceView['space']; compact?: boolean }) {
-  const { spaces, clear, failed } = useChanges();
+  const { spaces, clear, failed, offerUndo } = useChanges();
   const group = spaces.find(g => g.space === space.id);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
@@ -91,7 +96,11 @@ export function SpaceUpdates({ space, compact = false }: { space: SpaceView['spa
       aria-label={label} title={label} disabled={busy || failed} onClick={async () => {
         if (!group) return;
         setBusy(true);
-        try { await clear(group); setError(false); } catch { setError(true); } finally { setBusy(false); }
+        try {
+          const undo = await clear(group);
+          setError(false);
+          if (undo) offerUndo(undo);
+        } catch { setError(true); } finally { setBusy(false); }
       }}>
       <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
         strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m2 12 5 5L18 6M11 16l2 2L23 8"/></svg>

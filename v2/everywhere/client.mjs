@@ -102,8 +102,8 @@ function diagnostic(message) {
     return detail ? 'Invalid review.' + detail[1] + '. Check schema report.'
       : 'Review requires reviewer, check and evidence. Omit review for other stages.';
   }
-  const report = /^(agent|note|revision|stage|hideRevisions) (?:must|includes)\b/.exec(message);
-  if (report) return 'Invalid ' + report[1] + '. Expected ' + (reportShape[report[1]] ?? reportShape['hideRevisions?']) + '.';
+  const report = /^(agent|note|revision|stage|needs|hideRevisions) (?:must|includes)\b/.exec(message);
+  if (report) return 'Invalid ' + report[1] + '. Expected ' + (reportShape[report[1]] ?? reportShape[report[1] + '?']) + '.';
 }
 
 // Scope a planning refusal with local schema names only. Never echo raw
@@ -435,7 +435,7 @@ export async function dispatch(origin, defaultSpace, args, root, profile, env = 
       await sleep(GITHUB_WAIT_MS);
       return send(retry);
     }
-    if(input.action==='changes') for(const item of result.items) item.url=origin+'/'+item.url;
+    if(input.action==='changes') for(const item of [...result.items,...result.operatorDone??[]]) item.url=origin+'/'+item.url;
     return result;
   }
   const image = imageArgs(args);
@@ -470,7 +470,7 @@ export async function dispatch(origin, defaultSpace, args, root, profile, env = 
     return { ...canvas, reference: pin(canvas) };
   }
   const full = profile === 'all-spaces-planning';
-  if (['apply', 'create-tree', 'update-tree', 'report', 'planning-check', 'list', 'link', 'reviews', 'plan-tree', 'pr-links', 'npm-links', 'reconcile'].includes(action)) {
+  if (['apply', 'create-tree', 'update-tree', 'report', 'planning-check', 'list', 'inbox', 'link', 'reviews', 'plan-tree', 'pr-links', 'npm-links', 'reconcile'].includes(action)) {
     if (!full) throw Error('Requires all-spaces planning');
     if (explicit) throw Error('Use --space SPACE for direct planning, or prepare and submit for a selected task');
     const json = ['apply', 'create-tree', 'update-tree', 'report'].includes(action);
@@ -950,6 +950,7 @@ const treeBase = { operation: 'ID', 'spaceId?': 'ID', 'spaceRevision?': 'space r
 const reportShape = {
   itemId: 'ID', revision: 'latest progress revision or 0 for first report', agent: '1-24 letters, digits, spaces, . _ -',
   stage: 'Working | Waiting | Review | Blocked | Deferred | Verified | Archived | Abandoned', note: 'one line, 1-240 UTF-16 units',
+  'needs?': 'one line, 1-240 UTF-16 units, only with Working, Review, Waiting or Blocked',
   'hideRevisions?': 'distinct positive progress revisions up to revision (array)',
   'review?': { reviewer: 'orchestrator | independent | operator', check: 'one line, 1-240 UTF-16 units',
     evidence: 'one line, 1-240 UTF-16 units' },
@@ -1355,7 +1356,7 @@ export function schema(args = []) {
       ...(['link-pr','link-status'].includes(command) && {wait:'--wait retries link-status once after 65 seconds if evidence is pending. It can commit the original edit. No --dry-run. A pending result still needs follow-up. Confirm any proposed base explicitly.'}),
       ...(command==='link-pr' && {delivery:'--delivery defaults to merge. --track adds no requirement.',
         stacked:'For a PR in a stack that targets another branch now, pass --stacked with --base set to the final branch. Only a merge into that branch finishes it. Convert an existing link with its current --revision.'}),
-      ...(command==='changes' && {read:'Up to 20 actionable updates. Pass cursor to continue. Task transitions can resolve attention. When the operator asked to check notifications, use mark-seen for the tasks you reported in full, except those that need the operator. Otherwise it needs explicit approval. Pass the displayed task and through token. feedback names who commented or reviewed, bot or human, with a link. failed names failing jobs. For current PR status read evidence in reconcile TASK or pr-links TASK before GitHub.'}),
+      ...(command==='changes' && {read:'Up to 20 actionable updates. Pass cursor to continue. operatorDone lists requests that the operator marked done in the inbox. Check each result and report again, which clears it. mark-seen does not. Task transitions can resolve attention. When the operator asked to check notifications, use mark-seen for the tasks you reported in full, except those that need the operator. Otherwise it needs explicit approval. Pass the displayed task and through token. feedback names who commented or reviewed, bot or human, with a link. failed names failing jobs. For current PR status read evidence in reconcile TASK or pr-links TASK before GitHub.'}),
       ...(command==='refresh-pr' && {ref:'owner/repo#N or GitHub URL of a PR actively linked to this task.',
         effect:'Queues one GitHub read by the host observer, which runs once a minute. Returns queued, already-queued or cooling-down, and when the PR was last read. One request per PR per minute. No GitHub call here, no waiting and no --dry-run.'}),
       ...(command==='link-status' && {effect:'Reauthorizes and completes a pending registration if evidence is ready.'})};
@@ -1397,7 +1398,7 @@ export function schema(args = []) {
   }), ...(showLlp && { llp: llpGuidance }), usage: command + ' [--dry-run] JSON|-', optional: 'Keys ending in ? are optional. Omit the ? in JSON.',
     ID: '1-128 ASCII letters, digits, underscores or hyphens' };
   if (command === 'report') return { ...info, input: reportShape,
-    rules: 'Include review exactly for Review. Use Waiting for external PRs. Use hideRevisions only to correct earlier reports.' };
+    rules: 'Include review exactly for Review. Use Waiting for external PRs. Use needs only for something the operator must do or decide, phrased as the action, for example "Mark #123 ready and pick a reviewer". Name the PR when it is about one. It stays in the operator inbox until a later report omits it, so repeat it while it still applies. operatorDone on a report is when the operator marked it done. Check the result and report again. Use hideRevisions only to correct earlier reports.' };
   const types = { ...((!name || name === 'set-step') && {StepRule: stepRule}), URL: 'http, https or t3-thread', requirement: requirementRule,
     revision: 'Use observed integers. New placements and dependencies start at 0.', operation: 'Fresh ID per edit. Reuse for identical retries.' };
   if (command === 'create-tree') return { ...info, types, Child: child, oneOf: [

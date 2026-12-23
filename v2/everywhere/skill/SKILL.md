@@ -536,6 +536,22 @@ with evidence after checking, Working for active fixes, Deferred for queued
 follow-up or Blocked with the missing prerequisite. Omit `review` on those
 reports. Neither a report nor a passing test approves a protected action.
 
+### Ask the operator
+
+Add `"needs":"Mark #123 ready and pick a reviewer"` to a Working, Review,
+Waiting or Blocked report when the operator must do or decide something.
+Phrase it as the action, on one line of up to 240 UTF-16 code units. Name the
+PR if it is about one. Never use it for progress, failed CI or a wait for
+someone else. The task stays in the operator's inbox until a later report
+omits `needs`, so repeat it while it applies and omit it once it is met.
+
+`operatorDone` on a report, and in `changes`, is when the operator marked
+that request done. It is not proof. Check the result, then report again.
+If an older host rejects `needs`, put the request in the note.
+
+`inbox` lists what needs the operator, is ready to start or is stuck in all
+spaces. Read it only on request.
+
 Use `changes` for current attention. In `selected-changes`, check each
 task's `attention` alongside the recorded work and PR history. An expected
 success marked `quiet` remains historical even if unseen. A Ready signal

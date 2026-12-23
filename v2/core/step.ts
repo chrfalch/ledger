@@ -118,6 +118,26 @@ export function awaitsOperator(db: DatabaseSync, task: string): boolean {
   return !!rule.approvalRequired && (!rule.when || !!rule.signal || row.decision !== null);
 }
 
+// A cheap first filter for the inbox. The projection decides for certain.
+export function operatorSteps(db: DatabaseSync, spaces: string[]) {
+  if (!installed(db)) return [];
+  const rows = db.prepare(`SELECT space, task FROM workflow_run_tasks JOIN placements p
+    ON p.spaceId=space AND p.itemId=task AND p.removed=0 WHERE space IN (SELECT value FROM json_each(?))`)
+    .all(JSON.stringify(spaces)).filter(row => awaitsOperator(db, String(row.task)));
+  return spaces.map(space => ({ space, tasks: rows.filter(r => r.space === space).map(r => String(r.task)) }))
+    .filter(s => s.tasks.length);
+}
+
+// An approval is asked for by its request. A decision is asked for once the
+// earlier work clears.
+export function stepAskedAt(db: DatabaseSync, task: string): number | undefined {
+  const request = db.prepare("SELECT at FROM workflow_decisions WHERE task=? AND decision='request' ORDER BY revision DESC LIMIT 1").get(task);
+  if (request) return Number(request.at);
+  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='graph_attention'").get()) return;
+  const at = db.prepare('SELECT max(at) AS at FROM graph_attention WHERE task=?').get(task)?.at;
+  return at === null || at === undefined ? undefined : Number(at);
+}
+
 type Signal = { decision?: 'apply' | 'skip'; reason: string; identity?: unknown };
 function evidence(db: DatabaseSync, entry: Entry, links: PrLink[], records: Followed[]): Signal {
   const signal = entry.item.step?.signal;

@@ -50,6 +50,42 @@ bot from a reviewer without calling GitHub. It keeps logins, job names and
 links. Comment text, including excerpts, stays on GitHub. A cancelled run
 is not a failure.
 
+## Operator inbox
+
+A badge says that something changed. It does not say that the operator must
+act, and it is spread over every space. One inbox answers that for all
+visible spaces. It shows current state, so reading or marking updates as
+seen never removes an entry. Each task appears once, in the first that fits:
+
+- **Needs you.** The current report has a `needs` line, or is a Review for
+  the operator, or a workflow step waits for the operator's decision or
+  approval. Only these count in the number on the button. Failed checks
+  alone never do. Agents often expect them, and only they know.
+- **Ready to start.** The prerequisites cleared and neither the task nor a
+  subtask has a newer report. Other planned tasks are not listed.
+- **Stuck.** The current report is Blocked and asks nothing.
+
+Everything else that is unread is a count, with plain sentences on demand.
+Entries are listed longest waiting first. A new entry joins at the end of
+its section, so the ones above it do not move. Repeating the same request
+keeps its start time.
+
+A request ends with the next report without it, or when the task finishes.
+The operator can also mark it done. That covers one exact report revision,
+and agents see it on the report and in `changes`. It proves nothing and
+changes no task state. A later report with the same request asks again.
+A workflow decision or approval has no Done, because its answer is the
+record. Dismissing a ready task covers that one signal.
+
+Done, dismiss and marking updates as seen can be undone. The page keeps the
+exact rows that its request changed and sends them back, so an undo cannot
+touch later events. The store keeps no undo history.
+
+`needs` lives beside the progress table, because earlier installations read
+that table by position. The inbox reads the latest reports and signals. It
+projects a workflow step only if that step may wait for the operator, and
+it never contacts GitHub.
+
 ## Lifecycle
 
 Record transitions with the planning write. Existing work starts without

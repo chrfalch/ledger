@@ -22,6 +22,7 @@ import type { Item, Space, SpaceView } from '../core/planning.js';
 import { visibleTaskIds } from '../core/visibility.js';
 import { loadHistory, newItem, uuid, type ItemHistoryEntry } from './api';
 import { Icon } from './icons';
+import { taskReference } from './reference';
 import { cardState } from './Canvas';
 import { runLabel } from './flow';
 import { displayStage, usesChildProgress } from '../core/parent-progress.js';
@@ -77,13 +78,10 @@ function ReviewHandoff({ entry }: { entry: Entry }) {
   </section>;
 }
 
-// The reference grants nothing by itself. A status is only shown for the revision it was copied from.
+// A status is only shown for the revision it was copied from.
 function useCopyForT3(spaceId: string | undefined, item: Item | undefined) {
   const [result, setResult] = useState<{ reference: string; status: 'copied' | 'manual' }>();
-  const reference = spaceId && item ? [
-    `Space ID: ${spaceId}`, `Item ID: ${item.id}`,
-    `Title: ${JSON.stringify(item.title)}`, `Item revision: ${item.revision}`,
-  ].join('\n') : '';
+  const reference = spaceId && item ? taskReference(spaceId, item) : '';
 
   async function copy() {
     try {
@@ -485,6 +483,7 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
             <p>{entry.completion && latest.stage !== label && <>Last report · {latest.stage} · </>}Reported by <b>{latest.agent}</b>{showReportedAt
               ? <> · <time dateTime={new Date(latest.at).toISOString()}>{new Date(latest.at).toLocaleString()}</time></>
               : null}</p>
+            {latest.needs && <p><b>{latest.operatorDone ? 'You marked this done' : 'Needs you'}</b> · {latest.needs}</p>}
             {showNote && <p>Latest note · {latest.note}</p>}
           </> : !usesChildProgress(entry) && <p>No progress report yet</p>)}
           {visible && view && item.kind === 'task' && !item.parentId &&

@@ -1,6 +1,7 @@
 import type { OrderCommand, Rule } from '../core/delivery-order.js';
 import type { ActivityPage, Command, InlineRow, Item, Layout, Placement, Space, SpaceView } from '../core/planning.js';
 import type { Fleet } from '../server/fleet.js';
+import type { Inbox, InboxAction } from '../server/inbox.js';
 import type { MachinesView } from '../server/machines.js';
 import type { FixtureCommand } from '../server/commands.js';
 import type { PrCondition, PrHandoff, PrLink } from '../core/pr-requirements.js';
@@ -15,7 +16,7 @@ export const removedSpaces = async (signal: AbortSignal) =>
   (await request<Space[]>('/api/removed-spaces', { signal })).data;
 
 async function request<T>(path: string, options: {
-  command?: OrderCommand | OperatorCommand | WorkflowCommand | GithubEdit | FixtureCommand | SpaceChange | NpmEdit | PrEdit | ImageEdit | { repoId: string; number: number }; signal?: AbortSignal; viewTag?: string;
+  command?: OrderCommand | OperatorCommand | WorkflowCommand | GithubEdit | FixtureCommand | SpaceChange | NpmEdit | PrEdit | ImageEdit | InboxAction | { repoId: string; number: number }; signal?: AbortSignal; viewTag?: string;
 } = {}) {
   const { command, signal, viewTag } = options;
   const timeout = AbortSignal.timeout(15000);
@@ -57,6 +58,14 @@ export async function loadFleet(signal: AbortSignal) {
 
 export async function loadMachines(signal: AbortSignal) {
   return (await request<MachinesView>('/api/machines', { signal })).data;
+}
+
+export async function loadInbox(signal: AbortSignal) {
+  return (await request<Inbox>('/api/inbox', { signal })).data;
+}
+
+export async function changeInbox(command: InboxAction) {
+  return (await request<{ undo?: InboxAction }>('/api/inbox', { command, signal: AbortSignal.timeout(10_000) })).data;
 }
 
 export async function loadActivity(spaceId: string, viewTag: string, signal: AbortSignal, before?: number) {
