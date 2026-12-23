@@ -2,7 +2,7 @@ import { addImage, editImage, imageReferenced, readImages, spaceImages, storageE
 import { readHandled, type Handled } from './handled.js';
 import { RoundLog } from '../rounds/journal.js';
 import { RunIndex } from '../procedures/history.js';
-import { assertStepEditable, assertStepReport, decideStep, projectSteps, hasNewSkip, settleSkips, registerRun, validateStep, type StepRule, type StepState } from './step.js';
+import { assertStepEditable, assertStepReport, decideStep, operatorSteps, projectSteps, stepAskedAt, hasNewSkip, settleSkips, registerRun, validateStep, type StepRule, type StepState } from './step.js';
 import { applyOrder, readOrders, targetKey, validateOrders, type OrderCommand, type DeliveryStep } from './delivery-order.js';
 import { deliveryResolver } from './delivery-steps.js';
 import { llpResolver, type LlpReference } from './llp.js';
@@ -19,7 +19,8 @@ import type { Followed } from '../follow/store.js';
 import type { PrLink } from './pr-requirements.js';
 import * as graph from './graph-attention.js';
 import { automaticReports, prepareCompletions, writeCompletions } from './settlement.js';
-import { parentProgress } from './parent-progress.js';
+import { needsOperator, parentProgress } from './parent-progress.js';
+import { inboxState, markDone, undoDone, type InboxKey } from './inbox.js';
 import { audit, report, recent, type Update } from './progress.js';
 import { requirements } from './requirements.js';
 import { createHash } from 'node:crypto';
@@ -1360,7 +1361,45 @@ export class PlanningStore {
   }
 
   acknowledgeAttention(task: string, ids: number[], space?: string) {
-    this.#transaction(() => graph.acknowledgeAttention(this.#db, task, ids, space));
+    return this.#transaction(() => graph.acknowledgeAttention(this.#db, task, ids, space));
+  }
+
+  restoreAttention(space: string, ids: number[]) {
+    this.#transaction(() => graph.restoreAttention(this.#db, space, ids));
+  }
+
+  // One consistent read for every space. Only a workflow step that may wait for
+  // the operator needs a projection, and only of that step and what it depends on.
+  inbox(observe?: (links: PrLink[]) => Followed[]) {
+    return this.#transaction(() => {
+      const spaces = this.listSpaces();
+      const steps = operatorSteps(this.#db, spaces.map(s => s.id)).flatMap(({ space, tasks }) => {
+        const byId = new Map(this.#view(space, false, observe, 'all', tasks)!.entries.map(e => [e.item.id, e]));
+        return tasks.flatMap(task => {
+          const entry = byId.get(task);
+          const needs = entry && needsOperator(entry, byId);
+          return needs ? [{ space, task, title: entry.item.title, needs, at: stepAskedAt(this.#db, task),
+            text: needs === 'Decision' ? entry.item.step?.when : entry.stepState?.request?.summary }] : [];
+        });
+      });
+      return { spaces, steps, ...inboxState(this.#db, spaces.map(s => s.id)) };
+    }, 'read');
+  }
+
+  latestReports(space: string, tasks: string[]) {
+    return this.#transaction(() => [...recent(this.#db, space, new Set(tasks), 1)]
+      .map(([task, reports]) => ({ task, report: reports[0] })), 'read');
+  }
+
+  markInboxDone(entry: InboxKey) {
+    return this.#transaction(() => {
+      if (this.#archived(entry.space)) throw Error('Inbox entry changed');
+      return markDone(this.#db, entry);
+    });
+  }
+
+  undoInboxDone(entry: InboxKey, attention: number[]) {
+    this.#transaction(() => undoDone(this.#db, entry, attention));
   }
 
   // Host tick only. Re-read all gates under the same writer lock as the

@@ -382,6 +382,29 @@ test('target review binds the latest list to the original run, with no approval 
   assert.equal(f.entry(f.start().children![0].key).stepState?.request, undefined);
 });
 
+test('the operator inbox lists a decision or approval only while it is really pending', t => {
+  const f = fixture(t, { decider: 'operator', when: 'Candidates exist', approvalRequired: true });
+  const needs = () => f.store.inbox().steps.map(s => [s.task, s.needs, s.text]);
+  assert.deepEqual(needs(), [[f.first.key, 'Decision', 'Candidates exist']]);
+  f.commit(f.decide('apply'), 'operator');
+  f.commit({ action: 'request-approval', taskId: f.first.key, revision: f.entry().stepState!.revision,
+    summary: 'Prune clean worktree', targets: ['A'] });
+  assert.deepEqual(needs(), [[f.first.key, 'Approval', 'Prune clean worktree']]);
+  assert.ok(f.store.inbox().steps[0].at);
+  f.commit({ ...f.decide('approve'), requestId: f.entry().stepState!.request!.id }, 'operator');
+  assert.deepEqual(needs(), []);
+});
+
+test('an operator step behind unfinished work is not in the inbox yet', t => {
+  const f = fixture(t, {}, [
+    { key: 'optional', title: 'Check worktrees' },
+    { key: 'last', title: 'Summarise', dependsOn: ['optional'], step: { decider: 'operator', when: 'Candidates exist' } },
+  ]);
+  assert.deepEqual(f.store.inbox().steps, []);
+  f.verify(f.first.key);
+  assert.deepEqual(f.store.inbox().steps.map(s => s.task), [f.last.key]);
+});
+
 test('requests reject forged identity, ambiguous targets, excessive payloads and shared-space disclosure', t => {
   const f = fixture(t, { approvalRequired: true });
   const taskId = f.first.key;

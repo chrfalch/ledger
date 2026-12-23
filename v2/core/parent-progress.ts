@@ -160,3 +160,17 @@ export function parentProgress(entries: Entry[], reports: Map<string, Update[]>,
     if (visible.has(entry.item.id)) visit(entry);
   }
 }
+
+// Only an operator can answer these, and only once earlier work is done.
+export function needsOperator(entry: Entry, byId: ReadonlyMap<string, Entry>): 'Approval' | 'Decision' | undefined {
+  const { stepState: state, item: { step } } = entry;
+  if (!state || !step || entry.missingDependency) return;
+  const stage = displayStage(entry);
+  if (stage === 'Verified' || ['Archived', 'Abandoned', 'Skipped'].includes(stage ?? '')) return;
+  if (entry.dependencyIds?.some(id => {
+    const other = byId.get(id)?.completion?.stage;
+    return other !== 'Verified' && other !== 'Skipped';
+  })) return;
+  if (state.status === 'pending') return step.decider === 'operator' ? 'Decision' : undefined;
+  if (state.status === 'waiting' && state.approval !== 'declined' && state.available?.includes('approve')) return 'Approval';
+}

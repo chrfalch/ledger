@@ -9,10 +9,12 @@ type Binding = Address & { journal: string; roster: string };
 type Proof = { generation: number; expires: number; signature: string };
 
 function payload(address: Address, report: Report, generation: number, expires: number) {
-  const { spaceId, itemId, revision, agent, stage, note, review } = report;
+  const { spaceId, itemId, revision, agent, stage, note, review, needs } = report;
   return Buffer.from(JSON.stringify(['ledger-progress-v1', address.root, address.incarnation, address.hub,
     generation, expires, spaceId, itemId, revision, agent, stage, note, review ?? null,
-    ...(report.hideRevisions === undefined ? [] : [report.hideRevisions])]));
+    ...(report.hideRevisions === undefined ? [] : [report.hideRevisions]),
+    // Signatures without a request keep their original form.
+    ...(needs === undefined ? [] : [{ needs }])]));
 }
 
 export function signReport(address: Address, report: Report, generation: number, key: KeyObject) {

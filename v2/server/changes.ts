@@ -60,7 +60,10 @@ export const unseen = githubRows + `
   AND NOT EXISTS (SELECT 1 FROM github_reads r WHERE r.cursor=c.cursor
     AND r.reader IN ('operator','task:' || t.value))`;
 
-export function changes({ store, inboxFile, workFile, handledFile }: Sources, target?: string, space?: string) {
+type Collect = (task: string, detail: Projected['detail'], space?: string, attention?: number) => void;
+
+// `collect` receives every unread update of every task in the same pass.
+export function changes({ store, inboxFile, workFile, handledFile }: Sources, target?: string, space?: string, collect?: Collect) {
   const tasks = new Map<string, Receipt>();
   const rows: Projected[] = [];
   const references: PullReference[] = [];
@@ -77,6 +80,7 @@ export function changes({ store, inboxFile, workFile, handledFile }: Sources, ta
       if ((target && target !== task) || !placed(store, String(n.space), task)) continue;
       add(task, 'work', Number(n.cursor));
       if (target) rows.push(workDetail(n));
+      collect?.(task, workDetail(n).detail);
     }
   });
   pulls(inboxFile, false, db => {
@@ -89,6 +93,7 @@ export function changes({ store, inboxFile, workFile, handledFile }: Sources, ta
       if (quiet(n)) continue;
       add(task, 'pr', Number(n.cursor));
       if (target) rows.push(pullDetail(n, links));
+      collect?.(task, pullDetail(n).detail);
     }
     if (!target && !space) {
       for (const r of new FollowStore(db, false).list()) {
@@ -107,10 +112,36 @@ export function changes({ store, inboxFile, workFile, handledFile }: Sources, ta
       const item = local.get(row.task) ?? { task: row.task, work: 0, pr: 0 };
       local.set(row.task, { ...item, attention: [...(item.attention ?? []), row.id] });
       if (target) details.push(attentionDetail(row));
+      collect?.(row.task, attentionDetail(row), s.id, row.id);
     }
     return { space: s.id, items: [...local.values()] };
   }).filter(s => s.items.length);
   return { spaces, details, ...(references.length && { references }) };
+}
+
+// The exact rows that one call marked. The page keeps it for its undo button.
+export type SeenUndo = { work: number[]; pr: [task: string, cursor: number][]; attention: [space: string, id: number][] };
+const cursors = (v: unknown): v is number[] => Array.isArray(v) && v.every(n => Number.isSafeInteger(n) && n > 0);
+const pairs = (v: unknown) => Array.isArray(v) && v.every(p => Array.isArray(p) && p.length === 2 && id(p[0]) && cursors([p[1]]));
+
+export function restoreChanges({ store, inboxFile, workFile }: Sources, input: unknown) {
+  const undo = input as SeenUndo;
+  if (!undo || Object.keys(undo).length !== 3 || !cursors(undo.work) || !pairs(undo.pr) || !pairs(undo.attention))
+    throw Error('Invalid receipt');
+  if (undo.work.length && !(workFile && access(workFile, 'write', db => {
+    const mark = db.prepare('UPDATE notices SET seen=0 WHERE cursor=?');
+    for (const cursor of undo.work) mark.run(cursor);
+    return true;
+  }))) throw Error('Missing task updates');
+  if (undo.pr.length) {
+    if (!inboxFile || !lstatSync(inboxFile, { throwIfNoEntry: false })) throw Error('Missing PR updates');
+    pulls(inboxFile, true, db => {
+      const mark = db.prepare('DELETE FROM github_reads WHERE reader=? AND cursor=?');
+      for (const [task, cursor] of undo.pr) mark.run('task:' + task, cursor);
+    });
+  }
+  for (const [space, key] of undo.attention) store.restoreAttention(space, [key]);
+  return { restored: true };
 }
 
 export function clearChanges({ store, inboxFile, workFile }: Sources, input: unknown) {
@@ -124,12 +155,16 @@ export function clearChanges({ store, inboxFile, workFile }: Sources, input: unk
   // Never persist a future high-water mark. Only acknowledge existing rows
   // at or below the displayed snapshot. Replaying either half is harmless.
   const limits = new Map(items.map(r => [r.task, r]));
+  const undo: SeenUndo = { work: [], pr: [], attention: [] };
   if (items.some(r => r.work)) {
     if (!workFile || !access(workFile, 'write', db => {
       const mark = db.prepare('UPDATE notices SET seen=1 WHERE cursor=?');
       for (const n of db.prepare('SELECT cursor,space,task FROM notices WHERE seen=0').all()) {
         const r = limits.get(String(n.task));
-        if (r && Number(n.cursor) <= r.work && placed(store, String(n.space), r.task)) mark.run(n.cursor);
+        if (r && Number(n.cursor) <= r.work && placed(store, String(n.space), r.task)) {
+          mark.run(n.cursor);
+          undo.work.push(Number(n.cursor));
+        }
       }
       return true;
     })) throw Error('Missing task updates');
@@ -143,12 +178,14 @@ export function clearChanges({ store, inboxFile, workFile }: Sources, input: unk
       const mark = db.prepare('INSERT OR IGNORE INTO github_reads(reader,cursor) VALUES (?,?)');
       for (const n of db.prepare(unseen + ' ORDER BY c.cursor').all()) {
         const r = limits.get(String(n.task));
-        if (r && Number(n.cursor) <= r.pr && !quiet(n)) mark.run('task:' + r.task, n.cursor);
+        if (r && Number(n.cursor) <= r.pr && !quiet(n) && mark.run('task:' + r.task, n.cursor).changes)
+          undo.pr.push([r.task, Number(n.cursor)]);
       }
     });
   }
-  for (const r of items) if (r.attention?.length) store.acknowledgeAttention(r.task, r.attention, space);
-  return { seen: true };
+  for (const r of items) if (r.attention?.length)
+    for (const key of store.acknowledgeAttention(r.task, r.attention, space)) undo.attention.push([space, key]);
+  return { seen: true, undo };
 }
 
 // A bounded, read-only view of this space. Never return raw journal payloads,

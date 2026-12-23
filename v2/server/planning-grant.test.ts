@@ -200,6 +200,8 @@ test('shared installation grants cannot report as a previous coordinator after t
     });
   } finally { rival.close(); }
   assert.throws(() => store.report({ ...first, hideRevisions: [1] }), /coordinator/);
+  // A request is part of the signed report. It cannot be added or changed later.
+  assert.throws(() => store.report({ ...first, needs: 'Merge it' }), /coordinator/);
   assert.equal(await send(first), 200);
   store.writeBatch(() => {
     store.report(first);
@@ -210,14 +212,17 @@ test('shared installation grants cannot report as a previous coordinator after t
     args: ['old', 'next', 'confirmed-in-conversation'] });
   apply(journal, hub, transfer, { active: () => true, conversationalSuccessor: () => true });
   assert.equal((await readOwner()).owner, 'next');
-  const fresh = { ...report, revision: 1, note: 'After transfer' };
+  const fresh = { ...report, revision: 1, note: 'After transfer', needs: 'Merge it' };
   assert.equal(await send(first), 400);
   assert.equal(await send(signReport(address, fresh, 2, old)), 400);
   assert.equal(await send(signReport(address, fresh, 1, next)), 400);
   const current = signReport(address, fresh, 2, next);
   assert.equal(await send({ ...current, stage: 'Verified' }), 400);
+  assert.equal(await send({ ...current, needs: 'Close it' }), 400);
   assert.equal(await send(current), 200);
   assert.equal(await send(current), 200);
+  const list = { action: 'workspace', spaceId: 's', verb: 'inbox', expiresAt: Date.now() + 60000 };
+  assert.equal(await post({ command: list }, { 'x-ledger-signature': signature(list) }), 200);
   assert.equal(await send({ operation: 'rename-test', operations: [
     { action: 'rename', id: 't', revision: 1, title: 'Collaborative' },
     { action: 'add-child', parentId: 't', id: 'child', title: 'Child' },

@@ -17,6 +17,7 @@ import { visibleTaskIds } from '../core/visibility.js';
 import { defaultStates } from '../core/preferences.js';
 import { Canvas, cardState, cardStates, type StateFilter } from './Canvas';
 import { Icon } from './icons';
+import { Inbox, UndoNotice, useInbox, type InboxTarget, type Undo } from './Inbox';
 import { Machines } from './Machines';
 import { ShareItem } from './ShareItem';
 import { Sheet, type Panel } from './Sheet';
@@ -33,14 +34,23 @@ function App() {
     spaces: [], view: undefined, viewTag: undefined,
   });
   const [workflow, setWorkflow] = useState<{ space: string; id: string }>();
-  const [panel, setPanel] = useState<Panel | { type: 'activity' } | { type: 'machines' }>();
+  const [panel, setPanel] = useState<Panel | { type: 'activity' } | { type: 'machines' } | { type: 'inbox' }>();
   const activityButton = useRef<HTMLButtonElement>(null);
   const machinesButton = useRef<HTMLButtonElement>(null);
   const overflowButton = useRef<HTMLButtonElement>(null);
   const machinesOpen = panel?.type === 'machines';
+  const inboxOpen = panel?.type === 'inbox';
+  const inboxButton = useRef<HTMLButtonElement>(null);
+  const [epoch, setEpoch] = useState(0);
+  const inbox = useInbox(epoch, inboxOpen);
+  const [undo, setUndo] = useState<Undo>();
+  // The task that was opened from the inbox. Closing it returns there, until
+  // the operator goes somewhere else.
+  const fromInbox = useRef<string>(undefined);
+  const inboxTask = useRef<string>(undefined);
   const [live, setLive] = useState(false);
   const activityOpen = panel?.type === 'activity';
-  const drawerOpen = activityOpen || machinesOpen;
+  const drawerOpen = activityOpen || machinesOpen || inboxOpen;
   const desktop = useMediaQuery('(min-width: 1100px)');
   const docked = desktop && panel?.type === 'details';
   const modalOpen = !!panel && !drawerOpen && !docked;
@@ -76,7 +86,9 @@ function App() {
 
   function selectCard(id: string) {
     if (panel?.type === 'details' && panel.id === id) return;
-    if (canSwitch()) openTask(id);
+    if (!canSwitch()) return;
+    fromInbox.current = undefined;
+    openTask(id);
   }
 
   function visit(id: string, trail: string[] = []) {
@@ -87,7 +99,33 @@ function App() {
   }
 
   function visitFromBoard(id: string) {
-    if (canSwitch()) visit(id);
+    if (!canSwitch()) return;
+    fromInbox.current = undefined;
+    visit(id);
+  }
+
+  function showInbox() {
+    inboxTask.current = fromInbox.current;
+    fromInbox.current = undefined;
+    setPanel({ type: 'inbox' });
+  }
+
+  // A link, so that Back returns here as well.
+  function openFromInbox({ space: target, task }: InboxTarget) {
+    fromInbox.current = task;
+    location.hash = '#' + target + '?task=' + encodeURIComponent(task);
+  }
+
+  function closePanel() {
+    if (fromInbox.current && panel?.type === 'details') showInbox();
+    else setPanel(undefined);
+  }
+
+  // Any other choice in the top bar leaves the inbox task.
+  function leave() {
+    if (!canSwitch()) return false;
+    fromInbox.current = undefined;
+    return true;
   }
 
   const [restored, setRestored] = useState<{ epoch: number; camera?: Viewport }>({ epoch: 0 });
@@ -152,6 +190,8 @@ function App() {
       if (!keepDetails || !snapshot.view?.entries.some(e => e.item.id === keepDetails)) setPanel(undefined);
       // A new item opens while its images upload.
       else if (panel?.type === 'add') open(keepDetails, false);
+      const returning = !!route && route !== 'agent' && linked === undefined && !definition && !!fromInbox.current;
+      if (returning) showInbox();
       if (switching) {
         setLive(false);
         const value = saved ?? { collapsed: false, states: [...defaultStates] };
@@ -165,7 +205,7 @@ function App() {
         setRelated(snapshot.view?.entries.find(e => e.item.id === value.related)?.item.id);
         // Only resume on entry. Following history back to the bare current
         // space dismisses the sheet. A specific link always wins, even if stale.
-        if (linked === undefined && !definition) {
+        if (linked === undefined && !definition && !returning) {
           if (value.panel === 'machines') setPanel({ type: value.panel });
           else if (value.selected && snapshot.view?.entries.some(e => e.item.id === value.selected)) {
             open(value.selected, false);
@@ -361,7 +401,7 @@ function App() {
           setRemoval(undefined);
           void refresh(id);
         }} />}
-      <ChangeProvider view={view}>
+      <ChangeProvider view={view} revision={epoch} offerUndo={seen => setUndo({ text: 'Marked all as seen', action: { action: 'undo-seen', undo: seen } })}>
       <AgentSelection onCue={receiveCue} primary={primary} spaceId={space?.id}>
       <main>
         <TopBar
@@ -380,27 +420,32 @@ function App() {
           drawerOpen={drawerOpen}
           machinesOpen={machinesOpen}
           activityOpen={live || activityOpen}
+          inbox={{ count: inbox.feed?.needs.length ?? 0, open: inboxOpen, trigger: inboxButton,
+            toggle: () => { if (leave()) { inboxTask.current = undefined; setPanel(inboxOpen ? undefined : { type: 'inbox' }); } } }}
           machinesButton={machinesButton}
           activityButton={activityButton}
           overflowButton={overflowButton}
-          onSelectSpace={id => { if (canSwitch()) void refresh(id); }}
-          onCreateSpace={parentSpaceId => canSwitch() && setPanel({ type: 'create-space', parentSpaceId })}
-          onManageSpaces={action => { if (canSwitch()) { setPanel(undefined); setRemoval(action); } }}
-          onRenameSpace={() => canSwitch() && setPanel({ type: 'rename-space' })}
+          onSelectSpace={id => { if (leave()) void refresh(id); }}
+          onCreateSpace={parentSpaceId => leave() && setPanel({ type: 'create-space', parentSpaceId })}
+          onManageSpaces={action => { if (leave()) { setPanel(undefined); setRemoval(action); } }}
+          onRenameSpace={() => leave() && setPanel({ type: 'rename-space' })}
           onVisit={visitFromBoard}
           onFilterChange={next => { setRestored({ epoch: restored.epoch }); setRelated(undefined); setFilter(next); }}
           workflow={workflow?.space === space?.id ? workflow?.id : undefined}
           onWorkflowClose={() => setWorkflow(undefined)}
           onWorkflow={afterWorkflow}
           onRefresh={() => refresh(space?.id, undefined, detailId)}
-          onToggleMachines={() => canSwitch() && setPanel(machinesOpen ? undefined : { type: 'machines' })}
-          onToggleActivity={() => { if (!canSwitch()) return; setPanel(undefined); setLive(!live && !activityOpen); }}
-          onAddItem={kind => canSwitch() && setPanel({ type: 'add', kind })}
+          onToggleMachines={() => leave() && setPanel(machinesOpen ? undefined : { type: 'machines' })}
+          onToggleActivity={() => { if (!leave()) return; setPanel(undefined); setLive(!live && !activityOpen); }}
+          onAddItem={kind => leave() && setPanel({ type: 'add', kind })}
         />
         {(!panel || drawerOpen) && notice}
         <div className="surface" onClick={event => {
           if (drawerOpen && event.target === event.currentTarget) setPanel(undefined);
         }}>
+          {inboxOpen && <Inbox {...inbox} returnTo={inboxTask.current} open={openFromInbox}
+            changed={next => { if (next) setUndo(next); setEpoch(n => n + 1); }}
+            close={() => { setPanel(undefined); inboxButton.current?.focus(); }} />}
           {machinesOpen && <Machines close={() => { setPanel(undefined); (machinesButton.current ?? overflowButton.current)?.focus(); }} />}
           <div className="board" ref={board} inert={drawerOpen}>
             <AgentBadge entries={entries} />
@@ -441,7 +486,13 @@ function App() {
           itemId={panel.id} disabled={disabled} save={save} /> : undefined} visit={visit} showRelated={id => {
           setPanel(undefined);
           setRelated(id);
-        }} close={() => { if (!busy) setPanel(undefined); }} save={save} />}
+        }} close={() => { if (!busy) closePanel(); }} save={save} />}
+      {undo && <UndoNotice key={JSON.stringify(undo.action)} undo={undo} inPanel={inboxOpen}
+        done={restored => {
+          if (inboxOpen && document.activeElement?.closest('.undo-notice')) document.querySelector<HTMLElement>('.inbox')?.focus();
+          setUndo(undefined);
+          if (restored) setEpoch(n => n + 1);
+        }} />}
       </AgentSelection>
       </ChangeProvider>
     </div>

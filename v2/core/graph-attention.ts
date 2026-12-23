@@ -14,7 +14,9 @@ function exists(db: DatabaseSync) {
   return !!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='graph_attention'").get();
 }
 
-export function attention(db: DatabaseSync, space?: string): Attention[] {
+// Every open signal, seen or not. `own` marks a task's own signal, which has no
+// separate source such as an npm incident or a delivery step.
+export function signals(db: DatabaseSync, space?: string) {
   if (!exists(db)) return [];
   const archive = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='removed_spaces'").get();
   // A ready step of a pinned review is that review's own next step, not news.
@@ -24,19 +26,32 @@ export function attention(db: DatabaseSync, space?: string): Attention[] {
   const member = runs.n === 2 ? `kind='ready' AND causes='[]' AND EXISTS (SELECT 1 FROM workflow_run_tasks t
     JOIN run_summary s ON s.run=t.run WHERE t.task=graph_attention.task AND t.space=graph_attention.space
       AND s.repoId IS NOT NULL)` : '0';
-  return db.prepare(`SELECT id,task,space,kind,text,at,(${member}) AS step FROM graph_attention
-    WHERE resolved=0 AND seen=0 AND (? IS NULL OR space=?)
+  return db.prepare(`SELECT id,task,space,kind,text,at,seen,(${member}) AS step,
+      ${supportsIncidents(db) ? 'source IS NULL' : '1'} AS own FROM graph_attention
+    WHERE resolved=0 AND (? IS NULL OR space=?)
     ${archive ? 'AND space NOT IN (SELECT id FROM removed_spaces)' : ''} ORDER BY id`)
     .all(space ?? null, space ?? null)
-    .filter(row => !row.step || awaitsOperator(db, String(row.task)))
-    .map(({ step, ...row }) => row as Attention);
+    .filter(row => !row.step || awaitsOperator(db, String(row.task))) as unknown as
+      (Attention & { seen: number; step: number; own: number })[];
 }
 
-export function acknowledgeAttention(db: DatabaseSync, task: string, ids: number[], space?: string) {
-  if (!ids.length || !exists(db)) return;
+export function attention(db: DatabaseSync, space?: string): Attention[] {
+  return signals(db, space).filter(row => !row.seen).map(({ step, seen, own, ...row }) => row);
+}
+
+// Returns the signals that this call changed, so exactly those can be undone.
+export function acknowledgeAttention(db: DatabaseSync, task: string, ids: number[], space?: string): number[] {
+  if (!ids.length || !exists(db)) return [];
   if (!ids.every(id => Number.isSafeInteger(id) && id > 0)) throw Error('Invalid attention ID');
-  db.prepare(`UPDATE graph_attention SET seen=1 WHERE task=? AND (? IS NULL OR space=?)
-    AND id IN (SELECT value FROM json_each(?))`).run(task, space ?? null, space ?? null, JSON.stringify(ids));
+  return db.prepare(`UPDATE graph_attention SET seen=1 WHERE task=? AND (? IS NULL OR space=?) AND seen=0
+    AND id IN (SELECT value FROM json_each(?)) RETURNING id`)
+    .all(task, space ?? null, space ?? null, JSON.stringify(ids)).map(row => Number(row.id));
+}
+
+export function restoreAttention(db: DatabaseSync, space: string, ids: number[]) {
+  if (!ids.length || !exists(db)) return;
+  db.prepare('UPDATE graph_attention SET seen=0 WHERE space=? AND id IN (SELECT value FROM json_each(?))')
+    .run(space, JSON.stringify(ids));
 }
 
 function resolve(db: DatabaseSync, space: string, task: string) {

@@ -10,6 +10,7 @@ import { applySignedTree } from './signed-tree.js';
 import { signedProposal, signedReport } from './planning-grant.js';
 import { historyPage, type Journal } from '../follow/recent.js';
 import { changes, clearChanges, diagnostics } from './changes.js';
+import { changeInbox, inbox as readOperatorInbox } from './inbox.js';
 import { pending, see, type Notice } from '../follow/work.js';
 import { access, observedPrs, readInbox, markRead } from './pr-inbox.js';
 import { applyPrEdit, inspectPrLinks } from '../client/pr-links.js';
@@ -281,6 +282,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
         if (!snapshot) throw new RequestError(404, 'Unknown task');
         return json(response, 200, snapshot);
       }
+      if (path === '/api/inbox') return json(response, 200, readOperatorInbox({ store, inboxFile, workFile, handledFile }));
       const notices = /^\/api\/work-inbox(?:\?after=(0|[1-9][0-9]*))?$/.exec(path);
       if (notices) {
         const after = Number(notices[1] ?? 0);
@@ -412,7 +414,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       }
       return serveStatic(path, staticRoot, response);
     }
-    if (request.method !== 'POST' || (path !== '/api/removed-spaces' && path !== '/api/changes/seen' && path !== '/api/commands' && path !== '/api/arrange' && path !== '/api/work-inbox/read' && path !== '/api/pr-inbox/read' && !canvas && !preferences && !proposals && !prLinks && !order && !npmLinks && !refresh && !hostEdit && !workflowRoute && !operatorRoute && !images)) throw new RequestError(404, 'Not found');
+    if (request.method !== 'POST' || (path !== '/api/removed-spaces' && path !== '/api/changes/seen' && path !== '/api/inbox' && path !== '/api/commands' && path !== '/api/arrange' && path !== '/api/work-inbox/read' && path !== '/api/pr-inbox/read' && !canvas && !preferences && !proposals && !prLinks && !order && !npmLinks && !refresh && !hostEdit && !workflowRoute && !operatorRoute && !images)) throw new RequestError(404, 'Not found');
     const upload = images && !images.id;
     if (!proposals && !upload && (request.headersDistinct['x-ledger-key'] || request.headersDistinct['x-ledger-signature'])) {
       throw new RequestError(403, 'Expected signed proposal route');
@@ -428,7 +430,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       throw new RequestError(415, 'Expected application/json');
     }
     const arrangement = path === '/api/arrange';
-    const command = await readCommand(request, arrangement || !!workflowRoute || !!preferences || path === '/api/changes/seen');
+    const command = await readCommand(request, arrangement || !!workflowRoute || !!preferences || path === '/api/changes/seen' || path === '/api/inbox');
     if (images) return json(response, 200, editTaskImage(store, images, command));
     if (refresh) {
       const [, space, task] = refresh;
@@ -485,6 +487,15 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       catch (error) {
         if (error instanceof Error && error.message === 'Invalid receipt') throw new RequestError(400, error.message);
         throw new RequestError(503, 'Could not mark changes seen');
+      }
+    }
+    if (path === '/api/inbox') {
+      try { return json(response, 200, changeInbox({ store, inboxFile, workFile }, command)); }
+      catch (error) {
+        const message = error instanceof Error ? error.message : '';
+        if (message === 'Invalid receipt') throw new RequestError(400, message);
+        if (message === 'Inbox entry changed') throw new RequestError(409, 'This request changed. Read the latest version first.');
+        throw new RequestError(503, 'Could not update the inbox');
       }
     }
     if (canvas) {

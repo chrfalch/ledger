@@ -6,7 +6,7 @@ import type { Proposal, TreeProposal } from '../core/proposal.js';
 type WorkspaceRequest = {
   action: 'workspace';
   spaceId: string;
-  verb: 'apply' | 'create-tree' | 'update-tree' | 'report' | 'list' | 'tree' | 'reviews' | 'pr-links' | 'npm-links' | 'reconcile' | 'link' | 'check' | 'stage-v1' | 'import-v1' | 'v1-history' | 'github' | 'workflow' | 'prefs' | 'round' | 'images';
+  verb: 'apply' | 'create-tree' | 'update-tree' | 'report' | 'list' | 'tree' | 'inbox' | 'reviews' | 'pr-links' | 'npm-links' | 'reconcile' | 'link' | 'check' | 'stage-v1' | 'import-v1' | 'v1-history' | 'github' | 'workflow' | 'prefs' | 'round' | 'images';
   argument?: string;
   dryRun?: true;
   expiresAt: number;
@@ -92,7 +92,7 @@ export function signedProposal(file: string | undefined, request: IncomingMessag
     if (!full && (command.action === 'workspace' || grant?.spaceId !== spaceId || (tree && grant.tree !== true))) return false;
     if (command.action === 'workspace') {
       const now = Date.now();
-      if (!['apply', 'create-tree', 'update-tree', 'report', 'list', 'tree', 'reviews', 'pr-links', 'npm-links', 'reconcile', 'link', 'check', 'stage-v1', 'import-v1', 'v1-history', 'github', 'workflow', 'prefs', 'round', 'images'].includes(command.verb) ||
+      if (!['apply', 'create-tree', 'update-tree', 'report', 'list', 'tree', 'inbox', 'reviews', 'pr-links', 'npm-links', 'reconcile', 'link', 'check', 'stage-v1', 'import-v1', 'v1-history', 'github', 'workflow', 'prefs', 'round', 'images'].includes(command.verb) ||
           (command.argument !== undefined && typeof command.argument !== 'string') ||
           (command.dryRun !== undefined && (command.dryRun !== true ||
             !['apply', 'report', 'create-tree', 'update-tree', 'import-v1', 'github'].includes(command.verb))) ||

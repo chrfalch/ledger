@@ -1,4 +1,5 @@
 import { graphQuality } from './graph-quality.js';
+import { inboxSummary } from '../server/inbox.js';
 import { observedPrs } from '../server/pr-inbox.js';
 import { applyPrEdit, inspectPrLinks, reconcile } from './pr-links.js';
 import { stageRequest } from '../migration/stage-request.js';
@@ -68,6 +69,7 @@ Options:
 
 Commands (planning only — no task launches or execution):
   spaces                List all spaces with IDs, titles, revisions and links
+  inbox                 What needs the operator, is ready to start or is stuck, in all spaces
   list                  List placed items in the target space
   find QUERY            Search items and inline rows in the target space
   show ID_OR_NAME       Inspect one item by ID or unambiguous title
@@ -160,6 +162,13 @@ export function workspace(
     const spaceId = resolveSpace(store, spaceRef).id;
     if (verb === 'list-images') return store.readImages(spaceId, String(input.taskId));
     return store.editImage({ ...input, action: verb, spaceId });
+  }
+  if (action === 'inbox') {
+    if (arg !== undefined) throw Error('Unexpected argument for inbox');
+    return inboxSummary(store, options.inboxFile, row => {
+      const { url, fragment } = formatTaskLink(row.space, row.task, row.title, canvasUrl);
+      return url ?? fragment;
+    });
   }
   if (action === 'reconcile') {
     if (!arg) throw Error('Expected task ID');
@@ -346,7 +355,7 @@ export function workspace(
     if (!arg) throw Error('Expected report JSON');
     const data = parseJsonObject(arg, 'report');
     if (!data.itemId) throw Error('Invalid ID: itemId');
-    const extra = Object.keys(data).find(k => !['itemId','spaceId','agent','revision','stage','note','review','hideRevisions','ownerProof'].includes(k));
+    const extra = Object.keys(data).find(k => !['itemId','spaceId','agent','revision','stage','note','review','needs','hideRevisions','ownerProof'].includes(k));
     if (extra !== undefined) throw Error('Unexpected field' + (/^[A-Za-z][A-Za-z0-9_]{0,39}$/.test(extra) ? ': ' + extra : ''));
     if ('spaceId' in data && data.spaceId !== space.id) throw Error('Wrong workspace');
     exactEntry(data.itemId);
@@ -398,7 +407,7 @@ export function runLocal(
 
   let defaultSpace: string | undefined;
   let rest: string[];
-  if (argv[1].startsWith('-') || (argv[1] === 'spaces' && (argv.length === 2 || argv[2].startsWith('-')))) {
+  if (argv[1].startsWith('-') || (['spaces', 'inbox'].includes(argv[1]) && (argv.length === 2 || argv[2].startsWith('-')))) {
     defaultSpace = undefined;
     rest = argv.slice(1);
   } else {
@@ -590,7 +599,7 @@ export function runLocal(
   const canvasUrl = normalizeCanvasUrl(canvasUrlFlag ?? env.LEDGER_V2_CANVAS_URL);
   let targetSpace = spaceOverride ?? defaultSpace;
 
-  const noArgActions = new Set(['status', 'forget-canvas', 'spaces', 'list', 'activity', 'selected', 'selected-changes', 'deselect']);
+  const noArgActions = new Set(['status', 'forget-canvas', 'spaces', 'inbox', 'list', 'activity', 'selected', 'selected-changes', 'deselect']);
   const oneArgActions = new Set([
     'pr-links', 'npm-links', 'reconcile', 'report-history', 'use-canvas', 'find', 'show', 'link', 'apply', 'create-tree', 'update-tree', 'report', 'highlight', 'focus', 'handled',
   ]);
@@ -619,7 +628,7 @@ export function runLocal(
     arg = readStdin();
   }
 
-  const store = ['reconcile', 'report-history', 'selected-changes', 'selected', 'status', 'use-canvas', 'forget-canvas'].includes(action) ? PlanningStore.openReadOnly(file) : PlanningStore.open(file);
+  const store = ['inbox', 'reconcile', 'report-history', 'selected-changes', 'selected', 'status', 'use-canvas', 'forget-canvas'].includes(action) ? PlanningStore.openReadOnly(file) : PlanningStore.open(file);
   try {
     const routing = canvasTarget(store.canvases, canvasUrl ? new URL(canvasUrl).origin : file, env);
     if (action === 'use-canvas' || action === 'forget-canvas') {

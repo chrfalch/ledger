@@ -6,6 +6,7 @@ import { applyHandled } from '../follow/recent.js';
 import { FollowStore } from '../follow/store.js';
 import { access, noticeColumns } from '../follow/work.js';
 import { quietEvents } from '../follow/quiet.js';
+import { operatorDone } from './inbox.js';
 import { attentionDetail, githubRows, pulls, routeChanges, unseen, type Sources } from './changes.js';
 
 const limit = 20;
@@ -164,7 +165,9 @@ export function catchup(s: Sources, space: string, input: { cursor?: string; tas
       updates: group.map(update),
     };
   });
-  return { space, items, ...(cursor && { cursor }) };
+  // Current state, so it stays until the agent reports again. Only the first page has it.
+  const done = page ? [] : operatorDone(s.store, space, titles);
+  return { space, items, ...(done.length && { operatorDone: done }), ...(cursor && { cursor }) };
 }
 
 // Revalidate routing and identities even for a retry after a lost response.
