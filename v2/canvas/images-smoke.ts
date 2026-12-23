@@ -75,18 +75,19 @@ try {
   assert.deepEqual([saved()[0].width, saved()[0].height], [640, 400]);
 
   // Paste while editing keeps the draft. Text in a field stays text.
-  await button('Edit goal').click();
+  await page.locator('.field[data-field=goal]').getByText('Choose one layout').click();
   const goal = page.getByRole('textbox', { name: 'Goal' });
   await goal.fill('Choose one layout today');
-  assert.equal(await transfer(page, 'paste', '.description-edit textarea', red, 'red.png'), true);
+  assert.equal(await transfer(page, 'paste', '.field-box textarea', red, 'red.png'), true);
   await count(3);
-  assert.equal(await transfer(page, 'paste', '.description-edit textarea', red, 'cells.png', 'one two'), false);
-  assert.equal(await transfer(page, 'paste', '.description-edit textarea', green, 'green.png', 'green.png'), true);
+  assert.equal(await transfer(page, 'paste', '.field-box textarea', red, 'cells.png', 'one two'), false);
+  assert.equal(await transfer(page, 'paste', '.field-box textarea', green, 'green.png', 'green.png'), true);
   await count(4);
   assert.equal(await goal.inputValue(), 'Choose one layout today');
   assert.equal(await goal.evaluate(element => element === document.activeElement), true);
   await goal.press('ControlOrMeta+Enter');
-  await page.locator('.description-edit').waitFor({ state: 'detached' });
+  await page.locator('.field-box').waitFor({ state: 'detached' });
+  await page.locator('.save-status .saved').waitFor();
   assert.equal(store.get('task')?.description?.goal, 'Choose one layout today');
 
   // Drop in the sheet, and beside it.
@@ -199,13 +200,13 @@ try {
   await button('Close').click();
   await button('Add item').click();
   await button('Create task').click();
-  await page.getByLabel('Title').fill('Pick a colour');
-  await transfer(page, 'paste', 'dialog.item-sheet', red, 'new.png');
+  await page.getByRole('textbox', { name: 'Title', exact: true }).fill('Pick a colour');
+  await transfer(page, 'paste', 'dialog.new-task', red, 'new.png');
   await page.getByLabel('Choose images').setInputFiles([file('b.png', blue), file('no.png', green)]);
   await button('Discard no.png').click();
   assert.equal(await images.getByText('Uploads when you add it').count(), 2);
   await shot(page, 'desktop-add');
-  await button(/^Add (idea|task)$/).click();
+  await button('Add task').click();
   await page.getByRole('heading', { name: 'Pick a colour', level: 2 }).waitFor();
   await count(2);
   const created = store.view('s')!.entries.find(e => e.item.title === 'Pick a colour')!;

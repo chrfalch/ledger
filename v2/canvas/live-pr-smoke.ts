@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
 import { PlanningStore } from '../core/planning.js';
+import { applyFixtureCommand } from '../server/commands.js';
 
 const store = PlanningStore.memory();
 const spaceId = 's', taskId = 'sample';
@@ -22,11 +23,11 @@ try {
   const errors:string[] = [];
   page.on('pageerror', e => errors.push(e.message));
   const posts:unknown[] = [];
-  let savedRevision: number | undefined;
+  const savedRevisions: number[] = [];
   await page.route('**/*', route => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
-    if (request.method() === 'POST' && path !== '/api/canvases') posts.push([path, request.postDataJSON()]);
+    if (request.method() === 'POST' && !['/api/canvases', '/api/commands'].includes(path)) posts.push([path, request.postDataJSON()]);
     if (path === '/api/spaces') return route.fulfill({ json: store.listSpaces() });
     if (path === '/api/spaces/s') return route.fulfill({ json:view() });
     if (path === '/api/spaces/s/items/sample/pr-links') {
@@ -38,8 +39,9 @@ try {
     }
     if (path.endsWith('/pr-refresh')) return route.fulfill({ json:{ queued:true } });
     if (path === '/api/commands') {
-      savedRevision = request.postDataJSON().revision;
-      return route.fulfill({ status:409, json:{error:'Stale revision'} });
+      savedRevisions.push(request.postDataJSON().revision);
+      try { return route.fulfill({ json:applyFixtureCommand(store, request.postDataJSON()) }); }
+      catch (error) { return route.fulfill({ status:409, json:{error:(error as Error).message} }); }
     }
     if (path === '/' || path.startsWith('/assets/'))
       return route.fulfill({path:(process.env.CANVAS_DIST ?? 'v2/canvas/dist') + (path === '/' ? '/index.html' : path)});
@@ -52,13 +54,15 @@ try {
   await page.locator('.task-reason').getByText(/Requires merge · Waiting to be marked ready for review/).waitFor();
   assert.equal(await page.locator('.completion-reasons').count(), 0);
   await pulls.getByText('CI · pending').waitFor();
-  await page.getByLabel('Add field').selectOption('goal');
+  await page.getByRole('button',{name:'Add goal'}).click();
   const goal = page.getByRole('textbox',{name:'Goal'});
   await goal.fill('Unfinished draft');
-  await pulls.getByRole('button',{name:'Refresh team/project#42'}).click();
-  await pulls.getByText('Refresh queued').waitFor();
   store.apply({ action:'set-description', operation:'concurrent', id:taskId, revision:1,
     description:{goal:'Other editor',context:'',acceptanceCriteria:'',links:[]} });
+  await pulls.getByRole('button',{name:'Refresh team/project#42'}).click();
+  await pulls.getByText('Refresh queued').waitFor();
+  const conflict = page.locator('.field-conflict');
+  await conflict.getByText('Other editor').waitFor();
   snapshot = { ...snapshot, at:Date.now(), draft:false, reviewStates:[] };
   await pulls.getByText('Waiting for review', { exact:true }).waitFor();
   snapshot = { ...snapshot, at:Date.now(), reviewStates:['APPROVED'], reviewEvidence:{
@@ -84,10 +88,14 @@ try {
   assert.equal(await page.locator('.task-reason, .completion-reasons').count(), 0);
   assert.equal(await goal.inputValue(), 'Unfinished draft');
   assert.deepEqual(posts, [['/api/spaces/s/items/sample/pr-refresh', {repoId:pr.repoId, number:42}]]);
-  await goal.press('Control+Enter');
-  await page.locator('.description-edit').getByText('Other editor').waitFor();
-  assert.equal(savedRevision,1);
-  assert.equal(await goal.inputValue(), 'Unfinished draft');
+  // No refresh settled the conflict or wrote over the other text.
+  await conflict.getByText('Other editor').waitFor();
+  assert.ok(savedRevisions.every(revision => revision === 1));
+  assert.equal(store.get(taskId)!.description!.goal, 'Other editor');
+  await conflict.getByRole('button',{name:'Keep mine'}).click();
+  await page.locator('.save-status .saved').waitFor();
+  assert.equal(savedRevisions.at(-1),2);
+  assert.equal(store.get(taskId)!.description!.goal, 'Unfinished draft');
   assert.deepEqual(errors,[]);
 } finally {
   await browser.close();

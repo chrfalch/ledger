@@ -1,0 +1,65 @@
+.field { position: relative; min-width: 0; font-size: 14px; line-height: 1.5; }
+.sheet .field :is(p, ul) { margin: 0; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.field ul { list-style: none; padding: 0; }
+.field:not([data-editing]) { cursor: text; }
+.field a { position: relative; z-index: 1; }
+.field-label, .field-box label { display: block; margin-bottom: 2px; color: var(--muted); font-size: 12px; font-weight: 600; }
+/* The keyboard's way in. It lies under the text, so links and selection work. */
+.field .field-open {
+  position: absolute; inset: -6px -10px; min-width: 0; min-height: 0; padding: 0; border-radius: 9px; background: none; pointer-events: none;
+}
+.field:not([data-editing]):hover .field-open { box-shadow: inset 0 0 0 1px var(--border-strong); }
+.field-box { margin: -8px -12px; padding: 7px 11px; border: 2px solid var(--accent); border-radius: 10px; background: light-dark(#fafbff, #121419); }
+.field-box label { margin-bottom: 2px; }
+.sheet textarea.plain, .field-box textarea, .criteria textarea {
+  display: block; width: 100%; padding: 0; border: 0; border-radius: 0; background: none; outline: none; resize: none; overflow: hidden;
+  field-sizing: content; font: inherit; color: var(--text); scroll-margin-block: 40px;
+}
+.field ul li, .criteria > div { position: relative; padding-left: 20px; }
+.field ul li + li, .criteria > * + * { margin-top: 5px; }
+.field ul li::before, .criteria > div::before {
+  content: ''; position: absolute; left: 4px; top: .75em; width: 5px; height: 5px; margin-top: -2.5px; border-radius: 50%; background: var(--muted);
+}
+.criteria .criteria-add { min-height: 0; padding: 0 0 0 20px; color: var(--muted); font: inherit; background: none; }
+.criteria .criteria-add:hover { color: var(--text); background: none; }
+.sheet .field .field-note { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 14px; margin-top: 14px; font-size: 12px; color: var(--muted); white-space: normal; }
+.field-note[data-failed] span { color: var(--danger); }
+.field-note kbd, .new-task kbd { padding: 1px 5px; border: 1px solid var(--border-strong); border-radius: 5px; font: 11px/1.3 system-ui; }
+button.link { padding: 0 4px; color: var(--accent); }
+.field-add { padding: 0 4px; color: var(--accent); font-size: 13px; }
+.field-conflict {
+  margin-top: 12px; padding: 12px 14px; border: 1px solid light-dark(#d9b64a, #7a6320); border-radius: 10px; background: light-dark(#fffaea, #221e12);
+}
+.field-conflict strong { color: var(--amber); }
+.field-conflict blockquote { margin: 4px 0 10px; max-height: 40dvh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
+.field-conflict > div { display: flex; flex-wrap: wrap; gap: 8px; }
+.definition { display: flex; flex-wrap: wrap; gap: 18px 14px; }
+.definition > .field { flex: 1 0 100%; }
+.definition > .field-add { margin: -6px 0 -6px -4px; }
+
+.save-status { display: flex; align-items: center; gap: 4px; margin-left: auto; flex: none; min-height: 32px; font-size: 12px; color: var(--muted); white-space: nowrap; }
+.save-status .saved { display: inline-flex; align-items: center; gap: 4px; color: var(--green); }
+.save-status .failed { color: var(--danger); }
+.save-status .conflict { color: var(--amber); }
+.save-status button { font-size: 12px; }
+.task-title-row .field { flex: 1; font-size: 18px; line-height: 1.3; font-weight: 700; letter-spacing: -.02em; }
+.task-title-row .field-note { font-weight: 400; letter-spacing: 0; margin-bottom: 4px; }
+.task-title-row .field-conflict { font-size: 13px; font-weight: 400; letter-spacing: 0; }
+
+.item-sheet { padding-bottom: var(--keyboard, 0); }
+.edit-bar {
+  flex: none; display: flex; align-items: center; gap: 6px; padding: 4px 10px; border-top: 1px solid var(--border); background: var(--surface-muted);
+}
+.edit-bar button { min-width: 44px; min-height: 44px; color: var(--text); }
+.edit-bar button svg { width: 22px; height: 22px; }
+.edit-bar button.link { margin-left: auto; color: var(--accent); font-size: 15px; }
+
+@media (max-width: 680px) {
+  .field { font-size: 15px; }
+  /* A smaller font makes iOS zoom in. */
+  .field-box textarea, .criteria textarea { font-size: 16px; }
+  .task-title-row .field { font-size: 17px; }
+  .with-keys { display: none; }
+  .save-status button, .field-conflict button, .field-note button, .field-add { min-height: 44px; }
+  .criteria .criteria-add { min-height: 40px; }
+}

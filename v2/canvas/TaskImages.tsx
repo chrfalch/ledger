@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from 'react';
 import { editImage, imagePath, uuid, type ImageEdit, type TaskImage } from './api';
 import { Icon } from './icons';
 import { addFiles, discard, forget, record, retry, useFinished, useUploads, type Upload } from './imageUploads';
@@ -28,10 +28,12 @@ function kindLabel(image?: TaskImage) {
   return image ? image.type.replace(/^image\//, '').replace('+xml', '').toUpperCase() : 'Image';
 }
 
-export function TaskImages({ space, item, images = [], links = [], draft = false }: {
+export function TaskImages({ space, item, images = [], links = [], draft = false, pick }: {
   space: string; item: string; images?: TaskImage[]; links?: string[];
   /** The item does not exist yet. Uploads start once it does. */
   draft?: boolean;
+  /** Opens the file picker, for a button elsewhere. */
+  pick?: Ref<() => void>;
 }) {
   const section = useRef<HTMLElement>(null);
   const picker = useRef<HTMLInputElement>(null);
@@ -45,10 +47,8 @@ export function TaskImages({ space, item, images = [], links = [], draft = false
   useEffect(() => {
     forget(image => image.taskId === item && images.some(i => i.id === image.id && i.revision >= image.revision));
   }, [images, item]);
-  useEffect(() => () => {
-    forget(image => image.taskId === item && image.removed);
-    if (draft) discard(upload => upload.item === item && (upload.status === 'held' || !!upload.final));
-  }, [item, draft]);
+  useEffect(() => () => forget(image => image.taskId === item && image.removed), [item]);
+  useImperativeHandle(pick, () => () => picker.current!.click());
 
   useEffect(() => {
     const sheet = section.current!.closest('dialog')!;

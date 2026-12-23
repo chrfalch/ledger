@@ -45,7 +45,7 @@ export function TreeHistory({ space, task, entries, visit, since }: HistoryTarge
       const [action, detail] = describe(event, title ?? '', other && titles.get(other));
       return <div key={event.sequence} className="update-entry">
         {title && event.itemId !== task ? <button type="button" className="link" onClick={() => visit(event.itemId)}>{title}</button> : title}
-        <div>{action}{detail && ' · ' + detail}</div>
+        <div>{action}{event.saves && ` · ${event.saves} saves`}{detail && ' · ' + detail}</div>
         <small>#{event.sequence} · Revision {event.revision}</small>
       </div>;
     })}

@@ -75,23 +75,25 @@ try {
       const short = page.locator('#card-short');
       await short.click();
       await pane.getByRole('heading', { name: 'Prebuild packages' }).waitFor();
-      await pane.getByRole('button', { name: 'Edit title' }).click();
-      const input = pane.locator('.inline-title-form input');
+      await pane.getByRole('heading', { name: 'Prebuild packages' }).click();
+      const input = pane.getByRole('textbox', { name: 'Title', exact: true });
       await input.fill('Draft title');
-      let prompted = false;
-      page.once('dialog', async dialog => { prompted = true; await dialog.dismiss(); });
-      await card.click();
-      assert.ok(prompted);
-      assert.equal(await input.inputValue(), 'Draft title');
       await page.setViewportSize({width: 900, height: 850});
       await page.locator('dialog.details-sheet:modal').waitFor();
       assert.equal(await input.inputValue(), 'Draft title');
       await page.setViewportSize({width, height: 850});
       await page.locator('dialog.details-sheet:not(:modal)').waitFor();
-      await input.press('Escape');
-      await pane.getByRole('heading', { name: 'Prebuild packages' }).waitFor();
+      assert.equal(await input.inputValue(), 'Draft title');
+      // Another task opens without a question, since the text is saved on the way.
+      let prompted = false;
+      page.on('dialog', async dialog => { prompted = true; await dialog.dismiss(); });
       await card.click();
       await pane.getByRole('heading', { name: 'Resolve duplicate package manager warnings' }).waitFor();
+      await short.getByText('Draft title').waitFor();
+      assert.equal(store.get('short')!.title, 'Draft title');
+      assert.ok(!prompted);
+      store.apply({ action: 'rename', operation: 'name-again', id: 'short', revision: store.get('short')!.revision, title: 'Prebuild packages' });
+      await short.getByText('Prebuild packages').waitFor();
     }
     await page.keyboard.press('Escape');
     await pane.waitFor({ state: 'detached' });

@@ -186,18 +186,24 @@ try {
   await page.locator('#card-keyboard').click();
   await page.locator('.changed-children').getByText(/ios ready/).waitFor();
   assert.equal(pending(file).unread, 2);
-  await page.getByRole('button', { name: 'Edit title' }).click();
-  const title = page.getByLabel('Title', { exact: true });
-  await title.fill('Keep this draft');
+  await page.getByRole('button', { name: 'Add link' }).click();
+  const link = page.getByRole('textbox', { name: 'Link', exact: true });
+  await link.fill('https://example.org/draft');
   page.once('dialog', dialog => dialog.dismiss());
   await page.locator('.changed-children button').filter({ hasText: 'ios ready' }).click();
-  assert.equal(await title.inputValue(), 'Keep this draft');
+  assert.equal(await link.inputValue(), 'https://example.org/draft');
   assert.equal(pending(file).unread, 2);
-  await page.locator('.inline-title-form').getByText('Cancel').click();
+  await page.locator('.description-edit').getByText('Cancel').click();
+  // A title saves on the way out, so leaving asks nothing.
+  await page.getByRole('button', { name: 'Edit title' }).press('Enter');
+  await page.getByRole('textbox', { name: 'Title', exact: true }).fill('Keep this title');
+  assert.equal(pending(file).unread, 2);
   const readChild = page.waitForResponse(r => r.url().endsWith('/changes/seen') && r.ok());
   await page.locator('.changed-children button').filter({ hasText: 'ios ready' }).click();
   await readChild;
   assert.equal(pending(file).unread, 1);
+  await page.locator('#card-keyboard').getByText('Keep this title').waitFor();
+  assert.equal(store.get('keyboard')!.title, 'Keep this title');
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

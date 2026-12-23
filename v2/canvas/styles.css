@@ -359,9 +359,6 @@ dialog.item-sheet[open] { display: flex; flex-direction: column; }
 }
 .sheet-heading { flex: 1; }
 .task-title-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.inline-title-form { display: flex; flex-wrap: wrap; gap: 8px; width: 100%; }
-.inline-title-form input { flex: 1 1 12rem; min-width: 0; }
-.inline-title-form small { flex-basis: 100%; }
 .task-section { display: grid; gap: 14px; padding: 16px 0 0; border-top: 1px solid var(--border); }
 .task-section > h3 { margin: 0; font-size: 15px; }
 .sheet header > button { flex: none; }

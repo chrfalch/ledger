@@ -3,7 +3,9 @@
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
 import { PlanningStore } from '../core/planning.js';
+import { createTree } from '../client/tree.js';
 import { applyFixtureCommand, type FixtureCommand } from '../server/commands.js';
+import type { TreeCommand } from '../server/server.js';
 
 const store = PlanningStore.memory();
 for (const spaceId of ['design', 'research']) {
@@ -33,7 +35,12 @@ try {
   let failActivity = true;
   let dropCreation = false;
   let dropPromotion = false;
-  const commands: FixtureCommand[] = [];
+  const commands: (FixtureCommand | TreeCommand)[] = [];
+  function applyCommand(command: FixtureCommand | TreeCommand) {
+    if (command.action !== 'create-tree') return applyFixtureCommand(store, command);
+    const { action: _, spaceId, ...tree } = command;
+    return { created: createTree(store, spaceId, tree).created.map(item => item.id) };
+  }
   const historyRequests: string[] = [];
   let spaceReads = 0;
   async function expectPollingPaused() {
@@ -85,12 +92,12 @@ try {
       const command = request.postDataJSON();
       commands.push(command);
       try {
-        const json = applyFixtureCommand(store, command);
+        const json = applyCommand(command);
         if (command.action === 'promote-and-place' && dropPromotion) {
           dropPromotion = false;
           return route.fulfill({ status: 503, json: { error: 'Lost promotion response' } });
         }
-        if (command.action === 'create-and-place' && dropCreation) {
+        if (command.action === 'create-tree' && dropCreation) {
           dropCreation = false;
           return route.abort();
         }
@@ -166,19 +173,21 @@ try {
   await historyRegion.getByRole('button', { name: 'Retry' }).click();
   await historyRegion.getByText('Created as idea').waitFor();
   await historyRegion.getByText('Explore a compact sidebar').waitFor();
-  await button('Edit title').click();
-  await page.getByLabel('Title', { exact: true }).fill('My change');
+  await button('Edit title').press('Enter');
+  const naming = page.getByRole('textbox', { name: 'Title', exact: true });
+  await naming.fill('My change');
   store.apply({ action: 'rename', id: 'navigation', operation: 'remote', title: 'Newer title', revision: 1 });
-  // Details still poll coordinator notes, while the draft retains its original revision.
+  // Details still poll coordinator notes, while the typed text stays and nothing is overwritten.
   await page.clock.fastForward(3000);
-  assert.equal(await page.getByLabel('Title', { exact: true }).inputValue(), 'My change');
-  await button('Save name').click();
-  await page.getByText(/Stale revision/).waitFor();
+  const conflict = page.locator('.field-conflict');
+  await conflict.getByText('Newer title').waitFor();
   assert.equal(await page.locator('dialog h2').textContent(), 'Newer title');
-  assert.equal(await page.getByRole('textbox', { name: 'Title', exact: true }).inputValue(), 'My change');
+  assert.equal(await naming.inputValue(), 'My change');
+  assert.equal(store.get('navigation')!.title, 'Newer title');
   await historyRegion.getByText('r2').waitFor();
   await historyRegion.getByText('Newer title').waitFor();
-  await button('Save name').click();
+  await conflict.getByRole('button', { name: 'Keep mine' }).click();
+  await naming.press('Enter');
   await page.getByRole('dialog').getByRole('heading', { name: 'My change', exact: true }).waitFor();
   await historyRegion.getByText('r3').waitFor();
   await historyRegion.getByText('My change').waitFor();
@@ -210,17 +219,19 @@ try {
   assert.equal(store.view('design')!.entries.find(e => e.item.id === 'navigation')!.item.title, 'My change');
   await button('Add item').click();
   await button('Create task').click();
-  await page.getByLabel('Title', { exact: true }).fill('Retry safely');
+  await page.getByRole('textbox', { name: 'Title', exact: true }).fill('Retry safely');
   const creationIndex = commands.length;
   dropCreation = true;
   await button('Add task').click();
-  await button('Retry').click();
-  await page.getByText('Retry safely').waitFor();
+  await page.getByText(/It will not be added twice/).waitFor();
+  await button('Add task').click();
+  await page.locator('dialog.new-task').waitFor({ state: 'detached' });
+  await page.locator('.card').getByText('Retry safely').waitFor();
   const creation = commands[creationIndex];
-  assert.ok(creation.action === 'create-and-place');
+  assert.ok(creation.action === 'create-tree' && 'root' in creation);
   assert.deepEqual(commands.slice(creationIndex), [creation, creation]);
   assert.equal(creation.spaceId, 'research');
-  assert.equal(store.activity('research')!.entries.filter(e => e.itemId === creation.id).length, 1);
+  assert.equal(store.activity('research')!.entries.filter(e => e.itemId === creation.root.id).length, 1);
   assert.equal(store.view('research')!.entries.length, 1);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.emulateMedia({ colorScheme: 'dark' });

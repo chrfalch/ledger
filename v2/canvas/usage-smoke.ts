@@ -128,10 +128,11 @@ try {
   const idle = fleetRequests;
   await page.clock.fastForward(6000);
   assert.equal(fleetRequests, idle);
-  await page.getByRole('button', { name: 'Edit title' }).click();
+  await page.getByRole('button', { name: 'Edit title' }).press('Enter');
   await page.getByRole('textbox', { name: 'Title', exact: true }).fill('task renamed');
   await page.keyboard.press('Enter');
-  await page.getByRole('button', { name: 'Edit title' }).waitFor();
+  await page.getByRole('dialog').getByRole('heading', { name: 'task renamed' }).waitFor();
+  await page.locator('.save-status .saved').waitFor();
   await toggle.click();
   await record.getByText('2', { exact: true }).waitFor();
   assert.equal(await placement.getByLabel('Node runtime').inputValue(), 'runtime.node26');

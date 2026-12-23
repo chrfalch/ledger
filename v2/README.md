@@ -75,9 +75,30 @@ clears the list and offers a canvas refresh. Plan history pauses polling.
 The planning journal supplies order only. Plan history omits timestamps, links, layout
 edits and execution events.
 
-**Add item** creates an idea or task and places it in the active space
-in one transaction. Retry after a lost reply reuses the same item and
-operation IDs, so the card appears once in Activity.
+**Add item** opens one window for the title, goal, done when, context,
+images, links, parent and prerequisites. Only the title is needed. The task,
+its place, text and prerequisites are created together or not at all, with one
+`create-tree` command to `POST /api/commands`. After a lost reply the window
+sends the same command again, so it cannot make a second task. Images and
+pull request links follow and can be retried on their own. A half-written task
+is kept in this browser when the window closes or the page reloads. Its images
+are not.
+
+A pasted GitHub PR link offers **Merging it finishes this task** and **Just
+follow it**. Without a choice it stays a plain link. The first also marks the
+task's own work as finished, so the merge is all that is left. Both need the
+repository on the space.
+
+Click a title, goal, done when or context to edit it there. Links in the text
+still open. Text is saved three seconds after the last key, and at once when
+you leave the field, the task or the page. Until Ledger confirms it, it is kept
+in this browser and sent again. Esc finishes and saves. **Undo** puts back the
+text from before the last edit. If someone else changed the same field, choose
+theirs, yours or both. Changes to other fields are merged while you type.
+
+Every save is a revision in the journal. Saves from one edit of a field share
+an operation prefix, `typing-<session>-`, and Activity, Plan history and
+History show them as one change with the number of saves.
 
 Use **Promote to child task** on an inline subtask to place it below
 its parent in the active space. Other spaces show **Outside space**.
@@ -240,9 +261,10 @@ to the space URL. The link carries no credentials or permission grants.
 
 ### Images on tasks
 
-Paste, drop or pick images in a task sheet or while adding an item. They
-upload at once and appear as thumbnails that open at full size. A link to an
-image on the same canvas host is shown too. Any other link stays a link. See
+Paste, drop or pick images in a task sheet, while editing its text or while
+adding an item. They upload at once and appear as thumbnails that open at full
+size. A link to an image on the same canvas host is shown too. Any other link
+stays a link. See
 [LLP 0022](../llp/0022-task-images.decision.md).
 
 ### Choose tasks for an agent
