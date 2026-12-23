@@ -4,11 +4,13 @@ import type { Fleet } from '../server/fleet.js';
 import type { Inbox, InboxAction } from '../server/inbox.js';
 import type { MachinesView } from '../server/machines.js';
 import type { FixtureCommand } from '../server/commands.js';
+import type { TreeCommand } from '../server/server.js';
+import type { FieldSave } from './saveQueue.js';
 import type { PrCondition, PrHandoff, PrLink } from '../core/pr-requirements.js';
 import type { MergeEvaluation, PrSnapshot } from '../follow/merge.js';
 
 export class Rejected extends Error {}
-export type ItemHistoryEntry = Pick<Item, 'revision' | 'kind' | 'title'>;
+export type ItemHistoryEntry = Pick<Item, 'revision' | 'kind' | 'title'> & { typing?: string };
 
 type SpaceChange = { action: 'remove' | 'restore'; id: string; revision: number; tag?: string | null };
 export const changeSpace = (command: SpaceChange) => request('/api/removed-spaces', { command });
@@ -16,12 +18,13 @@ export const removedSpaces = async (signal: AbortSignal) =>
   (await request<Space[]>('/api/removed-spaces', { signal })).data;
 
 async function request<T>(path: string, options: {
-  command?: OrderCommand | OperatorCommand | WorkflowCommand | GithubEdit | FixtureCommand | SpaceChange | NpmEdit | PrEdit | ImageEdit | InboxAction | { repoId: string; number: number }; signal?: AbortSignal; viewTag?: string;
+  command?: OrderCommand | OperatorCommand | WorkflowCommand | GithubEdit | FixtureCommand | TreeCommand | SpaceChange | NpmEdit | PrEdit | ImageEdit | InboxAction | { repoId: string; number: number }; signal?: AbortSignal; viewTag?: string; keepalive?: boolean;
 } = {}) {
-  const { command, signal, viewTag } = options;
+  const { command, signal, viewTag, keepalive } = options;
   const timeout = AbortSignal.timeout(15000);
   const response = await fetch(path, {
     cache: 'no-store',
+    keepalive,
     signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
     headers: viewTag ? { 'X-Ledger-View': viewTag } : undefined,
     ...(command && {
@@ -95,8 +98,21 @@ export function promoteRow(spaceId: string, { parentId, rowId, revision }: Inlin
   };
 }
 
-export function newItem(spaceId: string, kind: Item['kind'], title: string, id: string): FixtureCommand {
-  return { action: 'create-and-place', operation: uuid(), id, kind, title, spaceId, placementOperation: uuid() };
+/** A task with its parent, description and prerequisites, or nothing at all. */
+export type { TreeCommand };
+export const createTask = (command: TreeCommand) => request<{ created: string[] }>('/api/commands', { command });
+
+/** One field of the latest known item. Survives leaving the page. */
+export async function saveField({ operation, item, field, text }: FieldSave) {
+  const command: Command = field === 'title' ? { action: 'rename', operation, id: item.id, revision: item.revision, title: text } :
+    { action: 'set-description', operation, id: item.id, revision: item.revision,
+      description: { ...item.description ?? { goal: '', context: '', acceptanceCriteria: '', links: [] }, [field]: text } };
+  return (await request<Item>('/api/commands', { command, keepalive: true })).data;
+}
+
+export async function loadItem(space: string, item: string) {
+  const { data } = await request<SpaceView>(`/api/spaces/${encodeURIComponent(space)}`);
+  return data.entries.find(entry => entry.item.id === item)?.item;
 }
 
 export function update(placement: Placement, changes: Partial<Layout>): Command {

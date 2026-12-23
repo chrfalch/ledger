@@ -218,7 +218,7 @@ export function Activity({ view, viewTag, close, jump, refresh, showLog }: {
                   <strong>{item.title}</strong>
                   {isNew && <span className="activity-new-badge">New</span>}
                 </span>
-                <span>{action}</span>
+                <span>{action}{event.saves && ` · ${event.saves} saves`}</span>
                 {detail && <span className="activity-detail">{detail}</span>}
               </span>
               <Icon name="unfold" />

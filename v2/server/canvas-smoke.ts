@@ -80,9 +80,10 @@ try {
   try {
     await run(async store => {
       await card.locator('.content').click();
-      await button('Edit title').click();
-      await page.getByLabel('Title', { exact: true }).fill(title);
-      await button('Save name').click();
+      await button('Edit title').press('Enter');
+      const name = page.getByRole('textbox', { name: 'Title', exact: true });
+      await name.fill(title);
+      await name.press('Enter');
       await page.getByRole('dialog').getByRole('heading', { name: title, exact: true }).waitFor();
       await button('Close').click();
       await card.getByText(title).waitFor();
@@ -129,7 +130,7 @@ try {
       assert.equal(actions.length, beforeSearch);
       await button('Add item').click();
       await button('Create task').click();
-      await page.getByLabel('Title', { exact: true }).fill('Check persistence');
+      await page.getByRole('textbox', { name: 'Title', exact: true }).fill('Check persistence');
       await button('Add task').click();
       await page.getByText('Check persistence', { exact: true }).waitFor();
     });
@@ -208,9 +209,9 @@ try {
       await historyRegion.getByText('r2').waitFor();
       await historyRegion.getByText('Verify independent layouts for shared items').waitFor();
       assert.deepEqual(await historyRegion.locator('li .rev').allTextContents(), ['r2', 'r1']);
-      await button('Edit title').click();
-      const draft = page.getByLabel('Title', { exact: true });
-      await draft.fill('Unsubmitted draft');
+      await button('Add link').click();
+      const draft = page.getByRole('textbox', { name: 'Link', exact: true });
+      await draft.fill('https://example.org/draft');
       const reference = `Space ID: release\nItem ID: shared-layout\nTitle: "${title}"\nItem revision: 2`;
       await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new URL(page.url()).origin });
       await button('More task actions').click();
@@ -221,7 +222,7 @@ try {
       await button('More task actions').click();
       await button('Copy for T3').click();
       assert.equal(await page.getByLabel('T3 reference').inputValue(), reference);
-      assert.equal(await draft.inputValue(), 'Unsubmitted draft');
+      assert.equal(await draft.inputValue(), 'https://example.org/draft');
       page.once('dialog', dialog => dialog.accept());
       await button('Close').click();
       const handoff = page.locator('[data-id="handoff"]');
@@ -548,8 +549,8 @@ try {
       await card.locator('.content').press('Enter');
       await activityView('Reports');
       await page.getByRole('region', { name: 'Progress reports' }).getByText('Testing overlap').waitFor();
-      await button('Edit title').click();
-      const draft = page.getByLabel('Title', { exact: true });
+      await button('Edit title').press('Enter');
+      const draft = page.getByRole('textbox', { name: 'Title', exact: true });
       await draft.fill('Draft in progress');
       store.report({ itemId: 'shared-layout', spaceId: 'canvas', revision: 1,
         agent: 'Neon', stage: 'Review', note: 'Ready for review',
@@ -566,8 +567,12 @@ try {
         agent: 'Codex', stage: 'Verified', note: 'Spacing verified' });
       await handoff.waitFor({ state: 'detached' });
       assert.equal(await draft.inputValue(), 'Draft in progress');
-      page.once('dialog', dialog => dialog.accept());
+      // Closing saves the title and asks nothing.
       await button('Close').click();
+      await card.getByText('Draft in progress').waitFor();
+      const renamed = store.get('shared-layout')!;
+      assert.equal(renamed.title, 'Draft in progress');
+      store.apply({ action: 'rename', operation: 'name-again', id: renamed.id, revision: renamed.revision, title });
     });
     await page.clock.install();
     await run(async () => {

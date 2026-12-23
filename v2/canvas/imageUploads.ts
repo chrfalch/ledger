@@ -52,9 +52,9 @@ export function addFiles(space: string, item: string, files: File[], held = fals
 }
 
 /** Start images chosen before their item existed. False when there are none. */
-export function releaseImages(item: string) {
+export function releaseImages(item: string, space: string) {
   const held = uploads.some(upload => upload.item === item && upload.status === 'held');
-  uploads = uploads.map(upload => upload.item === item && upload.status === 'held' ? { ...upload, status: 'waiting' } : upload);
+  uploads = uploads.map(upload => upload.item === item && upload.status === 'held' ? { ...upload, space, status: 'waiting' } : upload);
   changed();
   void next();
   return held;

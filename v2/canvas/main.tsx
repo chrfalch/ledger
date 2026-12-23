@@ -6,9 +6,12 @@ import { loadPreferences, readRoute, savePreferences } from './navigation';
 import type { Viewport } from '@xyflow/react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import type { Item } from '../core/planning.js';
 import type { FixtureCommand } from '../server/commands.js';
 import { load, Rejected, send } from './api';
-import { releaseImages } from './imageUploads';
+import { NewTask, type Created } from './NewTask';
+import { onTextSaved, textEdits } from './textEdits';
+import { UnsavedNotice } from './Unsaved';
 import { RemovalFade } from './RemovalFade';
 import { Diagnostics } from './Diagnostics';
 import { Activity } from './Activity';
@@ -26,6 +29,16 @@ import '@xyflow/react/dist/style.css';
 import './styles.css';
 
 type Problem = { message: string; retry?: () => void };
+// Forms for steps, rows and requirements stay on the version they opened with.
+// A change of only the text is safe to show under them.
+function textOnly(shown: Item, recent?: Item) {
+  if (!recent || recent.revision <= shown.revision) return false;
+  const rest = ({ title: _, description: __, revision: ___, ...item }: Item) => JSON.stringify(item);
+  return rest(shown) === rest(recent);
+}
+// Text in a field that saves itself must not hold back a link, but another
+// agent must not take the page away from under the caret.
+const typing = () => !!document.activeElement?.closest('[data-in-place]');
 const describe = (error: unknown) => error instanceof Error ? error.message : 'Request failed';
 
 function App() {
@@ -34,7 +47,7 @@ function App() {
     spaces: [], view: undefined, viewTag: undefined,
   });
   const [workflow, setWorkflow] = useState<{ space: string; id: string }>();
-  const [panel, setPanel] = useState<Panel | { type: 'activity' } | { type: 'machines' } | { type: 'inbox' }>();
+  const [panel, setPanel] = useState<Panel | { type: 'add'; kind: Item['kind']; from?: string } | { type: 'activity' } | { type: 'machines' } | { type: 'inbox' }>();
   const activityButton = useRef<HTMLButtonElement>(null);
   const machinesButton = useRef<HTMLButtonElement>(null);
   const overflowButton = useRef<HTMLButtonElement>(null);
@@ -135,7 +148,7 @@ function App() {
   const [cue, setCue] = useState<string>();
   const seenCue = useRef<string>(undefined);
   function receiveCue(value: string) {
-    if (disabled || gesturing || dirty.current || (modalOpen && panel.type !== 'details')) return;
+    if (disabled || gesturing || dirty.current || typing() || (modalOpen && panel.type !== 'details')) return;
     try {
       const { nonce, action, space: target, id } = JSON.parse(value);
       if (typeof nonce !== 'string' || !nonce || nonce === seenCue.current) return;
@@ -171,7 +184,7 @@ function App() {
       const switching = nextSpace !== space?.id;
       const saved = switching && nextSpace ? await loadPreferences(nextSpace) : undefined;
       // Input may have arrived while the addressed space was loading.
-      if (route === 'agent' ? dirty.current || document.hidden : route && route.space !== readRoute().space) return;
+      if (route === 'agent' ? dirty.current || typing() || document.hidden : route && route.space !== readRoute().space) return;
       const definition = route && route !== 'agent' ? route.workflow : undefined;
       const found = !!definition && definition !== 'invalid' && nextSpace === id;
       if (route || switching) setWorkflow(found ? { space: nextSpace!, id: definition } : undefined);
@@ -188,7 +201,7 @@ function App() {
       }
       setData(snapshot);
       if (!keepDetails || !snapshot.view?.entries.some(e => e.item.id === keepDetails)) setPanel(undefined);
-      // A new item opens while its images upload.
+      // A new item opens while its images upload or its PR is linked.
       else if (panel?.type === 'add') open(keepDetails, false);
       const returning = !!route && route !== 'agent' && linked === undefined && !definition && !!fromInbox.current;
       if (returning) showInbox();
@@ -277,7 +290,7 @@ function App() {
   useEffect(() => {
     function navigate() {
       if (location.hash === currentHash.current) return;
-      if (busy || removal || gesturing || dirty.current || document.querySelector('[data-workflow-dirty=true]') || (panel && !drawerOpen && panel.type !== 'details')) {
+      if (busy || removal || gesturing || dirty.current || document.querySelector('[data-workflow-dirty=true]') || (panel && !drawerOpen && panel.type !== 'details' && panel.type !== 'add')) {
         history.replaceState(null, '', currentHash.current);
         setProblem({ message: 'Finish the current action or close the panel before following a link.' });
       } else followLink();
@@ -306,6 +319,7 @@ function App() {
           const observed = next.view;
           if (!observed) return;
           const live = new Map(observed.entries.map(e => [e.item.id, e]));
+          textEdits.observe(observed.entries.map(e => e.item));
           setData(current => {
             if (signal.aborted || !current.view || current.view.space.id !== observed.space.id) return current;
             const entries = current.view.entries.map(entry => {
@@ -314,7 +328,7 @@ function App() {
               // request invalidates even a decision preview already on screen.
               // Other tasks have no open form, so a listed run can follow its steps.
               const linkedApproval = panel.approval || panel.id !== entry.item.id;
-              return { ...entry, ...(linkedApproval && {stepState: recent?.stepState}), images: recent?.images, npmLinks: recent?.npmLinks, delivery: recent?.delivery, foldedDelivery: recent?.foldedDelivery,
+              return { ...entry, item: textOnly(entry.item, recent?.item) ? recent!.item : entry.item, ...(linkedApproval && {stepState: recent?.stepState}), images: recent?.images, npmLinks: recent?.npmLinks, delivery: recent?.delivery, foldedDelivery: recent?.foldedDelivery,
                 deliverySteps: recent?.deliverySteps, completion: recent?.completion, childrenProgress: recent?.childrenProgress,
                 updates: recent?.updates, reviewSubject: recent?.reviewSubject, template: recent?.template, run: recent?.run };
             });
@@ -322,6 +336,7 @@ function App() {
           });
           return;
         }
+        textEdits.observe(next.view?.entries.map(e => e.item) ?? []);
         if (next.viewTag !== viewTag || JSON.stringify(next.view?.workers) !== JSON.stringify(view?.workers) || JSON.stringify(next.spaces) !== JSON.stringify(spaces)) {
           setData(next);
         }
@@ -338,6 +353,29 @@ function App() {
     };
   }, [disabled, panel, gesturing, space?.id, viewTag, spaces, view?.workers]);
 
+  // Show saved text at once, also behind the open task.
+  useEffect(() => onTextSaved(item => setData(current => current.view ? { ...current, view: { ...current.view,
+    entries: current.view.entries.map(entry => entry.item.id === item.id && textOnly(entry.item, item) ? { ...entry, item } : entry) } } : current)), []);
+
+  async function created({ id, space: target, another, details }: Created) {
+    if (another) {
+      // The window stays open. The board fills in behind it.
+      const next = await load(space?.id).catch(() => undefined);
+      if (next?.view?.space.id === space?.id) setData(next!);
+    } else if (target === space?.id) await refresh(target, id, details ? id : undefined);
+    else {
+      setPanel(undefined);
+      location.hash = '#' + target + '?task=' + encodeURIComponent(id);
+    }
+  }
+  function closeNew() {
+    if (panel?.type === 'add' && panel.from) open(panel.from, false);
+    else setPanel(undefined);
+    requestAnimationFrame(() => {
+      if (document.activeElement === document.body) document.querySelector<HTMLElement>('.topbar-add')?.focus();
+    });
+  }
+
   async function save(commands: FixtureCommand[]) {
     setBusy(true);
     setProblem(undefined);
@@ -349,12 +387,12 @@ function App() {
         await send(command);
         completed++;
       }
-      const keepDetails = first.action === 'create-and-place' && releaseImages(first.id) ? first.id : panel?.type === 'details' && ('taskId' in first ||
+      const keepDetails = panel?.type === 'details' && ('taskId' in first ||
         first.action === 'set-step' || first.action === 'set-requirements' || first.action === 'set-description' ||
         first.action === 'add-placement' || first.action === 'rename' || first.action === 'create-row' ||
         first.action === 'update-placement' || first.action === 'edit-row' || first.action === 'delete-row' || first.action === 'promote-and-place') ? panel.id : undefined;
       if (!keepDetails) setPanel(undefined);
-      await refresh(id, first.action === 'create-and-place' ? first.id : !keepDetails && 'childId' in first ? first.childId : undefined, keepDetails);
+      await refresh(id, !keepDetails && 'childId' in first ? first.childId : undefined, keepDetails);
       return true;
     } catch (error) {
       if (error instanceof Rejected && !completed) {
@@ -381,6 +419,10 @@ function App() {
     }
   }
 
+  // The steps of a template or a run come from its workflow.
+  const from = panel?.type === 'add' && panel.kind === 'task' && panel.from ? tasks.get(panel.from) : undefined;
+  const newParent = from?.item.kind === 'task' && !from.template && !runPlace(from.item.id, tasks) ? from.item : undefined;
+
   // A listed run has no card. Its owner decides whether it is on the board.
   const place = panel?.type === 'details' && selected ? runPlace(selected.item.id, tasks) : undefined;
   const shown = panel?.type === 'details' ? place ? tasks.get(place.owner) : selected : undefined;
@@ -395,7 +437,7 @@ function App() {
   </div> : hidden && <p role="status">{hidden}</p>;
 
   return (
-    <div onInputCapture={event => { if ((event.target as Element).closest('dialog:not(.topbar-sheet, .learning)')) dirty.current = true; }} className="app" data-docked={docked || undefined} aria-busy={busy}>
+    <div onInputCapture={event => { if ((event.target as Element).closest('dialog:not(.topbar-sheet, .learning, .new-task)') && !(event.target as Element).closest('[data-in-place]')) dirty.current = true; }} className="app" data-docked={docked || undefined} aria-busy={busy}>
       {removal && <SpaceRemoval spaces={spaces} view={removal === 'remove' ? view : undefined} tag={viewTag}
         close={() => setRemoval(undefined)} done={id => {
           setRemoval(undefined);
@@ -437,7 +479,10 @@ function App() {
           onRefresh={() => refresh(space?.id, undefined, detailId)}
           onToggleMachines={() => leave() && setPanel(machinesOpen ? undefined : { type: 'machines' })}
           onToggleActivity={() => { if (!leave()) return; setPanel(undefined); setLive(!live && !activityOpen); }}
-          onAddItem={kind => leave() && setPanel({ type: 'add', kind })}
+          onAddItem={kind => {
+            const from = panel?.type === 'details' ? panel.id : undefined;
+            if (leave()) setPanel({ type: 'add', kind, from });
+          }}
         />
         {(!panel || drawerOpen) && notice}
         <div className="surface" onClick={event => {
@@ -456,7 +501,7 @@ function App() {
               <div className="empty">
                 <Icon name="space" />
                 <h2>{busy ? 'Loading canvas…' : space ? 'This space is empty' : 'No space open'}</h2>
-                {!disabled && <button className="secondary" onClick={() => setPanel({ type: space ? 'add' : 'create-space' })}>
+                {!disabled && <button className="secondary" onClick={() => setPanel(space ? { type: 'add', kind: 'task' } : { type: 'create-space' })}>
                   {space ? 'Add an idea or task' : 'Create a space'}
                 </button>}
               </div>}
@@ -480,13 +525,16 @@ function App() {
           }}
           covered={!!panel} />}
       </main>
-      {panel && !drawerOpen && <Sheet onWorkflow={afterWorkflow} docked={docked} leaveGuard={leaveGuard} spaces={spaces} key={selected?.item.id} panel={panel} view={view} entry={selected} disabled={disabled}
+      {panel?.type === 'add' && view && <NewTask spaces={spaces} view={view} kind={panel.kind} created={created} close={closeNew}
+        parent={newParent && { id: newParent.id, title: newParent.title }} />}
+      {panel && !drawerOpen && panel.type !== 'add' && <Sheet onWorkflow={afterWorkflow} docked={docked} leaveGuard={leaveGuard} spaces={spaces} key={selected?.item.id} panel={panel} view={view} entry={selected} disabled={disabled}
         notice={notice} explicit={explicit} refresh={() => refresh(space?.id, undefined, selected?.item.id)}
         share={panel.type === 'details' && space ? <ShareItem spaces={spaces} source={space.id}
           itemId={panel.id} disabled={disabled} save={save} /> : undefined} visit={visit} showRelated={id => {
           setPanel(undefined);
           setRelated(id);
         }} close={() => { if (!busy) closePanel(); }} save={save} />}
+      <UnsavedNotice shown={detailId} />
       {undo && <UndoNotice key={JSON.stringify(undo.action)} undo={undo} inPanel={inboxOpen}
         done={restored => {
           if (inboxOpen && document.activeElement?.closest('.undo-notice')) document.querySelector<HTMLElement>('.inbox')?.focus();

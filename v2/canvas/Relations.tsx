@@ -21,8 +21,8 @@ type Props = {
   visit: (id: string) => void;
 };
 
-function Picker({ choices, disabled, choose, close }: {
-  choices: Entry[]; disabled: boolean; choose: (id: string) => void; close: () => void;
+export function Picker({ choices, disabled, choose, close, label = 'prerequisite' }: {
+  choices: Entry[]; disabled: boolean; label?: string; choose: (id: string) => void; close: () => void;
 }) {
   const list = useId();
   const [query, search] = useState('');
@@ -40,7 +40,7 @@ function Picker({ choices, disabled, choose, close }: {
   }}>
     <div className="relation-line">
       <input autoFocus type="text" placeholder="Search visible tasks…" role="combobox"
-        aria-label="Choose a prerequisite" aria-expanded="true" aria-controls={list} aria-autocomplete="list"
+        aria-label={'Choose a ' + label} aria-expanded="true" aria-controls={list} aria-autocomplete="list"
         aria-activedescendant={active >= 0 ? list + active : undefined}
         value={query} onChange={e => { search(e.target.value); highlight(0); }}
         onKeyDown={event => {
@@ -53,10 +53,10 @@ function Picker({ choices, disabled, choose, close }: {
             if (!disabled) choose(results[active].item.id);
           }
         }} />
-      <button aria-label="Cancel prerequisite" onClick={close}><Icon name="close" /></button>
+      <button type="button" aria-label={'Cancel ' + label} onClick={close}><Icon name="close" /></button>
     </div>
     <div id={list} role="listbox" aria-label="Visible tasks in this space">
-      {results.map((other,i) => <button key={other.item.id} id={list + i} role="option" tabIndex={-1}
+      {results.map((other,i) => <button type="button" key={other.item.id} id={list + i} role="option" tabIndex={-1}
         aria-selected={active === i} disabled={disabled} onClick={() => choose(other.item.id)}>
         <span>{other.item.title}{counts.get(other.item.title)! > 1 &&
           <small> · {other.item.id}</small>}</span><small>{stateLabel(other)}</small>

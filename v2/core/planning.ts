@@ -89,7 +89,8 @@ export type AgentSelection = { revision: number; itemId: string | null };
 export type WorkerActivity = { id: string; run: string; until: number; model?: string; machine?: string };
 export type SpaceView = { issueNodes?: (import('../follow/issues.js').IssueLink & {taskIds:string[]})[]; workers?: WorkerActivity[]; space: Space; entries: SpaceEntry[]; prNodes?: import('./pr-graph.js').PrNode[] };
 
-export type ActivityEntry = { sequence: number; itemId: string; revision: number } & (
+// `saves` counts the revisions of one edit session that an entry stands for.
+export type ActivityEntry = { sequence: number; itemId: string; revision: number; saves?: number } & (
   | { action: 'set-description' }
   | { action: 'set-container' | 'set-step' }
   | { action: 'set-requirements' }
@@ -352,6 +353,12 @@ const containerColumn = `(SELECT json_extract(e.result, '$.containerOnly') FROM 
   WHERE e.item=i.id AND e.space IS NULL AND e.rowId IS NULL AND e.dependsOn IS NULL
     AND json_extract(e.request, '$.action')='set-container'
   ORDER BY e.revision DESC LIMIT 1) AS containerOnly`;
+
+// The canvas saves while the operator types. Each save is a full event, and its
+// operation names the edit session: typing-UUID-N. Lists show a run of saves
+// from one session once, as its last save.
+const typingSession = (row: string) => `CASE WHEN ${row}.operation LIKE 'typing-%' THEN substr(${row}.operation, 1, 43) END`;
+const itemEvent = (row: string) => `${row}.space IS NULL AND ${row}.rowId IS NULL AND ${row}.dependsOn IS NULL`;
 
 const fixtureVersion = 4;
 const busyTimeout = 'PRAGMA busy_timeout = 500';
@@ -1198,6 +1205,12 @@ export class PlanningStore {
     });
   }
 
+  /** Revisions saved while typing, with the edit session each belongs to. */
+  typingSessions(id: string) {
+    return new Map(this.#db.prepare(`SELECT revision, ${typingSession('events')} AS typing FROM events
+      WHERE item=? AND ${itemEvent('events')} AND typing IS NOT NULL`).all(id).map(row => [Number(row.revision), String(row.typing)]));
+  }
+
   activitySnapshot(spaceId: string) {
     return this.#transaction(() => {
       const view = this.view(spaceId);
@@ -1254,15 +1267,22 @@ export class PlanningStore {
                json_extract(request, '$.action') AS action, json_extract(request, '$.childId') AS childId,
                json_extract(request, '$.parentId') AS parentId, json_extract(request, '$.rowId') AS targetRowId,
                json_extract(result, '$.kind') AS kind, json_extract(result, '$.title') AS title,
-               json_extract(result, '$.completed') AS completed
+               json_extract(result, '$.completed') AS completed, ${typingSession('events')} AS typing
         FROM events
         WHERE sequence <= ? AND space IS NULL AND item IN (SELECT value FROM json_each(?))
           AND (dependsOn IS NULL OR dependsOn IN visible)
           AND (childId IS NULL OR childId IN visible)
           AND (action != 'reparent' OR parentId IN visible)
+          AND (typing IS NULL OR NOT EXISTS (SELECT 1 FROM events later WHERE later.item=events.item
+            AND later.revision=events.revision+1 AND ${itemEvent('later')} AND ${typingSession('later')}=${typingSession('events')}))
         ORDER BY sequence DESC LIMIT ?
       `).all(JSON.stringify([...visible]), before === undefined ? Number.MAX_SAFE_INTEGER : before - 1, JSON.stringify([...subjects]), limit + 1);
-      const entries = rows.slice(0, limit).map(activityFromRow);
+      const run = this.#db.prepare(`SELECT ? - COALESCE(MAX(revision), 0) AS saves FROM events earlier
+        WHERE item=? AND revision<? AND ${itemEvent('earlier')} AND ${typingSession('earlier')} IS NOT ?`);
+      const entries = rows.slice(0, limit).map(row => {
+        const saves = row.typing === null ? 1 : Number(run.get(row.revision, row.itemId, row.revision, row.typing)!.saves);
+        return { ...activityFromRow(row), ...(saves > 1 && { saves }) };
+      });
       return rows.length > limit ? { entries, nextBefore: entries.at(-1)!.sequence } : { entries };
     }, 'read');
   }

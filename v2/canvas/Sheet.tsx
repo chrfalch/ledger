@@ -14,14 +14,18 @@ import { PullLink, WhatsNew } from './Changes';
 import { SelectForAgent } from './AgentSelection';
 import { Step } from './Step';
 import { DescriptionEditor } from './Description';
+import { EditBar, EditField, SaveStatus, useKeyboardInset } from './InPlace';
+import { PullJobs } from './Unsaved';
+import { textEdits, useEdits } from './textEdits';
 import { TaskImages } from './TaskImages';
 import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react';
 import type { FixtureCommand } from '../server/commands.js';
 import { spaceChoices } from './spaceTree';
 import type { Item, Space, SpaceView } from '../core/planning.js';
 import { visibleTaskIds } from '../core/visibility.js';
-import { loadHistory, newItem, uuid, type ItemHistoryEntry } from './api';
+import { loadHistory, uuid, type ItemHistoryEntry } from './api';
 import { Icon } from './icons';
+import { useMediaQuery } from './TopBar';
 import { taskReference } from './reference';
 import { cardState } from './Canvas';
 import { runLabel } from './flow';
@@ -30,8 +34,7 @@ import { displayStage, usesChildProgress } from '../core/parent-progress.js';
 import { needsOperator, runPlace, runRows } from './runRows';
 import { RunRows } from './OwnedRuns';
 
-export type Panel = { type: 'add'; kind?: Item['kind'] }
-  | { type: 'create-space'; parentSpaceId?: string }
+export type Panel = { type: 'create-space'; parentSpaceId?: string }
   | { type: 'rename-space' }
   | { type: 'details'; id: string; trail?: string[]; approval?: string }
   | { type: 'row'; id: string; rowId?: string };
@@ -95,9 +98,17 @@ function useCopyForT3(spaceId: string | undefined, item: Item | undefined) {
   return { reference, copy, status: result?.reference === reference ? result.status : undefined };
 }
 
+// Saves from one spell of typing read as one change. The journal keeps each.
 function formatHistory(entries: ItemHistoryEntry[]) {
-  return entries.map((entry, index) => {
-    const previous = entries[index - 1];
+  const groups: ItemHistoryEntry[][] = [];
+  for (const entry of entries) {
+    const run = groups.at(-1);
+    if (entry.typing && run?.at(-1)?.typing === entry.typing) run.push(entry);
+    else groups.push([entry]);
+  }
+  return groups.map((group, index) => {
+    const entry = group.at(-1)!;
+    const previous = groups[index - 1]?.at(-1);
     let change: string;
     let title: string | undefined = entry.title;
     if (!previous) {
@@ -112,7 +123,8 @@ function formatHistory(entries: ItemHistoryEntry[]) {
     } else {
       change = 'Updated';
     }
-    return { revision: entry.revision, change, title };
+    if (group.length > 1) change += ` · ${group.length} saves`;
+    return { revision: entry.revision, first: group[0].revision, change, title };
   }).reverse();
 }
 
@@ -142,7 +154,7 @@ function History({ spaceId, itemId, revision }: { spaceId: string; itemId: strin
     <div className="history" role="region" aria-labelledby="history-heading">
       <div className="history-header">
         <h4 id="history-heading">History</h4>
-        {state.status === 'ready' && <small>{rows.length} {rows.length === 1 ? 'revision' : 'revisions'}</small>}
+        {state.status === 'ready' && <small>{state.entries.length} {state.entries.length === 1 ? 'revision' : 'revisions'}</small>}
       </div>
       <p>Title and promotion revisions for this item.</p>
       {state.status === 'loading' && <p role="status">Loading history…</p>}
@@ -152,7 +164,7 @@ function History({ spaceId, itemId, revision }: { spaceId: string; itemId: strin
       </div>}
       {state.status === 'ready' && (rows.length ? <ol reversed>
         {rows.map(row => <li key={row.revision}>
-          <code className="rev">r{row.revision}</code>
+          <code className="rev">{row.first < row.revision && `r${row.first}–`}r{row.revision}</code>
           <span className="change">{row.change}</span>
           {row.title && <span className="snapshot">{row.title}</span>}
         </li>)}
@@ -187,7 +199,6 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
   const parentEntry = item?.parentId ? view?.entries.find(e => e.item.id === item.parentId) : undefined;
   const initialTitle = editingRow ? row?.title : panel.type === 'rename-space' ? space!.title : item?.title;
   // On conflict, keep edited fields and pick up fresh values for untouched ones.
-  const [note, setNote] = useState('');
   const initialRepos = panel.type === 'rename-space' ? space!.repositories?.join(', ') ?? '' : '';
   const [draftRepos, setRepoText] = useState<string>();
   const repoText = draftRepos ?? initialRepos;
@@ -203,8 +214,6 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
   const [draftLink, setLink] = useState<string>();
   const title = draftTitle ?? initialTitle ?? '';
   const link = draftLink ?? row?.link ?? '';
-  const [kind, setKind] = useState<Item['kind']>(panel.type === 'add' ? panel.kind ?? 'idea' : 'idea');
-  const [newId] = useState(uuid);
   const [confirm, setConfirm] = useState(false);
   // The details sheet names itself after its item; the smaller form panels keep a generic heading.
   const details = panel.type === 'details' && !!item;
@@ -212,6 +221,11 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
   const [npmRequest, setNpmRequest] = useState(0);
   const [issueRequest, setIssueRequest] = useState(0);
   const [addRequest, setAddRequest] = useState(0);
+  const [linkRequest, setLinkRequest] = useState(0);
+  const pickImages = useRef<() => void>(null);
+  const phone = useMediaQuery('(max-width: 680px)');
+  const editing = useEdits().find(edit => edit.item === item?.id && edit.open);
+  useKeyboardInset(dialog);
   const trail = panel.type === 'details' ? panel.trail ?? [] : [];
   const tasks = useMemo(() => new Map(view?.entries.map(e => [e.item.id, e])), [view]);
   // A listed run opens from its owner, so it always has a way back there.
@@ -242,20 +256,8 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
   function navigate(id: string) {
     if (item && id !== item.id && canLeaveTask()) visit(id, [...trail, item.id]);
   }
-  const editTitleButton = useRef<HTMLButtonElement>(null);
-  function endTitleEdit() {
-    setTitle(undefined);
-    requestAnimationFrame(() => editTitleButton.current?.focus());
-  }
-  async function saveTitle() {
-    if (!item || disabled || !title.trim() || title.trim() === item.title) return;
-    const saved = await save([{ action: 'rename', operation: uuid(), id: item.id,
-      revision: item.revision, title: title.trim() }]);
-    if (saved) endTitleEdit();
-  }
   function hasUnsaved() {
-    return details && ((draftTitle !== undefined && title.trim() !== initialTitle) ||
-      dialog.current?.querySelector('[data-unsaved-step="true"], [data-unsaved-description="true"], [data-unsaved-relation="true"], [data-unsaved-pr="true"], [data-unsaved-npm="true"], [data-unsaved-order="true"], [data-unsaved-requirements="true"], [data-unsaved-proposal="true"]'));
+    return details && !!dialog.current?.querySelector('[data-unsaved-step="true"], [data-unsaved-description="true"], [data-unsaved-relation="true"], [data-unsaved-pr="true"], [data-unsaved-npm="true"], [data-unsaved-order="true"], [data-unsaved-requirements="true"], [data-unsaved-proposal="true"]');
   }
   function canLeaveTask() {
     return !hasUnsaved() || window.confirm('Discard unsaved changes and leave this task? Cancel to keep editing or save.');
@@ -287,13 +289,16 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
   const stage = details && !entry!.template ? displayStage(entry!) : undefined;
   const label = details ? stateLabel(entry!) : undefined;
   const description = details && entry && view && space && visible && <>
-    <DescriptionEditor item={item} llps={entry.llps}
-      entries={view.entries} visit={navigate} repositories={space.repositories} disabled={disabled} save={save} />
-    <TaskImages key={'images-' + item.id} space={space.id} item={item.id} images={entry.images} links={item.description?.links} />
+    <div className="definition" key={'definition-' + item.id}>
+      {(['goal', 'acceptanceCriteria', 'context'] as const).map(field => <EditField key={field} space={space.id} item={item} field={field} />)}
+    </div>
+    <DescriptionEditor item={item} llps={entry.llps} addRequest={linkRequest}
+      entries={view.entries} visit={navigate} disabled={disabled} save={save} />
+    <TaskImages key={'images-' + item.id} space={space.id} item={item.id} images={entry.images} links={item.description?.links} pick={pickImages} />
   </>;
   const heading = {
     row: row ? 'Edit subtask' : 'Add subtask',
-    add: 'Add item', 'create-space': panel.type === 'create-space' && panel.parentSpaceId ? 'New subspace' : 'New space', 'rename-space': 'Rename or move space', details: 'Item details',
+    'create-space': panel.type === 'create-space' && panel.parentSpaceId ? 'New subspace' : 'New space', 'rename-space': 'Rename or move space', details: 'Item details',
   }[panel.type];
 
   useLayoutEffect(() => {
@@ -307,7 +312,6 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
   function dismiss() {
     if (more) { setMore(false); trigger.current?.focus(); }
     else if (confirm) setConfirm(false);
-    else if (details && draftTitle !== undefined) endTitleEdit();
     else requestClose();
   }
 
@@ -328,10 +332,6 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
     const name = title.trim();
     if (!name || disabled) return;
     switch (panel.type) {
-      case 'add':
-        return save([{ ...newItem(space!.id, kind, name, newId), ...(note.trim() ? {
-          description: { context: note.trim(), goal: '', acceptanceCriteria: '', links: [] },
-        } : {}) }]);
       case 'create-space':
         return save([{ action: 'create-space', repositories, parentSpaceId: parentId || null, operation: uuid(), spaceId: uuid(), title: name }]);
       case 'rename-space':
@@ -344,8 +344,6 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
         }
         return save([{ ...fields, action: 'create-row', rowId: uuid(), revision: 0 }]);
       }
-      case 'details':
-        return save([{ action: 'rename', operation: uuid(), id: item!.id, revision: item!.revision, title: name }]);
     }
   }
 
@@ -372,22 +370,10 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
             </button> : <span className="kind"><Icon name={item!.kind} />{item!.kind}</span>}
             {entry?.repeatableId && <a className="kind" href={'#' + space?.id + '?workflow=' + entry.repeatableId}
               title="Open the saved workflow and its runs">↻ Workflow and runs</a>}
+            <SaveStatus item={item!.id} />
             </div>
             <div className="task-title-row">
-              <h2 id="heading" className={draftTitle !== undefined ? 'sr-only' : undefined}>{item!.title}</h2>
-              {draftTitle === undefined ? <button type="button" ref={editTitleButton} aria-label="Edit title"
-                title="Edit title" disabled={disabled} onClick={() => {
-                  const pending = dialog.current?.querySelector<HTMLElement>('[data-description-editing] input, [data-description-editing] textarea');
-                  if (pending) pending.focus();
-                  else setTitle(item!.title);
-                }}><Icon name="edit" /></button> :
-                <form className="inline-title-form" data-description-editing="" onKeyDown={e => { if (e.key === 'Escape') { e.preventDefault(); endTitleEdit(); } }} onSubmit={event => { event.preventDefault(); void saveTitle(); }}>
-                  <input aria-label="Title" required autoFocus onFocus={event => event.target.select()}
-                    value={title} disabled={disabled} onChange={event => setTitle(event.target.value)} />
-                  <button type="button" disabled={disabled} onClick={endTitleEdit}>Cancel</button>
-                  <button className="primary" aria-label="Save name" disabled={disabled || !title.trim() || title.trim() === item!.title}>Save</button>
-                  <small>Saved title: {item!.title} · Renames in every space</small>
-                </form>}
+              <EditField key={item!.id} space={space!.id} item={item!} field="title" />
             </div>
           </div> : <h2 id="heading">{heading}</h2>}
           <button aria-label="Close" title="Close" onClick={requestClose}><Icon name="close" /></button>
@@ -402,15 +388,20 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
             {item!.kind === 'task' ? <button type="button" aria-label="Focus on related tasks"
               title="Focus on related tasks" disabled={disabled} onClick={() => { if (canLeaveTask()) showRelated(item!.id); }}>
               <Icon name="branch" />Focus
-            </button> : <button type="button" className="secondary" disabled={disabled || title !== item!.title}
-              onClick={() => { if (canLeaveTask()) void save([{ action: 'promote', operation: uuid(), id: item!.id, revision: item!.revision }]); }}>
+            </button> : <button type="button" className="secondary" disabled={disabled}
+              onClick={async () => {
+                if (!canLeaveTask()) return;
+                // The promotion builds on the text that is still being saved.
+                const { revision } = await textEdits.settled(item!);
+                void save([{ action: 'promote', operation: uuid(), id: item!.id, revision }]);
+              }}>
               <Icon name="promote" />Promote to task
             </button>}
             <button type="button" ref={trigger} className="task-more" aria-expanded={more} aria-label="More task actions"
               onClick={() => setMore(!more)}>•••</button>
             {more && <div className="task-menu" ref={menu}>
               {item!.kind === 'task' && <SelectForAgent id={item!.id} />}
-              {item!.kind === 'task' && <button type="button" disabled={disabled || draftTitle !== undefined}
+              {item!.kind === 'task' && <button type="button" disabled={disabled}
                 onClick={() => {
                   setMore(false);
                   trigger.current?.focus();
@@ -420,7 +411,7 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
                 <Icon name="agent" />{entry?.repeatableId ? 'Update workflow' : 'Make repeatable'}
               </button>}
               {item!.kind === 'task' && visible && !entry!.workflowRun && !item!.step &&
-                <button type="button" disabled={disabled || draftTitle !== undefined} onClick={() => {
+                <button type="button" disabled={disabled} onClick={() => {
                   setMore(false);
                   setEditStep(item!.id);
                 }}><Icon name="branch" />Add step rule</button>}
@@ -499,20 +490,10 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
         </div>}
         {!details && <form onSubmit={event => { event.preventDefault(); submit(); }}>
           <fieldset disabled={disabled}>
-            {panel.type === 'add' && <div className="kinds">
-              {(['idea', 'task'] as const).map(value =>
-                <button type="button" className={value} key={value} aria-pressed={kind === value}
-                  onClick={() => setKind(value)}><Icon name={value} />{value}</button>)}
-            </div>}
             <label>{panel.type.endsWith('space') ? 'Space name' : 'Title'}
-              <input required value={title} placeholder={panel.type === 'add' ? `Give your ${kind} a title` : ''}
+              <input required value={title}
                 onChange={event => setTitle(event.target.value)} />
             </label>
-            {panel.type === 'add' && <label>Note (optional)
-              <textarea rows={3} value={note} onChange={event => setNote(event.target.value)}
-                placeholder="What should you remember?" />
-            </label>}
-            {panel.type === 'add' && <TaskImages space={space!.id} item={newId} draft />}
             {panel.type.endsWith('space') && <label>Parent space
               <select aria-label="Parent space" value={parentId} onChange={event => setParent(event.target.value)}>
                 <option value="">Top level</option>
@@ -530,11 +511,11 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
             {editingRow && <label>Link (optional)
               <input type="url" value={link} placeholder="https:// or t3-thread://" onChange={event => setLink(event.target.value)} />
             </label>}
-            {item && <p>{editingRow ? 'Subtask edits apply in every space.' : 'Renaming or promoting this item changes it in every space.'}</p>}
+            {item && <p>Subtask edits apply in every space.</p>}
             <button className="primary" disabled={!title.trim() || missingParent ||
               (parentId === initialParent && title.trim() === initialTitle && repoText === initialRepos && link.trim() === (row?.link ?? ''))}>
               {editingRow ? (row ? 'Save subtask' : 'Add subtask') :
-                editingSpace && parentId !== initialParent ? 'Save changes' : item || editingSpace ? 'Save name' : panel.type === 'add' ? `Add ${kind}` : 'Create space'}
+                editingSpace && parentId !== initialParent ? 'Save changes' : editingSpace ? 'Save name' : 'Create space'}
             </button>
           </fieldset>
         </form>}
@@ -546,6 +527,7 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
             {item.kind === 'task' && <TaskIssues key={item.id} task={item.id} view={view} disabled={disabled}
               refresh={refresh} addRequest={issueRequest} />}
             {item.kind === 'task' && <TaskNpm entry={entry} space={space.id} disabled={disabled} refresh={refresh} addRequest={npmRequest} />}
+            <PullJobs task={item.id} />
             <TaskPulls entry={entry} view={view} disabled={disabled} save={save} refresh={refresh} addRequest={addRequest} />
             {item.kind === 'task' && <DeliveryOrder key={'order-' + item.id} entry={entry} view={view} disabled={disabled} refresh={refresh} />}
             {item.kind === 'task' && <Relations entry={entry} entries={view.entries} disabled={disabled}
@@ -560,6 +542,10 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
           </TaskDetails>
         </>}
         </div>
+        {phone && editing && <EditBar done={() => (document.activeElement as HTMLElement | null)?.blur()}>
+          <button type="button" aria-label="Image" onClick={() => pickImages.current?.()}><Icon name="image" /></button>
+          <button type="button" aria-label="Link" onClick={() => setLinkRequest(n => n + 1)}><Icon name="link" /></button>
+        </EditBar>}
       </div>
     </dialog>
   );

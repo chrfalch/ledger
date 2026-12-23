@@ -218,7 +218,7 @@ export function diagnostics({ store, inboxFile, workFile }: Sources, space: stri
       event.action.endsWith('-row') ? 'row' : 'kind' in event ? event.kind : kinds.get(event.itemId);
     lines.push({ key: 'edit-' + event.sequence, source: 'Plan', sequence: event.sequence, subject,
       at: times.get(event.sequence) ?? undefined,
-      text: action + ' · r' + event.revision + detail, tasks: tasks(event.itemId, ...related) });
+      text: action + ' · r' + event.revision + (event.saves ? ' · ' + event.saves + ' saves' : '') + detail, tasks: tasks(event.itemId, ...related) });
   }
   for (const row of spaceEvents) {
     lines.push({ key: 'space-' + row.sequence, source: 'Space', sequence: Number(row.sequence),

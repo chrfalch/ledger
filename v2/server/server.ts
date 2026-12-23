@@ -15,6 +15,7 @@ import { pending, see, type Notice } from '../follow/work.js';
 import { access, observedPrs, readInbox, markRead } from './pr-inbox.js';
 import { applyPrEdit, inspectPrLinks } from '../client/pr-links.js';
 import { resolvePr } from '../follow/merge.js';
+import type { Description } from '../core/description.js';
 import { parseReference } from '../follow/reference.js';
 import { validPreferences } from '../core/preferences.js';
 import { readWorktree } from '../worktrees/report.js';
@@ -34,6 +35,11 @@ import { executionSnapshot, workerActivity } from './worker-activity.js';
 import { readFleet } from './fleet.js';
 import { acceptReport, machinesView, ReportError } from './machines.js';
 import { applyFixtureCommand, type FixtureCommand } from './commands.js';
+import { createTree } from '../client/tree.js';
+
+export type NewTask = { id: string; title: string; description?: Description; dependsOn?: string[] };
+export type TreeCommand = { action: 'create-tree'; operation: string; spaceId: string } & (
+  | { root: NewTask & { kind: 'idea' | 'task' } } | { parentId: string; children: NewTask[] });
 
 const loopback = '127.0.0.1';
 const bodyLimit = 16 * 1024;
@@ -410,7 +416,9 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
         const entries = store.history(itemId);
         if (!entries.length) throw new RequestError(404, 'Unknown item');
         // Never spread store results; promoted child history carries origin and link fields.
-        return json(response, 200, entries.map(({ revision, kind, title }) => ({ revision, kind, title })));
+        const typing = store.typingSessions(itemId);
+        return json(response, 200, entries.map(({ revision, kind, title }) =>
+          ({ revision, kind, title, ...(typing.has(revision) && { typing: typing.get(revision) }) })));
       }
       return serveStatic(path, staticRoot, response);
     }
@@ -620,7 +628,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
           return proposal.dryRun ? previewWorkspace(store, proposal.spaceId, proposal.verb, execute) : execute();
         }
         return proposal.action === 'apply-proposal' ? store.applyProposal(proposal) : applySignedTree(store, proposal);
-      }) : applyFixtureCommand(store, command);
+      }) : (command as { action: string }).action === 'create-tree' ? createTask(command as unknown as TreeCommand) : applyFixtureCommand(store, command);
     } catch (error) {
       if (!(error instanceof Error) || 'code' in error) throw error;
       if (error instanceof RequestError || error instanceof PreviewError) throw error;
@@ -632,6 +640,15 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       throw new RequestError(status, message);
     }
     json(response, 200, result);
+  }
+
+  // The planning client's atomic tree command, for the new-task window. It takes
+  // no revision guards, so a retry after a lost reply returns the first result.
+  function createTask({ action: _, spaceId, ...tree }: TreeCommand) {
+    // The client also accepts part of a title. A window names its space exactly.
+    if (!store.listSpaces().some(space => space.id === spaceId)) throw new RequestError(404, 'Unknown space');
+    const { operation, created } = createTree(store, spaceId, tree);
+    return { operation, created: created.map(item => item.id) };
   }
 
   await new Promise<void>((resolve, reject) => {

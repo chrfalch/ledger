@@ -2,29 +2,18 @@
 .description-editor > div { min-width: 0; flex: 1 0 100%; }
 .description-line { display: flex; align-items: flex-start; gap: 6px; padding-block: 4px; }
 .description-line > div { flex: 1; min-width: 0; overflow-wrap: anywhere; align-self: center; }
-.description-line p, .description-box p { margin: 2px 0; white-space: pre-wrap; font-size: 14px; line-height: 1.45; }
-.description-multiline { padding-block: 4px; }
-.description-box {
-  display: flex; align-items: flex-start; gap: 4px; margin-top: 6px; padding-left: 10px;
-  border: 1px solid var(--border); border-radius: 7px; cursor: pointer;
-}
-.description-box p { margin: 0; padding-block: 9px; flex: 1; min-width: 0; overflow-wrap: anywhere; user-select: text; }
-.description-box button { flex: none; margin: 1px; width: 36px; height: 36px; }
-.description-editor:enabled .description-box:is(:hover,:focus-within) { border-color: var(--accent); }
-.description-editor:disabled .description-box { cursor: default; }
-.sheet .description-add-field { padding: 6px 2px; border: none; background: transparent; color: var(--accent); font-size: 13px; cursor: pointer; }
+.description-line p { margin: 2px 0; white-space: pre-wrap; font-size: 14px; line-height: 1.45; }
 .description-line small { margin-left: 8px; color: var(--muted); }
 .description-label { display: block; font-size: 12px; font-weight: 600; color: var(--muted); }
 .description-line button { flex: none; padding: 0; width: 34px; height: 34px; color: var(--muted); }
 .description-editor button.description-add { padding: 0 4px; color: var(--accent); font-size: 13px; }
 .description-edit { display: grid; gap: 6px; grid-template-columns: minmax(0,1fr); padding: 4px 0; }
-.sheet .description-editor textarea { width: 100%; resize: vertical; font: inherit; font-weight: 400; line-height: 1.45; }
 .sheet .description-editor pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
 .description-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .description-actions .danger { margin-right: auto; }
 @media (max-width:680px) {
-  .description-editor :is(button,select) { min-height: 44px; min-width: 44px; }
-  .description-edit :is(input,textarea) { font-size: 16px; }
+  .description-editor button { min-height: 44px; min-width: 44px; }
+  .description-edit input { font-size: 16px; }
 }
 
 .field-caption { display: flex; align-items: center; justify-content: space-between; gap: 8px; }

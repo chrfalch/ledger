@@ -139,7 +139,10 @@ log, but an entry carries neither times nor actors. Events from earlier
 releases stay undated.
 
 Each `ActivityEntry` carries `sequence`, `action`, `itemId` and the resulting
-`revision` of the item, row or dependency pair that changed.
+`revision` of the item, row or dependency pair that changed. Consecutive item
+revisions whose operation IDs share a `typing-<uuid>-` prefix come from one
+edit in the canvas. They appear once, as the last of them, with their number in
+`saves`. `history(id)` still returns each one.
 
 | Action | Meaning of `itemId` | Additional fields |
 | --- | --- | --- |
