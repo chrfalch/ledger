@@ -11,6 +11,15 @@ export function roundArgs(args:string[]):
   | { repo:string; since:number }
   | Extract<import('../procedures/types.js').RepeatRequest, { action: 'round-history' }>
   | { repo:string; action:'open'|'add'|'decline'|'link'|'offer'|'skip'|'workflow'|'done'|'finish'|'cancel'|'continue'|'refresh'|'park'|'resume'|'adopt'|'reoffer'|'rereview'|'repin'|'carry'|'reconcile'; offset?:number; token?:string };
+export type ImageCommand = { taskId: string } & (
+  | { action: 'list-images' }
+  | { action: 'add-image'; files: string[]; caption?: string }
+  | { action: 'get-image'; imageId: string; out: string }
+  | { action: 'remove-image' | 'restore-image'; imageId: string }
+  | { action: 'caption-image'; imageId: string; caption: string });
+export function isImageCommand(name?: string): boolean;
+export function imageArgs(args: string[]): ImageCommand | undefined;
+export function findImage<T extends { id: string }>(list: { images: T[]; removed: T[] }, input: { action: string; imageId: string }): T;
 export const GITHUB_WAIT_MS: number;
 export function githubWait(args: string[], dryRun: boolean): { args: string[]; wait: boolean };
 export function githubRetry(input: {action: string; operation?: string}, result: unknown): { action: 'link-status'; operation: string } | undefined;

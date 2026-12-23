@@ -15,7 +15,7 @@ export const removedSpaces = async (signal: AbortSignal) =>
   (await request<Space[]>('/api/removed-spaces', { signal })).data;
 
 async function request<T>(path: string, options: {
-  command?: OrderCommand | OperatorCommand | WorkflowCommand | GithubEdit | FixtureCommand | SpaceChange | NpmEdit | PrEdit | { repoId: string; number: number }; signal?: AbortSignal; viewTag?: string;
+  command?: OrderCommand | OperatorCommand | WorkflowCommand | GithubEdit | FixtureCommand | SpaceChange | NpmEdit | PrEdit | ImageEdit | { repoId: string; number: number }; signal?: AbortSignal; viewTag?: string;
 } = {}) {
   const { command, signal, viewTag } = options;
   const timeout = AbortSignal.timeout(15000);
@@ -86,8 +86,8 @@ export function promoteRow(spaceId: string, { parentId, rowId, revision }: Inlin
   };
 }
 
-export function newItem(spaceId: string, kind: Item['kind'], title: string): FixtureCommand {
-  return { action: 'create-and-place', operation: uuid(), id: uuid(), kind, title, spaceId, placementOperation: uuid() };
+export function newItem(spaceId: string, kind: Item['kind'], title: string, id: string): FixtureCommand {
+  return { action: 'create-and-place', operation: uuid(), id, kind, title, spaceId, placementOperation: uuid() };
 }
 
 export function update(placement: Placement, changes: Partial<Layout>): Command {
@@ -163,6 +163,43 @@ export async function editGithub(space: string, task: string, command: GithubEdi
 export async function loadIssues(space: string, task: string, signal?: AbortSignal) {
   return (await request<{ taskId: string; links: import('../follow/issues.js').IssueLink[] }>(
     prPath(space, task, 'issue-links'), { signal })).data.links;
+}
+
+export type { TaskImage } from '../core/images.js';
+type ImageReceipt = import('../core/images.js').ImageReceipt;
+export type ImageEdit = { operation: string; revision: number } & (
+  | { action: 'caption-image'; caption: string }
+  | { action: 'remove-image' | 'restore-image' });
+export const imagePath = (space: string, task: string, id: string) => prPath(space, task, 'images/' + encodeURIComponent(id));
+export async function editImage(space: string, task: string, id: string, command: ImageEdit) {
+  return (await request<ImageReceipt>(imagePath(space, task, id), { command })).data;
+}
+
+// fetch cannot report upload progress. A slow connection may take as long as
+// it needs. Only a silent one fails.
+export function sendImage(space: string, task: string, file: File, operation: string,
+  progress: (sent: number) => void, signal: AbortSignal) {
+  return new Promise<ImageReceipt>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    let timer: number;
+    const wait = () => { clearTimeout(timer); timer = window.setTimeout(() => xhr.abort(), 90_000); };
+    xhr.open('POST', prPath(space, task, 'images'));
+    xhr.responseType = 'json';
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+    xhr.setRequestHeader('X-Ledger-Fixture', '1');
+    xhr.setRequestHeader('X-Ledger-Image', btoa(JSON.stringify({ operation })));
+    xhr.upload.onprogress = event => { wait(); progress(event.total ? event.loaded / event.total : 0); };
+    xhr.onloadend = () => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', stop);
+      if (xhr.status === 200 && xhr.response?.id) resolve(xhr.response);
+      else reject(Error(xhr.response?.error ?? (xhr.status ? `Upload failed (HTTP ${xhr.status}).` : 'Connection lost.')));
+    };
+    const stop = () => xhr.abort();
+    signal.addEventListener('abort', stop);
+    wait();
+    xhr.send(file);
+  });
 }
 
 type WorkflowCommand = import('../procedures/types.js').StepRequest | import('../procedures/types.js').RepeatRequest;

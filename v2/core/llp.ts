@@ -32,7 +32,8 @@ const catalogue: Record<string, string> = {
   '0018-delivery-prerequisites.decision.md': 'Prerequisites for pull requests and releases',
   '0019-display-graph.decision.md': 'Separate the display graph from task state',
   '0020-repeatable-tasks.decision.md': 'Repeatable tasks',
-  '0021-on-call-rounds.plan.md': 'On-call rounds and review history'
+  '0021-on-call-rounds.plan.md': 'On-call rounds and review history',
+  '0022-task-images.decision.md': 'Images on tasks'
 };
 
 export function parseLlp(url: string, sourceId: string): LlpReference | undefined {

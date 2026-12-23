@@ -8,6 +8,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { FixtureCommand } from '../server/commands.js';
 import { load, Rejected, send } from './api';
+import { releaseImages } from './imageUploads';
 import { RemovalFade } from './RemovalFade';
 import { Diagnostics } from './Diagnostics';
 import { Activity } from './Activity';
@@ -149,6 +150,8 @@ function App() {
       }
       setData(snapshot);
       if (!keepDetails || !snapshot.view?.entries.some(e => e.item.id === keepDetails)) setPanel(undefined);
+      // A new item opens while its images upload.
+      else if (panel?.type === 'add') open(keepDetails, false);
       if (switching) {
         setLive(false);
         const value = saved ?? { collapsed: false, states: [...defaultStates] };
@@ -271,7 +274,7 @@ function App() {
               // request invalidates even a decision preview already on screen.
               // Other tasks have no open form, so a listed run can follow its steps.
               const linkedApproval = panel.approval || panel.id !== entry.item.id;
-              return { ...entry, ...(linkedApproval && {stepState: recent?.stepState}), npmLinks: recent?.npmLinks, delivery: recent?.delivery, foldedDelivery: recent?.foldedDelivery,
+              return { ...entry, ...(linkedApproval && {stepState: recent?.stepState}), images: recent?.images, npmLinks: recent?.npmLinks, delivery: recent?.delivery, foldedDelivery: recent?.foldedDelivery,
                 deliverySteps: recent?.deliverySteps, completion: recent?.completion, childrenProgress: recent?.childrenProgress,
                 updates: recent?.updates, reviewSubject: recent?.reviewSubject, template: recent?.template, run: recent?.run };
             });
@@ -306,7 +309,7 @@ function App() {
         await send(command);
         completed++;
       }
-      const keepDetails = panel?.type === 'details' && ('taskId' in first ||
+      const keepDetails = first.action === 'create-and-place' && releaseImages(first.id) ? first.id : panel?.type === 'details' && ('taskId' in first ||
         first.action === 'set-step' || first.action === 'set-requirements' || first.action === 'set-description' ||
         first.action === 'add-placement' || first.action === 'rename' || first.action === 'create-row' ||
         first.action === 'update-placement' || first.action === 'edit-row' || first.action === 'delete-row' || first.action === 'promote-and-place') ? panel.id : undefined;

@@ -14,6 +14,7 @@ import { PullLink, WhatsNew } from './Changes';
 import { SelectForAgent } from './AgentSelection';
 import { Step } from './Step';
 import { DescriptionEditor } from './Description';
+import { TaskImages } from './TaskImages';
 import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react';
 import type { FixtureCommand } from '../server/commands.js';
 import { spaceChoices } from './spaceTree';
@@ -205,6 +206,7 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
   const title = draftTitle ?? initialTitle ?? '';
   const link = draftLink ?? row?.link ?? '';
   const [kind, setKind] = useState<Item['kind']>(panel.type === 'add' ? panel.kind ?? 'idea' : 'idea');
+  const [newId] = useState(uuid);
   const [confirm, setConfirm] = useState(false);
   // The details sheet names itself after its item; the smaller form panels keep a generic heading.
   const details = panel.type === 'details' && !!item;
@@ -286,8 +288,11 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
   const copyForT3 = useCopyForT3(space?.id, item);
   const stage = details && !entry!.template ? displayStage(entry!) : undefined;
   const label = details ? stateLabel(entry!) : undefined;
-  const description = details && entry && view && space && visible && <DescriptionEditor item={item} llps={entry.llps}
-    entries={view.entries} visit={navigate} repositories={space.repositories} disabled={disabled} save={save} />;
+  const description = details && entry && view && space && visible && <>
+    <DescriptionEditor item={item} llps={entry.llps}
+      entries={view.entries} visit={navigate} repositories={space.repositories} disabled={disabled} save={save} />
+    <TaskImages key={'images-' + item.id} space={space.id} item={item.id} images={entry.images} links={item.description?.links} />
+  </>;
   const heading = {
     row: row ? 'Edit subtask' : 'Add subtask',
     add: 'Add item', 'create-space': panel.type === 'create-space' && panel.parentSpaceId ? 'New subspace' : 'New space', 'rename-space': 'Rename or move space', details: 'Item details',
@@ -326,7 +331,7 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
     if (!name || disabled) return;
     switch (panel.type) {
       case 'add':
-        return save([{ ...newItem(space!.id, kind, name), ...(note.trim() ? {
+        return save([{ ...newItem(space!.id, kind, name, newId), ...(note.trim() ? {
           description: { context: note.trim(), goal: '', acceptanceCriteria: '', links: [] },
         } : {}) }]);
       case 'create-space':
@@ -508,6 +513,7 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
               <textarea rows={3} value={note} onChange={event => setNote(event.target.value)}
                 placeholder="What should you remember?" />
             </label>}
+            {panel.type === 'add' && <TaskImages space={space!.id} item={newId} draft />}
             {panel.type.endsWith('space') && <label>Parent space
               <select aria-label="Parent space" value={parentId} onChange={event => setParent(event.target.value)}>
                 <option value="">Top level</option>

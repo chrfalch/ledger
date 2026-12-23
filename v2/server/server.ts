@@ -22,6 +22,8 @@ import { createHash } from 'node:crypto';
 import { readFile, realpath } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { resolve, dirname, join } from 'node:path';
+import { editTaskImage, imageRoute, readTaskImages, receiveImage, serveImage } from './images.js';
+import { RequestError } from './request-error.js';
 import { preference } from '../preferences/store.js';
 import { repeat, markRuns, markTemplates } from '../procedures/repeat.js';
 import { PlanningGraphError, type ActivityQuery, type PlanningStore, type SpaceView } from '../core/planning.js';
@@ -34,6 +36,7 @@ import { applyFixtureCommand, type FixtureCommand } from './commands.js';
 
 const loopback = '127.0.0.1';
 const bodyLimit = 16 * 1024;
+const bodyTimeout = 10_000;
 const assetTypes = new Map([
   ['js', 'text/javascript'],
   ['css', 'text/css'],
@@ -42,10 +45,6 @@ const assetTypes = new Map([
   ['svg', 'image/svg+xml'],
   ['woff2', 'font/woff2'],
 ]);
-
-class RequestError extends Error {
-  constructor(readonly status: number, message: string) { super(message); }
-}
 
 function activityQuery(search?: string) {
   const query: ActivityQuery = {};
@@ -171,17 +170,21 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
     if(view && grantFile) markTemplates(store, view);
     return view;
   }
-  const server = createServer({ requestTimeout: 10_000, headersTimeout: 5_000 }, (request, response) => {
+  // An image can take longer than any fixed limit, so the body deadline is set
+  // per request. Uploads replace it with a limit on silence.
+  const server = createServer({ requestTimeout: 0, headersTimeout: 5_000 }, (request, response) => {
+    const deadline = setTimeout(() => { if (!request.complete) request.destroy(); }, bodyTimeout);
+    response.once('close', () => clearTimeout(deadline));
     response.setHeader('Cache-Control', 'no-store');
     response.setHeader('X-Content-Type-Options', 'nosniff');
-    void handle(request, response).catch((error: unknown) => {
+    void handle(request, response, () => clearTimeout(deadline)).catch((error: unknown) => {
       response.setHeader('Connection', 'close');
       if (error instanceof RequestError || error instanceof PreviewError || error instanceof CanvasError) json(response, error.status, { error: error.message });
       else json(response, 500, { error: 'Fixture server error' });
     });
   });
 
-  async function handle(request: IncomingMessage, response: ServerResponse) {
+  async function handle(request: IncomingMessage, response: ServerResponse, unhurried: () => void) {
     const host = serve?.host ?? `${loopback}:${request.socket.localPort}`;
     const origin = `${serve ? 'https' : 'http'}://${host}`;
     if (serve) {
@@ -215,6 +218,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
         throw new RequestError(404, 'Unknown task');
       if (request.method === 'GET') return json(response, 200, store.readNpmRequirements(space, task));
     }
+    const images = imageRoute(path);
     const operatorRoute = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/operator-preferences$/.exec(path);
     const workflowRoute = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/workflows$/.exec(path);
     const hostEdit = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/items\/([a-zA-Z0-9_-]{1,128})\/github$/.exec(path);
@@ -233,6 +237,8 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       throw new RequestError(400, 'Invalid viewer');
     }
     if (request.method === 'GET') {
+      if (images) return images.id ? serveImage(store, images, request, response)
+        : json(response, 200, readTaskImages(store, images));
       const round = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/on-call-round(?:\?(.*))?$/.exec(path);
       if (round) {
         if (request.headers['x-ledger-fixture'] !== '1' || request.headersDistinct['x-ledger-key'] ||
@@ -406,18 +412,24 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       }
       return serveStatic(path, staticRoot, response);
     }
-    if (request.method !== 'POST' || (path !== '/api/removed-spaces' && path !== '/api/changes/seen' && path !== '/api/commands' && path !== '/api/arrange' && path !== '/api/work-inbox/read' && path !== '/api/pr-inbox/read' && !canvas && !preferences && !proposals && !prLinks && !order && !npmLinks && !refresh && !hostEdit && !workflowRoute && !operatorRoute)) throw new RequestError(404, 'Not found');
-    if (!proposals && (request.headersDistinct['x-ledger-key'] || request.headersDistinct['x-ledger-signature'])) {
+    if (request.method !== 'POST' || (path !== '/api/removed-spaces' && path !== '/api/changes/seen' && path !== '/api/commands' && path !== '/api/arrange' && path !== '/api/work-inbox/read' && path !== '/api/pr-inbox/read' && !canvas && !preferences && !proposals && !prLinks && !order && !npmLinks && !refresh && !hostEdit && !workflowRoute && !operatorRoute && !images)) throw new RequestError(404, 'Not found');
+    const upload = images && !images.id;
+    if (!proposals && !upload && (request.headersDistinct['x-ledger-key'] || request.headersDistinct['x-ledger-signature'])) {
       throw new RequestError(403, 'Expected signed proposal route');
     }
     const fixture = request.headersDistinct['x-ledger-fixture'];
     if (fixture?.length !== 1 || fixture[0] !== '1') throw new RequestError(403, 'Expected fixture header');
+    if (upload) {
+      unhurried();
+      return json(response, 200, await receiveImage(store, images, request, origin, grantFile));
+    }
     const contentType = request.headersDistinct['content-type'];
     if (contentType?.length !== 1 || !/^application\/json(?:\s*;\s*charset\s*=\s*(?:"utf-8"|utf-8))?$/i.test(contentType[0])) {
       throw new RequestError(415, 'Expected application/json');
     }
     const arrangement = path === '/api/arrange';
     const command = await readCommand(request, arrangement || !!workflowRoute || !!preferences || path === '/api/changes/seen');
+    if (images) return json(response, 200, editTaskImage(store, images, command));
     if (refresh) {
       const [, space, task] = refresh;
       const { repoId, number } = command as unknown as Record<string, unknown>;

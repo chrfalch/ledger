@@ -232,6 +232,7 @@ export type TreeNode = {
   requirements?: string[];
   step?: StepRule;
   description?: Item['description'];
+  images?: SpaceEntry['images'];
   deliverySteps?: SpaceEntry['deliverySteps'];
   completion?: SpaceEntry['completion'];
   stepState?: StepState;
@@ -322,6 +323,7 @@ export function inspectTree(store: PlanningStore, spaceRef: string, rootRef?: st
       ...(entry.llps && { llps: entry.llps }),
       ...(entry.missingLlps && { missingLlps: entry.missingLlps }),
       ...(entry.item.description ? { description: entry.item.description } : {}),
+      ...(entry.images && { images: entry.images }),
       link,
       placement: entry.placement,
       ...(entry.dependencyIds ? { dependencyIds: entry.dependencyIds } : {}),

@@ -25,6 +25,10 @@ export function readContext(db: DatabaseSync, task: string, allowed: (id: string
     SELECT dependsOn, revision, removed FROM dependencies WHERE taskId = ? ORDER BY dependsOn
   `)
 
+  const images = db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'images'").get() && db.prepare(`
+    SELECT id, revision, type, width, height, caption FROM images WHERE itemId = ? AND removed = 0 ORDER BY position
+  `)
+
   const tasks = new Set<string>()
   const sections: Section[] = []
   const gaps = new Set<string>()
@@ -57,6 +61,12 @@ export function readContext(db: DatabaseSync, task: string, allowed: (id: string
         ...(pullRequest ? ['Pull request: ' + pullRequest] : []),
         ...links.map(link => `Link: ${link}`),
       ].join('\n'))
+    }
+    const pictures = images ? images.all(id) : []
+    if (pictures.length) {
+      digest.update(JSON.stringify(pictures))
+      add('images', 'Images', pictures.map(image => `${image.id}: ${image.caption ?? 'No caption'} (${image.type}` +
+        (image.width === null ? ')' : `, ${image.width}×${image.height})`)).join('\n'))
     }
     if (labels != null) add('requirements', 'Requirements', requirements(JSON.parse(String(labels))).join('\n'))
 
