@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
 import { PlanningStore } from '../core/planning.js';
 import { applyFixtureCommand } from '../server/commands.js';
+import { add } from './smoke-add.js';
 
 const store = PlanningStore.memory();
 store.apply({ action: 'create-space', operation: 'space', spaceId: 's', title: 'Space' });
@@ -40,10 +41,10 @@ try {
     const button = (name:string) => page.getByRole('button',{name,exact:true});
     const field = (name:string) => page.getByRole('textbox', { name, exact:true });
     const saved = page.locator('.save-status .saved');
-    const empty = () => page.locator('.definition .field-add, .description-links .description-add').allTextContents();
+    const empty = () => page.locator('.definition .field-add, .description-links button').allTextContents();
     await definition.waitFor();
     assert.equal(await definition.locator('input:not([type=file]),textarea').count(),0);
-    assert.deepEqual(await empty(), ['Add goal','Add done when','Add context','Add link']);
+    assert.deepEqual(await empty(), ['Add goal','Add done when','Add context']);
     // Text typed and removed again saves nothing.
     await button('Add goal').click();
     await field('Goal').fill('throwaway');
@@ -65,7 +66,7 @@ try {
     assert.equal(store.get(id)?.description?.context, 'draft\nnotes');
     assert.equal(store.get(id)?.description?.goal, 'Keep me');
     if (await field('Context').count()) await field('Context').press('Escape');
-    assert.deepEqual(await empty(), ['Add done when','Add link']);
+    assert.deepEqual(await empty(), ['Add done when']);
     const box = definition.locator('.field[data-field=goal]');
     await box.getByText('Keep me').selectText();
     await box.evaluate(node => (node as HTMLElement).click());
@@ -79,7 +80,8 @@ try {
     await field('Context').press('Escape');
     // Looking at a field without changing it saves nothing.
     assert.equal(store.get(id)?.revision, 3);
-    await button('Add link').click();
+    await add(page, 'https://example.com', 'Add as a link');
+    await button('Edit link https://example.com').click();
     await field('Link').fill('javascript:alert(1)');
     assert.equal(await save.isDisabled(), true);
     await field('Link').fill('https://example.org');

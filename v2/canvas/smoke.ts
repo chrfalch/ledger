@@ -1,6 +1,7 @@
 // Run after "npx vite build v2/canvas" with "npx tsx v2/canvas/smoke.ts".
 // Playwright intercepts all requests. No server, installed store or CLI.
 import assert from 'node:assert/strict';
+import { add } from './smoke-add.js';
 import { chromium } from 'playwright';
 import { PlanningStore } from '../core/planning.js';
 import { createTree } from '../client/tree.js';
@@ -272,15 +273,15 @@ try {
   await spaces.click();
   await button('Research').click();
   await parent.locator('.content').click();
-  await button('Add relationship').click();
-  await button('Add subtask').click();
+  await add(page, 'Check spaces', 'Add subtask');
+  await button('Edit subtask Check spaces').click();
   await title.fill('Check spacing');
   await rowLink.fill('https://example.invalid/draft');
   await saveRow.click();
   await button('Edit subtask Check spacing').click();
   await title.fill('Check spacing on phones');
   const row = store.view('research')!.entries[0].rows![0];
-  store.apply({ action: 'edit-row', operation: 'remote-row', parentId, rowId: row.rowId, revision: 1, title: 'New scope', link });
+  store.apply({ action: 'edit-row', operation: 'remote-row', parentId, rowId: row.rowId, revision: 2, title: 'New scope', link });
   await saveRow.click();
   await dialog.getByText(/Stale revision/).waitFor();
   await relations.getByText(/This subtask changed/).waitFor();
@@ -411,10 +412,7 @@ try {
   // Multiple branches stay distinct and a folded ancestor hides all levels.
   for (const [owner, name] of [[parent, 'Check tablet'], [child, 'Check landscape']] as const) {
     await owner.locator('.content').click();
-    await button('Add relationship').click();
-    await button('Add subtask').click();
-    await title.fill(name);
-    await saveRow.click();
+    await add(page, name, 'Add subtask');
     await button('Edit subtask ' + name).click();
     await button('Promote ' + name + ' to child task').click();
     await button('Close').click();

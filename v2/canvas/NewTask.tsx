@@ -3,6 +3,7 @@ import { validateLink } from '../core/description';
 import type { Item, Space, SpaceView } from '../core/planning.js';
 import { visibleTaskIds } from '../core/visibility';
 import { parseReference } from '../follow/reference';
+import { addAll } from './addQueue';
 import { createTask, load, Rejected, uuid, type TreeCommand } from './api';
 import { useChanges } from './Changes';
 import { PrIcon } from './ChangeVisual';
@@ -10,7 +11,6 @@ import { keep, kept, recover } from './drafts';
 import { Icon } from './icons';
 import { discard, releaseImages, useUploads } from './imageUploads';
 import { Criteria, EditBar, GrowingText, useKeyboardInset } from './InPlace';
-import { linkPulls } from './prLinks';
 import { Picker } from './Relations';
 import { storedText, type Field } from './saveQueue';
 import { spaceChoices } from './spaceTree';
@@ -202,8 +202,8 @@ export function NewTask({ spaces, view, parent, kind, created, close }: {
         [{ space: spaceId, item: id, name, field, text, base, before: base, sent: [], session: uuid(), saves: 0, open: false, status: 'waiting' as const }];
     }));
     const images = releaseImages(id, spaceId);
-    const chosen = sent.kind === 'task' ? links.flatMap(({ url, choice }) => choice ? [{ space: spaceId, task: id, name, url, kind: choice }] : []) : [];
-    if (chosen.length) linkPulls(chosen);
+    const chosen = sent.kind === 'task' ? links.flatMap(({ url, choice }) => choice ? [{ type: 'pull' as const, url, kind: choice }] : []) : [];
+    if (chosen.length) addAll({ space: spaceId, for: id, to: name }, chosen);
     const next = blank(spaceId, draft.parent);
     if (another) {
       reset(next);

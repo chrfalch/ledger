@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { chromium } from 'playwright';
 import { openFixture } from '../server/fixture.js';
+import { add } from './smoke-add.js';
 import { startFixtureServer } from '../server/server.js';
 import { postNotice, pending, recordReceipt, answerNotice } from '../follow/work.js';
 
@@ -186,7 +187,8 @@ try {
   await page.locator('#card-keyboard').click();
   await page.locator('.changed-children').getByText(/ios ready/).waitFor();
   assert.equal(pending(file).unread, 2);
-  await page.getByRole('button', { name: 'Add link' }).click();
+  await add(page, 'https://example.org/first', 'Add as a link');
+  await page.getByRole('button', { name: 'Edit link https://example.org/first' }).click();
   const link = page.getByRole('textbox', { name: 'Link', exact: true });
   await link.fill('https://example.org/draft');
   page.once('dialog', dialog => dialog.dismiss());

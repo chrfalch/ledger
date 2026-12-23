@@ -89,6 +89,19 @@ follow it**. Without a choice it stays a plain link. The first also marks the
 task's own work as finished, so the merge is all that is left. Both need the
 repository on the space.
 
+The box at the end of a task adds everything else. Type or paste, then choose
+with the arrow keys and Enter. It reads a PR or issue address or `owner/repo#n`,
+an npm `name@version`, any other link, an image and the name of a task in this
+space (**Start after**, **Start before**). Other words become a subtask. A bare
+`owner/repo#n` offers both a PR and an issue unless Ledger already knows which
+it is. Typing sends nothing. GitHub or npm is only asked after a choice.
+
+**This task is done when #n is merged** in this box leaves the task's own work
+open, unlike the new-task window, because an existing task can have more to do.
+**Mark local work complete** says when the rest is done. A choice is saved in
+the background. If its reply is lost, **Retry** sends the same change again, or
+first reads whether it is there, so nothing is added twice.
+
 Click a title, goal, done when or context to edit it there. Links in the text
 still open. Text is saved three seconds after the last key, and at once when
 you leave the field, the task or the page. Until Ledger confirms it, it is kept
@@ -113,7 +126,7 @@ comes next. Parallel branches can sit side by side. PRs appear beside
 their tasks, with dashed arrows pointing to required PRs.
 Hover over or tap the arrow to see the condition. Dotted lines show tracking only.
 Hover over or tap a PR title for details and the last check time. Open the
-PR number to visit GitHub. Frames group tasks under their parents. Open the waiting task and use **Prerequisites** to add or remove a visible task.
+PR number to visit GitHub. Frames group tasks under their parents. Type the name of a visible task in the box of a task to add a prerequisite. **Waits for** lists them, each with a button to remove it.
 Hover to inspect a line, or tap to pin its tooltip. Tap again or outside to dismiss. Changes apply across spaces.
 Folding hides links to descendants until you unfold the branch.
 

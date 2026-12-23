@@ -1,5 +1,5 @@
 import { PullLink } from './Changes';
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { description } from '../core/description.js';
 import { LlpLink, documentLabel } from './Llp';
 import { linkedImage } from './TaskImages';
@@ -34,7 +34,7 @@ function prUrl(value: string) {
 }
 const identity = (url: string) => prUrl(url) ?? url;
 
-export function DescriptionEditor({ item, llps, entries, visit, repositories, disabled, save, mode = 'links', addRequest, excludePulls = [] }: {
+export function DescriptionEditor({ item, llps, entries, visit, repositories, disabled, save, mode = 'links', excludePulls = [] }: {
   item: Item;
   llps?: LlpReference[];
   entries?: SpaceView['entries'];
@@ -43,8 +43,6 @@ export function DescriptionEditor({ item, llps, entries, visit, repositories, di
   disabled: boolean;
   save: (commands: FixtureCommand[]) => Promise<boolean>;
   mode?: 'links' | 'technical' | 'pulls';
-  /** Raised by a button elsewhere to add a link. */
-  addRequest?: number;
   excludePulls?: string[];
 }) {
   const id = useId();
@@ -72,7 +70,6 @@ export function DescriptionEditor({ item, llps, entries, visit, repositories, di
     }
     setDraft({field, original, text: original});
   }
-  useEffect(() => { if (addRequest) start(container.current!, 'links', ''); }, [addRequest]);
   const restore = useRef<Draft | undefined>(undefined);
   function end() {
     restore.current = draft;
@@ -86,9 +83,7 @@ export function DescriptionEditor({ item, llps, entries, visit, repositories, di
     const buttons = Array.from(container.current?.querySelectorAll<HTMLButtonElement>('button[data-field]') ?? []);
     const matching = buttons.filter(b => b.dataset.field === closed.field);
     const previous = matching.find(b => b.dataset.url === closed.original || b.dataset.url === closed.text);
-    const add = buttons.find(b => b.dataset.field === 'links' && !b.dataset.url);
-    const fallback = closed.field === 'links' && !closed.original ? add : matching[0];
-    (previous ?? fallback ?? add ?? buttons[0])?.focus({preventScroll:true});
+    (previous ?? matching[0] ?? buttons[0] ?? document.getElementById('add-anything'))?.focus({preventScroll:true});
   }, [draft]);
 
   // Apply just this field to the latest snapshot. A link's identity is its
@@ -170,6 +165,7 @@ export function DescriptionEditor({ item, llps, entries, visit, repositories, di
     </div>;
   }
   if (mode === 'pulls' && !visible.length && !draft) return null;
+  if (mode === 'links' && !ordinary.length && !inherited.length && !draft) return null;
   return <fieldset className={'description-editor description-' + mode} ref={container} data-unsaved-description={dirty}
     aria-label={mode === 'links' ? 'Links' : mode === 'technical' ? 'Repository details' : 'PR references'} disabled={disabled}>
     {mode === 'links' && <>
@@ -185,7 +181,6 @@ export function DescriptionEditor({ item, llps, entries, visit, repositories, di
           </div>
         </div>)}
       </div>}
-      {(!draft || !draft.original) && row('links')}
     </>}
     {mode === 'technical' && <>
       {row('repository')}{row('branch')}

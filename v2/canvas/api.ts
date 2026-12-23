@@ -111,10 +111,11 @@ export async function saveField({ operation, item, field, text }: FieldSave) {
   return (await request<Item>('/api/commands', { command, keepalive: true })).data;
 }
 
-export async function loadItem(space: string, item: string) {
+export async function loadEntry(space: string, item: string) {
   const { data } = await request<SpaceView>(`/api/spaces/${encodeURIComponent(space)}`);
-  return data.entries.find(entry => entry.item.id === item)?.item;
+  return data.entries.find(entry => entry.item.id === item);
 }
+export const loadItem = async (space: string, item: string) => (await loadEntry(space, item))?.item;
 
 export function update(placement: Placement, changes: Partial<Layout>): Command {
   return { action: 'update-placement', operation: uuid(), ...placement, ...changes };
