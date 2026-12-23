@@ -9,6 +9,7 @@ dialog.new-task {
 .new-task h2 { font-size: 13px; font-weight: 600; letter-spacing: 0; color: var(--muted); }
 .new-task .sheet-body { gap: 14px; padding: 8px 22px 18px; }
 .new-task :is(.new-place, .new-after) { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
+.new-under { display: inline-flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; }
 .new-task .token {
   display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; min-height: 30px; padding: 0 4px 0 9px;
   border: 1px solid var(--border-strong); border-radius: 8px; background: light-dark(#f3f4fb, #252a39); color: var(--text); font-size: 13px; font-weight: 600;
@@ -72,7 +73,9 @@ dialog.new-task {
   .new-task .new-more { justify-content: start; min-height: 44px; padding: 0; font-size: 15px; font-weight: 400; }
   .new-place { order: 1; }
   .new-place > span { display: none; }
-  .new-place > .token:last-child::before { content: 'under'; color: var(--muted); font-weight: 400; }
+  .new-place > .new-under { display: contents; }
+  .new-under > span:not(.token) { display: none; }
+  .new-under > .token::before { content: 'under'; color: var(--muted); font-weight: 400; }
   .new-task :is(.token button, .new-pull p button, .new-links button, .new-place button, .new-after button, .new-hint button) { min-width: 44px; min-height: 44px; }
   .new-hint { padding: 0 20px; border-top: 1px solid var(--border); }
   .new-hint button:last-child { margin-left: auto; }

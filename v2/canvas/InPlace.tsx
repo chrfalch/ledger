@@ -86,7 +86,7 @@ export function Criteria({ value, onChange, caret, label = 'Done when' }: {
   }
   return <div className="criteria" ref={list}>
     {lines.map((line, row) => <div key={row}>
-      <GrowingText aria-label={label + ' ' + (row + 1)} value={line} enterKeyHint="next" onKeyDown={event => keys(event, row)} onPaste={event => paste(event, row)}
+      <GrowingText aria-label={label + ' ' + (row + 1)} value={line} placeholder={value ? undefined : 'One check on each line'} enterKeyHint="next" onKeyDown={event => keys(event, row)} onPaste={event => paste(event, row)}
         onChange={event => {
           const text = [...lines.slice(0, row), event.target.value, ...lines.slice(row + 1)].join('\n');
           // Enter adds a line. The caret follows it into the new row.

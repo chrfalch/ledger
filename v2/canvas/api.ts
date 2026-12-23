@@ -43,7 +43,8 @@ async function request<T>(path: string, options: {
   // A server error can arrive after a write committed. Only a definite
   // rejection should allow a new operation instead of replaying the old one.
   if (response.status >= 500) throw new Error(data.error || 'Fixture unavailable');
-  if (!response.ok) throw new Rejected(data.error || `Request failed (${response.status})`);
+  if (!response.ok) throw new Rejected(response.status === 413 || data.error === 'Description exceeds 15 KiB'
+    ? 'The text is too long. All text and links of a task can be 15 KB together.' : data.error || `Request failed (${response.status})`);
   return { data: data as T, viewTag: response.headers.get('X-Ledger-View') };
 }
 

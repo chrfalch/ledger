@@ -311,6 +311,13 @@ async function editing() {
     await until(() => get('list').description?.context === expected, choice);
   }
 
+  // Too long to save. It says so, and nothing is cut off.
+  for (const size of [15_800, 40_000]) {
+    await box('Context').fill('x'.repeat(size));
+    await page.getByText(/^Not saved\. The text is too long\..*Your text is kept in this browser\.$/).waitFor();
+    assert.equal((await box('Context').inputValue()).length, size);
+  }
+
   // Offline. The text stays, the failure is plain, and it survives a reload.
   await page.route('**/api/commands', route => route.abort());
   await box('Context').fill('Written without a connection');
