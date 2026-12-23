@@ -177,3 +177,9 @@ Disk fixtures use local SQLite WAL, FULL synchronous writes and foreign
 keys. Use SQLite backup or close all connections before copying the main
 database. An active WAL can hold committed changes. Direct access is
 limited to the trusted local planning lab.
+
+Task images are files in `images/` beside the database, named by content
+hash. A backup needs both. Copy the database first, then the directory.
+Files never change and saved ones are never deleted, so the later copy holds
+every file the earlier database names. Replacing the installed app or canvas
+build does not touch either.

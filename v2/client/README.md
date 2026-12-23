@@ -190,6 +190,12 @@ one SQLite transaction. A failure rolls back all new edits and receipts in
 that call. If another writer holds the lock for more than 500 ms, retry
 the identical request with the same operation ID.
 
+### Images
+
+`images`, `add-image`, `get-image`, `caption-image`, `remove-image` and
+`restore-image` take an exact task ID. Run the CLI with `--help` for the
+arguments. Files are streamed into `images/` beside `planning.sqlite`.
+
 ### Install / update instructions
 
 Never touch live SQLite data while updating the CLI or skill. From the

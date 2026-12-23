@@ -6,7 +6,8 @@ import { stagedHistory } from '../migration/history.js';
 import { github } from '../server/github.js';
 import { repeat } from '../procedures/repeat.js';
 import { preference } from '../preferences/store.js';
-import { githubArgs, githubWait, githubRetry, GITHUB_WAIT_MS, workflowArgs, workflowResult, schema, preferenceArgs, publishPreferences } from '../everywhere/client.mjs';
+import { runImages } from './images.js';
+import { imageArgs, isImageCommand, githubArgs, githubWait, githubRetry, GITHUB_WAIT_MS, workflowArgs, workflowResult, schema, preferenceArgs, publishPreferences } from '../everywhere/client.mjs';
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { currentAttention, recent, handle } from '../follow/recent.js';
@@ -95,6 +96,11 @@ Commands (planning only — no task launches or execution):
   npm-links TASK_ID     Inspect public npm releases, revisions and handoff
   pr-links TASK_ID      Inspect PR links, revisions and handoff
   apply JSON|-          Apply one low-level planning command
+  images TASK_ID        List images on a task, including removed ones
+  add-image TASK_ID FILE... [--caption TEXT]   Add images of any size
+  get-image TASK_ID IMAGE_ID --out FILE        Save an image to a new file
+  caption-image TASK_ID IMAGE_ID TEXT          Set or clear ("") a caption
+  remove-image | restore-image TASK_ID IMAGE_ID   Remove an image, or undo that
   --space SPACE stage-v1 JSON|-    Stage named roots and preview without importing
   --space SPACE import-v1 --dry-run | --commit DIGEST  Preview or apply staged history
   --space SPACE v1-history TASK_ID  Read an imported task's historical evidence
@@ -149,6 +155,12 @@ export function workspace(
     return listSpaces(store, canvasUrl);
   }
 
+  if (action === 'images') {
+    const { action: verb, spaceId: _, ...input } = parseJsonObject(arg ?? '', 'images');
+    const spaceId = resolveSpace(store, spaceRef).id;
+    if (verb === 'list-images') return store.readImages(spaceId, String(input.taskId));
+    return store.editImage({ ...input, action: verb, spaceId });
+  }
   if (action === 'reconcile') {
     if (!arg) throw Error('Expected task ID');
     return reconcile(store, resolveSpace(store, spaceRef).id, arg, options.inboxFile);
@@ -410,6 +422,10 @@ export function runLocal(
       positionals.push(token);
       continue;
     }
+    if (isImageCommand(positionals[0]) && ['--caption', '--out'].includes(token)) {
+      positionals.push(token, ...rest.slice(++i, i + 1));
+      continue;
+    }
     if (!stopFlags && token === '--dry-run') {
       if (dryRun) throw Error('Duplicate --dry-run');
       dryRun = true;
@@ -504,6 +520,13 @@ export function runLocal(
         'agent', links => observedPrs(join(dirname(file), 'pr-inbox.sqlite'), links));
       return { data: workflowResult(input, result, space.id, base) };
     } finally { store.close(); }
+  }
+  const image = imageArgs(positionals);
+  if (image) {
+    if (canvasRef || limit || before || revision !== undefined || dryRun) throw Error('Use --space SPACE for task images');
+    const store = ['list-images', 'get-image'].includes(image.action) ? PlanningStore.openReadOnly(file) : PlanningStore.open(file);
+    try { return { data: runImages(store, resolveSpace(store, spaceOverride ?? defaultSpace ?? '').id, image) }; }
+    finally { store.close(); }
   }
   const registration = githubWait(positionals, dryRun);
   const input=githubArgs(registration.args);

@@ -1,4 +1,4 @@
-# Ledger Everywhere 0.45.0
+# Ledger Everywhere 0.46.0
 
 Run `ledger-v2 subscriptions` to see which Claude and Codex accounts are
 signed in on this machine, how much is used and when each login ends. It works
@@ -152,6 +152,23 @@ Use `stage` and `parent.stage` for effective state. The last report has
 `completion.reasons` for outstanding work and `completion.needsLocalWork`
 for independent work. A group or checklist can finish automatically.
 Record required checks as rows before handing off. A read writes no report.
+
+## Images on tasks
+
+```sh
+ledger-v2 --space SPACE images TASK
+ledger-v2 --space SPACE add-image TASK before.png after.png --caption 'Seed list'
+ledger-v2 --space SPACE get-image TASK IMAGE --out before.png
+ledger-v2 --space SPACE caption-image TASK IMAGE 'Seed list, one column'
+ledger-v2 --space SPACE remove-image TASK IMAGE
+ledger-v2 --space SPACE restore-image TASK IMAGE
+```
+
+PNG, JPEG, WebP, GIF, AVIF, SVG and HEIC work at any size and number. Task
+reads list each image with its ID, caption, type and dimensions, never its
+bytes. `get-image` never overwrites a file. Any profile can read. Changes
+need all-spaces planning and a host with the same feature. See
+[LLP 0022](../../llp/0022-task-images.decision.md).
 
 ## Public npm releases
 
@@ -347,8 +364,8 @@ Use Node 22+ on a trusted operator account with Tailscale access to the
 canvas. From this directory, package the release with
 
 ```sh
-COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.45.0.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs subscriptions.mjs machine.mjs agent-rules.mjs skill/SKILL.md README.md PILOT.md
-shasum -a 256 ledger-everywhere-0.45.0.tgz
+COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.46.0.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs subscriptions.mjs machine.mjs agent-rules.mjs skill/SKILL.md README.md PILOT.md
+shasum -a 256 ledger-everywhere-0.46.0.tgz
 ```
 
 Transfer the archive privately. Compare its SHA-256 with the approved

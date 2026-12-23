@@ -1,3 +1,4 @@
+import { addImage, editImage, imageReferenced, readImages, spaceImages, storageError, ImageFiles, type AddImage, type ImageEdit, type ImageReceipt, type StoredBytes, type TaskImage, type Upload } from './images.js';
 import { readHandled, type Handled } from './handled.js';
 import { RoundLog } from '../rounds/journal.js';
 import { RunIndex } from '../procedures/history.js';
@@ -22,7 +23,8 @@ import { parentProgress } from './parent-progress.js';
 import { audit, report, recent, type Update } from './progress.js';
 import { requirements } from './requirements.js';
 import { createHash } from 'node:crypto';
-import { closeSync, openSync } from 'node:fs';
+import { closeSync, openSync, rmSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite';
 import { visibleTaskIds } from './visibility.js';
 import { validateGraph, type DependencyEdge } from '../graph/index.js';
@@ -72,6 +74,7 @@ type SpaceEntry = {
   updates?: Update[];
   delivery?: Delivery;
   npmLinks?: NpmEvidence[];
+  images?: TaskImage[];
   foldedDelivery?: { stage?: Update['stage'] | 'Skipped'; ready?: boolean };
   childrenProgress?: { templates?: number; ready?: boolean; verified: number; skipped?: number; total: number; incomplete?: boolean; inherited?: Update['stage'] | 'Skipped' };
   item: Item;
@@ -355,6 +358,8 @@ const busyTimeout = 'PRAGMA busy_timeout = 500';
 // Synthetic planning fixtures only. No binding to the installed Ledger home.
 export class PlanningStore {
   readonly #db: DatabaseSync;
+  // An in-memory plan keeps no files.
+  readonly #files?: ImageFiles;
 
   static create(file: string) {
     closeSync(openSync(file, 'wx', 0o600));
@@ -395,6 +400,7 @@ export class PlanningStore {
 
   private constructor(file: string, create: boolean, readOnly = false) {
     this.#db = new DatabaseSync(file, { readOnly, enableForeignKeyConstraints: true });
+    if (file !== ':memory:') this.#files = new ImageFiles(join(dirname(file), 'images'));
     try {
       this.#db.exec(busyTimeout);
       if (!create) PlanningStore.#verify(this.#db);
@@ -608,6 +614,38 @@ export class PlanningStore {
     return this.#transaction(() => applyOrder(this.#db, command));
   }
 
+  get imageFiles() {
+    if (!this.#files) throw Error('Image storage unavailable');
+    return this.#files;
+  }
+
+  // Bytes and record appear together. The write lock keeps another process
+  // from adopting these bytes while a failed save takes them back.
+  addImage(input: AddImage, upload: Upload, permit?: (file: StoredBytes) => void): ImageReceipt {
+    let fresh: string | undefined;
+    try {
+      const file = upload.finish();
+      return this.#transaction(() => {
+        permit?.(file);
+        return addImage(this.#db, input, file, () => { if (upload.keep(file.sha256)) fresh = file.sha256; });
+      });
+    } catch (error) {
+      const orphan = fresh;
+      if (orphan) this.#transaction(() => {
+        if (!imageReferenced(this.#db, orphan)) rmSync(this.imageFiles.path(orphan), { force: true });
+      });
+      throw storageError(error);
+    } finally {
+      upload.discard();
+    }
+  }
+
+  editImage(input: ImageEdit) { return this.#transaction(() => editImage(this.#db, input)); }
+
+  readImages(spaceId: string, taskId: string) {
+    return this.#transaction(() => readImages(this.#db, spaceId, taskId), 'read');
+  }
+
   applyNpmRequirement(command: NpmCommand) {
     return this.#transaction(() => {
       const result = applyNpmRequirement(this.#db, command);
@@ -638,6 +676,7 @@ export class PlanningStore {
     return this.#transaction(() => {
       const pr = readPrRequirements(this.#db, spaceId, taskId);
       const npmLinks = readNpmRequirements(this.#db, spaceId, taskId);
+      const { images } = readImages(this.#db, spaceId, taskId);
       const task = this.get(taskId)!;
       const placed = (id: string) => {
         const placement = this.getPlacement(spaceId, id);
@@ -655,7 +694,7 @@ export class PlanningStore {
       }
       return { spaceId, ...summary(task), ...references(task), report: reports.get(taskId)?.[0] ?? null,
         completion, ...(task.step && {step: task.step}), ...(stepState && {stepState}), ...(deliverySteps && {deliverySteps}), parent: parent ? { ...summary(parent), stage: parentStage ?? summary(parent).stage } : null,
-        acceptanceCriteria: task.description?.acceptanceCriteria, pr, npmLinks };
+        acceptanceCriteria: task.description?.acceptanceCriteria, ...(images.length && { images }), pr, npmLinks };
     }, 'read');
   }
 
@@ -1494,6 +1533,11 @@ export class PlanningStore {
     const visible = projection === 'all' || projection === 'journal' ? new Set(entries.keys()) : visibleTaskIds(view.entries);
     for (const { item } of view.entries) {
       if (projection !== 'planning' && item.kind === 'task' && !visible.has(item.id)) delete item.description;
+    }
+    // Images are part of the description and hide with it.
+    if (projection !== 'journal') for (const [id, images] of spaceImages(this.#db, spaceId)) {
+      const entry = entries.get(id);
+      if (entry && (projection === 'planning' || entry.item.kind !== 'task' || visible.has(id))) entry.images = images;
     }
     const reports = recent(this.#db, spaceId, new Set(entries.keys()));
     const npm = hasNpmLinks(this.#db) ? readNpmRequirements(this.#db, spaceId).filter(link => !link.removed && entries.has(link.taskId)) : [];

@@ -238,6 +238,13 @@ The fragment `#SPACE?task=ITEM` uses the space and item IDs. Opening a
 link checks membership in the named space. Closing the sheet returns
 to the space URL. The link carries no credentials or permission grants.
 
+### Images on tasks
+
+Paste, drop or pick images in a task sheet or while adding an item. They
+upload at once and appear as thumbnails that open at full size. A link to an
+image on the same canvas host is shown too. Any other link stays a link. See
+[LLP 0022](../llp/0022-task-images.decision.md).
+
 ### Choose tasks for an agent
 
 Opening a task from the graph selects it for agents and replaces the previous

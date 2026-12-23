@@ -6,7 +6,7 @@ import type { Proposal, TreeProposal } from '../core/proposal.js';
 type WorkspaceRequest = {
   action: 'workspace';
   spaceId: string;
-  verb: 'apply' | 'create-tree' | 'update-tree' | 'report' | 'list' | 'tree' | 'reviews' | 'pr-links' | 'npm-links' | 'reconcile' | 'link' | 'check' | 'stage-v1' | 'import-v1' | 'v1-history' | 'github' | 'workflow' | 'prefs' | 'round';
+  verb: 'apply' | 'create-tree' | 'update-tree' | 'report' | 'list' | 'tree' | 'reviews' | 'pr-links' | 'npm-links' | 'reconcile' | 'link' | 'check' | 'stage-v1' | 'import-v1' | 'v1-history' | 'github' | 'workflow' | 'prefs' | 'round' | 'images';
   argument?: string;
   dryRun?: true;
   expiresAt: number;
@@ -27,7 +27,7 @@ export function readGrants(file: string): Record<string, Grant> {
 
 // The grant for a correctly signed command, if `permits` accepts it.
 function verified(file: string | undefined, request: IncomingMessage, origin: string, command: unknown,
-  permits: (grant: Grant | undefined) => boolean): { keyId: string; grant: Grant } | undefined {
+  permits: (grant: Grant | undefined) => boolean, signed: unknown[] = ['ledger-planning-v1', origin, command]): { keyId: string; grant: Grant } | undefined {
   const keys = request.headersDistinct['x-ledger-key'];
   const signatures = request.headersDistinct['x-ledger-signature'];
   if (!file || keys?.length !== 1 || !/^[a-f0-9]{64}$/.test(keys[0]) ||
@@ -42,7 +42,7 @@ function verified(file: string | undefined, request: IncomingMessage, origin: st
     const key = createPublicKey(grant.publicKey);
     if (key.asymmetricKeyType !== 'ed25519' ||
         createHash('sha256').update(key.export({ type: 'spki', format: 'der' })).digest('hex') !== keys[0]) return;
-    const payload = Buffer.from(JSON.stringify(['ledger-planning-v1', origin, command]));
+    const payload = Buffer.from(JSON.stringify(signed));
     if (verify(null, payload, key, signature)) return { keyId: keys[0], grant };
   } catch {
     // Missing or unreadable grant files and malformed keys all deny the edit.
@@ -61,6 +61,24 @@ export function signedReport(file: string | undefined, request: IncomingMessage,
   return found && { keyId: found.keyId, sentAt: command.sentAt, report: command.report };
 }
 
+export type SignedImage = { action: 'add-image'; spaceId: string; taskId: string; operation: string;
+  caption?: string; sha256: string; size: number; expiresAt: number };
+
+// The body is streamed, so the signature covers its hash and length along with
+// the method and path. `at` is when the headers arrived: a long upload may
+// outlast its request, while a revoked grant still stops it.
+// @ref LLP 0022#agents [implements]
+export function signedImage(file: string | undefined, request: IncomingMessage, origin: string,
+  spaceId: string, taskId: string, command: unknown, at: number): SignedImage | undefined {
+  const c = command as SignedImage;
+  if (!c || c.action !== 'add-image' || c.spaceId !== spaceId || c.taskId !== taskId ||
+      Object.keys(c).some(key => !['action', 'spaceId', 'taskId', 'operation', 'caption', 'sha256', 'size', 'expiresAt'].includes(key)) ||
+      typeof c.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(c.sha256) || !Number.isSafeInteger(c.size) || c.size < 1 ||
+      !Number.isSafeInteger(c.expiresAt) || c.expiresAt <= at || c.expiresAt > at + 120_000) return;
+  return verified(file, request, origin, command, grant => grant?.access === 'all-spaces' && grant.spaceId === undefined,
+    ['ledger-image-v1', origin, request.method, request.url, command]) && c;
+}
+
 // Load inside the planning transaction, including on retries. The host can
 // replace the file atomically to revoke an installation without a restart.
 export function signedProposal(file: string | undefined, request: IncomingMessage, origin: string,
@@ -74,7 +92,7 @@ export function signedProposal(file: string | undefined, request: IncomingMessag
     if (!full && (command.action === 'workspace' || grant?.spaceId !== spaceId || (tree && grant.tree !== true))) return false;
     if (command.action === 'workspace') {
       const now = Date.now();
-      if (!['apply', 'create-tree', 'update-tree', 'report', 'list', 'tree', 'reviews', 'pr-links', 'npm-links', 'reconcile', 'link', 'check', 'stage-v1', 'import-v1', 'v1-history', 'github', 'workflow', 'prefs', 'round'].includes(command.verb) ||
+      if (!['apply', 'create-tree', 'update-tree', 'report', 'list', 'tree', 'reviews', 'pr-links', 'npm-links', 'reconcile', 'link', 'check', 'stage-v1', 'import-v1', 'v1-history', 'github', 'workflow', 'prefs', 'round', 'images'].includes(command.verb) ||
           (command.argument !== undefined && typeof command.argument !== 'string') ||
           (command.dryRun !== undefined && (command.dryRun !== true ||
             !['apply', 'report', 'create-tree', 'update-tree', 'import-v1', 'github'].includes(command.verb))) ||

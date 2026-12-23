@@ -1,0 +1,62 @@
+.task-images { padding: 0; min-width: 0; display: grid; gap: 8px; }
+.task-images ul { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(116px, 1fr)); gap: 10px; }
+.task-images li { display: flex; flex-direction: column; gap: 3px; min-width: 0; font-size: 12px; }
+.task-images li > small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-images .image-thumb {
+  position: relative; display: block; width: 100%; height: auto; aspect-ratio: 4 / 3; padding: 0; overflow: hidden;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--muted-bg);
+}
+.task-images button.image-thumb:hover { border-color: var(--accent); }
+.image-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.image-blank { display: grid; place-content: center; justify-items: center; gap: 4px; height: 100%; padding: 6px; text-align: center; white-space: normal; color: var(--muted); }
+.image-upload .image-thumb img { opacity: .55; }
+.image-upload progress { position: absolute; inset: auto 8px 8px; width: calc(100% - 16px); height: 5px; accent-color: var(--accent); }
+.task-images .image-drop {
+  position: absolute; top: 4px; right: 4px; min-width: 28px; min-height: 28px; padding: 0;
+  background: var(--surface); color: var(--text); box-shadow: var(--shadow);
+}
+.image-upload[data-status=failed] .image-thumb { border-color: var(--danger); }
+.image-failed { color: var(--danger); overflow-wrap: anywhere; }
+.image-failed button { color: var(--accent); }
+.task-images .image-removed {
+  aspect-ratio: 4 / 3; align-items: center; justify-content: center;
+  border: 1px dashed var(--border-strong); border-radius: 8px; color: var(--muted);
+}
+.image-removed button, .image-add button { color: var(--accent); }
+.image-add { display: flex; align-items: center; gap: 6px; }
+.image-add button { padding: 0 4px; font-size: 13px; }
+dialog[data-drop-images]::after {
+  content: 'Drop images to add them'; position: absolute; inset: 8px; z-index: 10; display: grid; place-items: center;
+  border: 2px dashed var(--accent); border-radius: 12px; font-size: 16px; font-weight: 600; pointer-events: none;
+  background: color-mix(in srgb, var(--surface) 88%, transparent); color: var(--accent);
+}
+
+dialog.image-viewer {
+  inset: 0; margin: 0; width: 100vw; max-width: none; height: 100dvh; max-height: none; border-radius: 0;
+  background: #101216; color: #e5e7eb; overflow: hidden; color-scheme: dark;
+}
+dialog.image-viewer[open] { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+.sheet .image-viewer header { min-height: 52px; margin: 0; padding: 0 12px; justify-content: flex-start; background: none; border-color: #30343e; }
+.image-viewer header small { margin-right: auto; padding-left: 6px; color: #a2abba; }
+.image-viewer header a { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 8px; color: #d8dee9; text-decoration: none; }
+.sheet .image-viewer header button { color: #d8dee9; }
+.sheet .image-viewer header button.danger { color: #ff9b94; }
+.image-viewer footer input::placeholder { color: #a2abba; }
+.image-viewer header a svg { transform: rotate(135deg); }
+.image-stage { position: relative; display: grid; place-items: center; min-height: 0; overflow: auto; padding: 12px 56px; }
+.image-stage > img { max-width: 100%; max-height: 100%; min-height: 0; object-fit: contain; cursor: zoom-in; background: #fff; }
+.image-stage[data-zoomed] { place-items: safe center; }
+.image-stage[data-zoomed] > img { max-width: none; max-height: none; cursor: zoom-out; }
+.image-stage .image-step { position: fixed; top: 50%; right: 8px; width: 44px; height: 44px; background: #181b21cc; color: #e5e7eb; }
+.image-stage .image-step:disabled { opacity: .25; }
+.image-stage .image-step[aria-label^=Previous] { right: auto; left: 8px; transform: rotate(180deg); }
+.image-viewer footer { padding: 10px 12px max(10px, env(safe-area-inset-bottom)); text-align: center; }
+.image-viewer footer input { width: min(640px, 100%); text-align: center; background: #181b21; }
+
+@media (max-width: 680px), (pointer: coarse) {
+  .task-images :is(.image-drop, .image-add button, .image-failed button, .image-removed button), .image-viewer header :is(a, button) { min-width: 44px; min-height: 44px; }
+  .image-viewer footer input { font-size: 16px; }
+  .image-add small { display: none; }
+  .image-stage { padding: 12px 0; }
+  .image-stage .image-step { top: auto; bottom: 76px; }
+}
