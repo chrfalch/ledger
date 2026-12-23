@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { run as plan } from '../client/cli.js';
+import { add as addAnything } from '../canvas/smoke-add.js';
 import { chromium } from 'playwright';
 import { openFixture } from './fixture.js';
 import { startFixtureServer } from './server.js';
@@ -88,12 +89,9 @@ try {
       await button('Close').click();
       await card.getByText(title).waitFor();
       await card.locator('.content').click();
-      await button('Add relationship').click();
-      await button('Add subtask').click();
+      await addAnything(page, rowTitle, 'Add subtask');
       const dialog = page.getByRole('dialog');
-      await dialog.getByLabel('Subtask title').fill(rowTitle);
-      await dialog.locator('.relation-editor').getByRole('button', { name: 'Save' }).click();
-      await ready();
+      await dialog.getByRole('checkbox', { name: rowTitle }).waitFor();
       await button('Close').click();
       await card.getByRole('checkbox', { name: rowTitle }).click();
       await card.getByText('1/1').waitFor();
@@ -209,10 +207,11 @@ try {
       await historyRegion.getByText('r2').waitFor();
       await historyRegion.getByText('Verify independent layouts for shared items').waitFor();
       assert.deepEqual(await historyRegion.locator('li .rev').allTextContents(), ['r2', 'r1']);
-      await button('Add link').click();
+      await addAnything(page, 'https://example.org/first', 'Add as a link');
+      await button('Edit link https://example.org/first').click();
       const draft = page.getByRole('textbox', { name: 'Link', exact: true });
       await draft.fill('https://example.org/draft');
-      const reference = `Space ID: release\nItem ID: shared-layout\nTitle: "${title}"\nItem revision: 2`;
+      const reference = `Space ID: release\nItem ID: shared-layout\nTitle: "${title}"\nItem revision: 3`;
       await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new URL(page.url()).origin });
       await button('More task actions').click();
       await button('Copy for T3').click();
@@ -246,15 +245,14 @@ try {
       const next = path.getPointAtLength(1);
       return Math.abs(next.x - start.x) > Math.abs(next.y - start.y) ? 'horizontal' : 'vertical';
     });
-    const choose = page.getByLabel('Choose a prerequisite');
     const remove = button(`Remove prerequisite ${title} (shared-layout)`);
     const pair = { taskId: 'keyboard', dependsOn: 'shared-layout' };
+    const anything = page.getByRole('combobox', { name: 'Add to this task' });
     async function add(id: string) {
-      await button('Add relationship').click();
-      await button('Add prerequisite').press('Enter');
-      await choose.fill(id);
-      await choose.press('Enter');
-      await ready();
+      await anything.fill(id);
+      await page.getByRole('option').filter({ hasText: 'Start after' }).first().waitFor();
+      await anything.press('Enter');
+      await page.locator('.add-jobs p:not([data-failed])').waitFor({ state: 'detached' });
     }
 
     await run(async store => {
@@ -337,8 +335,12 @@ try {
         }
       }
       await card.locator('.content').click();
-      await add('keyboard');
-      await page.getByRole('alert').getByText(/would create a cycle/).waitFor();
+      // The box says why before anything is sent.
+      await anything.fill('keyboard');
+      const refused = page.getByRole('option').filter({ hasText: 'Start after' }).first();
+      await refused.getByText('The two tasks would wait for each other').waitFor();
+      await refused.click({ force: true });
+      await anything.fill('');
       assert.equal(store.getDependency('shared-layout', 'keyboard'), undefined);
       await dependency.waitFor({ state: 'attached' });
       await button('Close').click();
@@ -379,9 +381,11 @@ try {
       assert.equal(folded.dependencyIds, undefined);
       assert.deepEqual(folded.dependencyRevisions, { 'shared-layout': 4 });
       await keyboard.locator('.content').click();
-      await button('Add relationship').click();
-      await button('Add prerequisite').click();
-      assert.doesNotMatch(await page.getByRole('listbox').innerText(), /Test on a smaller screen|Preview captured inbox|Add keyboard navigation/);
+      // Folded and unplaced tasks, and the task itself, are not offered.
+      for (const name of ['Test on a smaller screen', 'Preview captured inbox', 'Add keyboard navigation']) {
+        await anything.fill(name);
+        assert.equal(await page.getByRole('option').filter({ hasText: 'Start ' }).count(), 0);
+      }
       await button('Close').click();
       await card.getByTitle('Unfold').click();
       await dependency.waitFor({ state: 'attached' });
@@ -1001,7 +1005,8 @@ try {
       assert.equal(await page.locator('h1').textContent(), 'Vertical');
     });
     assert.equal(staleViews, 1);
-    assert.deepEqual(rejections, [400, 409]);
+    // A cycle is explained before it is sent. add-smoke covers the server's own refusal.
+    assert.deepEqual(rejections, [409]);
     assert.deepEqual(errors, []);
   } finally {
     await rm(directory, { recursive: true, force: true });

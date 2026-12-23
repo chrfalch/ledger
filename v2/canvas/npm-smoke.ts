@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { chromium } from 'playwright';
 import { PlanningStore } from '../core/planning.js';
 import { startFixtureServer } from '../server/server.js';
+import { add } from './smoke-add.js';
 
 const store = PlanningStore.memory();
 const spaceId = 'canvas', taskId = 'release';
@@ -25,12 +26,7 @@ try {
     const links = () => store.readNpmRequirements(spaceId, taskId);
 
     await page.goto(url + '/#canvas?task=release');
-    await button('Add relationship').click();
-    await button('Add npm release').click();
-    await sheet.getByRole('textbox', { name: 'Package name' }).fill('@team/pkg');
-    await sheet.getByRole('textbox', { name: 'Exact version' }).fill('1.2.3');
-    assert.equal(await requirement.inputValue(), 'delivery');
-    await button('Save release').click();
+    await add(page, '@team/pkg@1.2.3', 'Done when @team/pkg 1.2.3 is on npm');
     await release.waitFor();
     assert.equal(links()[0].kind, 'delivery');
     const entryComplete = () => store.readPrRequirements(spaceId,taskId).handoffs[0]?.localWorkComplete;
@@ -40,6 +36,7 @@ try {
     await waiting.waitFor();
 
     await button('Edit @team/pkg@1.2.3').click();
+    assert.equal(await requirement.inputValue(), 'delivery');
     await requirement.selectOption('tracking');
     await button('Save release').click();
     await waiting.waitFor({ state: 'detached' });

@@ -1,22 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { SpaceView } from '../core/planning.js';
 import type { IssueLink } from '../follow/issues.js';
-import { parseReference } from '../follow/reference.js';
 import { editGithub, loadIssues, Rejected, uuid, type GithubEdit } from './api';
 import { Icon } from './icons';
 import { IssueReference, issueState } from './IssueReference';
 
-function reference(text: string) {
-  const input = text.trim();
-  const url = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/issues\/([1-9]\d*)$/.exec(input);
-  if (!url && input.startsWith('https://')) return;
-  try {
-    const { repo, number } = parseReference(url ? url[1] + '#' + url[2] : input);
-    return repo + '#' + number;
-  } catch {
-    return;
-  }
-}
 const label = (link: IssueLink) => link.repo + '#' + link.number;
 const describe = (cause: unknown) => (cause instanceof Error ? cause.message : 'Request failed');
 
@@ -24,30 +12,25 @@ type Props = {
   view: SpaceView;
   task: string;
   disabled: boolean;
-  addRequest: number;
   refresh: () => Promise<void>;
 };
 
-export function TaskIssues({ view, task, disabled, addRequest, refresh }: Props) {
+export function TaskIssues({ view, task, disabled, refresh }: Props) {
   const space = view.space.id;
   const [links, setLinks] = useState<IssueLink[]>([]);
-  const [draft, setDraft] = useState<{ text: string; command?: GithubEdit; pending?: boolean }>();
+  const [draft, setDraft] = useState<{ text: string; command: GithubEdit; pending?: boolean }>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
-  const [loaded, setLoaded] = useState(false);
   const [loadError, setLoadError] = useState<string>();
   const [attempt, setAttempt] = useState(0);
-  const consumed = useRef(0);
   const signature = JSON.stringify(view.issueNodes?.filter((issue) => issue.taskIds.includes(task)) ?? []);
-  const needed = signature !== '[]' || !!addRequest || !!attempt || !!links.length;
+  const needed = signature !== '[]' || !!attempt || !!links.length;
   useEffect(() => {
     if (!needed) return;
-    setLoaded(false);
     const controller = new AbortController();
     loadIssues(space, task, controller.signal).then(
       (next) => {
         if (controller.signal.aborted) return;
-        setLoaded(true);
         setLinks(next);
         setLoadError(undefined);
       },
@@ -58,23 +41,17 @@ export function TaskIssues({ view, task, disabled, addRequest, refresh }: Props)
     return () => controller.abort();
   }, [space, task, attempt, signature, needed]);
 
-  useEffect(() => {
-    if (!addRequest || addRequest === consumed.current) return;
-    consumed.current = addRequest;
-    setDraft((previous) => previous ?? { text: '' });
-  }, [addRequest]);
-
   function close() {
     setDraft(undefined);
     setError(undefined);
-    requestAnimationFrame(() => document.getElementById('add-relationship')?.focus({ preventScroll: true }));
+    requestAnimationFrame(() => document.getElementById('add-anything')?.focus({ preventScroll: true }));
   }
 
   async function submit(command: GithubEdit) {
     if (busy || disabled) return;
     setBusy(true);
     setError(undefined);
-    const text = draft?.text || command.ref;
+    const text = command.ref;
     setDraft({ text, command });
     try {
       const result = await editGithub(space, task, command);
@@ -93,8 +70,7 @@ export function TaskIssues({ view, task, disabled, addRequest, refresh }: Props)
       setError(describe(cause));
       if (cause instanceof Rejected) {
         setAttempt((n) => n + 1);
-        if (command.action === 'link-issue') setDraft({ text });
-        else setDraft(undefined);
+        setDraft(undefined);
       }
     } finally {
       setBusy(false);
@@ -102,9 +78,6 @@ export function TaskIssues({ view, task, disabled, addRequest, refresh }: Props)
   }
 
   const active = links.filter((link) => !link.removed);
-  const ref = draft && reference(draft.text);
-  const existing = links.find((link) => label(link) === ref);
-  const adding = !draft?.command || draft.command.action === 'link-issue';
   if (!active.length && !draft && !error && !loadError) return null;
   return (
     <fieldset
@@ -112,23 +85,10 @@ export function TaskIssues({ view, task, disabled, addRequest, refresh }: Props)
       className="task-pulls"
       aria-label="Issues"
       disabled={disabled || busy}
-      data-unsaved-pr={!!draft?.text}
+      data-unsaved-pr={!!draft}
     >
       <div className="pull-line">
         <h3>Issues{active.length ? ' · ' + active.length : ''}</h3>
-        <button
-          type="button"
-          className="pull-add"
-          aria-label="Add issue"
-          disabled={!!draft}
-          onClick={() => {
-            setError(undefined);
-            setDraft({ text: '' });
-          }}
-        >
-          <Icon name="add" />
-          Add
-        </button>
       </div>
       {loadError && (
         <div className="pull-line" role="alert">
@@ -187,49 +147,24 @@ export function TaskIssues({ view, task, disabled, addRequest, refresh }: Props)
           }}
           onSubmit={(event) => {
             event.preventDefault();
-            if (draft.command) void submit(draft.command);
-            else if (ref)
-              void submit({ action: 'link-issue', ref, revision: existing?.revision ?? 0, operation: uuid() });
+            void submit(draft.command);
           }}
         >
-          {adding ? (
-            <>
-              <input
-                autoFocus
-                aria-label="GitHub issue"
-                placeholder="https://github.com/owner/repo/issues/123"
-                value={draft.text}
-                onChange={(event) => {
-                  setError(undefined);
-                  setDraft({ text: event.target.value });
-                }}
-              />
-              <small>Tracking only. Closing an issue never completes this task.</small>
-              {draft.text.trim() && !ref && <p role="alert">Enter a GitHub issue URL or owner/repo#number.</p>}
-              {existing && !existing.removed && !draft.command && <p role="alert">Issue already linked.</p>}
-            </>
-          ) : draft.command?.action === 'unlink-issue' ? (
+          {draft.command.action === 'unlink-issue' ? (
             <p>Stop tracking {draft.text} for this task in every space?</p>
           ) : (
             <p>Refresh {draft.text}</p>
           )}
           {draft.pending && <small role="status">Waiting for GitHub evidence. Retry to finish.</small>}
           <div className="pull-buttons">
-            <button type="button" autoFocus={!adding} className="secondary" onClick={close}>
+            <button type="button" autoFocus className="secondary" onClick={close}>
               Cancel
             </button>
             <button
               type="submit"
-              className={adding ? 'primary' : 'secondary'}
-              disabled={!draft.command && (!loaded || !ref || !!loadError || (!!existing && !existing.removed))}
+              className="secondary"
             >
-              {draft.pending || (error && draft.command)
-                ? 'Retry'
-                : adding
-                  ? 'Link issue'
-                  : draft.command?.action === 'unlink-issue'
-                    ? 'Confirm removal'
-                    : 'Refresh'}
+              {draft.pending || error ? 'Retry' : draft.command.action === 'unlink-issue' ? 'Confirm removal' : 'Refresh'}
             </button>
           </div>
         </form>

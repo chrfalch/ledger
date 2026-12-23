@@ -10,6 +10,7 @@ import type { Item } from '../core/planning.js';
 import type { FixtureCommand } from '../server/commands.js';
 import { load, Rejected, send } from './api';
 import { NewTask, type Created } from './NewTask';
+import { onAdded } from './addQueue';
 import { onTextSaved, textEdits } from './textEdits';
 import { UnsavedNotice } from './Unsaved';
 import { RemovalFade } from './RemovalFade';
@@ -79,6 +80,8 @@ function App() {
   const [gesturing, setGesturing] = useState(false);
   const [problem, setProblem] = useState<Problem>();
   const space = view?.space;
+  const currentSpace = useRef<string>(undefined);
+  currentSpace.current = space?.id;
   const entries = view?.entries ?? [];
   const bookmarks = entries.filter(entry => entry.placement.bookmarked);
   const ideas = entries.filter(entry => entry.item.kind === 'idea').length;
@@ -357,11 +360,22 @@ function App() {
   useEffect(() => onTextSaved(item => setData(current => current.view ? { ...current, view: { ...current.view,
     entries: current.view.entries.map(entry => entry.item.id === item.id && textOnly(entry.item, item) ? { ...entry, item } : entry) } } : current)), []);
 
+  // Shows what is on the server now without pausing the page or its forms.
+  const reads = useRef(0);
+  async function reload() {
+    const read = ++reads.current;
+    const next = await load(space?.id).catch(() => undefined);
+    if (read !== reads.current || !next?.view || next.view.space.id !== currentSpace.current) return;
+    textEdits.observe(next.view.entries.map(entry => entry.item));
+    setData(next);
+    return next.view;
+  }
+  useEffect(() => onAdded(job => { if (job.space === currentSpace.current) void reload(); }));
+
   async function created({ id, space: target, another, details }: Created) {
     if (another) {
       // The window stays open. The board fills in behind it.
-      const next = await load(space?.id).catch(() => undefined);
-      if (next?.view?.space.id === space?.id) setData(next!);
+      await reload();
     } else if (target === space?.id) await refresh(target, id, details ? id : undefined);
     else {
       setPanel(undefined);
@@ -402,8 +416,6 @@ function App() {
           setData(latest);
           const current = latest.view?.entries.find(e => e.item.id === selected?.item.id);
           if ((selected && !current) || (panel?.type === 'rename-space' && latest.view?.space.id !== space?.id)) setPanel(undefined);
-          if (panel?.type === 'row' && panel.rowId &&
-              current?.rows?.find(row => row.rowId === panel.rowId)?.promoted) setPanel(undefined);
           setProblem({ message: `${error.message}. Review the latest version before trying again.` });
         } catch (readError) {
           setProblem({ message: `${error.message}. Refresh failed. ${describe(readError)}`, retry: () => refresh(space?.id) });

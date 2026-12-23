@@ -11,9 +11,6 @@ import './relations.css';
 
 type Entry = SpaceView['entries'][number];
 type Props = {
-  addIssue: () => void;
-  addNpm: () => void;
-  addPull: () => void;
   entry: Entry;
   entries: Entry[];
   disabled: boolean;
@@ -66,11 +63,10 @@ export function Picker({ choices, disabled, choose, close, label = 'prerequisite
   </div>;
 }
 
-type Draft = { original?: InlineRow; title: string; link: string };
+type Draft = { original: InlineRow; title: string; link: string };
 
-function Subtasks({ entry, entries, disabled, save, visit, draft, edit, add }: Props & {
-  draft?: Draft; edit: (draft?: Draft) => void; add: React.RefObject<HTMLButtonElement | null>;
-}) {
+function Subtasks({ entry, entries, disabled, save, visit }: Props) {
+  const [draft, edit] = useState<Draft>();
   const [confirm, setConfirm] = useState(false);
 
   const origin = useRef<HTMLButtonElement | null>(null);
@@ -79,16 +75,16 @@ function Subtasks({ entry, entries, disabled, save, visit, draft, edit, add }: P
   const original = draft?.original;
   const current = rows.find(row => row.rowId === original?.rowId);
   const stale = original && original.revision !== current?.revision;
-  const dirty = draft && (draft.title !== (original?.title ?? '') || draft.link !== (original?.link ?? ''));
-  function begin(button: HTMLButtonElement, row?: InlineRow) {
+  const dirty = draft && (draft.title !== draft.original.title || draft.link !== (draft.original.link ?? ''));
+  function begin(button: HTMLButtonElement, row: InlineRow) {
     origin.current = button;
     setConfirm(false);
-    edit({ original: row, title: row?.title ?? '', link: row?.link ?? '' });
+    edit({ original: row, title: row.title, link: row.link ?? '' });
   }
   function close() {
     setConfirm(false);
     edit(undefined);
-    requestAnimationFrame(() => (origin.current?.isConnected ? origin.current : add.current)?.focus());
+    requestAnimationFrame(() => (origin.current?.isConnected ? origin.current : document.getElementById('add-anything'))?.focus());
   }
   async function submit(command: FixtureCommand) {
     if (!disabled && await save([command])) close();
@@ -99,10 +95,8 @@ function Subtasks({ entry, entries, disabled, save, visit, draft, edit, add }: P
     }} onSubmit={event => {
       event.preventDefault();
       if (!dirty || !draft.title.trim() || stale || confirm || disabled) return;
-      const fields = { operation: uuid(), parentId: entry.item.id, title: draft.title.trim(), link: draft.link.trim() || null };
-      void submit(original
-        ? { ...fields, action: 'edit-row', rowId: original.rowId, revision: original.revision }
-        : { ...fields, action: 'create-row', rowId: uuid(), revision: 0 });
+      const { rowId, revision } = draft.original;
+      void submit({ action: 'edit-row', operation: uuid(), parentId: entry.item.id, rowId, revision, title: draft.title.trim(), link: draft.link.trim() || null });
     }}>
     <input autoFocus required aria-label="Subtask title" placeholder="Subtask title" value={draft.title}
       onChange={e => edit({ ...draft, title: e.target.value })} />
@@ -162,22 +156,7 @@ function TaskLink({ other, visit }: {other: Entry; visit: Props['visit']}) {
 
 function TaskRelations(props: Props) {
   const { entry, entries, disabled, save, visit } = props;
-  const [draft, edit] = useState<Draft>();
-  const [adding, setAdding] = useState(false);
-  const [picking, pick] = useState(false);
   const [removed, setRemoved] = useState<{id:string; revision:number}>();
-  const trigger = useRef<HTMLButtonElement>(null);
-  const menu = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!adding) return;
-    const outside = (e: Event) => { if (!menu.current?.contains(e.target as Node)) setAdding(false); };
-    document.addEventListener('pointerdown', outside);
-    document.addEventListener('focusin', outside);
-    return () => {
-      document.removeEventListener('pointerdown', outside);
-      document.removeEventListener('focusin', outside);
-    };
-  }, [adding]);
   const visible = visibleTaskIds(entries);
   const others = entries.filter(e => e.item.id !== entry.item.id && visible.has(e.item.id));
   const active = (e: Entry) => entry.dependencyIds?.includes(e.item.id);
@@ -186,25 +165,16 @@ function TaskRelations(props: Props) {
   // Undo only the exact edge removal, never a subsequent edit by another agent.
   const undo = removed && entry.dependencyRevisions?.[removed.id] === removed.revision &&
     others.find(e => e.item.id === removed.id && !active(e));
-  function close() {
-    pick(false);
-    requestAnimationFrame(() => trigger.current?.focus());
-  }
   async function link(id: string) {
-    if (await save([prerequisite('add-dependency', entry, id)])) {
-      close();
-      setRemoved(undefined);
-    }
+    if (await save([prerequisite('add-dependency', entry, id)])) setRemoved(undefined);
   }
   return <fieldset id="task-dependencies" className="task-relations" disabled={disabled}>
-    <Subtasks {...props} draft={draft} edit={edit} add={trigger} />
+    <Subtasks {...props} />
     {visible.has(entry.item.id) && <>
-      {!!(waiting.length || picking || undo) && <div>
+      {!!(waiting.length || undo) && <div>
         <div className="relation-line">
           <h4>Waits for</h4>
         </div>
-        {picking && <Picker choices={others.filter(e => !active(e))} disabled={disabled} close={close}
-          choose={id => void link(id)} />}
         {waiting.map(other => <div className="relation-line" key={other.item.id}>
           <TaskLink other={other} visit={visit} />
           <button aria-label={`Remove prerequisite ${other.item.title} (${other.item.id})`} title="Remove prerequisite"
@@ -225,21 +195,6 @@ function TaskRelations(props: Props) {
         {blocks.map(other => <TaskLink key={other.item.id} other={other} visit={visit} />)}
       </div>}
     </>}
-    <div className="relation-menu" ref={menu} onKeyDown={e => {
-      if (adding && e.key === 'Escape') { e.preventDefault(); setAdding(false); trigger.current?.focus(); }
-    }}>
-      <button id="add-relationship" ref={trigger} className="relation-add" aria-expanded={adding}
-        onClick={() => setAdding(!adding)}><Icon name="add" />Add relationship</button>
-      {adding && <div role="group" aria-label="Add relationship">
-        <button disabled={!!draft} onClick={() => {
-          setAdding(false); edit({ title:'', link:'' });
-        }}>Add subtask</button>
-        <button disabled={picking} onClick={() => { setAdding(false); pick(true); }}>Add prerequisite</button>
-        <button onClick={() => { setAdding(false); props.addPull(); }}>Add pull request</button>
-        <button onClick={() => { setAdding(false); props.addNpm(); }}>Add npm release</button>
-        <button onClick={() => { setAdding(false); props.addIssue(); }}>Add issue</button>
-      </div>}
-    </div>
   </fieldset>;
 }
 

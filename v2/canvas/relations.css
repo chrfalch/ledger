@@ -26,8 +26,3 @@
   .task-relations button, .task-relations .relation-line > a, .task-relations .relation-check { min-width: 44px; min-height: 44px; }
   .task-relations input { font-size: 16px; }
 }
-.relation-menu > button { padding-inline: 4px; }
-.relation-menu > div {
-  display: flex; flex-wrap: wrap; gap: 4px; width: fit-content; padding: 4px;
-  border: 1px solid var(--border); border-radius: 8px; background: var(--surface);
-}

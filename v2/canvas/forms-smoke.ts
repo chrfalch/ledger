@@ -221,10 +221,14 @@ async function newTask() {
   await button('Just follow it').click();
   await button('Add task').click();
   await page.getByRole('heading', { name: 'Follow the shed plans' }).waitFor();
-  await page.getByText('Waiting for GitHub before linking garden #12…').waitFor();
+  await page.getByText('Waiting for GitHub before adding garden #12…').waitFor();
+  await page.clock.install();
+  const asked = page.waitForResponse(response => response.url().endsWith('/github'));
   await page.reload();
   await page.getByText(/garden #12…/).waitFor();
+  await (await asked).finished();
   observe(12);
+  await page.clock.fastForward(16_000);
   await until(() => store.readPrRequirements('s', titled('Follow the shed plans')[0].item.id).links[0]?.kind === 'tracking', 'it is linked later');
 
 }
@@ -237,7 +241,7 @@ async function editing() {
   assert.equal(await field('context').getByRole('link').getAttribute('href'), 'https://example.org/sketches');
   await page.evaluate(() => document.addEventListener('click', event => event.preventDefault(), { once: true, capture: true }));
   await field('context').getByRole('link').click();
-  assert.equal(await page.locator('[data-in-place]').count(), 0);
+  assert.equal(await page.locator('.field[data-editing]').count(), 0);
   // Tab moves between fields, Enter starts, Escape finishes and saves.
   await button('Edit goal').focus();
   await page.keyboard.press('Tab');
@@ -438,8 +442,12 @@ async function onPhone() {
   await until(() => get('beds').description?.context.includes('Bring string.'), 'phone text');
   await phone.locator('.field[data-field=goal]').tap();
   await bar.getByRole('button', { name: 'Link' }).tap();
-  await phone.getByRole('textbox', { name: 'Link', exact: true }).fill('https://example.org/string');
-  await tap('Save');
+  const box = phone.getByRole('combobox', { name: 'Add to this task' });
+  await phone.waitForFunction(() => document.activeElement?.getAttribute('role') === 'combobox');
+  assert.equal(await large(box), true);
+  await box.fill('https://example.org/string');
+  await phone.getByRole('option', { name: /Add as a link/ }).tap();
+  await phone.locator('.add-sheet').waitFor({ state: 'detached' });
   await until(() => get('beds').description?.links.includes('https://example.org/string'), 'phone link');
 
   // The new-task sheet asks for a title and shows the rest on demand.

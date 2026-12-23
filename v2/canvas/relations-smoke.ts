@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
 import { PlanningStore } from '../core/planning.js';
 import { applyFixtureCommand } from '../server/commands.js';
+import { add } from './smoke-add.js';
 
 const store = PlanningStore.memory();
 const spaceId = 'sample';
@@ -43,23 +44,25 @@ try {
   const section = page.locator('.task-relations');
   const button = (name: string) => section.getByRole('button', { name, exact: true });
   const title = section.getByLabel('Subtask title');
-  const search = section.getByRole('combobox');
+  const search = page.getByRole('combobox', { name: 'Add to this task' });
+  const options = page.getByRole('listbox', { name: 'What to add' }).getByRole('option');
+  const trigger = page.locator('.add-open');
   const rows = () => store.view(spaceId)!.entries.find(e => e.item.id === 'plan')!.rows ?? [];
   await section.getByText('Blocks', { exact: true }).waitFor();
   await section.getByRole('button', { name: /^publish/ }).waitFor();
   await page.getByText(/7 of 10 starts used/).waitFor();
-  await button('Add relationship').click();
-  await button('Add prerequisite').click();
+  await trigger.click();
   await search.fill('does-not-exist');
-  await section.getByText('No matching visible tasks in this space.').waitFor();
+  assert.deepEqual(await options.locator('strong').allTextContents(), ['Add subtask “does-not-exist”']);
   await search.fill('prepare');
-  assert.equal(await section.getByRole('option').count(), 2);
+  // Two tasks share a name. Their IDs tell them apart.
+  assert.deepEqual(await options.filter({ hasText: 'Start after “prepare”' }).locator('small').allTextContents().then(ids => ids.sort()), ['package · Planned', 'prepare · Planned']);
   await search.press('ArrowDown');
-  assert.equal(await search.getAttribute('aria-activedescendant'), await section.getByRole('option').nth(1).getAttribute('id'));
+  assert.equal(await search.getAttribute('aria-activedescendant'), await options.nth(1).getAttribute('id'));
   await search.press('Escape');
-  await search.waitFor({ state: 'hidden' });
-  await button('Add relationship').click();
-  await button('Add prerequisite').click();
+  await search.waitFor({ state: 'detached' });
+  await trigger.and(page.locator(':focus')).waitFor();
+  await trigger.click();
   await search.fill('package');
   await search.press('Enter');
   const remove = button('Remove prerequisite prepare (package)');
@@ -71,8 +74,8 @@ try {
   await remove.waitFor();
   assert.deepEqual(store.getDependency('plan','package'), { taskId: 'plan', dependsOn: 'package', revision: 3 });
 
-  await button('Add relationship').click();
-  await button('Add subtask').click();
+  await add(page, 'Write the tests', 'Add subtask');
+  await button('Edit subtask Write the tests').click();
   await title.fill('Write tests');
   page.once('dialog', dialog => void dialog.dismiss());
   await section.getByRole('button', { name: /^publish/ }).click();
@@ -100,10 +103,7 @@ try {
   await title.waitFor({ state: 'hidden' });
   assert.deepEqual(rows(), []);
 
-  await button('Add relationship').click();
-  await button('Add subtask').click();
-  await title.fill('Child');
-  await title.press('Enter');
+  await add(page, 'Child', 'Add subtask');
   await button('Edit subtask Child').click();
   await button('Promote Child to child task').click();
   const child = section.getByRole('button', { name: /^Child/ });

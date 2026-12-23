@@ -52,10 +52,10 @@ dialog.new-task {
 .new-task footer kbd { margin-left: auto; color: var(--muted); }
 .new-hint { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; min-height: 32px; padding: 0 22px 8px; font-size: 12px; }
 .new-hint button { font-size: 12px; min-height: 24px; }
-.pull-jobs { display: grid; gap: 4px; font-size: 13px; }
-.pull-jobs p { display: flex; align-items: center; gap: 4px; }
-.pull-jobs p[data-failed] span { color: var(--danger); }
-.pull-jobs p > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.add-jobs { display: grid; gap: 4px; font-size: 13px; }
+.add-jobs p { display: flex; align-items: center; gap: 4px; }
+.add-jobs p[data-failed] span { color: var(--danger); }
+.add-jobs p > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .unsaved-notice { max-width: calc(100% - 24px); }
 .unsaved-notice > span { overflow: hidden; text-overflow: ellipsis; }
 

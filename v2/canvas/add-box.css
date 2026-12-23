@@ -1,0 +1,40 @@
+.task-add { display: grid; gap: 6px; padding: 0; }
+.add-box, .add-open { border: 1px solid var(--border-strong); border-radius: 11px; background: var(--surface); }
+.add-box { overflow: hidden; }
+.add-box:focus-within { border-color: var(--accent); }
+.add-line { display: flex; align-items: center; gap: 12px; padding: 0 14px; }
+.add-line > svg, .add-open > svg { flex: none; color: var(--muted); }
+.sheet .add-line input { flex: 1; min-width: 0; min-height: 40px; padding: 0; border: 0; outline: none; background: none; font-size: 14px; }
+.add-line input::placeholder { color: var(--muted); opacity: 1; }
+.add-box [role=listbox] { border-top: 1px solid var(--border); }
+.add-box [role=option] {
+  display: flex; align-items: center; justify-content: flex-start; gap: 12px; width: 100%; min-height: 40px; padding: 8px 14px; border-radius: 0;
+  background: none; color: var(--text); text-align: left; white-space: normal;
+}
+.add-box [role=option][aria-selected=true] { background: light-dark(#eceefb, #262b3a); }
+.add-box [role=option] > :first-child { flex: none; width: 16px; color: var(--muted); }
+.add-box [role=option]:is([data-icon=task], [data-icon=issue]) > svg { color: var(--teal); }
+.add-box [role=option][data-icon=image] > svg { color: var(--violet); }
+.add-box [role=option] > span:not(:first-child) { flex: 1; display: grid; gap: 1px; min-width: 0; overflow-wrap: anywhere; }
+.add-box [role=option] strong { font-size: 14px; font-weight: 600; }
+.add-box [role=option] small { color: var(--muted); font-size: 12.5px; }
+.add-box [role=option][data-icon=more] strong { color: var(--accent); }
+.add-box [role=option][aria-disabled=true] { cursor: default; }
+.add-box [role=option][aria-disabled=true] :is(strong, > svg) { color: var(--muted); }
+.add-box kbd { flex: none; padding: 1px 6px; border: 1px solid var(--border-strong); border-radius: 5px; color: var(--muted); font: 11px/1.4 system-ui; }
+.sheet .add-open { justify-content: flex-start; gap: 12px; width: 100%; min-height: 48px; padding: 0 14px; color: var(--muted); font-size: 15px; font-weight: 400; }
+.add-open { -webkit-tap-highlight-color: transparent; }
+.add-open[data-typed] { color: var(--text); }
+.add-open span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+dialog.add-sheet { inset: 0; margin: 0; width: 100%; max-width: none; height: 100dvh; max-height: none; padding: 0 0 var(--keyboard, 0); border: 0; border-radius: 0; }
+dialog.add-sheet[open] { display: flex; flex-direction: column; }
+.add-sheet .add-box { flex: 0 1 auto; display: flex; flex-direction: column; min-height: 0; border: 0; border-radius: 0; }
+.add-sheet .add-line { flex: none; padding: env(safe-area-inset-top) 6px 0 18px; border-bottom: 1px solid var(--border); }
+.add-sheet .add-line input { min-height: 56px; font-size: 16px; }
+.add-sheet .add-line button { min-width: 44px; min-height: 44px; }
+.add-sheet [role=listbox] { flex: 0 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; border: 0; }
+.add-sheet .add-box [role=option] { min-height: 52px; padding-inline: 18px; }
+.add-sheet .add-box [role=option] strong { font-size: 15px; }
+.add-sheet > :is(.add-jobs, .add-said) { flex: none; margin: 0; padding: 10px 18px; color: var(--muted); font-size: 13px; }
+@media (max-width: 680px) { .add-jobs button { min-width: 44px; min-height: 44px; } }

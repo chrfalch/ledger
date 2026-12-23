@@ -8,6 +8,7 @@ import { chromium } from 'playwright';
 import { FollowStore, type Observation } from '../follow/store.js';
 import { openFixture } from '../server/fixture.js';
 import { startFixtureServer } from '../server/server.js';
+import { add } from './smoke-add.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'task-pulls-'));
 const store = openFixture(dir);
@@ -40,6 +41,7 @@ const browser = await chromium.launch();
 try {
   const page = await browser.newPage();
   page.setDefaultTimeout(5000);
+  await page.clock.install();
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
   const pulls = page.locator('#task-pulls');
@@ -62,7 +64,7 @@ try {
   await page.route(requests, route => route.abort());
   await open(taskId);
   await alert(/Could not load PR requirements/).waitFor();
-  assert.equal(await button('Add pull request').isDisabled(), true);
+  assert.equal(await pulls.locator('.pull-row').count(), 0);
   await page.unroute(requests);
   await button('Retry').click();
   await alert(/Could not load/).waitFor({ state: 'detached' });
@@ -73,7 +75,7 @@ try {
   assert.equal(await pulls.locator('.pull-row').count(), 0);
   assert.equal(await unsaved(), 0);
 
-  // A new PR waits for the host. The observed target requires explicit confirmation.
+  // A new PR waits for the host. The row names the branch that GitHub reported.
   const host = '**/api/spaces/canvas/items/shared-layout/github';
   const attempts: Record<string, unknown>[] = [];
   await page.route(host, route => {
@@ -81,23 +83,14 @@ try {
     attempts.push(command);
     return route.continue();
   });
-  await button('Add pull request').click();
-  const input = pulls.getByRole('textbox', { name: 'Pull request', exact: true });
-  const submit = button('Link PR');
-  await input.fill('nope');
-  await alert(/Enter a GitHub pull request URL/).waitFor();
-  assert.equal(await submit.isDisabled(), true);
-  assert.equal(await unsaved(), 1);
-  await input.fill(url(11));
-  await submit.click();
-  await pulls.locator('button:enabled').filter({ hasText: 'Retry' }).waitFor();
+  const jobs = page.locator('.add-jobs p');
+  await add(page, url(11), 'is merged');
+  await jobs.getByText('Waiting for GitHub before adding project #11').waitFor();
   const acquired = { ref: { ...nine, number: 11 }, observation: { ...follow.get(nine)!.observation, base: 'release' } };
   db.prepare('UPDATE pr_lookups SET result=? WHERE number=11').run(JSON.stringify(acquired));
-  await button('Retry').click();
-  await pulls.getByText(/Confirm delivery to/).waitFor();
+  await page.clock.fastForward(16_000);
+  await row(11).getByText('Into release', { exact: true }).waitFor();
   assert.deepEqual(attempts[1], attempts[0]);
-  await button('Confirm delivery').click();
-  await row(11).getByText('Waiting for review').waitFor();
   assert.equal(stored(11)?.base, 'release');
   assert.deepEqual(attempts[2], { ...attempts[0], base: 'release' });
   await page.unroute(host);
@@ -106,21 +99,17 @@ try {
   await row(11).waitFor({ state: 'detached' });
 
   // An unconfirmed write is replayed with its original operation.
-  await button('Add pull request').click();
-  await button('Use team/project#10').click();
-  assert.equal(await input.inputValue(), url(10));
   observe(ten);
-  await pulls.getByRole('combobox', { name: 'Requirement', exact: true }).selectOption('tracking');
   const operations: string[] = [];
   await page.route(requests, route => {
     if (route.request().method() !== 'POST') return route.continue();
     operations.push(route.request().postDataJSON().operation);
     return operations.length === 1 ? route.abort() : route.continue();
   });
-  await submit.click();
-  await alert(/Not confirmed/).waitFor();
+  await add(page, url(10), 'Just follow');
+  await jobs.getByText(/Not confirmed/).waitFor();
   assert.equal(stored(10), undefined);
-  await submit.click();
+  await jobs.getByRole('button', { name: 'Retry' }).click();
   await row(10).getByText('Tracking only').waitFor();
   await page.unroute(requests);
   assert.equal(operations.length, 2);
@@ -130,10 +119,7 @@ try {
   assert.equal(await unsaved(), 0);
 
   // A passive mention converts to a delivery requirement, merge by default.
-  await button('Add pull request').click();
-  await button('Use team/project#9').click();
-  await submit.click();
-  await button('Confirm delivery').click();
+  await add(page, url(9), 'is merged');
   await row(9).getByText('Waiting for review').waitFor();
   await row(9).getByText('CI · passed').waitFor();
   await row(9).getByText('Ready for review').waitFor();
@@ -194,14 +180,11 @@ try {
   assert.equal(await unsaved(), 0);
 
   // A removed link is reattached from its tombstone revision.
-  await button('Add pull request').click();
-  await button('Use team/project#9').click();
-  await submit.click();
-  await button('Confirm delivery').click();
+  await add(page, url(9), 'is merged');
   await row(9).getByText('Waiting for review').waitFor();
   assert.deepEqual([stored(9)?.condition, stored(9)?.removed, stored(9)?.revision], ['merge', false, 4]);
 
-  // An empty task can receive an add request before the initial link read completes.
+  // An empty task takes a pull request before the initial link read completes.
   await page.setViewportSize({ width: 390, height: 820 });
   let release!: () => void;
   const pending = new Promise<void>(resolve => { release = resolve; });
@@ -211,34 +194,28 @@ try {
   });
   await page.goto('about:blank');
   await page.goto(origin + '/#canvas?task=keyboard');
-  const add = page.getByRole('button', { name: 'Add relationship', exact: true });
-  await add.click();
-  await page.getByRole('button', { name: 'Add pull request', exact: true }).click();
+  await add(page, url(9), 'Just follow');
+  await jobs.getByText('Adding project #9…').waitFor();
   assert.equal(await pulls.count(), 0);
   release();
-  await pulls.getByRole('textbox', { name: 'Pull request' }).waitFor();
-  await button('Cancel').click();
+  await row(9).getByText('Tracking only').waitFor();
+  await button('Remove team/project#9').click();
+  await button('Confirm removal').click();
   await pulls.waitFor({ state: 'detached' });
 
   // The fixture substitutes provider observations, leaving the host, SQLite
   // operation binding, sheet and graph refresh on the production paths.
   const taskBefore = store.get('keyboard');
-  await add.click();
-  await page.getByRole('button', { name: 'Add issue', exact: true }).click();
   const issues = page.locator('#task-issues');
   const issueButton = (name: string) => issues.getByRole('button', { name, exact: true });
-  const field = issues.getByRole('textbox');
-  await field.fill(url(12));
-  assert.equal(await issueButton('Link issue').isDisabled(), true);
-  await field.fill('https://github.com/team/project/issues/12');
-  await issueButton('Link issue').click();
-  await issues.getByText(/Waiting for GitHub/).waitFor();
+  await add(page, 'https://github.com/team/project/issues/12', 'Follow issue #12');
+  await jobs.getByText('Waiting for GitHub before adding issue team/project#12').waitFor();
   const observeIssue = (state: string, reason?: string) => db.prepare(
     'UPDATE issue_sources SET repoId=?, snapshot=?, generation=generation+1 WHERE number=12'
   ).run(nine.repoId, JSON.stringify({ title: 'Layout issue', state, reason, labels: ['ui'], assignees: [],
     at: Date.now(), comments: 'none' }));
   observeIssue('open');
-  await issueButton('Retry').click();
+  await page.clock.fastForward(16_000);
   await issues.getByText('Open · Tracking only').waitFor();
   await page.locator('.issue-node').waitFor({ state: 'attached' });
   await issueButton('Refresh issue team/project#12').click();
@@ -255,7 +232,9 @@ try {
   // Ideas show passive references only.
   await open(ideaId);
   await mention(9).waitFor();
-  assert.equal(await button('Add pull request').count(), 0);
+  await page.locator('.add-open').click();
+  await page.getByRole('combobox', { name: 'Add to this task' }).fill(url(9));
+  assert.deepEqual(await page.getByRole('option').locator('strong').allTextContents(), ['Add as a link']);
   assert.equal(await pulls.locator('.pull-row').count(), 0);
   assert.deepEqual(errors, []);
 } finally {
