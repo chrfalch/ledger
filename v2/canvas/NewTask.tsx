@@ -242,7 +242,7 @@ export function NewTask({ spaces, view, parent, kind, created, close }: {
       <select value={space.id} disabled={locked} onChange={event => { pick(undefined); edit({ space: event.target.value, parent: undefined, after: [] }); }}>
         {spaceChoices(spaces).map(choice => <option key={choice.space.id} value={choice.space.id}>{choice.label}</option>)}
       </select></label>
-    {draft.parent ? <><span>under</span>{token(draft.parent, () => edit({ parent: undefined }), 'Not under')}</> :
+    {draft.parent ? <span className="new-under"><span>under</span>{token(draft.parent, () => edit({ parent: undefined }), 'Not under')}</span> :
       kind === 'task' && <button type="button" className="link" disabled={locked} onClick={() => pick('parent')}>Under a task…</button>}
   </div>;
 
