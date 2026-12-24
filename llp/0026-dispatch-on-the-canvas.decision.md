@@ -3,7 +3,7 @@
 **Type:** Decision
 **Status:** Draft
 **Date:** 2026-12-24
-**Related:** LLP 0014, LLP 0020, LLP 0023
+**Related:** LLP 0014, LLP 0023
 
 ## Decision
 
@@ -13,9 +13,11 @@ canvas shows them: where Start appears, the words in the lead box, the
 inbox and Activity, the Start sheet's layout, Machines and **Run &
 details**.
 
-The canvas only reads what LLP 0023 records, except for the operator's own
-answers, which it sends as the events LLP 0023 names. Every label here can
-change without changing LLP 0023.
+The canvas reads what LLP 0023 records. It writes only through LLP 0023's
+requests: opening the Start sheet, which makes a prompt revision and an
+operator request; pressing Start; the operator's answers, sent as the
+events LLP 0023 names; and [copy events](#copy-events). Every label here
+can change without changing LLP 0023.
 
 ### What this amends
 
@@ -29,6 +31,9 @@ change without changing LLP 0023.
 - [LLP 0014](0014-actionable-attention.decision.md#operator-inbox) shows
   each task once in the inbox. A task with several reasons keeps that rule.
   See [The inbox](#the-inbox).
+- Activity finds new entries and pages by each event's `at` today
+  (`v2/canvas/Activity.tsx`, `v2/server/activity.ts`). This moves both to
+  the time the host recorded the event. See [Activity](#activity).
 
 ## The base lead
 
@@ -37,10 +42,16 @@ The lead box computes a task's lead without any attempt first. That is the
 for a lead's state, such as "can start now" on a parent, reads the base
 lead, so an attempt on a subtask never changes its parent's wording.
 
-A task's base lead has the state `ready`, `new` or `unreported` exactly
-when LLP 0023 calls it [startable](0023-dispatched-actions.decision.md#which-tasks-get-start),
-apart from the attempt rules. The lead code and the host's check share one
-function, so the two cannot disagree.
+The lead code calls LLP 0023's `startable()` from `v2/core`, the same
+function as the host's check, so the two cannot disagree about Start.
+Every visible [startable](0023-dispatched-actions.decision.md#which-tasks-get-start)
+task has the base lead `ready`, `new` or `unreported`. A step of a workflow
+run can also have such a lead, for example "You approved it", and shows no
+Start, because `startable()` says no.
+
+A startable task inside a folded card keeps its folded lead, which has no
+Start button. It still offers Start in More task actions and in its inbox
+row.
 
 ## Where Start appears
 
@@ -54,8 +65,8 @@ opens the Start sheet, and only the Start button on that sheet dispatches.
   every task that gets Start, including `unreported` ones.
 - **A "Ready to start" row in the inbox**, next to "Copy for agent", only
   when that task gets Start. Ready rows also exist for some run steps, for
-  parents and for tasks inside a folded card, and those get no Start. On a
-  phone the button says "Start", as "Copy" does there.
+  parents and for Waiting tasks, and those get no Start. On a phone the
+  button says "Start", as "Copy" does there.
 
 From the inbox, Start… opens the task panel with the sheet over it.
 Cancelling the sheet closes both and returns focus to the row. After a
@@ -79,6 +90,7 @@ One row applies at a time, from the attempt's state in LLP 0023.
 |---|---|---|---|
 | `dispatched` | Starting on *machine* (working) | none | *You* asked *machine* to start an agent with *adapter*, in *mode* |
 | `claimed` | *machine* is starting the agent (working) | none | *machine* picked up the start |
+| `claimed`, the agent reported | The agent reported. Waiting for *machine* to confirm the start (working) | none | *agent* reported with this start's marker |
 | `delivered`, no arrival | Waiting for the agent's first report (waiting) | Open thread, if the receipt has a link | *machine* started the agent, with the thread or session as a second line |
 | arrived | the agent's own reports | as for its reports | see [Activity](#activity) |
 | `unknown` | Did the agent start? (needs) | **Started or not…**, which opens the attempt | Ledger could not tell whether the agent started |
@@ -105,8 +117,9 @@ since the attempt row covers that lead.
 
 ### Flags
 
-A flag can apply on top of any state, including arrived and superseded. It
-shows in the lead and the inbox whatever the state is.
+A flag that has begun stays on through arrival and superseding until it
+ends, as LLP 0023 says. It shows in the lead and the inbox whatever the
+state is.
 
 | Flag | Lead (tone) | Lead button | Inbox text | Activity sentence |
 |---|---|---|---|---|
@@ -121,12 +134,12 @@ agent reported. Confirm it started" when there is a candidate.
 
 | Event | Activity sentence | Lead afterwards |
 |---|---|---|
-| answered Started | *You* said the agent started, with the thread or session | the `delivered` row, or arrived if there was a candidate |
-| answered Not started | *You* said the agent did not start | the `failed` row |
-| accepted mode | *You* accepted the agent's mode | the state row |
-| kept result | *You* kept the result from *time* | the kept result's state row |
-| no arrival done | *You* marked the missing report as done | the state row |
-| no arrival undone | none. The done entry is removed. | the no arrival flag |
+| `answered started` | *You* said the agent started, with the thread or session | the `delivered` row, or arrived if there was a candidate |
+| `answered not started` | *You* said the agent did not start | the `failed` row |
+| `accepted mode` | *You* accepted the agent's mode | the state row |
+| `kept result` | *You* kept the result from *time* | the row of the state that `kept result` sets in LLP 0023 |
+| `no arrival done` | *You* marked the missing report as done | the state row |
+| `no arrival undone` | none. The done entry is removed. | the no arrival flag |
 
 ### Order in the lead box
 
@@ -141,7 +154,7 @@ agent reported. Confirm it started" when there is a candidate.
 - A task inside a folded one shows its needs rows after a pending approval,
   and hides its other rows. **Needs me** marks the folded card.
 
-A dismissed action changes nothing in the lead box.
+A dismissed or lapsed action changes nothing in the lead box.
 
 ## The inbox
 
@@ -155,13 +168,15 @@ Each attempt row has:
 - `why`: the inbox text above;
 - `by`: the machine, shown as "*machine* · *age*", without "asked";
 - `at`: when the reason began, from LLP 0023's event stamp;
-- `link`: the thread link when the receipt has one;
+- `thread`: the receipt's link, when it has one. The existing `link` field
+  in `ledger inbox` stays the task's canvas link;
 - `attempt`: the action ID, the attempt number and the reason.
 
-The inbox sends the operator's answers as new inbox actions: `accept-mode`,
-`keep-result`, `attempt-done` and `undo-attempt-done`, each with the
-`attempt` key. The host records them as the LLP 0023 events. Answering
-`unknown` opens the attempt in the task panel, since it needs a choice.
+The inbox sends the answers that need no choice as new inbox actions named
+after their LLP 0023 events: `accepted-mode`, `no-arrival-done` and
+`no-arrival-undone`, each with the `attempt` key. Answering `unknown` and
+keeping a result both need a choice, so their rows open the attempt in the
+task panel instead.
 
 ## The Start sheet
 
@@ -184,13 +199,29 @@ The **Activity** panel in the top bar adds the sentences above to its
 - An entry that needs the operator is marked `needs` while its reason is
   open and `plain` after it ends, as agent requests are.
 - A failure is marked `bad`, an arrival `good` and the rest `plain`.
-- The time of each entry is the event's stamp. **Show new activity** finds
-  new entries by when the host recorded them, so an event stamped at a past
-  deadline still shows as new.
+- The time shown on each entry is the event's `at`.
+- The feed pages by `recordedAt`, and **Show new activity** finds new
+  entries by `recordedAt` too. An event whose `at` is a past deadline is
+  still on the first page and still shows as new. Other events get
+  `recordedAt` equal to their time, so their order does not change.
 
 The feed reads attempt events only. It never records anything. The **Raw
 log** has the same events with exact times. Reading either one marks
 nothing as seen. The task panel's own Activity section is unchanged.
+
+## Copy events
+
+The canvas records a copy event, with the task and the control, for each
+control that copies a task reference. LLP 0023 warns about these on the
+Start sheet. The controls are:
+
+- "Copy for agent" in the inbox;
+- "Copy for T3" in More task actions of the task panel;
+- "Copy for agent" in search, and its ⌘C shortcut.
+
+When the clipboard fails, each of these shows the reference in a text box
+instead. The event is recorded when that box is shown, since focusing it
+selects the text.
 
 ## Machines and Run & details
 
@@ -211,8 +242,11 @@ receipt and its events.
     Start, including a task whose signal was dismissed and one with no
     signal;
   - only `ready` and `new` leads show Start… as their button;
-  - a ready inbox row for a run step, a parent or a folded task has no
+  - a ready inbox row for a run step, a parent or a Waiting task has no
     Start;
+  - a run step with a `ready` lead shows no Start;
+  - a startable task inside a folded card offers Start in More task actions
+    and in its inbox row, and its folded lead has no Start button;
   - a task whose lead has another button offers Start in More task actions.
 - **Lead box:**
   - pressing Start… opens the sheet and dispatches nothing;
@@ -229,6 +263,8 @@ receipt and its events.
     "and *n* more" when it has others;
   - each answer action records its LLP 0023 event, and undo removes the
     done event;
+  - `unknown` and conflicting rows open the attempt instead of answering;
+  - `ledger inbox` gives `thread` and keeps `link` as the task link;
   - Start… on a ready row opens the sheet over the task, says "Start" on a
     phone, and returns focus to the row on cancel.
 - **Activity:**
@@ -237,6 +273,8 @@ receipt and its events.
     request's entry and mark alone;
   - an event stamped at a past deadline shows under Show new activity;
   - the feed writes nothing, and the raw log has the same events.
+- **Copy events:** each listed control, and its fallback text box, records
+  one event that the Start sheet warns about.
 - **Start sheet:** it works at 680 px wide with the same order.
 - **Machines:** it shows the dispatcher facts, and a machine without a
   dispatcher says so.

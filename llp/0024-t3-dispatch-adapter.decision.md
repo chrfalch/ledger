@@ -80,8 +80,8 @@ until a probe finds one, the lookup is read-only and uses the marker:
 A thread that has the marker only in a later message is recorded as
 evidence, never as the receipt. This matches on prompt text, so it weakens
 the W1a requirement for correlation independent of prompt text. LLP 0023's
-table lists that requirement as met by each adapter's own LLP, and this LLP
-says it is weakened here. If a probe finds a read that returns the
+table says each adapter's LLP states whether it meets that requirement.
+This LLP states that it does not, so it weakens it. If a probe finds a read that returns the
 `clientRequestId`, the lookup uses that instead and the weakening goes.
 
 ### Runtime mode
