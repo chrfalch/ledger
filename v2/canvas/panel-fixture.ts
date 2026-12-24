@@ -42,12 +42,12 @@ export function panelFixture(dir: string) {
   };
 
   task('needs', 'Pick the colours of the season view', 'Make each season easy to recognise.', 'One set of colours is chosen and used everywhere.');
-  observe(11, 'Add three sets of season colours', { approvals: [{ login: 'robin', team: true }], reviewStates: ['APPROVED'] });
+  observe(11, 'Add three sets of season colours', { passed: 16, approvals: [{ login: 'robin', team: true }], reviewStates: ['APPROVED'] });
   needsMerge('needs', 11, false);
   report('needs', 'Waiting', 'All three sets are in the preview. Tests pass.', 'Choose one of the three sets of colours in PR #11');
 
   task('review', 'Show frost warnings on the plant page', 'Warn the gardener the evening before a frost.', 'PR #12 is merged into main.', 'Part 1 of 2. It uses the forecast that the app reads already.');
-  observe(12, 'Show frost warnings on the plant page', { checks: 'FAILURE', failed: { count: 2, jobs: [{ name: 'phone screenshots', url: 'https://github.com/team/garden/actions/runs/1' }, { name: 'lint' }] } });
+  observe(12, 'Show frost warnings on the plant page', { checks: 'FAILURE', passed: 14, failed: { count: 2, jobs: [{ name: 'phone screenshots', url: 'https://github.com/team/garden/actions/runs/1' }, { name: 'lint' }] } });
   needsMerge('review', 12);
   report('review', 'Waiting', 'The screenshots differ by one pixel in the header.');
   task('notify', 'Send frost warnings as a notification');
@@ -66,7 +66,7 @@ export function panelFixture(dir: string) {
   report('done', 'Verified', 'Sorting works and is tested on both phones.');
 
   task('stale', 'Cache the plant pictures', 'Open the list without waiting for pictures.', 'PR #13 is merged into main.');
-  observe(13, 'Cache the plant pictures', { draft: false }, 3 * 60 * minute);
+  observe(13, 'Cache the plant pictures', { passed: 16 }, 3 * 60 * minute);
   needsMerge('stale', 13);
 
   task('release', 'Prepare the spring release', 'Get the spring version to the testers.');

@@ -124,7 +124,7 @@ blocks the task, then what it waits for. The button opens a PR, a release,
 another task or the control below. It never approves, merges or publishes. The
 words come from the same code as **Waiting and approval**. Old or missing
 evidence is called unknown, with the time of the last check. Each PR has one
-card with its state, failed checks by name, reviews and the time of its last
+card with its state, failed checks by name, how many passed, reviews and the time of its last
 check. **Then starts** lists the tasks that wait for this one. **Activity** and
 **Run & details** start closed. A task inside a folded one shows its state, but
 nothing else is claimed about it until you unfold the other task.

@@ -4,7 +4,7 @@ import { prSnapshot } from '../follow/merge.js';
 import type { Decisions, Failed } from '../follow/evidence.js';
 
 /** What a check of a PR found, apart from who decided what. */
-type Results = { checks?: string; failed?: Failed };
+type Results = { checks?: string; failed?: Failed; passed?: number };
 
 export type PrNode = {
   repoId: string; repo: string; number: number; title?: string; author?: string;
@@ -22,7 +22,7 @@ export function projectPrNodes(links: PrLink[], observations: Followed[], now = 
       .sort((a, b) => Number(b.team) - Number(a.team)) }),
     ...(changesRequested && { changesRequested }),
   });
-  const results = ({ checks, failed }: Results) => ({ checks, ...(failed && { failed }) });
+  const results = ({ checks, failed, passed }: Results) => ({ checks, ...(failed && { failed }), ...(passed !== undefined && { passed }) });
   const records = new Map(observations.map(record => [record.repoId + '#' + record.number, record]));
   const nodes = new Map<string, PrNode>();
   for (const { pr, taskId, removed, condition } of links) {

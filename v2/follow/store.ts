@@ -1,6 +1,6 @@
 import { validReviewEvidence, type ReviewEvidence } from './review-gate.js';
 import { validChecksEvidence, type ChecksEvidence } from './checks-gate.js';
-import { newFeedback, validApprovals, validLogins, validFailed, validLogin, validFeedback, type Approval, type Failed, type FeedbackRead, type Feedback } from './evidence.js';
+import { newFeedback, validApprovals, validLogins, validCount, validFailed, validLogin, validFeedback, type Approval, type Failed, type FeedbackRead, type Feedback } from './evidence.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { parseReference } from './reference.js';
 
@@ -32,6 +32,8 @@ export type Observation = {
   landed?: true;
   // Failing jobs, and the latest comments and reviews by author and link.
   failed?: Failed;
+  // How many checks passed. Never news by itself. Absent in older records.
+  passed?: number;
   feedback?: FeedbackRead;
   // A longer discussion changed and its separate read is still to come.
   commentsDue?: true;
@@ -294,6 +296,7 @@ export class FollowStore {
           !['comments', 'reviews'].includes(key) || typeof value !== 'string' || !/^[a-f0-9]{64}$/.test(value)))))
       throw Error('Invalid PR metadata');
     if ((input.failed !== undefined && !validFailed(input.failed)) ||
+        (input.passed !== undefined && !validCount(input.passed)) ||
         (input.feedback !== undefined && !validFeedback(input.feedback)) ||
         (input.nextCheckAt !== undefined && !natural(input.nextCheckAt)))
       throw Error('Invalid PR metadata');
@@ -326,6 +329,7 @@ export class FollowStore {
       if (prints) next.reviewFingerprints = prints;
       if (others) next.others = others;
       if (input.failed) next.failed = input.failed;
+      if (input.passed !== undefined) next.passed = input.passed;
       if (input.feedback) next.feedback = input.feedback;
       if (input.commentsDue) next.commentsDue = true;
       if (input.nextCheckAt !== undefined) next.nextCheckAt = input.nextCheckAt;

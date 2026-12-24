@@ -75,7 +75,7 @@ try {
   await card.waitFor();
   assert.equal(await card.count(), 1);
   assert.equal(await action.getAttribute('href'), pr(12));
-  for (const text of [/2 checks failed/, /^Waiting for review$/, /^Checked .+ ago$/, /^Ready for review$/]) assert.equal(await sheet.getByText(text).count(), 1, String(text));
+  for (const text of [/2 checks failed/, /^14 checks passed$/, /^Waiting for review$/, /^Checked .+ ago$/, /^Ready for review$/]) assert.equal(await sheet.getByText(text).count(), 1, String(text));
   const failed = card.getByRole('list', { name: 'Failed checks' }).getByRole('listitem');
   assert.deepEqual(await failed.allInnerTexts(), ['phone screenshots', 'lint']);
   assert.deepEqual(await failed.getByRole('link').evaluateAll(all => all.map(el => [el.getAttribute('href'), el.getAttribute('rel')])),
@@ -88,6 +88,7 @@ try {
   await show(page, 'stale');
   await card.getByText('Last known', { exact: true }).waitFor();
   await card.getByText('Last CI · passed').waitFor();
+  await card.getByText('16 checks passed').waitFor();
   await card.getByText('Checked 3 h ago').waitFor();
 
   // Names come from the repository, so they are text and there are never too many.
@@ -96,6 +97,8 @@ try {
     failed: { count: 40, jobs: Array.from({ length: 10 }, (_, i) => ({ name: i ? 'job ' + i : name })) } }, 0);
   await show(page, 'review');
   await card.getByText('40 checks failed').waitFor();
+  // A record from before the count was read says nothing about it.
+  assert.equal(await card.getByText(/checks? passed/).count(), 0);
   assert.deepEqual([await failed.count(), await failed.first().innerText(), await failed.last().innerText()], [11, name, 'and 30 more']);
   assert.equal(await card.locator('img').count(), 0);
   assert.ok(await sheet.evaluate(el => el.scrollWidth <= el.clientWidth));

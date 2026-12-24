@@ -11,7 +11,7 @@ export type PrSnapshot = {
   // The earliest planned read. Budget limits and outages can delay it.
   nextCheckAt?: number;
   // feedbackIncomplete: newer comments may exist that Ledger has not read yet.
-  failed?: Failed; feedback?: Feedback[]; feedbackIncomplete?: true;
+  failed?: Failed; passed?: number; feedback?: Feedback[]; feedbackIncomplete?: true;
 };
 
 export function prSnapshot(record: Followed | undefined, now = Date.now()): PrSnapshot {
@@ -35,7 +35,7 @@ export function prSnapshot(record: Followed | undefined, now = Date.now()): PrSn
     checks: o.checks, reviews: count === undefined ? undefined : count + (count === 1 ? ' review' : ' reviews'),
     ...(o.approvals && { approvals: o.approvals }),
     ...(o.changesRequested && { changesRequested: o.changesRequested }),
-    ...(o.failed && { failed: o.failed }), ...(feedback.length && { feedback }),
+    ...(o.failed && { failed: o.failed }), ...(o.passed !== undefined && { passed: o.passed }), ...(feedback.length && { feedback }),
     ...((o.commentsDue || !o.feedback?.comments || !o.feedback.reviews) && { feedbackIncomplete: true as const }) };
 }
 
