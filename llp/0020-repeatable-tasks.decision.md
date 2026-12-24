@@ -64,6 +64,12 @@ guidance, stale-head checks and independent action confirmations. Replaying
 a selection cannot create duplicate trees. Retire legacy editing once the
 replacement is available. No speculative data deletion.
 
+**Amended 2026-12-24.** In an on-call round the bot request belongs to
+[the one yes to a review](0021-on-call-rounds.plan.md#what-one-yes-allows). A
+reviewer workflow should not ask for it again, and its draft should not wait
+for the bot. Open trees keep the version they started with. The yes never
+approves a step of theirs that asks for approval.
+
 ## After migration
 
 Task trees are the only active workflow model. Keep old receipts and

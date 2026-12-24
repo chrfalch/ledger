@@ -1,4 +1,4 @@
-# Ledger Everywhere 0.47.0
+# Ledger Everywhere 0.48.0
 
 Run `ledger-v2 subscriptions` to see which Claude and Codex accounts are
 signed in on this machine, how much is used and when each login ends. It works
@@ -110,8 +110,10 @@ from any project with `ledger-v2 --space SPACE import-v1 --dry-run`.
 Use `schema stage-v1` for selection, `schema import-v1` for approval and `schema v1-history` for evidence.
 
 With all-spaces planning, run `ledger-v2 --space sdk-on-call on-call-round expo/expo`
-to open or resume a [shared round](../rounds/README.md). The first scan
-covers 24 hours. Later scans start where the last completed scan stopped.
+to start a [shared round](../rounds/README.md). Each answer says what comes
+next. The first scan covers 24 hours. Later scans start where the last completed
+scan stopped. Rounds need 0.48.0 on the host and on the client. An older client
+is told to update, and an older host refuses the command.
 Run `ledger-v2 --space sdk-on-call on-call-round expo/expo history` (with
 optional `--pr REF` or `--issue REF`, `--round ID`, `--cursor CURSOR`,
 `--limit N`) to read indexed round history without GitHub calls or active-round
@@ -261,7 +263,7 @@ Use `effective` for current rules and `history` for earlier versions.
 An override applies by name. Removing it reveals the inherited value.
 Every removal and restore needs its own preview and approval.
 
-Shared rounds include current guidance on resume. Other Ledger tasks can
+Shared rounds return current guidance with each question. Other Ledger tasks can
 read guidance on demand. Suggestions rely on the active agent noticing
 repeated corrections in the current conversation. Ledger has no background
 transcript reader. Guidance cannot change permissions or grant GitHub access.
@@ -370,8 +372,8 @@ Use Node 22+ on a trusted operator account with Tailscale access to the
 canvas. From this directory, package the release with
 
 ```sh
-COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.47.0.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs subscriptions.mjs machine.mjs agent-rules.mjs skill/SKILL.md README.md PILOT.md
-shasum -a 256 ledger-everywhere-0.47.0.tgz
+COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.48.0.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs subscriptions.mjs machine.mjs agent-rules.mjs skill/SKILL.md README.md PILOT.md
+shasum -a 256 ledger-everywhere-0.48.0.tgz
 ```
 
 Transfer the archive privately. Compare its SHA-256 with the approved

@@ -18,11 +18,22 @@ has [the same order](../../llp/0021-on-call-rounds.plan.md#the-round).
 | New work | `continue TOKEN` | Finds and tracks new pull requests and issues. Lists them and five older ones to read for close candidates. |
 | Questions | `next TOKEN` | The next pull request with its facts, and two choices. |
 | Answer | `setup TOKEN` or `skip TOKEN` | Records the answer for this commit. Skip returns the next question. |
+| Set-up | `left NUMBER`, `record NUMBER HEAD PART RESULT` | What a yes still has to do, and what became of each part. No token needed. |
 | Summary | `finish TOKEN` | What started, who is waited for, how many are carried over. Works at any time. |
 
 Lost the answer, the chat or the token? Start again without a token. Questions
 without an answer are kept and nothing is asked twice. If GitHub could not be
 read completely, `continue` goes on where the scan stopped.
+
+A yes to `Set up review` covers
+[a fixed list for one commit](../../llp/0021-on-call-rounds.plan.md#what-one-yes-allows).
+The response has the exact commands. The agent runs them, since Ledger never
+writes to GitHub, and records each result. The space must list the operator's
+GitHub accounts in `logins.own` and the review bot in `logins.reviewBots`:
+
+```sh
+ledger-v2 schema apply rename-space
+```
 
 New tasks sit under one folded card for each month. Ledger makes their tracking
 links when the observer has read the subject, and finishes the tasks when the

@@ -274,7 +274,7 @@ test('six discovery requests per continuation', async () => {
 
 const pull = (number: number, extra = {}) => ({
   ...node(number), state: 'OPEN', baseRefName: 'main', additions: 30, deletions: 4, changedFiles: 3,
-  files: { nodes: [{ path: 'src/water/can.ts', additions: 20, deletions: 4 }, { path: 'src/water/tap/on.ts', additions: 6, deletions: 0 }, { path: 'README.md', additions: 4, deletions: 0 }] },
+  files: { nodes: [{ path: 'src/water/can.ts', changeType: 'MODIFIED', additions: 20, deletions: 4 }, { path: 'src/water/tap/on.ts', changeType: 'MODIFIED', additions: 6, deletions: 0 }, { path: 'README.md', changeType: 'MODIFIED', additions: 4, deletions: 0 }] },
   assignees: { nodes: [] }, reviewRequests: { nodes: [] }, latestReviews: { nodes: [] },
   commits: { nodes: [{ commit: { oid: 'a'.repeat(40), statusCheckRollup: { state: 'SUCCESS' }, checkSuites: { totalCount: 0, nodes: [] } } }] },
   ...extra,
@@ -289,7 +289,10 @@ test('the facts of named pull requests and the next older ones cost one request'
       pull0: pull(10, {
         assignees: { nodes: [{ login: 'kim' }] },
         reviewRequests: { nodes: [{ requestedReviewer: user('garden-bot') }, { requestedReviewer: { __typename: 'Team', name: 'Water' } }] },
-        latestReviews: { nodes: [{ state: 'APPROVED', authorAssociation: 'MEMBER', author: user('sam') }, { state: 'COMMENTED', authorAssociation: 'NONE', author: user('stranger') }] },
+        asked: { nodes: [{ createdAt: '2026-01-01T00:00:00Z', actor: { login: 'sam' }, requestedReviewer: user('garden-bot') },
+          { createdAt: '2026-01-02T00:00:00Z', actor: { login: 'stranger' }, requestedReviewer: user('garden-bot') },
+          { createdAt: '2026-01-03T00:00:00Z', actor: { login: 'sam' }, requestedReviewer: user('done-already') }] },
+        latestReviews: { nodes: [{ state: 'APPROVED', authorAssociation: 'MEMBER', author: user('sam'), commit: { oid: 'a'.repeat(40) } }, { state: 'COMMENTED', authorAssociation: 'NONE', author: user('stranger') }] },
         commits: { nodes: [{ commit: { oid: 'a'.repeat(40), statusCheckRollup: { state: 'SUCCESS' }, checkSuites: { totalCount: 2, nodes: [{ conclusion: 'ACTION_REQUIRED', workflowRun: { databaseId: 1 } }, { conclusion: 'SUCCESS', workflowRun: { databaseId: 2 } }] } } }] },
       }),
       pull1: pull(11, { state: 'MERGED', commits: { nodes: [{ commit: { oid: 'b'.repeat(40), statusCheckRollup: { state: 'SUCCESS' } } }] } }),
@@ -306,6 +309,8 @@ test('the facts of named pull requests and the next older ones cost one request'
   const [ten, eleven] = data.pulls!;
   assert.deepEqual([ten.ci, ten.others, ten.areas], ['CI has not run, 1 CI run waits for approval',
     ['kim is assigned', 'Team Water was asked to review', 'sam approved'], ['src/water', 'README.md']]);
+  assert.deepEqual([ten.ciSafety, ten.asked.map(r => [r.who, r.by])], [{ safe: true }, [['garden-bot', 'stranger']]], 'only the newest open request');
+  assert.deepEqual(ten.reviewed, ['sam']);
   assert.deepEqual([eleven.state, eleven.ci], ['merged', 'CI has not reported']);
   assert.deepEqual(data.older, { numbers: [33, 34], next: 'c4' });
   const refused = await read({ pulls: { numbers: Array(16).fill(1) } });
