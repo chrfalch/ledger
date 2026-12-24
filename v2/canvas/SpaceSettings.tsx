@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import type { Space } from '../core/planning.js';
 import type { FixtureCommand } from '../server/commands.js';
@@ -6,9 +6,8 @@ import { loadSpaces, Rejected, send, uuid } from './api';
 import { usePicker } from './ChoicePicker';
 import { keep, kept, recover } from './drafts';
 import { Icon } from './icons';
-import { useKeyboardInset } from './InPlace';
 import { SavingProblem, SavingStatus, useSaving, type Save } from './Saving';
-import { AddValue, Chip, Row, Unsaved, Value } from './Settings';
+import { AddValue, Chip, Row, Unsaved, useSheet, Value } from './Settings';
 import { applied, command, nameMenu, obstacle, parentMenu, pathOf, reads, rebase, reverse, standing, titleWrite, type SpaceChange, type SpaceDraft } from './spaceText';
 
 function Rows({ spaces, space, name, locked, run, status }: {
@@ -49,18 +48,6 @@ function Rows({ spaces, space, name, locked, run, status }: {
       <Unsaved text={unsaved('member')} open={() => start('member', 'member', nameMenu(spaces, space, 'member'))} />
     </Row>{picker('member', 'Team')}
   </div>;
-}
-
-function useSheet(focus: string) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  useKeyboardInset(dialog);
-  useLayoutEffect(() => {
-    const element = dialog.current!;
-    element.showModal();
-    element.querySelector<HTMLElement>(focus)?.focus();
-    return () => element.close();
-  }, []);
-  return dialog;
 }
 
 /** The settings of a space. Every change is saved at once. */

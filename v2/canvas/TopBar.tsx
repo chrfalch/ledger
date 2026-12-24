@@ -7,6 +7,8 @@ import { defaultStates } from '../core/preferences.js';
 import { cardState, cardStates, type StateFilter } from './Canvas';
 import { Icon } from './icons';
 import { spaceChoices } from './spaceTree';
+import { flushSync } from 'react-dom';
+import { AgentPreferences } from './AgentPreferences';
 import { Learning } from './Learning';
 import { Search } from './Search';
 import type { SubjectRef } from '../search/reference.js';
@@ -447,7 +449,8 @@ export function TopBar({
 }: TopBarProps) {
   const theme = useTheme();
   const activePath = space?.parentSpaceId ? spaceChoices(spaces).find(row => row.space.id === space.id)?.label : undefined;
-  const [learning, setLearning] = useState<{ space: string; workflows: boolean; subject?: SubjectRef; workflow?: string }>();
+  const [learning, setLearning] = useState<{ space: string; subject?: SubjectRef; workflow?: string }>();
+  const [agents, setAgents] = useState(false);
   const phone = useMediaQuery('(max-width: 680px)');
   const compact = useMediaQuery('(max-width: 820px)');
   const [openMenu, setOpenMenu] = useState<Menu | null>(null);
@@ -476,11 +479,12 @@ export function TopBar({
   useEffect(() => {
     setOpenMenu(null);
     setLearning(undefined);
+    setAgents(false);
   }, [space?.id]);
 
   // Follow the address in both directions, so Back closes a linked workflow.
   useEffect(() => {
-    setLearning(current => workflow && space ? { space: space.id, workflows: true, workflow } :
+    setLearning(current => workflow && space ? { space: space.id, workflow } :
       current?.workflow ? undefined : current);
   }, [workflow, space?.id]);
 
@@ -589,7 +593,7 @@ export function TopBar({
               entries={entries}
               repositories={space.repositories ?? noRepositories}
               onPick={onVisit}
-              onSubject={subject => setLearning({ space: space.id, workflows: true, subject })}
+              onSubject={subject => setLearning({ space: space.id, subject })}
               disabled={disabled || gesturing || panelOpen}
             />
           </div>
@@ -886,7 +890,7 @@ export function TopBar({
             </>
           )}
           {space && <button type="button" className="overlay-item" aria-haspopup="dialog" disabled={disabled}
-            onClick={() => { closeMenu('overflow', false); setLearning({space:space.id, workflows:true}); }}>
+            onClick={() => { closeMenu('overflow', false); setLearning({ space: space.id }); }}>
             <Icon name="workflow" /><span className="overlay-item-label">Workflows</span>
           </button>}
           {compact && <>
@@ -894,8 +898,8 @@ export function TopBar({
             <ThemeButton choice={theme.choice} onCycle={theme.cycle} menuItem />
           </>}
           {space && <button type="button" className="overlay-item" aria-haspopup="dialog" disabled={disabled}
-            onClick={() => { closeMenu('overflow', false); setLearning({space:space.id, workflows:false}); }}>
-            <Icon name="agent" /><span className="overlay-item-label">Preferences &amp; guidance</span>
+            onClick={() => { closeMenu('overflow', false); setAgents(true); }}>
+            <Icon name="agent" /><span className="overlay-item-label">How agents work with me</span>
           </button>}
           <div className="fixture-notice" role="note">
             <span className="fixture-badge">v2</span>
@@ -903,12 +907,13 @@ export function TopBar({
           </div>
         </TopBarOverlay>
       )}
-      {space && learning?.space === space.id && <Learning key={learning.workflow ?? ''} workflows={learning.workflows} workflow={learning.workflow} subject={learning.subject} spaceId={space.id} repositories={space.repositories ?? []} close={(id, changed) => {
+      {space && learning?.space === space.id && <Learning key={learning.workflow ?? ''} workflow={learning.workflow} subject={learning.subject} spaceId={space.id} repositories={space.repositories ?? []} close={(id, changed) => {
         setLearning(undefined);
         onWorkflowClose();
         if (id || changed) onWorkflow(id);
         overflowButton.current?.focus({ preventScroll: true });
       }} />}
+      {space && agents && <AgentPreferences spaceId={space.id} repositories={space.repositories ?? []} close={() => { flushSync(() => setAgents(false)); overflowButton.current?.focus({ preventScroll: true }); }} />}
     </header>
   );
 }

@@ -268,14 +268,18 @@ transcript reader. Guidance cannot change permissions or grant GitHub access.
 
 ## Manage saved choices in the canvas
 
-Open **More options → Preferences & guidance**. Choose Global or a repository
-in the current space. Preview one change, then confirm or cancel. Clear a
-repository override to inherit the global choice. Version history lets you
-restore an earlier set of choices. Saving does not install rules on machines.
-That requires a separate preview and confirmation.
+Open **More options → How agents work with me** and choose who it is for:
+Everywhere, a repository of the current space, or one saved review workflow.
+The page shows which value counts there and where an inherited one comes from.
 
-In **Guidance**, choose Global, a registered repository or a saved workflow.
-Add a named rule, edit or override it, preview its wording and confirm.
+Your own click saves a choice at once, with Undo. **Same as everywhere** makes
+a repository follow the global choice again. Rules in your own words are saved
+with **Save rule**. A workflow can go over a repository rule with the same
+name, and a repository can go over a global one. **Earlier versions** shows
+what a restore changes before it does.
+
+Saving does not install rules on machines. That needs a separate preview and
+confirmation. Agents still show each change and ask before they save one.
 
 ## Repeatable tasks
 

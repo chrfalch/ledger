@@ -230,12 +230,12 @@ export function sendImage(space: string, task: string, file: File, operation: st
 }
 
 type WorkflowCommand = import('../procedures/types.js').StepRequest | import('../procedures/types.js').RepeatRequest;
-export async function workflowRequest<T>(space: string, command: WorkflowCommand, signal: AbortSignal) {
+export async function workflowRequest<T>(space: string, command: WorkflowCommand, signal?: AbortSignal) {
   return (await request<T>(`/api/spaces/${encodeURIComponent(space)}/workflows`, { command, signal })).data;
 }
 
 type OperatorCommand = { guidance?: true; role?: string; context?: string; action: string; repo?: string; key?: string; value?: string; version?: number; ticket?: string; answer?: string };
-export async function operatorPreferencesRequest<T>(space: string, command: OperatorCommand, signal: AbortSignal) {
+export async function operatorPreferencesRequest<T>(space: string, command: OperatorCommand, signal?: AbortSignal) {
   return (await request<T>(`/api/spaces/${encodeURIComponent(space)}/operator-preferences`, { command, signal })).data;
 }
 

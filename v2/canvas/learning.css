@@ -11,9 +11,6 @@ dialog.learning[open] {
   padding: 8px 16px;
   border-bottom: 1px solid var(--border);
 }
-.learning .kinds {
-  margin: 12px 16px 0;
-}
 .learning .workflow-body {
   grid-template-columns: minmax(0, 1fr);
 }
@@ -31,10 +28,6 @@ dialog.learning[open] {
 }
 .learning details section {
   margin-top: 10px;
-}
-.learning .rule-change {
-  display: grid;
-  gap: 6px;
 }
 .learning [role='alert'] {
   color: var(--danger);
@@ -55,21 +48,7 @@ dialog.learning[open] {
     font-size: 16px;
   }
 }
-.learning .guidance-text,
-.learning .rule-change,
 .learning details p {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-}
-.learning .guidance-editor textarea {
-  width: 100%;
-  resize: vertical;
-  min-height: 120px;
-  font: inherit;
-  font-size: 16px;
-}
-.learning .kinds button {
-  min-width: 0;
-  padding-inline: 4px;
-  font-size: 13px;
 }
