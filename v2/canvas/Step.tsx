@@ -2,16 +2,13 @@ import { ConditionalBranch } from './ConditionalBranch';
 import { useEffect, useRef, useState } from 'react';
 import type { SpaceView } from '../core/planning.js';
 import type { StepRule, StepState } from '../core/step.js';
-import type { FixtureCommand } from '../server/commands.js';
-import { uuid, workflowRequest } from './api';
-import { Icon } from './icons';
+import { workflowRequest } from './api';
 import './step.css';
 
 type Entry = SpaceView['entries'][number];
 type Props = {
   entry: Entry; space: string; disabled: boolean; refresh: () => Promise<void>;
-  save: (commands: FixtureCommand[]) => Promise<boolean>;
-  approval?: string; blocked: boolean; editing: boolean; edit: (open: boolean) => void;
+  approval?: string; blocked: boolean;
 };
 
 const signals = { 'pr-approved': 'PR approved', 'pr-merged': 'PR merged', 'npm-published': 'npm published' };
@@ -31,57 +28,6 @@ export function stepLabel(state: StepState) {
   if (state.status === 'skipped') return 'Skipped';
   if (state.status === 'ready') return state.approval === 'approved' ? 'Approved' : 'Applies';
   return state.approval === 'declined' ? 'Approval declined · Waiting' : 'Waiting';
-}
-
-function RuleEditor({entry: {item}, save, disabled, edit}: Props) {
-  const rule = item.step;
-  const [decider, choose] = useState<StepRule['decider']>(rule?.decider ?? (rule ? undefined : 'operator'));
-  const [when, write] = useState(rule?.when ?? '');
-  const [signal, observe] = useState<NonNullable<StepRule['signal']>>(rule?.signal ?? 'pr-approved');
-  const [approval, requireApproval] = useState(rule?.approvalRequired ?? false);
-  const [removing, remove] = useState(false);
-  const [revision] = useState(item.revision);
-  const stale = revision !== item.revision;
-  const valid = decider === 'ledger' || (decider ? !!when.trim() : approval);
-  async function submit() {
-    const step: StepRule | null = removing ? null : {
-      ...(decider === 'ledger' ? {decider,signal,when:rule?.signal === signal ? rule.when : signals[signal]} : decider ? {decider,when:when.trim()} : {}),
-      ...(approval && {approvalRequired:true}),
-    };
-    if (await save([{action:'set-step', id:item.id, revision, operation:uuid(), step}])) edit(false);
-  }
-  return <form onSubmit={e => {e.preventDefault(); if (!stale && (valid || removing)) void submit();}}
-    onKeyDown={e => {if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); edit(false); }}}>
-    <fieldset disabled={disabled} data-unsaved-step="true">
-      <legend>Workflow step</legend>
-      {removing ? <p>Remove the condition and approval settings from this task?</p> : <>
-        <label>Who decides if this step applies?
-          <select autoFocus value={decider ?? ''} onChange={e => choose(e.target.value as StepRule['decider'] || undefined)}>
-            <option value="">Always applies</option>
-            {Object.entries(owners).map(([id,title]) => <option key={id} value={id}>{title}</option>)}
-          </select>
-        </label>
-        {decider === 'ledger' ? <label>Applies when
-          <select value={signal} onChange={e => observe(e.target.value as typeof signal)}>
-            {Object.entries(signals).map(([id,title]) => <option key={id} value={id}>{title}</option>)}
-          </select>
-          <small>Link one matching PR or release on this run step. Missing evidence leaves it pending.</small>
-        </label> : decider && <label>Applies when
-          <textarea rows={2} value={when} required maxLength={240} placeholder="There are unused worktrees"
-            onChange={e => write(e.target.value.replace(/[\r\n]+/g,' '))} />
-        </label>}
-        <label className="step-approval"><input type="checkbox" checked={approval}
-          onChange={e => requireApproval(e.target.checked)} /> Require operator approval before work</label>
-        <small>Save or update the workflow for future runs. Existing runs keep their rules.</small>
-      </>}
-      {stale && <p role="alert">Task changed. Cancel and reopen the editor.</p>}
-      <div>
-        <button type="submit" className="primary" disabled={stale || (!valid && !removing)}>{removing ? 'Confirm removal' : 'Save step'}</button>
-        <button type="button" onClick={() => edit(false)}>Cancel</button>
-        {rule && !removing && <button type="button" className="danger" onClick={() => remove(true)}>Remove rule</button>}
-      </div>
-    </fieldset>
-  </form>;
 }
 
 function Decide({state, task, space, refresh, disabled}: Pick<Props,'space'|'refresh'|'disabled'> & {state:StepState; task:string}) {
@@ -141,9 +87,8 @@ function Decide({state, task, space, refresh, disabled}: Pick<Props,'space'|'ref
 }
 
 export function Step(props: Props) {
-  const {entry:{item,stepState:state}, editing, edit, disabled} = props;
+  const {entry:{item,stepState:state}} = props;
   const panel = useRef<HTMLElement>(null);
-  useEffect(() => {if (editing) panel.current?.scrollIntoView({block:'nearest'});}, [editing]);
   const request = state?.request;
   const stale = props.approval && props.approval !== request?.id;
   useEffect(() => {
@@ -157,31 +102,25 @@ export function Step(props: Props) {
   if (stale) return <section ref={panel} tabIndex={-1} className="workflow-step">
     <p role="alert">This approval request has changed or expired. Ask for the latest link before deciding.</p>
   </section>;
-  if (!editing && !item.step && !state) return null;
-  return <section ref={panel} tabIndex={-1} className="workflow-step" aria-label="Workflow step" data-status={state?.status}>
-    {editing ? <RuleEditor {...props}/> : <>
-      <div className="step-heading"><b>{state ? stepLabel(state) : 'Workflow step'}</b>
-        {!props.entry.workflowRun && <button aria-label="Edit workflow step" disabled={disabled} onClick={() => edit(true)}><Icon name="edit"/></button>}
-      </div>
-      {request && <section className="step-request" aria-label="Approval request">
-        {request.machine && <b>Machine · <bdi>{request.machine}</bdi></b>}
-        <p>{request.summary}</p>
-        <strong>{request.targets.length === 1 ? '1 target' : request.targets.length + ' targets'}</strong>
-        <ol>{request.targets.map((target, i) => <li key={i}><code>{target}</code></li>)}</ol>
-        <small>Run {request.runId.slice(0, 8)} · Records a planning decision only. No actions run here.</small>
-      </section>}
-      {item.step && <p>{ruleLabel(item.step)}</p>}
-      {state && <>
-        <small>{state.reason}{state.actor && ' · ' + state.actor}</small>
-        {item.step && <details className="conditional-path" key={state.status + state.revision}
-          open={!request && !props.blocked && (state.status === 'pending' || state.status === 'waiting')}>
-          <summary>Decision path</summary>
-          <ConditionalBranch step={item.step} title={item.title} state={state}
-            completed={props.entry.completion?.stage === 'Verified'} />
-        </details>}
-        {props.blocked && state.available?.length ? <small>Finish prerequisites before deciding.</small> :
-          <Decide key={state.revision + ':' + (request?.id ?? '')} task={item.id} state={state} {...props}/>}
-      </>}
-    </>}
+  if (!state) return null;
+  return <section ref={panel} tabIndex={-1} className="workflow-step" aria-label="Workflow step" data-status={state.status}>
+    <b>{stepLabel(state)}</b>
+    {request && <section className="step-request" aria-label="Approval request">
+      {request.machine && <b>Machine · <bdi>{request.machine}</bdi></b>}
+      <p>{request.summary}</p>
+      <strong>{request.targets.length === 1 ? '1 target' : request.targets.length + ' targets'}</strong>
+      <ol>{request.targets.map((target, i) => <li key={i}><code>{target}</code></li>)}</ol>
+      <small>Run {request.runId.slice(0, 8)} · Records a planning decision only. No actions run here.</small>
+    </section>}
+    {item.step && <p>{ruleLabel(item.step)}</p>}
+    <small>{state.reason}{state.actor && ' · ' + state.actor}</small>
+    {item.step && <details className="conditional-path" key={state.status + state.revision}
+      open={!request && !props.blocked && (state.status === 'pending' || state.status === 'waiting')}>
+      <summary>Decision path</summary>
+      <ConditionalBranch step={item.step} title={item.title} state={state}
+        completed={props.entry.completion?.stage === 'Verified'} />
+    </details>}
+    {props.blocked && state.available?.length ? <small>Finish prerequisites before deciding.</small> :
+      <Decide key={state.revision + ':' + (request?.id ?? '')} task={item.id} state={state} {...props}/>}
   </section>;
 }

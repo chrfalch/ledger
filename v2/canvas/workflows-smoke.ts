@@ -257,14 +257,24 @@ try {
   // Open the run fixture via a fresh deep link, outside the catalog session.
   await page.goto('about:blank');
   await page.goto(url + '/#canvas?task=keyboard');
-  await page.getByRole('button',{ name:'More task actions' }).click();
-  await page.getByRole('button',{name:'Add step rule'}).click();
+  const rules = page.locator('.sheet.rules');
+  const back = () => rules.getByRole('button',{name:/^Back to/}).click();
+  const ruleLines = page.locator('#open-rules');
+  await ruleLines.click();
   const step = page.locator('.workflow-step');
   const act = (name: string) => step.getByRole('button',{name,exact:true}).click();
-  await step.getByLabel('Applies when').fill('Testing is requested');
-  await step.getByRole('checkbox').check();
-  await act('Save step');
-  await step.getByText(/Testing is requested/).waitFor();
+  const add = async (name: RegExp) => {
+    await rules.getByRole('button',{name:'Add rule'}).click();
+    await page.getByRole('option',{name}).click();
+  };
+  await add(/^Skip this step unless something/);
+  await page.getByRole('textbox',{name:'This is true'}).fill('Testing is requested');
+  await page.keyboard.press('Enter');
+  await rules.getByText('I. Change who decides').waitFor();
+  await add(/^Ask me before/);
+  await rules.getByText('Ask me before the work starts.').waitFor();
+  await back();
+  await ruleLines.getByText('Skip this step unless Testing is requested. I decide.').waitFor();
   await page.getByRole('button',{ name:'More task actions' }).click();
   await page.getByRole('button',{ name:'Make repeatable' }).click();
   await dialog.getByText('Ask for inputs at each run').click();
@@ -292,7 +302,16 @@ try {
   await current.locator('[data-part=ask][data-tone=active]').waitFor();
   assert.equal(await current.getAttribute('data-status'), 'pending');
   assert.equal(await current.locator('[data-tone=active]').count(), 1);
-  assert.equal(await step.getByRole('button',{name:'Edit workflow step'}).count(),0);
+  // A run keeps the rules of its workflow. They are shown, and nothing changes them.
+  await ruleLines.click();
+  await rules.getByText('Skip this step unless').waitFor();
+  assert.equal(await rules.locator('.rule button').count(),0);
+  assert.equal(await rules.getByText('The rules of a run come from its workflow.').count(),2);
+  await rules.getByRole('button',{name:'Add rule'}).click();
+  await page.getByRole('option',{name:/^Needs Xcode/}).waitFor();
+  assert.equal(await page.getByRole('option',{name:/Ask me before|Skip this step/}).count(),0);
+  await page.keyboard.press('Escape');
+  await back();
   async function decide(name: string, reason: string) {
     await act(name);
     await step.getByLabel('Reason').fill(reason);

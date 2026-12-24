@@ -623,20 +623,6 @@ dialog.details-sheet::backdrop { background: transparent; }
   .run-section > details, .sheet .run-section > details { padding-top: 4px; }
   .run-section > details > summary { padding: 9px 0; }
 }
-.placement-options { margin-top: 12px; gap: 14px; font-size: 13px; }
-.placement-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 12px 16px; }
-.placement-field { display: grid; gap: 5px; align-content: start; }
-.placement-field small { font-size: 12px; }
-.placement-options select { width: 100%; }
-.placement-options .tool-option { display: flex; align-items: center; justify-self: start; min-height: 32px; cursor: pointer; }
-.placement-options .tool-option input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
-.placement-options .machine-advice { margin: 0; overflow-wrap: anywhere; }
-.placement-options p { font-size: 12px; }
-.placement-options .machine-advice p { margin-top: 6px; }
-.placement-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
-.placement-actions p { flex: 1 1 14rem; }
-.placement-actions p.draft { color: var(--amber); }
-.placement-actions button { margin-left: auto; }
 .start-preview { display: grid; gap: 8px; overflow-wrap: anywhere; min-width: 0; padding: 14px 0 0; border-top: 1px solid var(--border); }
 .start-preview h4 { margin: 4px 0 0; font-size: 13px; font-weight: 650; }
 .start-preview h4:first-child { margin-top: 0; }
