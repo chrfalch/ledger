@@ -22,7 +22,7 @@ try {
     const button = (name: string) => sheet.getByRole('button', { name, exact: true });
     const requirement = sheet.getByRole('combobox', { name: 'Release requirement' });
     const release = sheet.locator('#task-npm a').filter({ hasText: '@team/pkg@1.2.3' });
-    const waiting = sheet.locator('.task-reason[data-stage="Waiting"]').filter({ hasText: '@team/pkg@1.2.3' });
+    const waiting = sheet.locator('.lead-box[data-tone=waiting], .lead-box[data-lead=npm-unknown]').filter({ hasText: '@team/pkg@1.2.3' });
     const links = () => store.readNpmRequirements(spaceId, taskId);
 
     await page.goto(url + '/#canvas?task=release');

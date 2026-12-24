@@ -118,6 +118,17 @@ open, unlike the new-task window, because an existing task can have more to do.
 the background. If its reply is lost, **Retry** sends the same change again, or
 first reads whether it is there, so nothing is added twice.
 
+A task opens with one line on what it waits for or who acts next, one
+sentence and at most one button. What only you can do comes first, then what
+blocks the task, then what it waits for. The button opens a PR, a release,
+another task or the control below. It never approves, merges or publishes. The
+words come from the same code as **Waiting and approval**. Old or missing
+evidence is called unknown, with the time of the last check. Each PR has one
+card with its state, failed checks by name, reviews and the time of its last
+check. **Then starts** lists the tasks that wait for this one. **Activity** and
+**Run & details** start closed. A task inside a folded one shows its state, but
+nothing else is claimed about it until you unfold the other task.
+
 **Waiting and approval** in a task shows its rules as sentences: which tasks
 come first, what a merge or release waits for and who does it, when a step is
 skipped, when to ask first and what the machine needs. Choose a word to change

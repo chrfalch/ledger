@@ -291,6 +291,34 @@ test('folded child evidence updates a container without revealing reports, title
   assert.equal(displayStage(store.view(spaceId)!.entries.find(e => e.item.id === 'p')!), 'Waiting');
 });
 
+test('a folded task keeps its own state without a delivery, and nothing else', t => {
+  const store = PlanningStore.memory();
+  t.after(() => store.close());
+  const spaceId = 's';
+  store.apply({ action: 'create-space', operation: 's', spaceId, title: 'Demo' });
+  store.createAndPlace({ action: 'create', operation: 'p', id: 'p', title: 'Parent', kind: 'task' }, spaceId, 'place-p');
+  const stages = { working: 'Working', blocked: 'Blocked', verified: 'Verified', deferred: 'Deferred', abandoned: 'Abandoned', idle: undefined } as const;
+  for (const [id, stage] of Object.entries(stages)) {
+    store.apply({ action: 'create-row', operation: 'r-' + id, rowId: id, parentId: 'p', revision: 0, title: id });
+    store.promoteAndPlace({ action: 'promote-row', operation: 'c-' + id, parentId: 'p', rowId: id, childId: id, revision: 1 }, spaceId, 'place-' + id);
+    if (stage) store.report({ spaceId, itemId: id, revision: 0, stage, agent: 'Test', note: 'Private report' });
+  }
+  store.apply({ action: 'update-placement', operation: 'fold', spaceId, itemId: 'p', revision: 1, folded: true, bookmarked: false, position: null });
+  const view = store.canvasSnapshot(spaceId, () => [])!;
+  const found = store.searchSnapshot(() => []).find(({ space }) => space.id === spaceId)!;
+  for (const [id, stage] of Object.entries(stages)) {
+    const entry = view.entries.find(e => e.item.id === id)!;
+    assert.equal(displayStage(entry), stage, id);
+    // Search opens the same task, so both have to say the same.
+    assert.equal(displayStage(entry), displayStage(found.entries.find(e => e.item.id === id)!), id);
+    assert.deepEqual(entry.foldedState, { stage: stage ?? 'Planned' });
+    assert.equal(entry.completion, undefined);
+    assert.equal(entry.updates, undefined);
+  }
+  assert.doesNotMatch(JSON.stringify(view), /Private/);
+  assert.equal(view.entries.find(e => e.item.id === 'p')!.foldedState, undefined);
+});
+
 test('historical children cannot verify a container or its prerequisites', () => {
   const {root, research, pr, docs, guide, project} = release();
   pr.updates![0].stage = 'Verified';

@@ -1,7 +1,10 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import type { SpaceView } from '../core/planning.js';
+import { Coordinator } from './Coordinator';
 import { Execution } from './Execution';
+import { runLabel } from './flow';
 import { Icon } from './icons';
+import { Ago } from './LeadBox';
 import { PlacementPreview } from './PlacementPreview';
 import { UpdateHistory } from './UpdateHistory';
 import { Usage } from './Usage';
@@ -51,10 +54,12 @@ function CopyId({ id }: { id: string }) {
 }
 
 // Activity and Run & details start closed. Their fetching and polling parts mount only while showing.
-export function TaskDetails({ entry, space, visit, history, children, entries, parent }: {
+export function TaskDetails({ entry, space, visit, history, children, entries, parent, visible }: {
   entry: Entry;
   space: SpaceView['space'];
   visit: (id: string) => void;
+  /** False inside a folded task. Its reports are not here then. */
+  visible: boolean;
   /** The title history panel. Mounted only while the History view is showing. */
   history?: ReactNode;
   /** The proposal review. Stays mounted so its draft survives a collapse. */
@@ -67,7 +72,8 @@ export function TaskDetails({ entry, space, visit, history, children, entries, p
   const { item } = entry;
   const task = item.kind === 'task';
   const reports = entry.updates?.length ?? 0;
-  const views: View[] = task ? ['reports', 'updates', 'execution'] : ['reports'];
+  const latest = entry.updates?.[0];
+  const views: View[] = [...(visible ? ['reports'] as const : []), ...(task ? ['updates', 'execution'] as const : [])];
   if (history) views.push('history');
   const [activity, setActivity] = useState(false);
   const [run, setRun] = useState(false);
@@ -76,7 +82,8 @@ export function TaskDetails({ entry, space, visit, history, children, entries, p
   const view = picked && views.includes(picked) ? picked : reports ? 'reports' : views[1] ?? 'reports';
   return <div className="task-details">
     <details className="task-disclosure" data-details="activity" onToggle={e => setActivity(e.currentTarget.open)}>
-      <summary>Activity{reports > 0 && <small>{reports} {reports === 1 ? 'report' : 'reports'}</small>}</summary>
+      <summary>Activity<small>{!visible ? 'Unfold the task above to see its reports' :
+        reports > 4 ? 'Last 5 reports' : reports ? reports + (reports === 1 ? ' report' : ' reports') : 'No reports yet'}</small></summary>
       {activity && <>
         {views.length > 1 && <div className="detail-switch" role="group" aria-label="Activity view">
           {views.map(value => <button type="button" key={value} data-view={value} aria-pressed={view === value}
@@ -91,9 +98,10 @@ export function TaskDetails({ entry, space, visit, history, children, entries, p
       </>}
     </details>
     <details className="task-disclosure" data-details="run" onToggle={e => setRun(e.currentTarget.open)}>
-      <summary>{task ? 'Run & details' : 'Details'}</summary>
+      <summary>{task ? 'Run & details' : 'Details'}<small>{task ? runLabel(entry) ?? 'Worktree, machines, usage and ID' : 'ID and space'}</small></summary>
       <div className="run-details">
         {task && run && <>
+          {visible && !item.parentId && <Coordinator space={space.id} root={item.id} />}
           <Worktree spaceId={space.id} itemId={item.id} />
           <PlacementPreview entry={entry} />
           <Usage spaceId={space.id} itemId={item.id} />
@@ -106,5 +114,6 @@ export function TaskDetails({ entry, space, visit, history, children, entries, p
         {children}
       </div>
     </details>
+    {latest && <p className="task-updated">Updated <Ago at={latest.at} /> by {latest.agent}</p>}
   </div>;
 }

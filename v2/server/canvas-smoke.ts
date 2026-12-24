@@ -121,7 +121,7 @@ try {
       await page.getByText('No results found').waitFor();
       await query.fill('smaller screen');
       await query.press('Enter');
-      await page.getByText('Inside a folded branch.').waitFor();
+      await page.locator('.lead-box').getByText(/which is folded\. Unfold that one to see/).waitFor();
       assert.equal(await page.locator('.details-sheet #heading').textContent(), rowTitle);
       await button('Close').click();
       await card.getByTitle('Unfold').waitFor();
@@ -140,7 +140,7 @@ try {
       await child.waitFor();
       await child.waitFor();
       await child.click();
-      await page.getByRole('dialog').getByText('Completed', { exact: true }).waitFor();
+      await page.getByRole('dialog').getByRole('heading', { name: 'Checked off', exact: true }).waitFor();
       const historyRegion = page.getByRole('region', { name: 'History' });
       await activityView('History');
       await historyRegion.getByText('Created as task').waitFor();

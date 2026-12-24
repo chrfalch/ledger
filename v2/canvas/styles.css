@@ -351,16 +351,7 @@ dialog.item-sheet[open] { display: flex; flex-direction: column; }
   padding: 24px;
 }
 .sheet-body > * { flex-shrink: 0; }
-.sheet-heading { display: grid; gap: 3px; min-width: 0; padding: 11px 0; }
-.sheet-heading h2 {
-  font-size: 18px;
-  line-height: 1.3;
-  overflow-wrap: anywhere;
-}
-.sheet-heading { flex: 1; }
 .task-title-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.task-section { display: grid; gap: 14px; padding: 16px 0 0; border-top: 1px solid var(--border); }
-.task-section > h3 { margin: 0; font-size: 15px; }
 .sheet header > button { flex: none; }
 .details-sheet .sheet header > button:focus-visible {
   outline: none;
@@ -399,30 +390,17 @@ dialog.details-sheet::backdrop { background: transparent; }
 .details-sheet .sheet header { padding-inline: var(--task-content-inset) var(--toolbar-inline-padding); }
 .details-sheet .sheet-body { padding-inline: var(--task-content-inset); }
 
-/* Task-wide actions sit under the title and stay put while the body scrolls. */
-.details-sheet .sheet header { border-bottom: 0; min-height: 0; }
-.sheet-toolbar {
-  --area: var(--planned);
-  --pill-bg: var(--area);
-  --pill-fg: var(--on-area);
-  flex: none;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 2px 4px;
-  padding: 0 var(--toolbar-inline-padding) 8px var(--task-content-inset);
-  background: var(--surface);
-  border-bottom: 1px solid var(--border);
+/* Where the task is and what to do with it share a row. The title gets the full width below. */
+.details-sheet .sheet header {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 0 2px; min-height: 0;
+  padding-block: 8px 10px; border-bottom: 1px solid var(--border);
 }
-.sheet-toolbar.state-idea { --area: var(--violet); }
-.sheet-toolbar .chip { margin: 0 8px 0 0; font-size: 11px; }
-.sheet-toolbar button { padding: 0 9px; color: var(--text); }
+.details-sheet header > :not(.task-title-row) { grid-row: 1; }
+.details-sheet .task-title-row { grid-area: 2 / 1 / auto / -1; padding-inline-end: calc(var(--task-content-inset) - var(--toolbar-inline-padding)); }
+.details-sheet .task-title-row h2 { font-size: 18px; line-height: 1.3; overflow-wrap: anywhere; }
+.sheet-toolbar { position: relative; display: flex; align-items: center; gap: 2px; }
+.sheet-toolbar button { color: var(--text); }
 .sheet-toolbar button svg { color: var(--muted); }
-.sheet-toolbar .parent-action { min-width: 0; max-width: 100%; color: var(--area); }
-.sheet-toolbar .parent-action svg { flex: none; color: currentColor; }
-.sheet-toolbar .parent-action span { overflow: hidden; text-overflow: ellipsis; }
-
-.sheet-toolbar > button:first-child { margin-left: -9px; }
 .sheet-toolbar button:is([aria-expanded=true], [data-selected]),
 .sheet-toolbar button:is([aria-expanded=true], [data-selected]) svg { color: var(--accent); }
 .sheet-toolbar button:is([aria-expanded=true], [data-selected]) { background: color-mix(in srgb, var(--accent) 11%, transparent); }
@@ -441,11 +419,9 @@ dialog.details-sheet::backdrop { background: transparent; }
 }
 
 @media (max-width: 680px) {
-  .sheet-toolbar button { min-height: 40px; }
-  .sheet-toolbar .chip { font-size: 12px; }
   :root { --toolbar-inline-padding: 8px; --space-chooser-inset: 6px; }
   .sheet-body { gap: 16px; padding: 16px 16px max(24px, env(safe-area-inset-bottom)); }
-  .sheet-heading h2 { font-size: 17px; }
+  .details-sheet .task-title-row h2 { font-size: 17px; }
 }
 
 .surface .react-flow { --xy-edge-stroke: var(--accent); --xy-edge-stroke-width: 2; }

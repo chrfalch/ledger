@@ -2,7 +2,7 @@ import { asksOperator, type InboxKey } from '../core/inbox.js';
 import type { PlanningStore } from '../core/planning.js';
 import type { PrLink } from '../core/pr-requirements.js';
 import type { Detail } from '../follow/detail.js';
-import { parseReference } from '../follow/reference.js';
+import { pullFor } from '../follow/reference.js';
 import { changes, clearChanges, restoreChanges, type Receipt, type SeenUndo, type Sources } from './changes.js';
 import { observedPrs } from './pr-inbox.js';
 
@@ -54,20 +54,6 @@ export function sentences(d: Detail): [key: string, text: string][] {
     return [change, number + (change === 'base' ? ' has a new base branch' : ' changed')];
   });
   return said.length ? said : [['state', number + ' reopened']];
-}
-
-// "Mark #123 ready" is about a linked PR. Without a number, only a single
-// linked PR can be meant. Never guess between two.
-export function pullFor(text: string, links: PrLink[]) {
-  const active = [...new Map(links.filter(l => !l.removed && l.pr.number !== null)
-    .map(l => [(l.pr.repo + '#' + l.pr.number).toLowerCase(), l.pr])).values()];
-  const named = [...text.matchAll(/(?:([\w.-]+\/[\w.-]+)#|\bgithub\.com\/([\w.-]+\/[\w.-]+)\/pull\/|(?<![\w/])#)(\d+)\b/gi)];
-  const hits = new Set(named.flatMap(([, short, url, number]) => active.filter(pr => String(pr.number) === number &&
-    (!(short ?? url) || (short ?? url).toLowerCase() === pr.repo.toLowerCase()))));
-  const found = named.length ? [...hits] : /\b(PR|pull request)\b/i.test(text) ? active : [];
-  if (found.length !== 1) return;
-  const label = found[0].repo + '#' + found[0].number;
-  return { label, url: parseReference(label).url };
 }
 
 // A read of current state for every space. It never contacts GitHub.

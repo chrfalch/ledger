@@ -172,7 +172,7 @@ async function keyboard() {
   assert.match(await group('Tasks').innerText(), /Garden · Blocked/);
   await page.keyboard.press('Enter');
   await sheet('Lay the drip hose');
-  await page.getByText('Inside a folded branch.').waitFor();
+  await page.locator('.lead-box').getByText(/which is folded\. Unfold that one to see/).waitFor();
   assert.equal(new URL(page.url()).hash, '#garden?task=hose');
 
   // A task in another space, over the open one. Back returns.

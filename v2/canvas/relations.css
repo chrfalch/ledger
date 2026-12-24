@@ -1,5 +1,5 @@
 .task-relations { gap: 8px; max-width: 560px; font-size: 13px; }
-.task-relations h4 { margin: 0; font-size: inherit; font-weight: 650; }
+.task-relations h3 { margin: 0; font-size: inherit; font-weight: 650; }
 .task-relations .relation-line, .task-relations .relation-check, .task-relations .relation-buttons {
   display: flex; align-items: center; gap: 4px; min-width: 0; min-height: 34px;
 }
@@ -22,6 +22,10 @@
 .task-relations .relation-editor { display: grid; gap: 7px; padding: 6px 0; }
 .task-relations .relation-buttons { justify-content: end; flex-wrap: wrap; }
 .task-relations .relation-buttons .danger { margin-right: auto; }
+.then-starts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.then-starts h3 { color: var(--muted); }
+.then-task { min-width: 0; max-width: 100%; padding: 5px 10px; border: 1px solid var(--border-strong); border-radius: 9px; background: var(--surface-muted); color: var(--text); text-align: left; white-space: normal; }
+.then-task svg { color: var(--teal); }
 @media (max-width: 680px), (pointer: coarse) {
   .task-relations button, .task-relations .relation-line > a, .task-relations .relation-check { min-width: 44px; min-height: 44px; }
   .task-relations input { font-size: 16px; }

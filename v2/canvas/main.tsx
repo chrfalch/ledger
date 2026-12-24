@@ -18,7 +18,6 @@ import { RemovalFade } from './RemovalFade';
 import { Diagnostics } from './Diagnostics';
 import { Activity } from './Activity';
 import { runPlace, runRows } from './runRows';
-import { visibleTaskIds } from '../core/visibility.js';
 import { defaultStates } from '../core/preferences.js';
 import { Canvas, cardState, cardStates, type StateFilter } from './Canvas';
 import { Icon } from './icons';
@@ -345,7 +344,7 @@ function App() {
               // request invalidates even a decision preview already on screen.
               // Other tasks have no open form, so a listed run can follow its steps.
               const linkedApproval = panel.approval || panel.id !== entry.item.id;
-              return { ...entry, item: textOnly(entry.item, recent?.item) ? recent!.item : entry.item, ...(linkedApproval && {stepState: recent?.stepState}), images: recent?.images, npmLinks: recent?.npmLinks, delivery: recent?.delivery, foldedDelivery: recent?.foldedDelivery,
+              return { ...entry, item: textOnly(entry.item, recent?.item) ? recent!.item : entry.item, ...(linkedApproval && {stepState: recent?.stepState}), images: recent?.images, npmLinks: recent?.npmLinks, delivery: recent?.delivery, foldedState: recent?.foldedState,
                 deliverySteps: recent?.deliverySteps, completion: recent?.completion, childrenProgress: recent?.childrenProgress,
                 updates: recent?.updates, reviewSubject: recent?.reviewSubject, template: recent?.template, run: recent?.run };
             });
@@ -465,9 +464,7 @@ function App() {
   const place = panel?.type === 'details' && selected ? runPlace(selected.item.id, tasks) : undefined;
   const shown = panel?.type === 'details' ? place ? tasks.get(place.owner) : selected : undefined;
   const waiting = shown && runRows(entries).entries.find(e => e.item.id === shown.item.id)?.runs?.current.some(run => run.needs);
-  const hidden = shown && (
-    !waiting && !filter.includes(cardState(shown)) ? (place ? 'Its task is hidden' : 'Hidden') + ' by the current task state filter.' :
-    shown.item.kind === 'task' && !visibleTaskIds(entries).has(shown.item.id) ? 'Inside a folded branch.' : undefined);
+  const hidden = shown && !waiting && !filter.includes(cardState(shown)) && (place ? 'Its task is hidden' : 'Hidden') + ' by the current task state filter.';
   const notice = problem ? <div role="alert">
     <span>{problem.message}</span>
     {problem.retry && <button onClick={problem.retry}>Retry</button>}

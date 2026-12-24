@@ -103,7 +103,7 @@ export function Step(props: Props) {
     <p role="alert">This approval request has changed or expired. Ask for the latest link before deciding.</p>
   </section>;
   if (!state) return null;
-  return <section ref={panel} tabIndex={-1} className="workflow-step" aria-label="Workflow step" data-status={state.status}>
+  return <section ref={panel} id="task-step" tabIndex={-1} className="workflow-step" aria-label="Workflow step" data-status={state.status}>
     <b>{stepLabel(state)}</b>
     {request && <section className="step-request" aria-label="Approval request">
       {request.machine && <b>Machine · <bdi>{request.machine}</bdi></b>}
