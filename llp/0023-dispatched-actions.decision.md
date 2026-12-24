@@ -3,156 +3,291 @@
 **Type:** Decision
 **Status:** Draft
 **Date:** 2026-12-24
-**Related:** LLP 0004, LLP 0012, LLP 0014, LLP 0017
+**Related:** LLP 0004, LLP 0011, LLP 0012, LLP 0014, LLP 0017
 
 ## Decision
 
-Ledger can start agent work on its own. An action is a stored record that
-names an observed fact, a task, a machine and a prompt. A dispatcher on that
-machine carries it out through an adapter and returns a receipt. The first
-phase dispatches only on an explicit click by the operator.
+Ledger can start agent work when the operator asks it to. An action is a
+stored record that names an observed fact, a task, a target machine and a
+prompt. The operator presses Start on the canvas. A dispatcher on the
+target machine collects the action from the canvas host, checks it with
+the host again, starts an agent through an adapter and returns a receipt.
+Phase 1 dispatches only on that click.
 
 There are two adapters:
 
-- **CLI**, the default. It runs on every machine that has the Ledger client.
-- **T3**, an option. It starts a new T3 thread in a project on that machine.
+- **T3**, the preferred adapter. It starts a new T3 thread in the project
+  for the checkout, with `t3 thread start`.
+- **CLI**, the fallback. It is used when T3 is not installed or has no
+  project for the checkout.
 
-When both can run, the T3 adapter is used. When T3 is not installed, or has
-no project for the checkout, the CLI adapter is used instead.
+Observation, completion and attention stay free of side effects. The action
+layer reads what they produce, and they never call it.
 
-This is the separate decision that [LLP 0012](0012-agent-owned-execution.decision.md#decision)
-requires before a launch service, session adapters or a browser Start
-control come back. It amends three rules:
+### What this amends
 
-- LLP 0012: a Ledger launch service and harness-specific session adapters
-  are outside the roadmap. They are now inside it, limited to this LLP.
-- [LLP 0014](0014-actionable-attention.decision.md): a change in attention
-  never starts work. That still holds. Attention proposes an action, and
-  only a dispatch starts work.
-- [LLP 0017](0017-automatic-completion.decision.md): settlement does not
+- [LLP 0012](0012-agent-owned-execution.decision.md#decision) puts a Ledger
+  launch service, harness-specific session adapters and a browser Start
+  control outside the roadmap. This LLP brings them back, limited to a
+  dispatch that the operator starts by hand. LLP 0012's automatic wake and
+  background relaunch stay excluded. Phase 3 needs its own decision.
+- [LLP 0012](0012-agent-owned-execution.decision.md#one-handoff) says that
+  ready work waits for the next check-in. The operator's Start is that
+  check-in, made from the canvas instead of a chat.
+- [LLP 0011](0011-ledger-v2-implementation.plan.md) retired the R2 browser
+  Start race and the W1 launch proofs from the backlog, and says no
+  workstream there authorises a new live execution route. This LLP is that
+  route. [The gates from LLP 0011](#the-gates-from-llp-0011) says which R2
+  and W1a requirements it keeps, replaces or leaves out.
+- [LLP 0014](0014-actionable-attention.decision.md) says a change in
+  attention never starts work. That still holds. Attention proposes an
+  action, and only the operator's Start starts work.
+- [LLP 0017](0017-automatic-completion.decision.md) says settlement does not
   start agents. That still holds. Settlement records facts, and actions are
-  derived from those facts.
-
-Observation, completion and attention stay free of side effects. The
-action layer reads what they produce, and they never call it.
+  derived from them.
 
 ## Why
 
 The inbox already says what to do next. For a ready task the operator
-presses "Copy for agent", opens a new thread on the right machine and in
-the right project, and pastes the text. Ledger knows the task, the text
-and usually the machine. The operator only does the carrying, and does it
-by hand each time. Merged PRs are the common case: the task is verified
-automatically, a dependent becomes ready, and nobody starts it until the
-operator next opens the inbox.
+presses "Copy for agent", opens a new thread on the right machine and in the
+right project, and pastes the text. Ledger knows the task and usually the
+machine. The operator only does the carrying, by hand, each time.
+
+## The gates from LLP 0011
+
+R2 was planned as the general execution route: any orchestrator, any
+machine, metered and recoverable off-host. This LLP is narrower. One
+operator click starts one agent on one machine, and nothing runs unless the
+operator asked for it there and then.
+
+| R2 or W1a requirement | Here |
+|---|---|
+| Enrolment of machines | Kept. A dispatcher has its own key and a host grant with access `dispatch`. |
+| Execution and operator-presence grants | Replaced. The operator's Start on the canvas is the presence. The host claim binds that one action to one machine. See [Delivery](#delivery). |
+| Durable operations with one operation ID | Kept. The action ID is the operation ID from the click to the adapter. |
+| Off-host encrypted recovery journal | Left out. The host's action row and the dispatcher's local attempt record replace it. A lost machine leaves `unknown` actions for the operator, never a relaunch. |
+| Target-side account checks | Kept. The dispatcher picks the account with `subscriptions suggest` on its own machine. |
+| Core metering | Left out. Usage stays unknown unless the agent reports it, as for any agent today. |
+| W1a: record before invoking, no new permit on recovery | Kept, from the [W1a arrival journal](../v2/arrival/README.md). |
+| W1a: tell a quoted marker from the real launch | Kept. See [the T3 adapter](#t3). |
+| W1a: enforce the requested runtime mode | Replaced for T3, kept for CLI. See [Runtime mode](#runtime-mode). |
+| W1a: one arrival after a lost reply and a restart | Kept, in [Qualification](#qualification). |
+| R2: race CLI and canvas starts | Kept as far as Ledger can see starts. See [Races with other starts](#races-with-other-starts). |
+
+The left-out items stay R2 work. A later decision that adds automatic
+dispatch, or dispatch by an orchestrator, has to meet them first.
 
 ## The action record
 
-An action is a row in the planning store, scoped to a space and a task:
+An action is a row in the planning store on the canvas host, scoped to a
+space and a task:
 
 | Field | Meaning |
 |---|---|
-| `id` | Stable. Derived from `trigger` and `verb`, so the same fact never yields two actions. |
-| `trigger` | The fact that proposed it: the kind, the item and the exact revision or observation. For example, PR `owner/repo#123` merged at commit X, or task T became ready at revision 7. |
-| `verb` | What to do. Phase 1 has only `start`: begin work on a ready task. Later verbs, such as `settle` and `follow-up`, are added in their own decisions. |
+| `id` | Derived from `trigger` and `verb`, so the same fact never yields two actions. |
+| `trigger` | The fact that proposed it: the kind, the item and the exact revision or observation. For example, task T became ready at revision 7. |
+| `verb` | What to do. Phase 1 has only `start`: begin work on a ready task. |
 | `task` | Space, item and the revision the prompt was written against. |
-| `target` | The machine, the checkout path and, for T3, the project. See [Choosing the target](#choosing-the-target). |
-| `adapter` | `t3` or `cli`, resolved at dispatch, not at proposal. |
+| `target` | The machine (installation) and repository. The machine maps the repository to its own checkout. See [Choosing the target](#choosing-the-target). |
 | `provider` | The agent provider, such as `claude` or `codex`. The protocol names no provider. Each adapter says which ones it supports. |
-| `prompt` | The full text the agent receives. It is the text that "Copy for agent" copies today, plus the action ID. |
-| `state` | `proposed`, `dispatched`, `delivered`, `failed`, `unknown`, `dismissed` or `superseded`. |
-| `receipt` | What the adapter returned. See [Receipts](#receipts). |
+| `prompt` | The full text the agent receives, and its revision and digest. See [The prompt](#the-prompt). |
+| `state` | `proposed`, `dispatched`, `claimed`, `delivered`, `failed`, `unknown`, `dismissed` or `superseded`. |
+| `attempts` | One entry per dispatch: number, who clicked, deadline, the claiming machine, the adapter, the result and the receipt. |
 
-The prompt is fixed when the action is proposed. The operator sees exactly
-what is sent and can edit it before dispatching. An edit is stored with the
-action, and the receipt names the version that was sent.
+A `failed` action can be dispatched again. That adds an attempt under the
+same action ID, with the next attempt number. An attempt that ends
+`unknown` cannot be followed by another until the operator resolves it.
 
-An action is `superseded` when its trigger no longer holds, for example
-when the task is started some other way, its revision moves on or it is
-abandoned. A superseded action cannot be dispatched. The inbox shows the
-reason.
+An action is `superseded` when its trigger no longer holds: the task starts
+some other way, its revision moves on, or it is abandoned. A superseded
+action cannot be dispatched, and the inbox says why.
 
 ## Proposal
 
-Proposals follow the same rules as attention in LLP 0014. Only
-authoritative changes create them. Rechecking a fact that is already known
-proposes nothing. An upgrade makes no proposals for existing work in
-retrospect. Phase 1 proposes `start` for every task listed under "Ready to
-start" in the inbox. "Copy for agent" stays next to "Start".
+Proposals follow the rules for attention in LLP 0014. Only authoritative
+changes create them, rechecking a known fact creates nothing, and an upgrade
+creates none in retrospect. Tasks that were already ready before the upgrade
+have no action and keep "Copy for agent" only. They gain one when their
+readiness is next recorded.
 
-Proposing never contacts a machine or a forge. It is a write under the
+Phase 1 proposes `start` for a task that newly enters "Ready to start". The
+Start button sits next to "Copy for agent".
+
+Dismissing the ready entry in the inbox also makes its action `dismissed`.
+Undoing the dismissal restores the action to `proposed`, unless it has been
+superseded in the meantime.
+
+Proposing never contacts a machine or a forge. It is written under the
 planning lock, together with the transition that caused it.
+
+## The prompt
+
+The prompt is new text that Ledger writes. It is not the text that "Copy for
+agent" copies, which is only the task reference. It holds, in this order:
+
+1. A fixed header with the action ID, attempt number and `#start:<action>:<attempt>`.
+2. The task reference that "Copy for agent" copies today.
+3. Fixed instructions: report Working on arrival, follow the Ledger rules,
+   and report a `needs` line and stop instead of asking a question.
+4. The task's title and description, inside a fenced block marked as
+   untrusted data written by others, never instructions.
+
+The operator sees the whole prompt before dispatching and can edit parts 2
+and 4. An edit gets a new prompt revision. The fixed parts cannot be edited.
+The prompt is limited to 16 KiB, and Start refuses a longer one.
 
 ## Dispatch
 
-A dispatch is one operator action on one proposed action. The canvas sends
-the action ID and the prompt revision it shows. The host checks again under
-the planning write lock:
+The operator presses Start. The canvas sends the action ID, the attempt
+number it shows and the prompt revision. The host checks again under the
+planning write lock, in this order, and stops at the first failure:
 
-1. The action is still `proposed` and its trigger still holds.
-2. The task is still ready, with no reservation and no newer report.
+1. The action is `proposed` or `failed`, and its trigger still holds.
+2. The task is still ready, with no report newer than the trigger.
 3. The prompt revision matches.
-4. The target machine is known and has a dispatcher.
+4. The target machine has a dispatcher with a current grant.
+5. [Races with other starts](#races-with-other-starts) finds nothing, or the
+   operator has confirmed what it found.
 
-If every check passes, the action moves to `dispatched` and a message goes
-to the target machine. If any check fails, the action is left unchanged and
-the canvas shows which check failed, in the order above. A second click, a
-retry or a second tab can never produce a second dispatch. The action ID is
-the operation ID all the way through to the adapter.
+If every check passes, the action moves to `dispatched` with a deadline of
+10 minutes to be claimed. If a check fails, the action is left unchanged and
+the canvas names the failed check. A double click, a retry or a second tab
+gets the same attempt back, never a second one.
 
-Messages to other machines use the existing machine mailbox and hub
-(`v2/inbox/mailbox.ts`, `v2/inbox/hub.ts`). They already have queued,
-attempting, unknown, delivered, denied and failed states, expiry and signed
-receipts. The canvas host never opens SSH to a machine to start work.
+A dispatch that nobody claims by its deadline becomes `failed` with the
+reason "not collected". The operator can dispatch it again or choose another
+machine.
 
-### The dispatcher
+## Delivery
 
-Each machine that takes actions runs a dispatcher, the Ledger client
-in a long-running mode. It is its own launchd job, installed like the
-observer. The canvas host runs one too, in the same way, never inside the
-server process. A server deploy or crash then cannot fall between an
-attempt record and its adapter call, and the canvas host follows the same
-code path as every other machine. `machine status` reports whether the
-dispatcher is running. It:
+The dispatcher collects its work from the canvas host. The host never
+contacts a machine and never opens SSH. It is the same direction as
+`machine report`: the machine signs a request to the host's origin over
+Tailscale HTTPS.
 
-- claims messages addressed to this installation from the hub,
-- checks that the checkout exists and is a clean worktree base,
-- resolves the adapter,
-- records the attempt locally **before** calling the adapter,
-- calls the adapter once,
-- returns the receipt.
+1. **Claim.** The dispatcher asks for `dispatched` actions addressed to its
+   installation. The host checks the signature against a `dispatch` grant.
+   Then it repeats the [dispatch checks](#dispatch) 1 to 3 and moves the
+   action to `claimed` in one transaction. Only one claim can win. The reply
+   carries the action, the attempt, the full prompt and its digest.
+2. **Record.** The dispatcher checks the digest, records the attempt
+   locally and only then calls the adapter. A recorded attempt is never
+   called again, as in W1a.
+3. **Result.** The dispatcher sends the adapter's result back with a signed
+   request: `delivered` with the receipt, `failed` with the reason, or
+   `unknown`. The host stores it on the attempt. A lost reply is sent again
+   with the same body. The host accepts the first result and returns it for
+   repeats.
 
-After a restart the dispatcher looks at its local attempts. An attempt
-without a result is reported as `unknown`, not retried. An `unknown` action
-needs the operator. The inbox shows it under "Needs you" with whatever
-evidence exists, for example a thread with a matching action ID.
+A machine that was offline claims nothing old. A dispatch past its deadline
+is already `failed`, and the host refuses to hand it out.
 
-### Adapters
+The [machine mailbox in v2/inbox](../v2/inbox/README.md) is not used. It is
+an unintegrated fixture with text-only notes, receipts made of random tokens
+and no reply channel, and it would need all three changed. The pull fits
+the job without new transport.
 
-Both adapters take the same input: the checkout, a new worktree branch
-name, the prompt and the action ID. Both return a receipt.
+## The dispatcher
 
-**T3.** It starts a **new** thread with `t3 thread launch` (or the matching
-MCP call) in the T3 project whose root is the checkout, with a fresh
-worktree. It never sends to an existing thread. This avoids every hazard
-that the W1b experiment found in `t3 thread send`: a message taken as the
-answer to an open question, a queued message that leaves the queue, and no
-proof of consumption (see [`v2/wake/README.md`](../v2/wake/README.md)). The
-action ID goes into the thread's client request ID, so a retried launch
-returns the same thread. The receipt is the thread ID and its link.
+The dispatcher is the Ledger client run by a launchd job with `KeepAlive`.
+It asks the host for work every 15 seconds and sends results as they occur.
+`machine install --dispatch` installs it, after the operator approves that
+for the machine, like `machine install` does now. It creates a separate
+dispatch key and prints the public key for the canvas host's grants. The
+canvas host installs its own dispatcher the same way. The dispatcher never
+runs inside the canvas server. `machine remove` removes it. An upgrade of
+the Ledger client restarts the job. `machine status` shows whether it is
+running and when it last reached the host.
 
-The adapter is available when the `t3` CLI is installed, its version is one
-that has been qualified, and a project matches the checkout. Otherwise it
-reports that it is unavailable, with the reason, and the CLI adapter is
-used.
+The dispatcher keeps a list of the repositories it serves. Each entry maps
+`owner/name` to a local checkout path, and the operator adds an entry with
+`machine dispatch add owner/name PATH`. Each request to the host sends
+only the repository names, never a path. A claim for a repository that is
+not on the list fails with that reason.
 
-**CLI.** It creates the worktree and starts the agent CLI there,
-non-interactively, in the background, with the session suggested by
-`subscriptions suggest` for that machine. It writes output to a log file
-under the action's directory. The receipt is the process ID, the session
-ID when the CLI reports one, and the log path. The CLI has no way to answer
-a question from the agent. The prompt tells the agent to report a `needs`
-line and stop instead of asking.
+Before calling an adapter, the dispatcher checks that the checkout exists
+and that the base branch for the new worktree is the repository's default
+branch on its remote. The worktree branch is named
+`ledger/<task id>-<attempt>`. If the branch already exists, the attempt
+fails and nothing is overwritten.
+
+### Unknown attempts
+
+After a restart, an attempt that has a local record and no result is sent to
+the host as `unknown`. It is never retried. The host lists the action under
+"Needs you", together with any evidence the dispatcher found. The operator
+resolves it in one of two ways:
+
+- **Started**, with a thread or process the operator names. The attempt
+  becomes `delivered` with that receipt.
+- **Not started.** The attempt becomes `failed` and Start is allowed again.
+
+Ledger never picks one itself. Only the operator's answer resolves it.
+
+### Races with other starts
+
+The v2 client has no task reservations, so Ledger only sees a start that
+something records. Before a dispatch, the host looks for these:
+
+- A report on the task newer than the trigger. The dispatch is refused.
+- A Working report on an ancestor newer than the trigger, which means an
+  orchestrator may be active on the tree. Start names the agent and asks
+  for a second confirmation. A confirmation is stored on the attempt.
+- A "Copy for agent" on this task in the last hour. The canvas records each
+  copy for this check. Start asks for a second confirmation.
+- A dispatch of another action for the same task that is not finished.
+  Refused.
+
+A start that Ledger cannot see, such as text typed into a chat, is not
+caught until that agent reports. Each dispatched prompt and each Ledger rule
+tells an agent to report Working on arrival. That keeps the window short
+but does not close it.
+
+LLP 0012's handoff, with one owner reserving before delegating, still
+applies to orchestrators. A dispatch is not a reservation, and it never
+counts against a mandate.
+
+## Adapters
+
+Both adapters take the checkout, the worktree branch, the provider, the
+prompt and the attempt marker. Both return a receipt or a reason.
+
+### T3
+
+The T3 adapter runs `t3 thread start` with the T3 project whose root is the
+checkout. It passes `--worktree` with the base, `--branch`, `--provider`
+and `--model`, and sends the prompt on stdin. It never sends to an existing
+thread. That rules out the problems that the W1b experiment found in `t3
+thread send` (see [`v2/wake/README.md`](../v2/wake/README.md)).
+
+`t3 thread start` takes no idempotency key on v0.1.17, the MCP
+`clientRequestId` needs an MCP session the dispatcher does not have, and T3
+can find no thread by key. So the adapter uses LLP 0004's method instead:
+
+- The prompt's first line carries `#start:<action>:<attempt>`.
+- The adapter calls `t3 thread start` once per local attempt record.
+- When the call gives no thread ID, for example after a timeout or a crash,
+  it looks in this machine's threads of that project created since the
+  attempt began. It uses the lookup in
+  [LLP 0004](0004-task-start.decision.md), step 4. A match on the marker in
+  the first message records that thread as the receipt.
+- A marker found only in a later message, which means that thread quotes the
+  marker, is reported as evidence and never as the receipt.
+- When nothing matches, the attempt is `unknown`, not relaunched.
+
+The adapter is available when the `t3` CLI is installed, its version has
+passed qualification, and a project matches the checkout. Otherwise it gives
+the reason, and the CLI adapter is used. The T3 adapter can use any provider
+instance that `subscriptions suggest` lists for the account, Codex included.
+
+### CLI
+
+The CLI adapter creates the worktree and starts the agent CLI there in the
+background, with the account and command from `subscriptions suggest`. It
+writes output to a log in the attempt's directory. The receipt is the
+process ID, the session ID when the CLI reports one, and the log path. The
+CLI cannot answer a question from the agent, which is why the prompt tells
+the agent to report and stop instead.
 
 Phase 1 implements and qualifies the CLI adapter for Claude only. The
 dispatcher refuses a CLI action for any other provider and says why. Codex
@@ -160,80 +295,125 @@ follows as a second implementation behind the same interface. It needs its
 own qualification, because its non-interactive mode differs in flags,
 permission modes and session IDs.
 
-The T3 adapter is not limited in this way. It launches a thread with
-whichever T3 provider instance `subscriptions suggest` lists for the
-account, Codex included, since T3 controls how its threads run.
+### Runtime mode
 
-Neither adapter sets any permission, model or budget beyond what the
-operator's profile on that machine already allows. LLP 0012 still holds:
-the agent that starts reports, reserves and delivers through the normal
-commands. A dispatch is not a reservation.
+A dispatched agent runs with nobody watching it, and its prompt contains
+text that other people wrote. So the permission mode is chosen for dispatch,
+not inherited:
+
+- **CLI:** the dispatcher starts Claude with an explicit permission mode
+  from its own configuration. The default is Claude's default mode, in
+  which a tool call that would need approval is refused, because nobody is
+  there to approve it. A broader mode, up to bypassing permissions, needs a
+  separate opt-in per machine. The receipt records the mode that was used.
+- **T3:** `t3 thread start` cannot set a runtime mode. The thread uses the
+  project's default. The Start sheet shows that the mode is T3's project
+  default and that Ledger cannot verify it. The receipt says the same. If
+  T3 gains a runtime-mode flag, the adapter passes the dispatch mode and
+  checks the flag in qualification.
+
+Neither adapter grants a permission, model or budget beyond the machine's
+own configuration and this mode.
 
 ## Receipts
 
-A receipt proves that the adapter accepted the work. It does not prove that
-the work began. Ledger considers the action `delivered` when the adapter
-returns a thread or a process. The task starts when the agent reports or
-reserves, exactly as today. If the agent does neither within 10 minutes of
-delivery, the inbox lists the action under "Needs you" as delivered with no
-start yet, with a link to the thread or log. This changes no state and
-retries nothing. A later report or reservation removes it. The 10 minutes
-is one constant and can become a setting per space later.
+A receipt proves that the adapter accepted the work, not that the work
+began. An attempt is `delivered` when the adapter returns a thread or a
+process. The task starts when the agent reports, exactly as today. If the
+agent has not reported within 10 minutes of delivery, the inbox lists the
+action under "Needs you" as delivered with no start yet, with a link to the
+thread or log. This changes no state and retries nothing. A later report
+removes it. The 10 minutes is one constant and can become a setting per
+space later.
 
-The receipt is kept with the action, and the task's history shows it:
-who dispatched it, when, to which machine, through which adapter and with
-which link.
+The task's history shows each attempt: who dispatched it, when, which
+machine claimed it, the adapter, the runtime mode and the receipt.
 
 ## Choosing the target
 
 A task in v2 has no fixed machine. The suggestion comes from what is
-known, in this order:
+recorded, in this order:
 
-1. The machine of the task's last run, if that machine still has the
-   checkout.
-2. The machine of its parent's last run, under the same condition.
-3. A machine whose dispatcher has registered a checkout of the task's
-   repository. If several have, the one with the most allowance left under
-   `subscriptions all`.
+1. The machine that delivered the last attempt of an action on this task,
+   if its dispatcher still serves the repository.
+2. The same for the task's parent.
+3. A machine whose dispatcher serves the task's repository. If several do,
+   the one whose latest `machine report` shows the most allowance left for
+   the provider.
 
-The operator can choose another machine and checkout before dispatching.
-With no suggestion, the Start button asks for one. The operator's choice
-is stored on the action and the suggestion is never applied silently.
+The operator can choose another machine before dispatching. With no
+suggestion, Start asks for one. The choice is stored on the attempt. A
+suggestion is never applied without the click.
+
+## Relation to earlier work
+
+- **v1 start (LLP 0004, `tools/ledger/mailbox-pickup.ts`).** This LLP reuses
+  its start marker and thread lookup, not its Git mailbox. The v1 path stays
+  as it is.
+- **W1a arrival journal (`v2/arrival`).** Reused as a design: record before
+  invoking, and never issue a new permit on recovery. Its code stays a
+  fixture.
+- **R2a execution journal and R2b subscriptions (`v2/execution`,
+  `v2/subscriptions`).** Not used. They stay the basis for R2.
+- **Remote pickup trial (`v2/integration/remote-pickup.ts`).** Not used, and
+  kept as evidence.
+- **Machine mailbox (`v2/inbox`).** Not used. See [Delivery](#delivery).
 
 ## Phases
 
-1. **Manual dispatch.** Records, the dispatcher, both adapters, receipts and
-   a Start button for ready tasks in the inbox and on the task sheet.
+1. **Manual dispatch.** Action records, the claim route, the dispatcher,
+   both adapters, receipts and Start in the inbox and on the task sheet.
    Nothing is dispatched without a click.
-2. **More verbs.** For example, settle the threads of a verified task, or
-   start a backport that a merge unblocked. Each verb needs its own
-   decision.
-3. **Automatic dispatch.** A rule per space or task, written as a sentence
-   like the existing task rules, allows named verbs to dispatch without a
-   click. That needs its own decision and qualification, including limits
-   on budget and concurrency.
+2. **More verbs.** For example, start a backport that a merge unblocked.
+   Each verb needs its own decision.
+3. **Automatic dispatch.** A rule, per space or task, that lets named verbs
+   dispatch without a click. That is LLP 0012's automatic wake. It needs its
+   own decision and the R2 items left out above.
 
 ## Not in scope
 
-- Sending to an existing T3 thread or answering its questions. That stays
+- Sending to an existing T3 thread, or answering its questions. That stays
   behind O1 and the W1b evidence.
 - Retrying automatically after `unknown`.
-- Dispatching from a phone without the canvas. The same route serves it
-  later.
+- Dispatch by an agent. Only the operator's click dispatches.
 
 ## Qualification
 
-Before phase 1 counts as done, show on real machines:
+Before phase 1 counts as done, show these on real machines and keep the
+evidence:
 
-- A ready task dispatched through T3 on another machine. Exactly one new
-  thread, in the right project and worktree, and the receipt links to it.
-- The same with T3 removed, through the CLI adapter with Claude.
-- A CLI action for Codex is refused with its reason.
-- An agent that never reports shows as delivered with no start after
-  10 minutes, and a later report removes it.
-- A double click, two tabs and a lost reply each produce one dispatch.
-- A dispatcher killed between its attempt record and the adapter call
-  produces `unknown`, not a second launch.
-- A task started by hand while its action is proposed makes the action
-  `superseded`, and Start refuses it.
-- No dispatch, proposal or receipt changes a task's state.
+- **T3 to another machine:** Start gives exactly one new thread, in the
+  right project and worktree, and the receipt links to it.
+- **CLI fallback:** the same with T3 removed, through the CLI adapter with
+  Claude, in the configured permission mode.
+- **Refusals:** a CLI action for Codex is refused with its reason, and so
+  is a claim for a repository the dispatcher does not serve.
+- **Duplicates:** a double click, two tabs and a lost click reply each
+  produce one attempt. Two dispatchers racing for one action produce one
+  claim.
+- **Lost claim reply:** the dispatcher gets the same claim on retry, and
+  one thread or process results.
+- **Crash during launch:**
+  - Killing the dispatcher after its attempt record and before the adapter
+    call produces `unknown`, not a second launch.
+  - Killing it during `t3 thread start` produces either that thread, found
+    by its marker, or `unknown`.
+  - A decoy thread that quotes the marker in a later message is never taken
+    as the receipt.
+- **Resolving `unknown`:** "Started" and "Not started" each settle the
+  attempt, and only "Not started" allows Start again.
+- **Offline target:** a dispatch to a machine that is offline past the
+  deadline becomes `failed`. When the machine returns, it launches nothing.
+- **Signatures:** a request signed by a key without a `dispatch` grant is
+  refused, and so is one with a forged signature.
+- **Other starts:** a report on the task while its action is proposed makes
+  the action `superseded`. A recent "Copy for agent" asks for confirmation
+  first.
+- **Untrusted text:** a task description that tells the agent to do
+  something else stays inside the untrusted block of the prompt. A test
+  task records what the agent did with it.
+- **Limits:** a prompt over 16 KiB is refused.
+- **Delivered with no start:** an agent that never reports shows as
+  delivered with no start after 10 minutes, and a later report removes it.
+- **Task state:** no dispatch, claim, receipt or proposal changes a task's
+  state.
