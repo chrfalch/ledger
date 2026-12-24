@@ -58,6 +58,7 @@ An action is a row in the planning store, scoped to a space and a task:
 | `task` | Space, item and the revision the prompt was written against. |
 | `target` | The machine, the checkout path and, for T3, the project. See [Choosing the target](#choosing-the-target). |
 | `adapter` | `t3` or `cli`, resolved at dispatch, not at proposal. |
+| `provider` | The agent provider, such as `claude` or `codex`. The protocol names no provider. Each adapter says which ones it supports. |
 | `prompt` | The full text the agent receives. It is the text that "Copy for agent" copies today, plus the action ID. |
 | `state` | `proposed`, `dispatched`, `delivered`, `failed`, `unknown`, `dismissed` or `superseded`. |
 | `receipt` | What the adapter returned. See [Receipts](#receipts). |
@@ -107,7 +108,12 @@ receipts. The canvas host never opens SSH to a machine to start work.
 ### The dispatcher
 
 Each machine that takes actions runs a dispatcher, the Ledger client
-in a long-running mode installed like the observer. It:
+in a long-running mode. It is its own launchd job, installed like the
+observer. The canvas host runs one too, in the same way, never inside the
+server process. A server deploy or crash then cannot fall between an
+attempt record and its adapter call, and the canvas host follows the same
+code path as every other machine. `machine status` reports whether the
+dispatcher is running. It:
 
 - claims messages addressed to this installation from the hub,
 - checks that the checkout exists and is a clean worktree base,
@@ -148,6 +154,16 @@ ID when the CLI reports one, and the log path. The CLI has no way to answer
 a question from the agent. The prompt tells the agent to report a `needs`
 line and stop instead of asking.
 
+Phase 1 implements and qualifies the CLI adapter for Claude only. The
+dispatcher refuses a CLI action for any other provider and says why. Codex
+follows as a second implementation behind the same interface. It needs its
+own qualification, because its non-interactive mode differs in flags,
+permission modes and session IDs.
+
+The T3 adapter is not limited in this way. It launches a thread with
+whichever T3 provider instance `subscriptions suggest` lists for the
+account, Codex included, since T3 controls how its threads run.
+
 Neither adapter sets any permission, model or budget beyond what the
 operator's profile on that machine already allows. LLP 0012 still holds:
 the agent that starts reports, reserves and delivers through the normal
@@ -158,9 +174,11 @@ commands. A dispatch is not a reservation.
 A receipt proves that the adapter accepted the work. It does not prove that
 the work began. Ledger considers the action `delivered` when the adapter
 returns a thread or a process. The task starts when the agent reports or
-reserves, exactly as today. If the agent does neither within a set time,
-the inbox shows the action as delivered with no start, and links to the
-receipt.
+reserves, exactly as today. If the agent does neither within 10 minutes of
+delivery, the inbox lists the action under "Needs you" as delivered with no
+start yet, with a link to the thread or log. This changes no state and
+retries nothing. A later report or reservation removes it. The 10 minutes
+is one constant and can become a setting per space later.
 
 The receipt is kept with the action, and the task's history shows it:
 who dispatched it, when, to which machine, through which adapter and with
@@ -209,19 +227,13 @@ Before phase 1 counts as done, show on real machines:
 
 - A ready task dispatched through T3 on another machine. Exactly one new
   thread, in the right project and worktree, and the receipt links to it.
-- The same with T3 removed, through the CLI adapter.
+- The same with T3 removed, through the CLI adapter with Claude.
+- A CLI action for Codex is refused with its reason.
+- An agent that never reports shows as delivered with no start after
+  10 minutes, and a later report removes it.
 - A double click, two tabs and a lost reply each produce one dispatch.
 - A dispatcher killed between its attempt record and the adapter call
   produces `unknown`, not a second launch.
 - A task started by hand while its action is proposed makes the action
   `superseded`, and Start refuses it.
 - No dispatch, proposal or receipt changes a task's state.
-
-## Open questions
-
-- Where the dispatcher runs on the canvas host itself: in the server
-  process, or as its own launchd job like the observer.
-- How long to wait for a start before the inbox shows "delivered with no
-  start".
-- Whether the CLI adapter should support both Claude and Codex in phase 1,
-  or start with one.
