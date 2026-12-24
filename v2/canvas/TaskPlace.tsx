@@ -86,7 +86,7 @@ export function TaskPlace({ view, entry, spaces, visible, disabled, reload }: {
   const needMenu: Menu<Setting> = { title: 'Add what it needs', options: () => more };
   const row = { at, locked };
   return <section className="settings-card" ref={root} aria-labelledby={heading} data-in-place="" data-unsaved-rules={saver.open}>
-    <div className="settings-head"><h4 id={heading}>{task ? 'Where this task runs' : 'Where this idea belongs'}</h4><SavingStatus saver={saver} what="setting" locked={locked} /></div>
+    <div className="settings-head"><h3 id={heading}>{!visible ? 'Where it is shown' : task ? 'Where this task runs' : 'Where this idea belongs'}</h3><SavingStatus saver={saver} what="setting" locked={locked} /></div>
     <SavingProblem saver={saver} what="setting" rebase={change => change.type === 'shown' ? change : rebase(entry, change)}
       reads={(change, changed) => change.type !== 'shown' ? reads(context, change, changed) : (change.to === changed ? 'Shown in ' : 'Not shown in ') + label(change.space)}
       drop={() => { const back = save && home(save.change); flushSync(saver.drop); word(back)?.focus(); }} />

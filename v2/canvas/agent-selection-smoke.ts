@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
 import { PlanningStore } from '../core/planning.js';
+import { chooseStates } from './smoke-more.js';
 
 const store = PlanningStore.memory();
 store.apply({ action: 'create-space', operation: 'space', spaceId: 's', title: 'Space' });
@@ -77,7 +78,7 @@ try {
   await page.locator('#card-other').click();
   await badge.getByText('other', { exact: true }).waitFor();
   await page.keyboard.press('Escape');
-  await page.getByRole('button', { name: /^Task state:/ }).click();
+  await chooseStates(page);
   await page.getByRole('button', { name: 'Select none' }).click();
   await page.keyboard.press('Escape');
   await selected.waitFor({ state: 'detached' });

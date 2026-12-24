@@ -37,7 +37,9 @@ people separates the operator's own activity.
 `checks` is GitHub's rollup with one correction. GitHub reports a cancelled
 job as a failure. When nothing failed, Ledger reports `CANCELLED`, or
 `PENDING` while other jobs run. `failed` has the number of failing jobs and
-up to ten names and links, also while other jobs still run. A cancelled
+up to ten names and links, also while other jobs still run. `passed` is the
+number of jobs that succeeded, without skipped or neutral ones. It is absent
+when GitHub gave no complete count, and a new number alone is not a change. A cancelled
 required check still blocks delivery. Relabelling a failure stored before
 this version is not reported as a change.
 Each review change lists the states of added or edited reviews in

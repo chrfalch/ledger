@@ -53,7 +53,7 @@ export const plain = ({ sentence }: Pick<Rule, 'sentence'>) =>
   sentence.map(part => typeof part === 'string' ? part : part.extra ? '' : part.text).join('').trim();
 
 const targetId = (target: Target) => JSON.stringify([target.taskId, target.type, nodeId(target)]);
-const quoted = (title: string) => `“${title}”`;
+export const quoted = (title: string) => `“${title}”`;
 const title = (view: SpaceView, id: string) => view.entries.find(entry => entry.item.id === id)?.item.title ?? 'A task that is not here';
 const met = (entry?: Entry) => entry?.completion?.stage === 'Verified' || entry?.completion?.stage === 'Skipped';
 const list = (items: string[]) => items.length < 2 ? items.join('') : items.slice(0, -1).join(', ') + ' and ' + items.at(-1);
@@ -77,10 +77,10 @@ function targets({ view, state }: RuleContext): Known[] {
   return found;
 }
 const deliveries = (context: RuleContext) => targets(context).filter(({ target }) => target.type !== 'task' && target.taskId === context.entry.item.id);
-const stepOf = (entry: Entry, source: Source) => entry.deliverySteps?.find(step => targetId(step.source) === targetId(source));
+export const stepOf = (entry: Entry, source: Source) => entry.deliverySteps?.find(step => targetId(step.source) === targetId(source));
 const orderOf = (step?: DeliveryStep): Order => ({ prerequisites: step?.prerequisites ?? [], ...(step?.fulfilment && { fulfilment: step.fulfilment }),
   ...(step?.missingPrerequisites && { missing: step.missingPrerequisites }) });
-const isRule = (step?: DeliveryStep) => !!step && !!(step.fulfilment || step.prerequisites.length || step.hiddenPrerequisites || step.missingPrerequisites);
+export const isRule = (step?: DeliveryStep) => !!step && !!(step.fulfilment || step.prerequisites.length || step.hiddenPrerequisites || step.missingPrerequisites);
 
 /** Everything that already waits for this delivery. The server checks again. */
 function waitingFor(view: SpaceView, source: Source) {
@@ -341,7 +341,7 @@ function unseen({ view, entry }: Pick<RuleContext, 'view' | 'entry'>) {
   const open = entry.dependencyIds?.filter(id => !met(view.entries.find(other => other.item.id === id))).length ?? 0;
   return Math.max(0, unmet(entry) - open);
 }
-const tasks = (count: number) => count === 1 ? '1 task' : count + ' tasks';
+export const tasks = (count: number) => count === 1 ? '1 task' : count + ' tasks';
 
 /** Every rule of the task. `local` is an older requirement that only this browser has. */
 export function rules(context: RuleContext, local: string[] = []): Rule[] {
@@ -434,27 +434,60 @@ export function summary(context: RuleContext, local?: string[]) {
   return [...(first.length ? [`Starts after ${tasks(count)}.`] : []), ...all.filter(rule => !first.includes(rule)).map(plain)];
 }
 
-/** What the rules mean at this moment, only from what Ledger knows. */
-export function meaning(context: RuleContext): string {
+/** The tasks that still have to be done first, and that in words. */
+export function before(context: Pick<RuleContext, 'view' | 'entry'>) {
   const { view, entry } = context;
-  const stage = entry.completion?.stage;
-  if (entry.template) return 'This belongs to a saved workflow. Nothing here waits to be done.';
-  if (stage === 'Verified') return 'This task is done.';
-  if (stage === 'Skipped') return 'This step was skipped.';
-  if (stage === 'Abandoned') return 'This task was stopped.';
-  const said: string[] = [];
-  const open = (entry.dependencyIds ?? []).map(id => view.entries.find(other => other.item.id === id)!).filter(other => !met(other));
+  const open = (entry.dependencyIds ?? []).flatMap(id => view.entries.find(other => other.item.id === id) ?? []).filter(other => !met(other));
   const hidden = unseen(context);
   const names = open.length < 3 ? list(open.map(other => quoted(other.item.title))) : tasks(open.length);
   const waits = open.length ? `${names} ${open.length === 1 ? 'is' : 'are'} done` : '';
   const others = hidden ? `${tasks(hidden)} you cannot see here ${hidden === 1 ? 'is' : 'are'} done` : '';
-  const until = [waits, others].filter(Boolean).join(' and ');
+  return { open, hidden, until: [waits, others].filter(Boolean).join(' and ') };
+}
+
+/** The state of one delivery that has a rule. */
+export function deliveryText(context: RuleContext, step: DeliveryStep) {
+  const all = targets(context);
+  const known = deliveries(context).find(({ target }) => targetId(target) === targetId(step.source));
+  if (!known) return;
+  // The step names what is still open, in the words of the server.
+  const names = all.filter(({ target, name, pull, condition }) => step.prerequisites.some(other => targetId(other) === targetId(target)) &&
+    step.reasons.some(reason => reason.startsWith((pull ? `${pull.repo}#${pull.number} (${condition})` : name) + ' · ')))
+    .map(other => (other.target.type === 'task' ? quoted(other.name) : other.name) + ' ' + other.ending);
+  return step.state === 'blocked' ? `${known.name} is blocked. ${step.nextAction}.` :
+    step.state === 'unknown' ? `Ledger does not know how ${known.name} stands now. What it last read is missing or old.` :
+    step.state === 'waiting' ? `${known.name} waits until ${list(names) || 'something else is done'}.` :
+    `Nothing else has to come before ${known.name}. ` + whoDoes[step.fulfilment ?? 'none'];
+}
+const whoDoes = { operator: 'You do it.', agent: 'An agent does it, if it has permission.', 'agent-with-approval': 'An agent asks you first.',
+  automatic: 'It should happen by itself.', none: 'No one is named to do it.' };
+
+/** Why nothing on the task waits any more. */
+export function ended(entry: Entry): string | undefined {
+  if (entry.template) return 'This belongs to a saved workflow. Nothing here waits to be done.';
+  switch (entry.completion?.stage) {
+    case 'Verified': return 'This task is done.';
+    case 'Skipped': return 'This step was skipped.';
+    case 'Abandoned': return 'This task was stopped.';
+    case 'Archived': return 'This task was archived.';
+  }
+}
+
+/** What the rules mean at this moment, only from what Ledger knows. */
+export function meaning(context: RuleContext): string {
+  const { entry } = context;
+  const stage = entry.completion?.stage;
+  const over = ended(entry);
+  if (over) return over;
+  const said: string[] = [];
+  const { until } = before(context);
   const started = stage === 'Working' || stage === 'Review';
+  if (stage === 'Blocked') said.push('This task is blocked.');
+  if (stage === 'Deferred') said.push('This task is put off for now.');
   if (until) said.push(started ? `Work has started, but the rules say to wait until ${until}.` : `This task can start when ${until}.`);
   else if (!entry.completion) said.push('Ledger does not know yet if this task can start.');
   else if (started) said.push('Work has started.');
-  else if (stage === 'Blocked') said.push('This task is blocked.');
-  else said.push(entry.dependencyIds?.length ? 'Every task that comes first is done.' : 'No other task has to come first.');
+  else if (!said.length) said.push(entry.dependencyIds?.length ? 'Every task that comes first is done.' : 'No other task has to come first.');
 
   const state = entry.stepState;
   const then = until ? 'Then ' : 'Now ';
@@ -465,19 +498,7 @@ export function meaning(context: RuleContext): string {
 
   const steps = (entry.deliverySteps ?? []).filter(step => isRule(step) && step.state !== 'satisfied');
   const step = steps.find(other => other.state === 'blocked') ?? steps[0];
-  const known = step && deliveries(context).find(({ target }) => targetId(target) === targetId(step.source));
-  if (step && known) {
-    const all = targets(context);
-    const last = steps.length > 1 ? ` ${steps.length - 1} more ${steps.length === 2 ? 'delivery waits' : 'deliveries wait'} too.` : '';
-    // The step names what is still open, in the words of the server.
-    const names = all.filter(({ target, name, pull, condition }) => step.prerequisites.some(other => targetId(other) === targetId(target)) &&
-      step.reasons.some(reason => reason.startsWith((pull ? `${pull.repo}#${pull.number} (${condition})` : name) + ' · ')))
-      .map(other => (other.target.type === 'task' ? quoted(other.name) : other.name) + ' ' + other.ending);
-    said.push((step.state === 'blocked' ? `${known.name} is blocked. ${step.nextAction}.` :
-      step.state === 'unknown' ? `Ledger does not know how ${known.name} stands now. What it last read is missing or old.` :
-      step.state === 'waiting' ? `${known.name} waits until ${list(names) || 'something else is done'}.` :
-      `Nothing else has to come before ${known.name}. ` + { operator: 'You do it.', agent: 'An agent does it, if it has permission.', 'agent-with-approval': 'An agent asks you first.',
-        automatic: 'It should happen by itself.', none: 'No one is named to do it.' }[step.fulfilment ?? 'none']) + last);
-  }
+  const text = step && deliveryText(context, step);
+  if (text) said.push(text + (steps.length > 1 ? ` ${steps.length - 1} more ${steps.length === 2 ? 'delivery waits' : 'deliveries wait'} too.` : ''));
   return said.join(' ').replace(/\.\./g, '.');
 }

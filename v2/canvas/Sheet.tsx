@@ -1,15 +1,15 @@
 import { Learning } from './Learning';
 import { TaskNpm } from './TaskNpm';
-import { nextCheck, reviewerNames } from './progress';
-import { TaskReason, taskReason } from './TaskReason';
-import { Relations } from './Relations';
+import { reviewerNames } from './progress';
+import { Ago } from './Ago';
+import { LeadBox } from './LeadBox';
+import { Order, Subtasks } from './Relations';
 import { Rules, RulesSummary } from './Rules';
 import { TaskDetails } from './TaskDetails';
 import { TaskIssues } from './TaskIssues';
 import { TaskPlace } from './TaskPlace';
 import { TaskPulls } from './TaskPulls';
 import './task-sheet.css';
-import { stateLabel } from './delivery';
 import { ProposalReview } from './ProposalReview';
 import { WhatsNew } from './Changes';
 import { SelectForAgent } from './AgentSelection';
@@ -27,10 +27,7 @@ import { loadHistory, uuid, type ItemHistoryEntry } from './api';
 import { Icon } from './icons';
 import { useMediaQuery } from './TopBar';
 import { taskReference } from './reference';
-import { cardState } from './Canvas';
 import { runLabel } from './flow';
-import { displayStage, usesChildProgress } from '../core/parent-progress.js';
-
 import { needsOperator, runPlace, runRows } from './runRows';
 import { RunRows } from './OwnedRuns';
 
@@ -38,39 +35,15 @@ export type Panel =
   | { type: 'details'; id: string; trail?: string[]; approval?: string; rules?: boolean };
 type Entry = SpaceView['entries'][number];
 
-function Coordinator({ space, root }: { space: string; root: string }) {
-  const [state, setState] = useState<import('../core/report-owner.js').CoordinatorSnapshot>();
-  useEffect(() => {
-    const controller = new AbortController();
-    const path = '/api/spaces/' + encodeURIComponent(space) + '/items/' + encodeURIComponent(root) + '/coordinator';
-    fetch(path, { cache: 'no-store', signal: controller.signal })
-      .then(response => response.ok ? response.json() : null)
-      .then(snapshot => { if (!controller.signal.aborted && snapshot) setState(snapshot); })
-      .catch(() => {}); // Optional evidence. A reporter is never the fallback owner.
-    return () => controller.abort();
-  }, [space, root]);
-  if (!state) return null;
-  const { owner, generation, observedAt, mandate, workers, deadline, hold, lastStop } = state;
-  return <section aria-label="Coordinator snapshot">
-    <p>Coordinator · <b>{owner}</b> · generation {generation} · as of {new Date(observedAt).toLocaleString()}</p>
-    {mandate && <p>{mandate.used}{mandate.limit !== null && ' of ' + mandate.limit} starts used
-      {deadline !== null && ' · deadline ' + new Date(deadline).toLocaleString()}</p>}
-    <p>Last assessed running · {workers.running} · uncertain · {workers.uncertain} · awaiting verification · {workers.reported}</p>
-    {hold && <p>On hold · {hold}</p>}
-    {lastStop && <p>Last stop · {lastStop}</p>}
-  </section>;
-}
-
 function ReviewHandoff({ entry }: { entry: Entry }) {
   const latest = entry.updates?.[0];
   if (latest?.stage !== 'Review') return null;
   const { review } = latest;
-  const date = new Date(review?.since ?? latest.at);
   return <section className="review-handoff" aria-label="Review details">
     <dl>
       <dt>Reviewer</dt><dd>{review ? reviewerNames[review.reviewer] : 'Not recorded'}</dd>
       <dt>{review ? 'In review since' : 'Last report'}</dt>
-      <dd><time dateTime={date.toISOString()}>{date.toLocaleString()}</time></dd>
+      <dd><Ago at={review?.since ?? latest.at} /></dd>
       {review ? <>
         <dt>Check</dt><dd>{review.check}</dd>
         <dt>Evidence</dt><dd>{review.evidence}</dd>
@@ -220,17 +193,8 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
   }, [details, view, item?.id, place?.root, allRuns]);
   const asks = runRoot && view ? view.entries.filter(e =>
     runPlace(e.item.id, tasks)?.root === place.root && needsOperator(e, tasks)) : [];
-  const reason = details && entry && view && !entry.template ? taskReason(entry, new Map(view.entries.map(e => [e.item.id, e])), view.prNodes) : undefined;
-  const latest = entry?.updates?.[0];
-  const handoff = latest?.stage === 'Review';
-  const showReportedAt = !handoff || (latest.review && latest.review.since !== latest.at);
-  const showNote = latest && !reason?.report && (!handoff || (latest.review &&
-    latest.note !== latest.review.check && latest.note !== latest.review.evidence));
-  const next = details && entry && item.kind === 'task' && view && nextCheck(entry, view.entries, !!visible);
-  const remaining = details && visible && entry?.completion?.reasons.filter(text =>
-    text !== entry?.stepState?.reason && text !== reason?.text && !(reason?.delivery && text.startsWith(reason.delivery.label + ' · ')) &&
-    !(next && text === '1 unmet prerequisite') &&
-    !(reason?.target === 'task-dependencies' && !reason.report && text === '1 unfinished subtask'));
+  // Their state is on the card of each PR below.
+  const cards = visible ? view.prNodes?.filter(node => node.links.some(link => link.taskId === item.id)).map(node => node.repo + '#' + node.number) : undefined;
   function navigate(id: string) {
     if (item && id !== item.id && canLeaveTask()) visit(id, [...trail, item.id]);
   }
@@ -271,8 +235,6 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
     };
   }, [more]);
   const copyForT3 = useCopyForT3(space?.id, item);
-  const stage = details && !entry!.template ? displayStage(entry!) : undefined;
-  const label = details ? stateLabel(entry!) : undefined;
   const description = details && entry && view && space && visible && <>
     <div className="definition" key={'definition-' + item.id}>
       {(['goal', 'acceptanceCriteria', 'context'] as const).map(field => <EditField key={field} space={space.id} item={item} field={field} />)}
@@ -318,8 +280,8 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
       {rules ? <Rules view={view!} entry={entry!} disabled={disabled} reload={reload} close={requestClose}
         back={sure => { if (sure || canLeaveTask('go back')) showRules(false); }} /> : <div className="sheet">
         <header>
-          {details ? <div className={'sheet-heading ' + item!.kind}>
-            <div className="task-path">
+          {details ? <>
+            <div className={'task-path ' + item!.kind}>
             {previous && <button type="button" className={'task-back' + (inRun ? ' run-back' : '')} disabled={disabled}
               aria-label={'Back to ' + previous.item.title} title={'Back to ' + previous.item.title}
               onClick={() => { if (canLeaveTask()) visit(previous.item.id, trail.slice(0, -1)); }}>
@@ -337,19 +299,11 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
             <div className="task-title-row">
               <EditField key={item!.id} space={space!.id} item={item!} field="title" />
             </div>
-          </div> : <h2 id="heading">Item details</h2>}
-          <button aria-label="Close" title="Close" onClick={requestClose}><Icon name="close" /></button>
-        </header>
-        {details && space && <>
-          <div className={'sheet-toolbar state-' + cardState(entry!)} role="group"
-            aria-label={item!.kind === 'task' ? 'Task actions' : 'Idea actions'}>
-            {stage ? <span className={'chip report ' + stage} title={'State · ' + label}>
-              <span className="chip-text">{label}</span>
-            </span> : item!.kind === 'task' && <span className="chip" title={'State · ' + (entry!.template ? 'Template' : 'Planned')}>
-              {entry!.template ? <><Icon name="workflow" />Template</> : 'Planned'}</span>}
+            <div className="sheet-toolbar" role="group"
+              aria-label={item!.kind === 'task' ? 'Task actions' : 'Idea actions'}>
             {item!.kind === 'task' ? <button type="button" aria-label="Focus on related tasks"
               title="Focus on related tasks" disabled={disabled} onClick={() => { if (canLeaveTask()) showRelated(item!.id); }}>
-              <Icon name="branch" />Focus
+              <Icon name="branch" />
             </button> : <button type="button" className="secondary" disabled={disabled}
               onClick={async () => {
                 if (!canLeaveTask()) return;
@@ -379,7 +333,11 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
             </div>}
             <span role="status" className="toolbar-status">{copyForT3.status === 'copied' ? 'Reference copied.' :
               copyForT3.status === 'manual' ? 'Clipboard unavailable. Copy the reference below.' : ''}</span>
-          </div>
+            </div>
+          </> : <h2 id="heading">Item details</h2>}
+          <button aria-label="Close" title="Close" onClick={requestClose}><Icon name="close" /></button>
+        </header>
+        {details && space && <>
           {copyForT3.status === 'manual' && <div className="sheet-panel">
             <textarea aria-label="T3 reference" readOnly rows={5} value={copyForT3.reference}
               autoFocus onFocus={event => event.target.select()} />
@@ -394,62 +352,44 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
             <button autoFocus onClick={() => { setConfirm(false); trigger.current?.focus(); }}>Cancel</button>
           </div>}
         </>}
-        {reason && entry && <TaskReason entry={entry} reason={reason} />}
         <div className="sheet-body">
         {notice}
+        {details && entry && view && <LeadBox key={'lead-' + item.id} view={view} entry={entry} disabled={disabled} open={navigate} />}
+        {entry?.run && <p className="run-line">{runLabel(entry, true)}{entry.reviewSubject && <> · head <code title={entry.reviewSubject.head}>{
+          entry.reviewSubject.head.slice(0, 8)}</code>{entry.reviewSubject.superseded && ' · older head'}</>}</p>}
         {details && (visible || panel.approval) && item?.kind === 'task' && entry && space &&
           <Step key={item.id + ':' + (panel.approval ?? '')} approval={panel.approval} entry={entry} space={space.id} disabled={disabled} refresh={refresh}
             blocked={!!entry.missingDependency || !!entry.dependencyIds?.some(id => {
               const stage = view!.entries.find(e => e.item.id === id)?.completion?.stage;
               return stage !== 'Verified' && stage !== 'Skipped';
             })} />}
-        {details && item?.kind === 'task' && space && <WhatsNew key={space.id + ':' + item.id}
-          space={space.id} task={item.id} shownDelivery={reason?.delivery} automatic={explicit} entries={view!.entries}
-          visit={navigate} />}
+        {details && entry && <ReviewHandoff entry={entry} />}
         {asks.length > 0 && <section className="run-waiting" aria-label="Waiting for you">
           {asks.map(step => <button type="button" key={step.item.id} disabled={disabled} onClick={() => navigate(step.item.id)}>
             <span>{step.item.title}</span><span className="chip run-needs">Needs you</span></button>)}
         </section>}
-        {runs && <RunRows runs={runs} disabled={disabled} open={navigate} toggle={() => setAllRuns(!allRuns)} />}
-        {details && entry && <ReviewHandoff entry={entry} />}
-        {details && entry?.template && <div className="task-now">
-          <p>Template · Nothing here is waiting to be done. Each run of the workflow is listed here and on its card.</p>
-        </div>}
-        {details && entry && !entry.template && <div className="task-now">
-          {entry.run && <p>{runLabel(entry, true)}{entry.reviewSubject && <> · head <code title={entry.reviewSubject.head}>{
-            entry.reviewSubject.head.slice(0, 8)}</code>{entry.reviewSubject.superseded && ' · older head'}</>}</p>}
-          {usesChildProgress(entry) && (!reason || entry.childrenProgress?.incomplete) && <p>From children · {label}{entry.childrenProgress?.incomplete && ' · Some paths are unavailable in this space'}</p>}
-          {item.kind === 'task' && visible && (latest ? <>
-            <p>{entry.completion && latest.stage !== label && <>Last report · {latest.stage} · </>}Reported by <b>{latest.agent}</b>{showReportedAt
-              ? <> · <time dateTime={new Date(latest.at).toISOString()}>{new Date(latest.at).toLocaleString()}</time></>
-              : null}</p>
-            {latest.needs && <p><b>{latest.operatorDone ? 'You marked this done' : 'Needs you'}</b> · {latest.needs}</p>}
-            {showNote && <p>Latest note · {latest.note}</p>}
-          </> : !usesChildProgress(entry) && <p>No progress report yet</p>)}
-          {visible && view && item.kind === 'task' && !item.parentId &&
-            <Coordinator key={view.space.id + '/' + item.id} space={view.space.id} root={item.id} />}
-          {remaining && remaining.length > 0 && <p className="completion-reasons"><b>Remaining</b> · {remaining.join(' · ')}</p>}
-          {next && <p><b>Next</b> · {next}</p>}
-          {item?.completed && <p>Completed</p>}
-        </div>}
+        {details && item?.kind === 'task' && space && <WhatsNew key={space.id + ':' + item.id}
+          space={space.id} task={item.id} cards={cards} automatic={explicit} entries={view!.entries}
+          visit={navigate} />}
         {details && entry && view && item && space && <>
           {!runRoot && description}
           {item.link && !/^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+$/.test(item.link) &&
             <a className="task-link" href={item.link} rel="noreferrer" target="_blank">{item.link}</a>}
-          {visible && <section className="task-section task-links" aria-label="Relationships">
+          {runs && <RunRows runs={runs} disabled={disabled} open={navigate} toggle={() => setAllRuns(!allRuns)} />}
+          {visible && item.kind === 'task' && <Subtasks key={'subtasks-' + item.id} entry={entry} entries={view.entries} disabled={disabled} save={save} visit={navigate} />}
+          {visible && <section className="task-links" aria-label="Pull requests, issues and releases">
+            <TaskPulls entry={entry} view={view} disabled={disabled} save={save} refresh={refresh} />
             {item.kind === 'task' && <TaskIssues key={item.id} task={item.id} view={view} disabled={disabled}
               refresh={refresh} />}
             {item.kind === 'task' && <TaskNpm entry={entry} space={space.id} disabled={disabled} refresh={refresh} />}
-            <TaskPulls entry={entry} view={view} disabled={disabled} save={save} refresh={refresh} />
-            {item.kind === 'task' && <Relations entry={entry} entries={view.entries} disabled={disabled}
-              save={save} visit={navigate} />}
           </section>}
+          {visible && item.kind === 'task' && <Order key={'order-' + item.id} entry={entry} view={view} disabled={disabled} save={save} visit={navigate} />}
           {visible && item.kind === 'task' && <RulesSummary view={view} entry={entry} disabled={disabled} open={openRules} />}
           <TaskPlace key={'place-' + item.id} view={view} entry={entry} spaces={spaces} visible={!!visible} disabled={disabled} reload={reload} />
           {visible && <AddBox key={'add-' + item.id} entry={entry} view={view} pickImages={pickImages} open={openAdd} />}
           {/* A run leads with its steps. */}
           {runRoot && description}
-          <TaskDetails entry={entry} space={space} entries={view.entries} parent={parentEntry?.item} visit={navigate}
+          <TaskDetails entry={entry} space={space} entries={view.entries} parent={parentEntry?.item} visit={navigate} visible={!!visible}
             history={<History spaceId={space.id} itemId={item.id} revision={item.revision} />}>
             {item.kind === 'task' && <ProposalReview entry={entry} space={space} disabled={disabled} save={save} />}
           </TaskDetails>

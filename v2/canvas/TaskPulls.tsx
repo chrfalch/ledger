@@ -4,7 +4,9 @@ import type { PrCondition } from '../core/pr-requirements.js';
 import { parseReference } from '../follow/reference.js';
 import type { FixtureCommand } from '../server/commands.js';
 import { loadPrLinks, requestPrRefresh, Rejected, resolvePr, sendPr, uuid, type PrEdit, type TaskPrLink, type TaskPrLinks } from './api';
-import { CiStatus, PrReference } from './ChangeVisual';
+import type { Failed } from '../follow/evidence.js';
+import { CiStatus, Icon as Mark, PrReference } from './ChangeVisual';
+import { Ago } from './Ago';
 import { PullLink } from './Changes';
 import { ReviewStatus } from './PullRequests';
 import { DescriptionEditor } from './Description';
@@ -37,6 +39,25 @@ const urlOf = (pr: { repo: string; number: number }) => {
 };
 const describe = (cause: unknown) => cause instanceof Error && cause.message ? cause.message : 'Request failed';
 const choiceOf = (link: TaskPrLink): Choice => link.kind === 'delivery' ? link.condition ?? 'merge' : 'tracking';
+
+/** Names come from the repository. They are shown as text and never obeyed. */
+function FailedChecks({ failed: { count, jobs }, stale }: { failed: Failed; stale: boolean }) {
+  const more = count - jobs.length;
+  return <div className="pull-failed" data-stale={stale || undefined}>
+    <span><Mark name="x" />{stale ? 'Last seen · ' : ''}{count} {count === 1 ? 'check' : 'checks'} failed</span>
+    {jobs.length > 0 && <ul aria-label="Failed checks">
+      {jobs.map(({ name, url }, i) => <li key={i}>{url ? <a href={url} target="_blank" rel="noopener noreferrer"><bdi>{name}</bdi></a> : <bdi>{name}</bdi>}</li>)}
+      {more > 0 && <li>and {more} more</li>}
+    </ul>}
+  </div>;
+}
+
+/** Only what the last complete read says. */
+function noReview({ evidence }: TaskPrLink) {
+  if (!evidence?.fresh || !['open', 'draft'].includes(evidence.state) || evidence.approvals?.length || evidence.changesRequested?.length) return;
+  if (/review|approv/i.test(evidence.reason ?? '') && evidence.outcome === 'waiting') return;
+  return evidence.reviews === '0 reviews' ? 'No review yet' : evidence.approvals && evidence.changesRequested ? 'No approval yet' : undefined;
+}
 
 function Requirement({ value, label, change }: { value: Choice; label: string; change: (next: Choice) => void }) {
   return <select aria-label={label} value={value} onChange={event => change(event.target.value as Choice)}>
@@ -72,7 +93,7 @@ function Pulls({ entry, view, disabled, save, refresh }: Props) {
   const nodes = (view.prNodes ?? []).filter(node => node.links.some(link => link.taskId === item.id));
   // The space view carries the same evidence. Reload when it moves.
   const signature = JSON.stringify([entry.delivery, nodes.map(node => [node.repoId, node.number, node.state,
-    node.checks, node.approvals, node.changesRequested, node.fresh, node.title, node.observedAt, node.lastKnown, node.links.find(link => link.taskId === item.id)?.condition])]);
+    node.checks, node.passed, node.approvals, node.changesRequested, node.fresh, node.title, node.observedAt, node.lastKnown, node.links.find(link => link.taskId === item.id)?.condition])]);
   useEffect(() => {
     if (!task) return;
     const controller = new AbortController();
@@ -171,6 +192,8 @@ function Pulls({ entry, view, disabled, save, refresh }: Props) {
     const evidence = link.evidence;
     const status = evidence?.fresh ? evidence : node?.lastKnown;
     const state = status?.state;
+    // The card says already that old evidence is only the last known.
+    const reason = evidence && !evidence.fresh && ['waiting', 'unknown'].includes(evidence.outcome ?? '') ? undefined : evidence?.reason;
     const feedback = requested?.key === key && requested.at === evidence?.observedAt ? requested : undefined;
     const mark = <PrReference label={label} url={urlOf(link.pr)} openLabel="Ready for review"
       state={state === 'draft' ? 'open' : state === 'unknown' ? undefined : state} draft={state === 'draft'} />;
@@ -194,20 +217,22 @@ function Pulls({ entry, view, disabled, save, refresh }: Props) {
     }
     const open = (type: 'edit' | 'remove') => (event: React.MouseEvent<HTMLButtonElement>) =>
       begin(event.currentTarget, { type, key, revision: link.revision, choice: choiceOf(link), operation: uuid() });
-    return <div key={key} className="pull-row" data-outcome={evidence?.outcome}>
+    return <div key={key} className="pull-row pull-card" data-outcome={evidence?.outcome}>
       <div className="pull-main">
         {mark}
-        {!evidence?.fresh && <span className="pull-stale">{status ? 'Last known' : 'Status unavailable'}</span>}
+        {!evidence?.fresh && <span className="pull-stale">{status ? 'Last known' : 'State not known'}</span>}
         {(evidence?.title || node?.title) && <strong className="pull-title">{evidence?.title || node?.title}</strong>}
         {status && <div className="pull-results">
-          <CiStatus value={status.checks} stale={!evidence?.fresh} />
+          {status.failed ? <FailedChecks failed={status.failed} stale={!evidence?.fresh} /> : <CiStatus value={status.checks} stale={!evidence?.fresh} />}
+          {!!status.passed && <span className="pull-stale">{status.passed} {status.passed === 1 ? 'check' : 'checks'} passed</span>}
           <ReviewStatus status={node?.fresh ? node : node?.lastKnown} />
+          {noReview(link) && <span className="pull-stale">{noReview(link)}</span>}
         </div>}
-        <small>{link.kind !== 'delivery' ? 'Tracking only' :
-          link.condition === 'merge' && evidence?.outcome === 'waiting' ? evidence.reason :
-          'Requires ' + (link.condition ?? 'merge') + (evidence?.reason ? ' · ' + evidence.reason : '')}</small>
-        {link.condition === 'merge' && <small>Into {link.base}</small>}
-        {evidence?.observedAt !== undefined && <small>Checked {new Date(evidence.observedAt).toLocaleString()}</small>}
+        <div className="pull-facts"><small>{link.kind !== 'delivery' ? 'Tracking only' :
+          link.condition === 'merge' && reason && evidence?.outcome === 'waiting' ? reason :
+          'Requires ' + (link.condition ?? 'merge') + (reason ? ' · ' + reason : '')}</small>
+        {link.condition === 'merge' && !reason?.endsWith(' into ' + link.base) && <small>Into {link.base}</small>}
+        <small>{evidence?.observedAt !== undefined ? <>Checked <Ago at={evidence.observedAt} /></> : 'Not checked yet'}</small></div>
         {feedback && <small role="status">{feedback.message ?? 'Requesting refresh…'}</small>}
       </div>
       <button type="button" title="Refresh pull request" aria-label={'Refresh ' + label}
@@ -249,7 +274,7 @@ function Pulls({ entry, view, disabled, save, refresh }: Props) {
     {data?.links.filter(link => !link.removed || link === editing).map(row)}
     {passive}
     {data && showHandoff && <div className="pull-line pull-handoff">
-      {complete ? <span>Local work marked complete</span> : !entry.completion?.needsLocalWork && <span>Local work not marked complete</span>}
+      <span>{complete ? 'Local work marked complete' : 'Local work is not marked complete'}</span>
       <button type="button" className="pull-add" disabled={busy || !!draft} onClick={event => {
         trigger.current = event.currentTarget;
         void run(async () => ({ action: 'set-pr-handoff', operation: handoffOperation.current, taskId: item.id,

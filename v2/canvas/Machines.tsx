@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { Limit } from '../everywhere/subscriptions.mjs';
 import type { AccountAdvice, AccountRow, MachineRow, MachinesView } from '../server/machines.js';
+import { Ago } from './Ago';
 import { loadFleet, loadMachines } from './api';
 import { Icon } from './icons';
 
@@ -31,11 +32,7 @@ function useFeed<T>(load: (signal: AbortSignal) => Promise<T>, every: number) {
 }
 export const useFleet = (every = 2000) => useFeed(loadFleet, every);
 
-const minute = 60_000, day = 1440 * minute;
-function age(ms: number) {
-  const minutes = Math.max(0, Math.floor(ms / minute));
-  return minutes < 1 ? 'just now' : minutes < 60 ? minutes + ' min ago' : minutes < 1440 ? Math.floor(minutes / 60) + ' h ago' : Math.floor(minutes / 1440) + ' d ago';
-}
+const day = 86_400_000;
 function when(iso: string, now: number) {
   const date = new Date(iso);
   const time = date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
@@ -80,7 +77,7 @@ function Overview({ view }: { view: MachinesView }) {
   return <>
     <Suggested suggestions={suggestions} now={now} />
     <h3>Machines</h3>
-    {machines.map(machine => <Machine key={machine.id} machine={machine} now={now} newest={newest} />)}
+    {machines.map(machine => <Machine key={machine.id} machine={machine} newest={newest} />)}
     <h3>Accounts</h3>
     <p>What is left. Percentages do not compare plan sizes.</p>
     {!accounts.length && <p>No account readings yet.</p>}
@@ -101,13 +98,13 @@ function Suggested({ suggestions, now }: { suggestions: AccountAdvice[]; now: nu
       <strong>{advice.name ?? 'No suggestion'}</strong>
       <p className="reason">{advice.reason}.</p>
       {advice.notes.map(note => <p className="low" key={note}>{readable(note, now)}.</p>)}
-      {advice.checkedAt && <p>Signed in on {advice.machines.join(', ')} · Read {age(now - Date.parse(advice.checkedAt))}</p>}
+      {advice.checkedAt && <p>Signed in on {advice.machines.join(', ')} · Read <Ago at={advice.checkedAt} /></p>}
       <p>A suggestion only. It starts and reserves nothing.</p>
     </>}
   </section>;
 }
 
-function Machine({ machine, now, newest }: { machine: MachineRow; now: number; newest: string | null }) {
+function Machine({ machine, newest }: { machine: MachineRow; newest: string | null }) {
   const { name, lastSeen, online, version, runs, logins } = machine;
   const running = runs === null ? 'T3 runs unknown' : runs === 0 ? 'No T3 runs' : runs + (runs === 1 ? ' T3 run' : ' T3 runs');
   return <details>
@@ -115,7 +112,7 @@ function Machine({ machine, now, newest }: { machine: MachineRow; now: number; n
       <div className="machine-line">
         <strong>{name}</strong>
         <span><i className={'machine-dot' + (online ? ' on' : '')} />{lastSeen === null ? 'No report yet' :
-          (online ? 'Reporting · ' : 'Last seen ') + age(now - lastSeen)}</span>
+          <>{online ? 'Reporting · ' : 'Last seen '}<Ago at={lastSeen} /></>}</span>
       </div>
       {version && <p>{version !== newest ? <span className="low">{version}, newest is {newest}</span> : version}
         {online ? '' : ' when last seen'} · {running}</p>}
@@ -152,7 +149,7 @@ function Account({ account, now, total }: { account: AccountRow; now: number; to
     <summary>
       <div className="machine-line">
         <strong>{title(account)}</strong>
-        <span className={checkedAt ? undefined : 'low'}>{!read ? 'Not read' : (checkedAt ? 'Read ' : 'Old · Read ') + age(now - Date.parse(read))}</span>
+        <span className={checkedAt ? undefined : 'low'}>{!read ? 'Not read' : <>{checkedAt ? 'Read ' : 'Old · Read '}<Ago at={read} /></>}</span>
       </div>
       <p>{plan && plan[0].toUpperCase() + plan.slice(1) + ' · '}
         {total > 1 && machines.length === total ? 'All ' + total + ' machines' : machines.map(machine => machine.name).join(', ')}</p>

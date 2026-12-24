@@ -1,7 +1,7 @@
 import { SpaceRemoval } from './SpaceRemoval';
 import { ChangeProvider } from './Changes';
 import { AgentSelection, AgentBadge } from './AgentSelection';
-import { rememberTask } from './recent';
+import { rememberSpace, rememberTask } from './recent';
 import { loadPreferences, readRoute, savePreferences } from './navigation';
 
 import type { Viewport } from '@xyflow/react';
@@ -15,12 +15,12 @@ import { onAdded } from './addQueue';
 import { onTextSaved, textEdits } from './textEdits';
 import { UnsavedNotice } from './Unsaved';
 import { RemovalFade } from './RemovalFade';
-import { Diagnostics } from './Diagnostics';
 import { Activity } from './Activity';
+import { PlanHistory } from './PlanHistory';
 import { runPlace, runRows } from './runRows';
-import { visibleTaskIds } from '../core/visibility.js';
 import { defaultStates } from '../core/preferences.js';
-import { Canvas, cardState, cardStates, type StateFilter } from './Canvas';
+import { Canvas, cardState, cardStates } from './Canvas';
+import { carriers, readNeedsMe, saveNeedsMe, standsFor, type StateFilter } from './filters';
 import { Icon } from './icons';
 import { Inbox, UndoNotice, useInbox, type InboxTarget, type Undo } from './Inbox';
 import { Machines } from './Machines';
@@ -45,11 +45,11 @@ const describe = (error: unknown) => error instanceof Error ? error.message : 'R
 
 function App() {
   const preferences = useRef<{ space: string; value: import('../core/preferences').Preferences } | null>(null);
-  const [{ spaces, view, viewTag }, setData] = useState<Awaited<ReturnType<typeof load>>>({
-    spaces: [], view: undefined, viewTag: undefined,
+  const [{ spaces, trial, view, viewTag }, setData] = useState<Awaited<ReturnType<typeof load>>>({
+    spaces: [], trial: false, view: undefined, viewTag: undefined,
   });
   const [workflow, setWorkflow] = useState<{ space: string; id: string }>();
-  const [panel, setPanel] = useState<Panel | { type: 'create-space'; parentSpaceId?: string } | { type: 'space-settings' } | { type: 'add'; kind: Item['kind']; from?: string; start?: string } | { type: 'activity' } | { type: 'machines' } | { type: 'inbox' }>();
+  const [panel, setPanel] = useState<Panel | { type: 'create-space'; parentSpaceId?: string } | { type: 'space-settings' } | { type: 'add'; kind: Item['kind']; from?: string; start?: string } | { type: 'activity' } | { type: 'plan-history' } | { type: 'machines' } | { type: 'inbox' }>();
   const activityButton = useRef<HTMLButtonElement>(null);
   const machinesButton = useRef<HTMLButtonElement>(null);
   const overflowButton = useRef<HTMLButtonElement>(null);
@@ -59,13 +59,13 @@ function App() {
   const [epoch, setEpoch] = useState(0);
   const inbox = useInbox(epoch, inboxOpen);
   const [undo, setUndo] = useState<Undo>();
-  // The task that was opened from the inbox. Closing it returns there, until
-  // the operator goes somewhere else.
-  const fromInbox = useRef<string>(undefined);
-  const inboxTask = useRef<string>(undefined);
-  const [live, setLive] = useState(false);
-  const activityOpen = panel?.type === 'activity';
+  // The task that was opened from the inbox or from Activity. Closing it returns
+  // there, until the operator goes somewhere else.
+  const origin = useRef<{ panel: 'inbox' | 'activity'; task: string }>(undefined);
+  const cameBack = useRef<string>(undefined);
+  const activityOpen = panel?.type === 'activity' || panel?.type === 'plan-history';
   const drawerOpen = activityOpen || machinesOpen || inboxOpen;
+  const phone = useMediaQuery('(max-width: 680px)');
   const desktop = useMediaQuery('(min-width: 1100px)');
   const docked = desktop && panel?.type === 'details';
   const modalOpen = !!panel && !drawerOpen && !docked;
@@ -74,6 +74,11 @@ function App() {
   const board = useRef<HTMLDivElement>(null);
   const jump = useRef<(id: string) => void>(null);
   const [filter, setFilter] = useState<StateFilter>(defaultStates);
+  const [needsMe, setNeedsMe] = useState(false);
+  // The rows of the inbox decide, so that both always agree. Other news must not lay out the graph again.
+  const needRows = inbox.feed?.needs;
+  const neededIds = needRows?.map(row => row.task).join();
+  const needed = useMemo(() => needRows?.map(row => row.task), [neededIds]);
   const [related, setRelated] = useState<string>();
   const [focusId, setFocusId] = useState<string>();
   const [removal, setRemoval] = useState<'remove' | 'restore'>();
@@ -104,7 +109,7 @@ function App() {
   function selectCard(id: string) {
     if (panel?.type === 'details' && panel.id === id) return;
     if (!canSwitch()) return;
-    fromInbox.current = undefined;
+    origin.current = undefined;
     openTask(id);
   }
 
@@ -117,7 +122,7 @@ function App() {
 
   function visitFromBoard(id: string) {
     if (!canSwitch()) return;
-    fromInbox.current = undefined;
+    origin.current = undefined;
     visit(id);
   }
 
@@ -130,27 +135,28 @@ function App() {
     followLink();
   }
 
-  function showInbox() {
-    inboxTask.current = fromInbox.current;
-    fromInbox.current = undefined;
-    setPanel({ type: 'inbox' });
+  function showOrigin() {
+    const { panel: type, task } = origin.current!;
+    cameBack.current = task;
+    origin.current = undefined;
+    setPanel({ type });
   }
 
   // A link, so that Back returns here as well.
-  function openFromInbox({ space: target, task }: InboxTarget) {
-    fromInbox.current = task;
+  const openFrom = (type: 'inbox' | 'activity') => ({ space: target, task }: InboxTarget) => {
+    origin.current = { panel: type, task };
     location.hash = '#' + target + '?task=' + encodeURIComponent(task);
-  }
+  };
 
   function closePanel() {
-    if (fromInbox.current && panel?.type === 'details') showInbox();
+    if (origin.current && panel?.type === 'details') showOrigin();
     else setPanel(undefined);
   }
 
-  // Any other choice in the top bar leaves the inbox task.
+  // Any other choice in the top bar leaves that task.
   function leave() {
     if (!canSwitch()) return false;
-    fromInbox.current = undefined;
+    origin.current = undefined;
     return true;
   }
 
@@ -216,10 +222,9 @@ function App() {
       if (!keepDetails || !snapshot.view?.entries.some(e => e.item.id === keepDetails)) setPanel(undefined);
       // A new item opens while its images upload or its PR is linked.
       else if (panel?.type === 'add') open(keepDetails, false);
-      const returning = !!route && route !== 'agent' && linked === undefined && !definition && !!fromInbox.current;
-      if (returning) showInbox();
+      const returning = !!route && route !== 'agent' && linked === undefined && !definition && !!origin.current;
+      if (returning) showOrigin();
       if (switching) {
-        setLive(false);
         const value = saved ?? { collapsed: false, states: [...defaultStates] };
         preferences.current = saved === undefined || !nextSpace ? null : { space: nextSpace, value };
         // Extend prior defaults while preserving explicitly narrowed filters.
@@ -228,6 +233,7 @@ function App() {
         const newer = saved ? defaultStates.filter(s => (added[s] ?? 0) > (saved.stateVersion ?? 1)) : [];
         if (defaultStates.every(s => newer.includes(s) || states.has(s))) newer.forEach(s => states.add(s));
         setFilter(cardStates.filter(s => states.has(s)));
+        setNeedsMe(!!nextSpace && readNeedsMe(nextSpace));
         setRelated(snapshot.view?.entries.find(e => e.item.id === value.related)?.item.id);
         // Only resume on entry. Following history back to the bare current
         // space dismisses the sheet. A specific link always wins, even if stale.
@@ -242,6 +248,7 @@ function App() {
       } else if (focus && !route) {
         setRelated(undefined);
         setFilter(defaultStates);
+        filterNeedsMe(false);
         setFocusId(focus);
         setRestored(prev => ({ epoch: prev.epoch }));
       }
@@ -250,6 +257,11 @@ function App() {
     } finally {
       setBusy(false);
     }
+  }
+
+  function filterNeedsMe(on: boolean) {
+    setNeedsMe(on);
+    if (space) saveNeedsMe(space.id, on);
   }
 
   function afterWorkflow(task?: string) {
@@ -270,6 +282,7 @@ function App() {
   useEffect(() => {
     if (explicit && space && selected && detailId) rememberTask({ id: detailId, space: space.id, title: selected.item.title });
   }, [space?.id, detailId, explicit]);
+  useEffect(() => { if (space) rememberSpace(space.id); }, [space?.id]);
   const drawer = machinesOpen ? panel.type : undefined;
   useEffect(() => {
     if (!space) {
@@ -345,7 +358,7 @@ function App() {
               // request invalidates even a decision preview already on screen.
               // Other tasks have no open form, so a listed run can follow its steps.
               const linkedApproval = panel.approval || panel.id !== entry.item.id;
-              return { ...entry, item: textOnly(entry.item, recent?.item) ? recent!.item : entry.item, ...(linkedApproval && {stepState: recent?.stepState}), images: recent?.images, npmLinks: recent?.npmLinks, delivery: recent?.delivery, foldedDelivery: recent?.foldedDelivery,
+              return { ...entry, item: textOnly(entry.item, recent?.item) ? recent!.item : entry.item, ...(linkedApproval && {stepState: recent?.stepState}), images: recent?.images, npmLinks: recent?.npmLinks, delivery: recent?.delivery, foldedState: recent?.foldedState,
                 deliverySteps: recent?.deliverySteps, completion: recent?.completion, childrenProgress: recent?.childrenProgress,
                 updates: recent?.updates, reviewSubject: recent?.reviewSubject, template: recent?.template, run: recent?.run };
             });
@@ -464,10 +477,11 @@ function App() {
   // A listed run has no card. Its owner decides whether it is on the board.
   const place = panel?.type === 'details' && selected ? runPlace(selected.item.id, tasks) : undefined;
   const shown = panel?.type === 'details' ? place ? tasks.get(place.owner) : selected : undefined;
-  const waiting = shown && runRows(entries).entries.find(e => e.item.id === shown.item.id)?.runs?.current.some(run => run.needs);
-  const hidden = shown && (
-    !waiting && !filter.includes(cardState(shown)) ? (place ? 'Its task is hidden' : 'Hidden') + ' by the current task state filter.' :
-    shown.item.kind === 'task' && !visibleTaskIds(entries).has(shown.item.id) ? 'Inside a folded branch.' : undefined);
+  const rows = shown && runRows(entries);
+  const visible = shown && rows && (needsMe
+    ? !needed || standsFor(shown.item.id, carriers(needed, entries).get(shown.item.id), rows.places, shown.placement.folded)
+    : filter.includes(cardState(shown)) || rows.entries.find(e => e.item.id === shown.item.id)?.runs?.current.some(run => run.needs));
+  const hidden = shown && !visible && (place ? 'Its task is hidden' : 'Hidden') + ' by the current task state filter.';
   const notice = problem ? <div role="alert">
     <span>{problem.message}</span>
     {problem.retry && <button onClick={problem.retry}>Retry</button>}
@@ -475,13 +489,13 @@ function App() {
   </div> : hidden && <p role="status">{hidden}</p>;
 
   return (
-    <div onInputCapture={event => { if ((event.target as Element).closest('dialog:not(.topbar-sheet, .learning, .new-task, .task-search)') && !(event.target as Element).closest('[data-in-place]')) dirty.current = true; }} className="app" data-docked={docked || undefined} aria-busy={busy}>
+    <div onInputCapture={event => { if ((event.target as Element).closest('dialog:not(.topbar-sheet, .learning, .new-task, .task-search)') && !(event.target as Element).closest('[data-in-place]')) dirty.current = true; }} className="app" data-docked={docked || undefined} data-phone={phone || undefined} aria-busy={busy}>
       {removal && <SpaceRemoval spaces={spaces} view={removal === 'remove' ? view : undefined} tag={viewTag}
         close={() => { setRemoval(undefined); if (removal === 'remove') setPanel({ type: 'space-settings' }); }} done={id => {
           setRemoval(undefined);
           void refresh(id);
         }} />}
-      <ChangeProvider view={view} revision={epoch} offerUndo={seen => setUndo({ text: 'Marked all as seen', action: { action: 'undo-seen', undo: seen } })}>
+      <ChangeProvider view={view} revision={epoch} offerUndo={(text, seen) => setUndo({ text, action: { action: 'undo-seen', undo: seen } })}>
       <AgentSelection onCue={receiveCue} primary={primary} spaceId={space?.id}>
       <main>
         <TopBar
@@ -491,17 +505,19 @@ function App() {
           bookmarks={bookmarks}
           ideas={ideas}
           viewTag={viewTag}
+          trial={trial}
           filter={filter}
+          needsMe={needsMe}
           busy={busy}
           disabled={disabled}
           gesturing={gesturing}
-          panelOpen={!!panel && !docked}
+          phone={phone}
           modalOpen={modalOpen}
           drawerOpen={drawerOpen}
           machinesOpen={machinesOpen}
-          activityOpen={live || activityOpen}
-          inbox={{ count: inbox.feed?.needs.length ?? 0, open: inboxOpen, trigger: inboxButton,
-            toggle: () => { if (leave()) { inboxTask.current = undefined; setPanel(inboxOpen ? undefined : { type: 'inbox' }); } } }}
+          activityOpen={activityOpen}
+          inbox={{ needs: inbox.feed?.needs, open: inboxOpen, trigger: inboxButton,
+            toggle: () => { if (leave()) { cameBack.current = undefined; setPanel(inboxOpen ? undefined : { type: 'inbox' }); } } }}
           machinesButton={machinesButton}
           activityButton={activityButton}
           overflowButton={overflowButton}
@@ -512,59 +528,56 @@ function App() {
           view={view}
           onVisit={visitFromBoard}
           onVisitAnywhere={visitAnywhere}
-          onFilterChange={next => { setRestored({ epoch: restored.epoch }); setRelated(undefined); setFilter(next); }}
+          onFilterChange={next => { setRestored({ epoch: restored.epoch }); setRelated(undefined);
+            filterNeedsMe(next === 'needs-me');
+            if (next !== 'needs-me') setFilter(next); }}
           workflow={workflow?.space === space?.id ? workflow?.id : undefined}
           onWorkflowClose={() => setWorkflow(undefined)}
           onWorkflow={afterWorkflow}
           onRefresh={() => refresh(space?.id, undefined, detailId)}
           onToggleMachines={() => leave() && setPanel(machinesOpen ? undefined : { type: 'machines' })}
-          onToggleActivity={() => { if (!leave()) return; setPanel(undefined); setLive(!live && !activityOpen); }}
+          onToggleActivity={() => { if (leave()) { cameBack.current = undefined; setPanel(activityOpen ? undefined : { type: 'activity' }); } }}
           onAddItem={(kind, start) => {
             const from = panel?.type === 'details' ? panel.id : undefined;
             if (leave()) setPanel({ type: 'add', kind, from, start });
           }}
-        />
-        {(!panel || drawerOpen) && notice}
-        <div className="surface" onClick={event => {
-          if (drawerOpen && event.target === event.currentTarget) setPanel(undefined);
-        }}>
-          {inboxOpen && <Inbox {...inbox} returnTo={inboxTask.current} open={openFromInbox}
-            changed={next => { if (next) setUndo(next); setEpoch(n => n + 1); }}
-            close={() => { setPanel(undefined); inboxButton.current?.focus(); }} />}
-          {machinesOpen && <Machines close={() => { setPanel(undefined); (machinesButton.current ?? overflowButton.current)?.focus(); }} />}
-          <div className="board" ref={board} inert={drawerOpen}>
-            <AgentBadge entries={entries} />
-            {space && <RemovalFade key={space.id} entries={entries} />}
-            {entries.length ? <Canvas workers={view?.workers} prNodes={view?.prNodes} issueNodes={view?.issueNodes} camera={restored.camera} recordCamera={recordCamera} cue={cue} related={related} clearRelated={() => setRelated(undefined)} filter={filter} board={board} key={space!.id + ':' + focusId + ':' + restored.epoch} entries={entries} jump={jump}
-              setGesturing={setGesturing}
-              busy={disabled} dockedTask={docked ? detailId : undefined} open={selectCard} save={save} visit={visitFromBoard} /> :
-              <div className="empty">
-                <Icon name="space" />
-                <h2>{busy ? 'Loading canvas…' : space ? 'This space is empty' : 'No space open'}</h2>
-                {!disabled && <button className="secondary" onClick={() => setPanel(space ? { type: 'add', kind: 'task' } : { type: 'create-space' })}>
-                  {space ? 'Add an idea or task' : 'Create a space'}
-                </button>}
-              </div>}
+          onBoard={() => { if (leave()) setPanel(undefined); }}
+        >
+          {(!panel || drawerOpen) && notice}
+          <div className="surface" onClick={event => {
+            if (drawerOpen && event.target === event.currentTarget) setPanel(undefined);
+          }}>
+            {inboxOpen && <Inbox {...inbox} returnTo={cameBack.current} open={openFrom('inbox')}
+              changed={next => { if (next) setUndo(next); setEpoch(n => n + 1); }}
+              close={() => { setPanel(undefined); inboxButton.current?.focus(); }} />}
+            {panel?.type === 'activity' && space && <Activity spaces={spaces} space={space} returning={!!cameBack.current} open={openFrom('activity')}
+              history={() => setPanel({ type: 'plan-history' })}
+              close={() => { setPanel(undefined); (activityButton.current ?? overflowButton.current)?.focus(); }} />}
+            {machinesOpen && <Machines close={() => { setPanel(undefined); (machinesButton.current ?? overflowButton.current)?.focus(); }} />}
+            <div className="board" ref={board} inert={drawerOpen}>
+              <AgentBadge entries={entries} />
+              {space && <RemovalFade key={space.id} entries={entries} />}
+              {entries.length ? <Canvas workers={view?.workers} prNodes={view?.prNodes} issueNodes={view?.issueNodes} camera={restored.camera} recordCamera={recordCamera} cue={cue} related={related} clearRelated={() => setRelated(undefined)} filter={filter} needsMe={needsMe} needed={needed} board={board} key={space!.id + ':' + focusId + ':' + restored.epoch} entries={entries} jump={jump}
+                setGesturing={setGesturing}
+                busy={disabled} dockedTask={docked ? detailId : undefined} open={selectCard} save={save} visit={visitFromBoard} /> :
+                <div className="empty">
+                  <Icon name="space" />
+                  <h2>{busy ? 'Loading canvas…' : space ? 'This space is empty' : 'No space open'}</h2>
+                  {!disabled && <button className="secondary" onClick={() => setPanel(space ? { type: 'add', kind: 'task' } : { type: 'create-space' })}>
+                    {space ? 'Add an idea or task' : 'Create a space'}
+                  </button>}
+                </div>}
+            </div>
           </div>
-        </div>
-        {activityOpen && view && viewTag && <Activity showLog={() => { setPanel(undefined); setLive(true); }} key={viewTag} view={view} viewTag={viewTag}
-          close={() => { setPanel(undefined); (activityButton.current ?? overflowButton.current)?.focus(); }}
-          refresh={() => refresh(view.space.id)}
-          jump={id => {
-            setPanel(undefined);
-            jump.current?.(id);
-            requestAnimationFrame(() => document.getElementById('card-' + id)?.focus({ preventScroll: true }));
-          }} />}
-        {live && space && <Diagnostics key={space.id} space={space.id} entries={entries}
-          close={() => { setLive(false); (activityButton.current ?? overflowButton.current)?.focus(); }}
-          history={() => { if (!canSwitch()) return; setLive(false); setPanel({ type: 'activity' }); }}
-          inspect={id => {
-            if (!entries.some(e => e.item.id === id) || !canSwitch()) return false;
-            open(id, false);
-            rememberTask({ id, space: space.id, title: tasks.get(id)!.item.title });
-            return true;
-          }}
-          covered={!!panel} />}
+          {panel?.type === 'plan-history' && view && viewTag && <PlanHistory showLog={() => { cameBack.current = undefined; setPanel({ type: 'activity' }); }} key={viewTag} view={view} viewTag={viewTag}
+            close={() => { setPanel(undefined); (activityButton.current ?? overflowButton.current)?.focus(); }}
+            refresh={() => refresh(view.space.id)}
+            jump={id => {
+              setPanel(undefined);
+              jump.current?.(id);
+              requestAnimationFrame(() => document.getElementById('card-' + id)?.focus({ preventScroll: true }));
+            }} />}
+        </TopBar>
       </main>
       {panel?.type === 'add' && view && <NewTask spaces={spaces} view={view} kind={panel.kind} start={panel.start} created={created} close={closeNew}
         parent={newParent && { id: newParent.id, title: newParent.title }} />}
@@ -582,7 +595,8 @@ function App() {
       <UnsavedNotice shown={detailId} />
       {undo && <UndoNotice key={JSON.stringify(undo.action)} undo={undo} inPanel={inboxOpen}
         done={restored => {
-          if (inboxOpen && document.activeElement?.closest('.undo-notice')) document.querySelector<HTMLElement>('.inbox')?.focus();
+          if (document.activeElement?.closest('.undo-notice'))
+            (inboxOpen ? document.querySelector<HTMLElement>('.inbox') : overflowButton.current)?.focus({ preventScroll: true });
           setUndo(undefined);
           if (restored) setEpoch(n => n + 1);
         }} />}

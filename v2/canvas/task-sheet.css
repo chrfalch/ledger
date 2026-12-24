@@ -1,27 +1,23 @@
 .details-sheet .sheet-body { gap: 16px; padding-block-start: 16px; }
+.details-sheet .sheet-body h3 { margin: 0; font-size: 13px; line-height: 1.4; letter-spacing: 0; font-weight: 650; }
 .details-sheet .parent-crumb { justify-self: start; min-width: 0; max-width: 100%; padding: 0; font-size: 12px; color: var(--muted); }
 .parent-crumb span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .parent-crumb svg { flex: none; }
-.details-sheet .sheet-toolbar { position: relative; flex-wrap: nowrap; }
-.details-sheet .sheet-toolbar > .chip { margin-right: auto; }
 .task-more { letter-spacing: 2px; }
 .task-menu {
-  position: absolute; top: calc(100% - 6px); right: var(--toolbar-inline-padding); z-index: 5;
+  position: absolute; top: calc(100% + 4px); right: 0; z-index: 5; width: max-content;
   display: grid; gap: 2px; padding: 6px; border: 1px solid var(--border);
   border-radius: 12px; background: var(--surface); box-shadow: 0 8px 28px #0003;
-  max-width: calc(100% - 24px); max-height: 50dvh; overflow-y: auto;
+  max-width: calc(100vw - 24px); max-height: 50dvh; overflow-y: auto;
 }
 .sheet-toolbar .task-menu button { justify-content: flex-start; }
 .sheet-toolbar .task-menu .danger { color: var(--red); border-top: 1px solid var(--border); }
-.sheet-toolbar > .toolbar-status:not(:empty) { position:absolute; right:16px; top:100%; background:var(--surface); z-index:3; }
-.task-now { overflow-wrap: anywhere; font-size: 13px; line-height: 1.5; color: var(--muted); }
-.task-now:empty, .task-links:empty { display: none; }
-.task-now b { color: var(--text); }
+.sheet-toolbar > .toolbar-status:not(:empty) { position:absolute; right:0; top:100%; width: max-content; background:var(--surface); z-index:3; }
 .task-link { overflow-wrap: anywhere; }
-.details-sheet .task-links { gap: 10px; }
+.details-sheet .task-links { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; padding: 0; }
+.task-links:empty { display: none; }
 @media(max-width:680px) {
   .details-sheet :is(.sheet-toolbar,.task-title-row, .task-menu) button { min-width: 44px; min-height: 44px; }
-  .details-sheet .sheet-toolbar > .chip { min-width: 0; }
 }
 
 .details-sheet .sheet {
@@ -29,11 +25,10 @@
   max-width: calc(720px + 2 * var(--task-content-inset));
   margin-inline: auto;
 }
-.details-sheet .task-links :is(.task-pulls, .task-relations) { max-width: none; }
-.task-path { display: flex; gap: 10px; align-items: center; min-width: 0; }
+.details-sheet :is(.task-pulls, .task-relations) { max-width: none; }
+.task-path { display: flex; gap: 10px; align-items: center; min-width: 0; min-height: 32px; }
 .task-path .task-back { flex: none; color: var(--accent); padding: 0; }
 .task-back svg { transform: rotate(180deg); }
-.details-sheet .sheet-heading { grid-template-columns: minmax(0,1fr); }
 .details-sheet .task-path .parent-crumb { justify-content: start; }
 @media(max-width:680px), (pointer:coarse) {
   .task-path button { min-height: 44px; min-width: 44px; }

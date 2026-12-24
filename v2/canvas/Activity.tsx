@@ -1,244 +1,206 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import type { ActivityEntry, ActivityPage, SpaceView } from '../core/planning.js';
-import { visibleTaskIds } from '../core/visibility.js';
-import { isNewActivity, readCheckpoint, resetCheckpoint, writeCheckpoint } from './activity-checkpoint';
-import { loadActivity, Rejected } from './api';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { flushSync } from 'react-dom';
+import type { Space } from '../core/planning.js';
+import type { FeedEvent, FeedPage } from '../server/activity.js';
+import { Ago } from './Ago';
+import { groupActivity, type Entry } from './activityGroups';
+import { loadFeed } from './api';
+import { PrIcon } from './ChangeVisual';
+import { Diagnostics } from './Diagnostics';
 import { Icon } from './icons';
+import type { InboxTarget } from './Inbox';
+import { left, useKeepPlace } from './keepPlace';
 import './activity.css';
 
-export function relatedId(event: ActivityEntry) {
-  if ('childId' in event) return event.childId;
-  if ('parentId' in event) return event.parentId;
-  if ('dependsOn' in event) return event.dependsOn;
+type Shown = { scope: 'all' | 'space'; view: 'summary' | 'log' };
+const storage = 'ledger.v2.activity';
+
+function remembered(): Shown {
+  try {
+    const { scope, view } = JSON.parse(localStorage.getItem(storage) ?? '{}');
+    return { scope: scope === 'space' ? 'space' : 'all', view: view === 'log' ? 'log' : 'summary' };
+  } catch { return { scope: 'all', view: 'summary' }; }
 }
 
-export function describe(event: ActivityEntry, current: string, related?: string): [string, string?] {
-  switch (event.action) {
-    case 'create':
-      return [`Created ${event.kind}`, event.title !== current ? event.title : undefined];
-    case 'set-step': return ['Updated workflow step'];
-    case 'set-container': return ['Updated parent role'];
-    case 'set-requirements': return ['Updated start requirements'];
-    case 'set-description': return ['Updated description'];
-    case 'rename':
-      return event.title === current ? [`Renamed ${event.kind}`] : ['Renamed to', event.title];
-    case 'promote':
-      return ['Promoted idea to task', event.title !== current ? event.title : undefined];
-    case 'reparent':
-      return ['Moved under parent', related];
-    case 'create-row':
-    case 'edit-row':
-      return [event.action === 'create-row' ? 'Added subtask' : 'Edited subtask',
-        `${event.title} · ${event.completed ? 'Done' : 'Open'}`];
-    case 'delete-row':
-      return ['Removed subtask', event.title];
-    case 'promote-row':
-      return ['Promoted subtask to child task', related];
-    case 'add-dependency':
-      return ['Added prerequisite', related];
-    case 'remove-dependency':
-      return ['Removed prerequisite', related];
-  }
-}
-
-type Feed = ActivityPage & { status: 'loading' | 'ready' | 'error' | 'stale' };
-
-export function Activity({ view, viewTag, close, jump, refresh, showLog }: {
-  view: SpaceView;
-  viewTag: string;
-  close: () => void;
-  jump: (id: string) => void;
-  refresh: () => void;
-  showLog: () => void;
+function Switch<T extends string>({ label, value, options, choose }: {
+  label: string; value: T; options: [T, string][]; choose: (value: T) => void;
 }) {
-  const cards = useMemo(() => {
-    const visible = visibleTaskIds(view.entries);
-    return new Map(view.entries.filter(({ item }) => item.kind === 'idea' || visible.has(item.id))
-      .map(({ item }) => [item.id, item]));
-  }, [view]);
-  const spaceId = view.space.id;
-  const [feed, setFeed] = useState<Feed>({ status: 'loading', entries: [] });
-  // Activity remounts with the space view tag. Opening it only reads storage.
-  const [checkpoint, setCheckpoint] = useState(() => readCheckpoint(spaceId));
-  const [checkpointNotice, setCheckpointNotice] = useState<{ text: string; error?: boolean }>();
-  const list = useRef<HTMLOListElement>(null);
-  const message = useRef<HTMLParagraphElement>(null);
-  const markButton = useRef<HTMLButtonElement>(null);
-  const resetButton = useRef<HTMLButtonElement>(null);
-  const checkpointStatus = useRef<HTMLParagraphElement>(null);
-  const pendingFocus = useRef<'reset' | 'mark' | undefined>(undefined);
-  const { status, entries, nextBefore } = feed;
+  return <div className="activity-switch" role="group" aria-label={label}>
+    {options.map(([key, text]) => <button key={key} type="button" aria-pressed={key === value} onClick={() => choose(key)}>{text}</button>)}
+  </div>;
+}
 
-  // Pages arrive newest first. A folded or unloaded event has no visible boundary.
-  const newestSequence = entries[0]?.sequence;
-  const checkedIndex = checkpoint === null ? -1 : entries.findIndex(event => event.sequence === checkpoint);
-  const hasNew = newestSequence !== undefined && isNewActivity(newestSequence, checkpoint);
-  const canMarkChecked = status === 'ready'
-    && newestSequence !== undefined
-    && (checkpoint === null || newestSequence > checkpoint);
-
-  function markChecked() {
-    if (status !== 'ready' || newestSequence === undefined) return;
-    if (checkpoint !== null && newestSequence <= checkpoint) return;
-    const saved = writeCheckpoint(spaceId, newestSequence);
-    if (saved === null) {
-      setCheckpointNotice({ text: 'Could not save checkpoint in this browser.', error: true });
-      return;
-    }
-    if (document.activeElement === markButton.current) pendingFocus.current = 'reset';
-    setCheckpoint(saved);
-    setCheckpointNotice({ text: saved > newestSequence
-      ? 'A newer checkpoint is already saved.' : 'Marked visible activity as checked.' });
-  }
-
-  function clearCheckpoint() {
-    if (checkpoint === null) return;
-    if (!resetCheckpoint(spaceId)) {
-      setCheckpointNotice({ text: 'Could not reset checkpoint in this browser.', error: true });
-      return;
-    }
-    if (document.activeElement === resetButton.current) pendingFocus.current = 'mark';
-    setCheckpoint(null);
-    setCheckpointNotice({ text: 'Checkpoint reset.' });
-  }
-
-  useEffect(() => {
-    const target = pendingFocus.current;
-    if (!target) return;
-    pendingFocus.current = undefined;
-    if (target === 'reset') {
-      resetButton.current?.focus({ preventScroll: true });
-    } else if (markButton.current && !markButton.current.disabled) {
-      markButton.current.focus({ preventScroll: true });
-    } else {
-      checkpointStatus.current?.focus({ preventScroll: true });
-    }
-  }, [checkpoint]);
-
-  useEffect(() => {
-    if (status !== 'loading') return;
-    const controller = new AbortController();
-    const { signal } = controller;
-    void loadActivity(spaceId, viewTag, signal, nextBefore).then(page => {
-      if (signal.aborted) return;
-      if (page.entries.some(event => {
-        const other = relatedId(event);
-        return !cards.has(event.itemId) || (other !== undefined && !cards.has(other));
-      })) {
-        setFeed({ status: 'stale', entries: [] });
-        return;
-      }
-      setFeed({ status: 'ready', entries: [...entries, ...page.entries], nextBefore: page.nextBefore });
-    }, error => {
-      if (signal.aborted) return;
-      setFeed(error instanceof Rejected ? { status: 'stale', entries: [] } : { ...feed, status: 'error' });
-    });
-    return () => controller.abort();
-  }, [feed, spaceId, viewTag, cards]);
-
-  // Retry and Load older disappear while pending. Keep keyboard focus in the panel.
-  const focusIndex = useRef<number | undefined>(undefined);
-  function loadMore() {
-    focusIndex.current = entries.length;
-    pendingFocus.current = undefined;
-    setCheckpointNotice(current => current?.error ? current : undefined);
-    message.current?.focus();
-    setFeed({ ...feed, status: 'loading' });
+export function Activity({ spaces, space, returning, open, history, close }: {
+  spaces: Space[]; space: Space;
+  /** Back from a task that was opened from here. */
+  returning: boolean;
+  open: (target: InboxTarget) => void; history: () => void; close: () => void;
+}) {
+  const [shown, setShown] = useState(remembered);
+  const panel = useRef<HTMLElement>(null);
+  function show(change: Partial<Shown>) {
+    const next = { ...shown, ...change };
+    setShown(next);
+    try { localStorage.setItem(storage, JSON.stringify(next)); } catch { /* Not remembered. */ }
   }
   useEffect(() => {
-    if (status === 'ready' && focusIndex.current !== undefined) {
-      if (document.activeElement === message.current) {
-        list.current?.querySelectorAll('button')[focusIndex.current]?.focus();
-      }
-      focusIndex.current = undefined;
-    }
-  }, [status]);
-
-  const checkpointSummary = checkpointNotice?.text ?? (
-    checkpoint === null
-      ? 'Mark the latest change in this space on this browser.'
-      : status === 'ready' && entries.length > 0
-        ? hasNew
-          ? 'New changes since your last check.'
-          : 'No new changes in the loaded activity.'
-        : 'Checkpoint active for this space.'
-  );
-  const boundary = (
-    <div className="activity-boundary" role="separator" aria-label="Checked up to here">
-      <span>Checked up to here</span>
-    </div>
-  );
-
-  return <aside className="drawer activity" aria-labelledby="activity-heading"
+    const from = returning && left.current?.from;
+    const row = from && panel.current!.querySelector<HTMLElement>(`[data-open="${CSS.escape(from)}"]`);
+    (row || panel.current)?.focus({ preventScroll: true });
+    left.current = undefined;
+  }, []);
+  const only = shown.scope === 'space' ? space.id : undefined;
+  const parts: Part = { only, names: new Map(spaces.map(s => [s.id, s.title])), returning, open };
+  return <aside className="drawer activity" data-view={shown.view} ref={panel} tabIndex={-1} aria-labelledby="activity-heading"
     onKeyDown={event => { if (event.key === 'Escape') close(); }}>
     <header>
-      <div>
-        <h2 id="activity-heading">Space activity</h2>
-        <p>Visible cards · Newest first</p>
-      </div>
-      <button className="secondary" onClick={showLog}>Live log</button>
-      <button autoFocus title="Close activity" onClick={close}><Icon name="close" /></button>
+      <h2 id="activity-heading">Activity</h2>
+      <Switch label="Spaces" value={shown.scope} options={[['all', 'All spaces'], ['space', 'This space']]} choose={scope => show({ scope })} />
+      <Switch label="View" value={shown.view} options={[['summary', 'Summary'], ['log', 'Raw log']]} choose={view => show({ view })} />
+      <button type="button" className="activity-close" title="Close activity" aria-label="Close activity" onClick={close}><Icon name="close" /></button>
     </header>
-    <div className="activity-controls">
-      <div className="activity-control-actions">
-        <button ref={markButton} type="button" className="secondary" disabled={!canMarkChecked} onClick={markChecked}>
-          Mark as checked
-        </button>
-        {checkpoint !== null && <button ref={resetButton} type="button" className="secondary" onClick={clearCheckpoint}>
-          Reset checkpoint
-        </button>}
-      </div>
-      <p ref={checkpointStatus} className={checkpointNotice?.error ? 'activity-checkpoint-status error' : 'activity-checkpoint-status'}
-        role="status" tabIndex={-1}>
-        {checkpointSummary}
-      </p>
-    </div>
-    <div className="drawer-body">
-      {checkedIndex === 0 && boundary}
-      {entries.length > 0 && <ol ref={list}>
-        {entries.map((event, index) => {
-          const item = cards.get(event.itemId)!;
-          const related = relatedId(event);
-          const [action, detail] = describe(event, item.title, related && cards.get(related)?.title);
-          const isNew = isNewActivity(event.sequence, checkpoint);
-          const atBoundary = checkedIndex > 0 && index === checkedIndex;
-          const beforeBoundary = checkedIndex > 0 && index === checkedIndex - 1;
-          const classes = [
-            isNew && 'activity-new',
-            atBoundary && 'activity-at-checkpoint',
-            beforeBoundary && 'activity-before-checkpoint',
-          ].filter(Boolean).join(' ') || undefined;
-          return <li key={event.sequence} className={classes}>
-            {atBoundary && boundary}
-            <button className={item.kind} onClick={() => jump(item.id)} title={`Jump to ${item.title}`}
-              aria-label={`${isNew ? 'New · ' : ''}Jump to ${item.title} · ${action}${detail ? ` · ${detail}` : ''}`}>
-              <span className="activity-icon"><Icon name={item.kind} /></span>
-              <span className="activity-copy">
-                <span className="activity-heading">
-                  <strong>{item.title}</strong>
-                  {isNew && <span className="activity-new-badge">New</span>}
-                </span>
-                <span>{action}{event.saves && ` · ${event.saves} saves`}</span>
-                {detail && <span className="activity-detail">{detail}</span>}
-              </span>
-              <Icon name="unfold" />
-            </button>
-          </li>;
-        })}
-      </ol>}
-      <div className="activity-footer">
-        <p ref={message} role="status" tabIndex={-1}>
-          {status === 'loading' && 'Loading activity…'}
-          {status === 'ready' && !entries.length && 'No recorded changes for the visible cards.'}
-          {status === 'error' && 'Could not load activity.'}
-          {status === 'stale' && 'This space has changed. Refresh the canvas to see its latest activity.'}
-        </p>
-        {status === 'stale' && <button autoFocus className="secondary" onClick={refresh}>Refresh canvas</button>}
-        {(status === 'error' || (status === 'ready' && nextBefore !== undefined)) &&
-          <button autoFocus={status === 'error'} className="secondary" onClick={loadMore}>
-            {status === 'error' ? 'Retry' : 'Load older'}
-          </button>}
-      </div>
-    </div>
+    {shown.view === 'log' ? <Diagnostics key={only} {...parts} history={history} /> : <Summary key={only} {...parts} />}
   </aside>;
+}
+
+export type Part = {
+  /** One space, or all of them. */
+  only?: string; names: Map<string, string>; returning: boolean; open: (target: InboxTarget) => void;
+};
+
+function Summary({ only, names, returning, open }: Part) {
+  const [kept] = useState(() => returning && left.current?.only === only ? left.current : undefined);
+  const [feed, setFeed] = useState(kept?.shown as FeedPage | undefined);
+  // A newer first page. It waits for the reader, so nothing moves by itself.
+  const [news, setNews] = useState<FeedPage>();
+  const [failed, setFailed] = useState(false);
+  const [older, setOlder] = useState<'loading' | 'failed'>();
+  const [now, setNow] = useState(Date.now);
+  const box = useRef<HTMLDivElement>(null);
+  const status = useRef<HTMLParagraphElement>(null);
+  const shown = useRef(feed);
+  shown.current = feed;
+  const remember = useKeepPlace(box);
+  // How many tasks were listed before older ones were asked for.
+  const before = useRef<number>(undefined);
+
+  useLayoutEffect(() => {
+    if (!kept) return;
+    box.current!.scrollTop = kept.top;
+    remember();
+  }, []);
+  useLayoutEffect(() => {
+    if (older || before.current === undefined) return;
+    if (document.activeElement === status.current)
+      box.current!.querySelectorAll<HTMLElement>('[data-open]')[before.current]?.focus({ preventScroll: true });
+    before.current = undefined;
+  }, [older]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let timer: number;
+    async function poll() {
+      try {
+        if (document.hidden) return;
+        const page = await loadFeed(only, controller.signal);
+        setNow(old => Date.now() - old < 30_000 ? old : Date.now());
+        setFailed(false);
+        const old = shown.current;
+        if (!old?.events.length) return setFeed(page);
+        const known = new Set(old.events.map(event => event.key));
+        setNews(page.events.some(event => event.at >= (old.nextBefore ?? 0) && !known.has(event.key)) ? page : undefined);
+        // A shown request may be answered by now. Its entry says so, in its own place.
+        const recent = new Map(page.events.map(event => [event.key, event]));
+        const events = old.events.map(event => recent.get(event.key) ?? event);
+        if (JSON.stringify(events) !== JSON.stringify(old.events)) setFeed({ ...old, events });
+      } catch { if (!controller.signal.aborted) setFailed(true); }
+      finally { if (!controller.signal.aborted) timer = window.setTimeout(poll, 4000); }
+    }
+    void poll();
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [only]);
+
+  function showNews() {
+    // First the new list, then its top. The kept place is of the old one.
+    flushSync(() => {
+      setFeed(news);
+      setNow(Date.now());
+      setNews(undefined);
+      setOlder(undefined);
+    });
+    box.current!.scrollTop = 0;
+    remember();
+    box.current!.focus({ preventScroll: true });
+  }
+  async function loadOlder() {
+    const from = feed!;
+    before.current = box.current!.querySelectorAll('[data-open]').length;
+    setOlder('loading');
+    status.current!.focus({ preventScroll: true });
+    try {
+      const page = await loadFeed(only, AbortSignal.timeout(15_000), from.nextBefore);
+      // The reader may have moved on to a newer first page.
+      if (shown.current?.nextBefore !== from.nextBefore) return;
+      setFeed({ ...page, events: [...shown.current!.events, ...page.events], unavailable: [...new Set([...from.unavailable, ...page.unavailable])] });
+      setOlder(undefined);
+    } catch { if (shown.current?.nextBefore === from.nextBefore) setOlder('failed'); }
+  }
+
+  const days = useMemo(() => groupActivity(feed?.events ?? [], now), [feed, now]);
+  return <>
+    <div className="activity-news" role="status">
+      {news && <button type="button" className="primary" onClick={showNews}>Show new activity</button>}
+    </div>
+    <div className="drawer-body" ref={box} tabIndex={-1} onScroll={remember}>
+      {failed && <p className="activity-note" role="alert">{feed ? 'Could not refresh. This is the last result.' : 'Activity is unavailable. Retrying…'}</p>}
+      {!!feed?.unavailable.length && <p className="activity-note" role="alert">Not included now: {feed.unavailable.join(', ').toLowerCase()}.</p>}
+      {!feed && !failed && <p className="activity-note" role="status">Loading…</p>}
+      {feed && !days.length && !feed.nextBefore && <div className="inbox-empty"><Icon name="activity" /><h3>Nothing has happened yet</h3>
+        <p>Reports from agents and changes of pull requests show up here. Edits of the plan are in the raw log.</p></div>}
+      {days.map(day => <section key={day.key} aria-label={day.label}>
+        <h3>{day.label}</h3>
+        {day.groups.map(group => <article key={group.key} data-key={group.key}>
+          <div className="activity-task">
+            <h4><button type="button" data-open={group.key} onClick={() => {
+              left.current = { only, from: group.key, top: box.current!.scrollTop, shown: feed };
+              open(group);
+            }}>{group.title}</button></h4>
+            <small>{names.get(group.space) ?? group.space}</small>
+          </div>
+          <ul>{group.entries.map(entry => <Line key={entry.key} entry={entry} />)}</ul>
+        </article>)}
+      </section>)}
+      {feed && <div className="activity-older">
+        <p ref={status} role="status" tabIndex={-1}>{older === 'loading' ? 'Loading older activity…' : older === 'failed' ? 'Could not load older activity.' :
+          !feed.nextBefore && days.length ? 'This is everything with a recorded time.' : ''}</p>
+        {feed.nextBefore !== undefined && older !== 'loading' && <button type="button" className="secondary" onClick={() => void loadOlder()}>
+          {older === 'failed' ? 'Retry' : 'Load older'}</button>}
+      </div>}
+    </div>
+  </>;
+}
+
+/** Text with a link for each number that Ledger can tell the address of. */
+function Linked({ text, links = {} }: { text: string; links?: Record<string, string> }) {
+  return <>{text.split(/((?<![\w/])#\d+\b)/).map((part, i): ReactNode => i % 2 && links[part]
+    ? <a key={i} href={links[part]} target="_blank" rel="noopener noreferrer">{part}</a> : part)}</>;
+}
+
+// GitHub is read now and then, so this is when Ledger saw it.
+const When = ({ event }: { event: FeedEvent }) => <Ago at={event.at} prefix={event.pull && 'Seen '} />;
+
+function Line({ entry }: { entry: Entry }) {
+  const { mark, pull, by, text, detail, links, earlier } = entry;
+  return <li data-mark={mark}>
+    <span className="activity-mark" aria-hidden="true">{pull && !pull.issue ? <PrIcon {...pull} /> : <Icon name={pull ? 'issue' : 'task'} />}</span>
+    <div className="activity-text">
+      <p>{by && <b>{by} </b>}<Linked text={text} links={links} /></p>
+      {detail && <p className="activity-more"><Linked text={detail} links={links} /></p>}
+      {!!earlier.length && <details>
+        <summary>{earlier.length} earlier</summary>
+        <ul>{earlier.map(event => <li key={event.key}><span><Linked text={event.detail ?? event.text} links={event.links} /></span><When event={event} /></li>)}</ul>
+      </details>}
+    </div>
+    <When event={entry} />
+  </li>;
 }

@@ -1,5 +1,4 @@
 .task-pulls { gap: 6px; min-width: 0; width: 100%; scroll-margin-top: 10px; font-size: 13px; }
-.sheet .task-pulls h3 { margin: 0; font-size: 15px; font-weight: 650; }
 .task-pulls p { margin: 0; }
 .task-pulls small { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .task-pulls :is(.pull-line, .pull-row, .pull-buttons, .pull-suggestions) {
@@ -15,12 +14,26 @@
 .task-pulls .pull-results { flex: 1 1 100%; display: flex; align-items: center; flex-wrap: wrap; gap: 2px 10px; }
 .task-pulls .pull-stale, .task-pulls .approvers { color: var(--muted); font-size: 12px; }
 .task-pulls .pull-row { padding-block: 5px; }
-.task-pulls .pull-row + .pull-row { border-top: 1px solid var(--border); padding-top: 10px; }
+.task-pulls .pull-row:not(.pull-card) + .pull-row { border-top: 1px solid var(--border); padding-top: 10px; }
+/* The buttons share the first row with the name. Everything below gets the full width. */
+.task-pulls .pull-card { display: grid; grid-template-columns: minmax(0, 1fr) repeat(3, auto); gap: 4px 0; padding: 6px 8px 10px 12px; border: 1px solid var(--border); border-radius: 12px; }
+.task-pulls .pull-card .pull-main { display: contents; }
+.task-pulls .pull-card .pull-main > * { grid-column: 1 / -1; }
+.task-pulls .pull-card .pull-main > .pr-reference, .task-pulls .pull-card > button { grid-area: 1 / auto; }
+.task-pulls .pull-card .pull-main > .pr-reference { grid-column: 1; flex-wrap: wrap; }
+.task-pulls .pull-facts { display: flex; flex-wrap: wrap; gap: 0 12px; }
+.task-pulls .pull-facts > :last-child { margin-left: auto; }
+.task-pulls .pull-failed { flex: 1 1 100%; display: flex; flex-wrap: wrap; gap: 2px 10px; }
+.task-pulls .pull-failed > span { display: inline-flex; align-items: center; gap: 5px; color: var(--red); font-weight: 600; }
+.task-pulls .pull-failed[data-stale] > span { color: var(--muted); }
+.task-pulls .pull-failed ul { display: flex; flex-wrap: wrap; gap: 2px 10px; margin: 0; padding: 0; list-style: none; min-width: 0; }
+.task-pulls .pull-failed li { min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
+.task-pulls .pull-failed li a { color: var(--text); }
 .task-pulls .pull-handoff { background: var(--muted-bg); border-radius: 7px; padding: 4px 8px; flex-wrap: wrap; font-size: 12px; }
 .task-pulls .pull-main .pr-reference a { text-decoration: none; }
 .task-pulls .pull-main .pr-reference a:hover { text-decoration: underline; }
 .task-pulls .pull-row > button { flex: none; padding: 0; width: 34px; height: 34px; color: var(--muted); }
-.task-pulls .pull-row[data-outcome=blocked] > .pull-main > small { color: var(--danger); }
+.task-pulls .pull-row[data-outcome=blocked] .pull-main small:first-child { color: var(--danger); }
 .task-pulls .pull-edit { display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; padding: 6px 0; }
 .task-pulls .pull-buttons { justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
 .task-pulls .pull-suggestions { flex-wrap: wrap; gap: 4px 8px; }

@@ -1,4 +1,4 @@
-// Every live log line has a time column, one icon and its text.
+// Every raw log line has a time column, one icon and its text.
 // Set LOG_SHOTS to a directory to keep screenshots.
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -59,8 +59,9 @@ try {
     page.on('pageerror', e => errors.push(e.message));
     await page.goto(url + '/#canvas');
     const button = (name: string) => page.getByRole('button', { name, exact: true });
-    if (width < 600) await button('More options').click();
     await button('Activity').click();
+    await button('This space').click();
+    await button('Raw log').click();
     const lines = page.locator('.log-line');
     await lines.filter({ hasText: '42 tests passed' }).waitFor();
 
@@ -84,7 +85,9 @@ try {
       const box = el.getBoundingClientRect();
       return [box.left, box.right];
     })));
-    assert.ok(boxes.every(row => row.length === 3 && row[0][1] <= row[1][0] && row[1][1] <= row[2][0]), 'columns do not overlap');
+    // On a phone the text has the full width, below the time and the icon.
+    assert.ok(boxes.every(row => row.length === 3 && row[0][1] <= row[1][0] && (width < 600 ? row[2][0] === row[0][0] : row[1][1] <= row[2][0])),
+      'columns do not overlap');
     assert.equal(new Set(boxes.map(row => row.map(([left]) => left).join())).size, 1, 'columns align');
     assert.ok(await page.locator('.diagnostics').evaluate(el => el.scrollWidth <= el.clientWidth));
     const shot = async (name: string) => {

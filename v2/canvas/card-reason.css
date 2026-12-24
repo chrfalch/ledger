@@ -1,0 +1,8 @@
+.card-reason {
+  color: var(--text); font-size: 12px; font-weight: 600; line-height: 16px;
+  display: block; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+.card[data-flow].task:not(.nest) .content:has(> .card-reason) { gap: 2px; }
+.card[data-flow].task:not(.nest) .content:has(> .card-reason) strong { -webkit-line-clamp: 1; }
+
+.flow-summary > .card-reason { display: inline; white-space: normal; }

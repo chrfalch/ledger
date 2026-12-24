@@ -20,3 +20,17 @@ export function parseReference(input: string): {repo: string; number: number; ur
   const repo = (owner + '/' + name).toLowerCase();
   return {repo, number, url: 'https://github.com/' + repo + '/pull/' + number};
 }
+
+// "Mark #123 ready" is about a linked PR. Without a number, only a single
+// linked PR can be meant. Never guess between two.
+export function pullFor(text: string, links: { removed?: boolean; pr: { repo: string; number: number | null } }[]) {
+  const active = [...new Map(links.filter(l => !l.removed && l.pr.number !== null)
+    .map(l => [(l.pr.repo + '#' + l.pr.number).toLowerCase(), l.pr])).values()];
+  const named = [...text.matchAll(/(?:([\w.-]+\/[\w.-]+)#|\bgithub\.com\/([\w.-]+\/[\w.-]+)\/pull\/|(?<![\w/])#)(\d+)\b/gi)];
+  const hits = new Set(named.flatMap(([, short, url, number]) => active.filter(pr => String(pr.number) === number &&
+    (!(short ?? url) || (short ?? url).toLowerCase() === pr.repo.toLowerCase()))));
+  const found = named.length ? [...hits] : /\b(PR|pull request)\b/i.test(text) ? active : [];
+  if (found.length !== 1) return;
+  const label = found[0].repo + '#' + found[0].number;
+  return { label, url: parseReference(label).url };
+}

@@ -48,8 +48,10 @@ try {
   const options = page.getByRole('listbox', { name: 'What to add' }).getByRole('option');
   const trigger = page.locator('.add-open');
   const rows = () => store.view(spaceId)!.entries.find(e => e.item.id === 'plan')!.rows ?? [];
-  await section.getByText('Blocks', { exact: true }).waitFor();
+  await section.getByText('Then starts', { exact: true }).waitFor();
   await section.getByRole('button', { name: /^publish/ }).waitFor();
+  assert.equal(await page.getByText(/7 of 10 starts used/).count(), 0);
+  await page.locator('summary').filter({ hasText: 'Run & details' }).click();
   await page.getByText(/7 of 10 starts used/).waitFor();
   await trigger.click();
   await search.fill('does-not-exist');
@@ -66,10 +68,10 @@ try {
   await search.fill('package');
   await search.press('Enter');
   const remove = button('Remove prerequisite prepare (package)');
-  const progress = page.locator('.task-now');
-  await progress.getByText(/Check prerequisite · prepare · No report/).waitFor();
+  const progress = page.locator('.lead-box');
+  await progress.getByText(/^This task can start when “prepare” is done\. That task has not started\.$/).waitFor();
   await remove.click();
-  await progress.getByText(/Check prerequisite/).waitFor({ state: 'detached' });
+  await progress.getByText(/can start when/).waitFor({ state: 'detached' });
   await button('Undo').click();
   await remove.waitFor();
   assert.deepEqual(store.getDependency('plan','package'), { taskId: 'plan', dependsOn: 'package', revision: 3 });
@@ -110,7 +112,7 @@ try {
   await child.waitFor();
   assert.ok(rows()[0].promoted);
   assert.equal(await section.getByRole('checkbox').count(), 0);
-  assert.ok(await section.evaluate(el => el.scrollWidth <= el.clientWidth));
+  assert.deepEqual(await section.evaluateAll(all => all.map(el => el.scrollWidth <= el.clientWidth)), [true, true]);
   await child.click();
   await page.waitForURL(url => url.hash.endsWith('?task=' + rows()[0].childId));
   const back = page.getByRole('button', {name:/^Back to /});

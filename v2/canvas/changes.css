@@ -52,7 +52,7 @@
   background: var(--surface);
   border: 1px solid var(--border);
 }
-.mark-error { position: absolute; right: 8px; top: 100%; background: var(--surface); color: var(--danger); padding: 8px; }
+.mark-error { border-radius: 8px; font-size: 13px; }
 .whats-new {
   background: var(--muted-bg);
   border-radius: 10px;

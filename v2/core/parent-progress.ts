@@ -34,13 +34,13 @@ export function usesChildProgress(entry: Entry): boolean {
 
 export function displayStage(entry: Entry) {
   if (entry.completion) return entry.completion.stage === 'Planned' ? undefined : entry.completion.stage;
-  if (entry.foldedDelivery) return entry.foldedDelivery.stage;
+  if (entry.foldedState) return entry.foldedState.stage === 'Planned' ? undefined : entry.foldedState.stage;
   return usesChildProgress(entry) ? entry.childrenProgress?.inherited : ownPath(entry, entry.updates?.[0]?.stage).stage;
 }
 
 export function readyForVerification(entry: Entry): boolean {
   if (entry.completion) return false;
-  if (entry.foldedDelivery) return !!entry.foldedDelivery.ready;
+  if (entry.foldedState) return !!entry.foldedState.ready;
   return usesChildProgress(entry) ? !!entry.childrenProgress?.ready : !!ownPath(entry, entry.updates?.[0]?.stage).ready;
 }
 
@@ -131,6 +131,9 @@ export function parentProgress(entries: Entry[], reports: Map<string, Update[]>,
         result = { stage: gate.stage };
       }
     }
+    // A folded task can still be opened, from search or What's New. Keep only its
+    // state, without projecting hidden reports, PRs or prerequisite details.
+    const fold = (state: NonNullable<Entry['foldedState']>) => { if (!visible.has(id)) entry.foldedState = state; };
     if (context && entry.item.kind === 'task') {
       const inherit = children?.length && derives(entry, report);
       const unmet = prerequisites(entry).filter(unresolved).length;
@@ -140,26 +143,27 @@ export function parentProgress(entries: Entry[], reports: Map<string, Update[]>,
         children?.length ?? 0, unfinished, unmet);
       const stage = state.stage === 'Planned' ? undefined : state.stage;
       if (visible.has(id)) entry.completion = state;
+      fold({ stage: state.stage });
       if (inherit && entry.childrenProgress) {
         entry.childrenProgress.inherited = stage;
         delete entry.childrenProgress.ready;
       }
       result = stage ? { stage, incomplete: result.incomplete } : planned(entry);
-    }
-    // A folded task can still be opened through What's New. Keep only
-    // its status, without projecting hidden PRs or prerequisite details.
-    if (!visible.has(id) && (entry.delivery || entry.stepState)) {
-      const status = context || (children?.length && derives(entry, report)) ? result : own;
-      entry.foldedDelivery = { stage: status.stage, ready: status.ready };
+    } else if (entry.delivery || entry.stepState) {
+      const status = children?.length && derives(entry, report) ? result : own;
+      fold({ stage: status.stage, ready: status.ready });
     }
     resolved.set(id, result);
     return result;
   }
 
-  for (const entry of entries) {
-    if (visible.has(entry.item.id)) visit(entry);
-  }
+  for (const entry of entries) if (visible.has(entry.item.id)) visit(entry);
+  if (context) for (const entry of entries) visit(entry);
 }
+
+// What the inbox lists under "Needs you".
+export const asksOperator = (report?: Update) =>
+  !!report && (report.needs !== undefined || (report.stage === 'Review' && report.review?.reviewer === 'operator'));
 
 // Only an operator can answer these, and only once earlier work is done.
 export function needsOperator(entry: Entry, byId: ReadonlyMap<string, Entry>): 'Approval' | 'Decision' | undefined {

@@ -44,9 +44,9 @@ bookmarks belong to each space. Removing a card preserves its task.
 **Where this task runs** in a task shows its repository, branch, needs and the
 other spaces it is shown in. Each can be changed there.
 
-To clean up, open the space chooser, then **Space settings** and
+To clean up, open the space chooser, then **Manage**, **Space settings** and
 **Remove space…**. Confirm the name and item count. Other spaces keep their shared cards. Choose
-**Removed spaces** → **Restore** to recover the layout and tasks, including
+**Manage** → **Removed spaces** → **Restore** to recover the layout and tasks, including
 items unique to that space. Shared items show their latest edits. Removal
 does not erase data, reclaim disk space or stop running work.
 
@@ -56,12 +56,32 @@ the selected item's recorded revisions (`revision`, `kind`, `title`) from
 promotion changes without timestamps, unsupported events or linked
 origin/attachment fields.
 
-Open **Activity** in the toolbar for the current space’s live log. On narrow
-screens, use **More options**. The bottom panel starts closed. While open
-and visible, it reads local journals every two seconds. Filter by task,
-agent, PR or text, and use **Pause scroll** to read earlier lines. Task
-links open details without acknowledging updates. PR links open GitHub.
-The panel never initiates a remote check.
+Open **Activity** to follow what happened. Two switches, kept per browser, choose **All spaces** or
+**This space** and **Summary** or **Raw log**. Reading either one marks nothing
+as seen and never starts a remote check. Opening a task goes to its space.
+Closing it, or Back, returns to the same place in the list.
+
+**Summary** has plain sentences, newest first, under a heading for each local
+day and grouped by task. It covers agent reports, subtasks that were checked
+off, workflow requests and decisions, what Ledger raised itself, notices and
+changes of pull requests and issues. A second line is the agent's own note or
+a recorded fact. Comment changes, new commits and progress of the same kind on
+one task and day share an entry with a count. Failures, requests to the
+operator and finished work always have their own. “Failed again” needs a
+stored failure before it without a pass in between. The time of a pull request
+change is when Ledger saw it. Edits of the plan, and events without a recorded
+time, are only in the raw log. New activity waits behind **Show new
+activity**, so the list never moves by itself.
+
+`GET /api/activity` and `GET /api/activity/:spaceId` return one page of about
+50 events. Pass `nextBefore` as `?before=` for the next one. Events of the same
+millisecond are never split over two pages. Signed agent requests are refused,
+as for search.
+
+**Raw log** is a terminal view of the same journals, newest last. It reads
+them every two seconds while visible, or every five seconds for all spaces.
+Filter by task, agent, PR or text, and use **Pause scroll** to read earlier
+lines.
 
 `GET /api/spaces/:spaceId/diagnostics` returns a bounded snapshot of visible
 plan edits, placements, PR link edits, progress, notices, recorded PR and
@@ -69,11 +89,12 @@ issue changes, and latest PR and npm release checks. Each line shows its local
 date and time, one icon for its subject, and its text. Plan edits and notices
 made before times were recorded show a placeholder instead. Its tooltip gives
 the journal sequence number. Undated lines come first in journal order, then
-dated lines by time. After the initial snapshot, new lines appear in discovery order. Unchanged checks replace the
+dated lines by time. `GET /api/diagnostics` merges the logs of all spaces, names
+the space of each line and keeps the last 400. After the initial snapshot, new lines appear in discovery order. Unchanged checks replace the
 previous latest result. This log is for inspection and does not guarantee
 a complete audit trail.
 
-Choose **Plan history** for the newest recorded changes to
+Choose **Plan history** in the raw log for the newest recorded changes to
 visible cards. Each entry uses the card's current name. Earlier names
 and subtask details come from the recorded change. Select a change to
 center and focus its card, or press Escape to close the panel. **Load older**
@@ -117,6 +138,17 @@ open, unlike the new-task window, because an existing task can have more to do.
 **Mark local work complete** says when the rest is done. A choice is saved in
 the background. If its reply is lost, **Retry** sends the same change again, or
 first reads whether it is there, so nothing is added twice.
+
+A task opens with one line on what it waits for or who acts next, one
+sentence and at most one button. What only you can do comes first, then what
+blocks the task, then what it waits for. The button opens a PR, a release,
+another task or the control below. It never approves, merges or publishes. The
+words come from the same code as **Waiting and approval**. Old or missing
+evidence is called unknown, with the time of the last check. Each PR has one
+card with its state, failed checks by name, how many passed, reviews and the time of its last
+check. **Then starts** lists the tasks that wait for this one. **Activity** and
+**Run & details** start closed. A task inside a folded one shows its state, but
+nothing else is claimed about it until you unfold the other task.
 
 **Waiting and approval** in a task shows its rules as sentences: which tasks
 come first, what a merge or release waits for and who does it, when a step is
@@ -243,10 +275,39 @@ A parent with only promoted rows, no requirements and no report of its own
 inherits its children's display state. All children must be placed in the
 space and verified for it to turn green. Reopening a child updates the
 parent. This display rule never records a report or releases dependencies.
-Use the space title in the top bar to switch, create or rename spaces. The
-bookmark button lists saved cards in the current space. Opening either list
-leaves the graph in place. On narrow screens, More options holds the theme switch,
-Refresh, Machines and Activity.
+
+The filter button in the top bar shows a set of tasks:
+
+- **Active**: every state in which work can still go on, so not Verified,
+  Skipped, Archived or Abandoned.
+- **Needs me**: the tasks that the inbox lists under **Needs you**. A run shows
+  on its owner, and a folded parent shows when it holds one. Unread changes do
+  not add cards here.
+- **Done**: Verified and Skipped.
+- **Everything**: every state.
+- **Choose states…**: any other choice, and **Reset** to the default view.
+
+**Needs me** belongs to this tab and space. The chosen states are kept for later.
+
+The space title in the top bar opens the space menu. **Go to space** finds a
+space by a part of its name, and Enter opens the first one. **Recent** has the
+spaces last open in this browser. **Manage** has the space
+settings, where a space can also be removed, new subspaces and the removed
+spaces. A short list without subspaces has no search and no Recent.
+
+The top bar also has the canvas number, the state filter, search, Inbox, Activity,
+Machines and **Add**. **More options** (•••) holds Workflows, Bookmarks, Mark all as
+seen, How agents work with me, Refresh and Theme. It also says so when the
+server runs on a fixture or a copy. Opening a list leaves the graph in place.
+
+On a phone, up to 680 px wide, a bar at the bottom has Board, Inbox, Add,
+Search and Activity. The canvas number, the state filter and Machines are then
+in More options. A filter that hides tasks also shows in the top bar. A dot on
+More options means that unread changes could not be read, or that Machines is open.
+
+Times read like *3 min ago* and stay current while the page is open. Point at
+one, tap it or press Enter for the exact time. PR cards on the graph show it in
+their tooltip. The raw log shows exact times.
 
 Share a space with `#SPACE` or a task with `#SPACE?task=ITEM`. Back and
 Forward navigate spaces and task sheets. Returning to a space restores its
@@ -319,7 +380,8 @@ The canvas shows the selected count and marks each selected card. Remove one
 task in its sheet or clear the whole selection from the canvas badge. Up to
 50 tasks can be selected in this tab. Changing spaces clears its selection.
 
-Give the agent the toolbar number, for example “Use canvas 042”. The
+Give the agent the number in the top bar, for example “Use canvas 042”. On a
+phone it is in **More options**. The
 [CLI](everywhere/README.md#address-one-tab) remembers a conversation target
 where available. Opening another tab creates an independent address. Reload
 retains it with session storage and Web Locks. The server considers a tab
@@ -340,12 +402,14 @@ report, and agents can see it. Done, Dismiss, **Mark seen** and the ✓✓ butto
 offer Undo. Use the arrow keys, Enter and Escape. See
 [LLP 0014](../llp/0014-actionable-attention.decision.md#operator-inbox).
 
-A red dot on the space chooser indicates unseen changes in any space.
-Each space in the list shows the number of distinct tasks with unread changes.
+The red numbers in the space menu count the inbox rows under **Needs you**. The
+space button has a red dot exactly when the menu has such a number. A small grey
+dot means other unseen changes. A folded space shows a dot for the spaces in it.
 Task cards retain numbered badges.
 Unread badges override the state filter until acknowledged. A folded parent
 shows its children’s badge without unfolding. The saved filter stays intact. To acknowledge all changes in the current space,
-use the double check in the toolbar or **More options** on narrow screens.
+use **Mark all as seen** in **More options**. The notice says how many it marked.
+Its Undo brings back exactly those.
 **Past updates** in task details includes earlier PR and work notices,
 unanswered questions and conversations, even after acknowledgement. Folded
 parents signal updates inside. Opening a task displays **What’s new** and

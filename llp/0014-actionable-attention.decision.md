@@ -65,6 +65,10 @@ seen never removes an entry. Each task appears once, in the first that fits:
   subtask has a newer report. Other planned tasks are not listed.
 - **Stuck.** The current report is Blocked and asks nothing.
 
+The numbers in the space menu and the **Needs me** filter of the board read
+these **Needs you** entries, so all three agree. Other unread changes get a
+quiet mark in that menu.
+
 Everything else that is unread is a count, with plain sentences on demand.
 Entries are listed longest waiting first. A new entry joins at the end of
 its section, so the ones above it do not move. Repeating the same request

@@ -37,29 +37,32 @@ function label(value: unknown) {
 
 // GitHub reports a cancelled job as a failed rollup. Relabel it only when the
 // counts are complete and nothing failed. Required checks still treat it as failed.
-export function readChecks(rollup: unknown): { checks: string; failed?: Failed } {
+export function readChecks(rollup: unknown): { checks: string; failed?: Failed; passed?: number } {
   const { state, contexts } = rollup as { state: string; contexts?: Record<string, unknown> | null };
   const counts = [contexts?.checkRunCountsByState, contexts?.statusContextCountsByState];
   if (!counts.some(Array.isArray)) return { checks: state };
-  let failed = 0, pending = 0, cancelled = 0, unknown = false;
+  let passed = 0, failed = 0, pending = 0, cancelled = 0, unknown = false;
   for (const entry of counts.flatMap(list => Array.isArray(list) ? list : [])) {
     const count = entry?.count;
     if (!Number.isSafeInteger(count) || count < 0) return { checks: state };
     if (!count) continue;
-    if (failing.includes(entry.state)) failed += count;
+    if (entry.state === 'SUCCESS') passed += count;
+    else if (failing.includes(entry.state)) failed += count;
     else if (waiting.includes(entry.state)) pending += count;
     else if (entry.state === 'CANCELLED') cancelled += count;
     else if (!settled.includes(entry.state)) unknown = true;
   }
+  // Only a complete count says how many passed. Skipped and neutral jobs did not.
+  const known = counts.every(Array.isArray) && validCount(passed) && { passed };
   if (failed && state !== 'SUCCESS') {
     const nodes = Array.isArray(contexts?.nodes) ? contexts.nodes : [];
     const jobs = nodes.filter(node => failing.includes(node?.conclusion ?? node?.state)).slice(0, evidenceLimit)
       .map(node => ({ name: label(node.name ?? node.context), ...link(node.detailsUrl ?? node.targetUrl) }));
-    return { checks: state, failed: { count: failed, jobs } };
+    return { checks: state, failed: { count: failed, jobs }, ...known };
   }
   if (['FAILURE', 'ERROR'].includes(state) && cancelled && !unknown)
-    return { checks: pending ? 'PENDING' : 'CANCELLED' };
-  return { checks: state };
+    return { checks: pending ? 'PENDING' : 'CANCELLED', ...known };
+  return { checks: state, ...known };
 }
 
 // Some bots, such as expo-bot, are ordinary user accounts. Recognise those by name.
@@ -122,6 +125,7 @@ export function newFeedback(old: FeedbackRead | undefined, next: FeedbackRead | 
 }
 
 const natural = (value: unknown) => Number.isSafeInteger(value) && (value as number) >= 0;
+export const validCount = (value: unknown): value is number => natural(value);
 const validLink = (url: unknown) => url === undefined || 'url' in link(url);
 export function validFailed(value: unknown): value is Failed {
   const { count, jobs } = (value ?? {}) as Failed;

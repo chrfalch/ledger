@@ -207,8 +207,8 @@ or run data to an external layout service.
   decisions separate from the diagram, and collapse resolved paths by
   default. Never turn a diagram interaction into a write.
 
-In the compact menu put Workflows below Activity and Theme below the
-separator. Keep the desktop toolbar controls.
+In More options put Workflows first, below only what a phone has no room
+for in its bars. Put Refresh and Theme below the separator, on every width.
 
 ## C.16 · Workflow improvements
 

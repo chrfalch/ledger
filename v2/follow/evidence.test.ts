@@ -12,13 +12,36 @@ const rollup = (state: string, runs: Record<string, number>, nodes: unknown[] = 
 };
 
 test('a run with only cancelled jobs is cancelled, not failed', () => {
-  assert.deepEqual(readChecks(rollup('FAILURE', { CANCELLED: 5, SKIPPED: 8, SUCCESS: 10, FAILURE: 0 })), { checks: 'CANCELLED' });
-  assert.deepEqual(readChecks(rollup('FAILURE', { CANCELLED: 1, IN_PROGRESS: 2 })), { checks: 'PENDING' });
+  assert.deepEqual(readChecks(rollup('FAILURE', { CANCELLED: 5, SKIPPED: 8, SUCCESS: 10, FAILURE: 0 })), { checks: 'CANCELLED', passed: 10 });
+  assert.deepEqual(readChecks(rollup('FAILURE', { CANCELLED: 1, IN_PROGRESS: 2 })), { checks: 'PENDING', passed: 0 });
   // Without complete, known counts keep what GitHub said.
-  assert.deepEqual(readChecks(rollup('FAILURE', { CANCELLED: 1, NEW_STATE: 1 })), { checks: 'FAILURE' });
+  assert.deepEqual(readChecks(rollup('FAILURE', { CANCELLED: 1, NEW_STATE: 1 })), { checks: 'FAILURE', passed: 0 });
   assert.deepEqual(readChecks(rollup('FAILURE', { CANCELLED: -1 })), { checks: 'FAILURE' });
   assert.deepEqual(readChecks({ state: 'FAILURE' }), { checks: 'FAILURE' });
-  assert.deepEqual(readChecks(rollup('SUCCESS', { SUCCESS: 2 })), { checks: 'SUCCESS' });
+  assert.deepEqual(readChecks(rollup('SUCCESS', { SUCCESS: 2 })), { checks: 'SUCCESS', passed: 2 });
+});
+
+test('only a complete count says how many checks passed, and one more is not news', () => {
+  assert.equal(readChecks(rollup('FAILURE', { SUCCESS: 4, SKIPPED: 3, NEUTRAL: 2, FAILURE: 1 }, [], { SUCCESS: 2 })).passed, 6);
+  assert.equal(readChecks({ state: 'SUCCESS', contexts: { checkRunCountsByState: [{ state: 'SUCCESS', count: 4 }] } }).passed, undefined);
+  for (const count of [-1, 1.5, '4', null]) assert.equal(readChecks({ state: 'SUCCESS',
+    contexts: { checkRunCountsByState: [{ state: 'SUCCESS', count }], statusContextCountsByState: [] } }).passed, undefined);
+  const store = new FollowStore(new DatabaseSync(':memory:'));
+  const key = { repoId: 'team', number: 2 };
+  store.follow({ ...key, repo: 'team/project' });
+  const seen: Observation = { at, head: 'a'.repeat(40), state: 'open', checks: 'PENDING', reviews: 'r', comments: 'c', draft: false, merged: false, base: 'main' };
+  store.observe(key, seen);
+  assert.equal('passed' in prSnapshot(store.get(key), at + 1), false);
+  const before = store.cursor();
+  store.observe(key, { ...seen, at: at + 1000, passed: 0 });
+  store.observe(key, { ...seen, at: at + 2000, passed: 7 });
+  assert.equal(store.cursor(), before);
+  assert.equal(prSnapshot(store.get(key), at + 3000).passed, 7);
+  assert.equal(prSnapshot(store.get(key), at + 3_600_000).passed, undefined);
+  for (const passed of [-1, 1.5, '7', null]) assert.throws(() => store.observe(key, { ...seen, at: at + 4000, passed } as Observation), /Invalid PR metadata/);
+  // A reader or an older version that does not carry it on just drops it.
+  store.observe(key, { ...seen, at: at + 5000 });
+  assert.equal(prSnapshot(store.get(key), at + 5001).passed, undefined);
 });
 
 test('failing jobs are named with safe links, and one failure outweighs cancelled jobs', () => {

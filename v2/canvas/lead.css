@@ -1,0 +1,32 @@
+.sheet .lead { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 0; }
+.lead-box {
+  --tone: var(--planned);
+  display: flex; align-items: center; gap: 14px; padding: 12px 14px; border-radius: 12px;
+  background: color-mix(in srgb, var(--tone) 12%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--tone) 42%, var(--border));
+}
+.lead-box[data-tone=needs] { --tone: var(--amber); }
+.lead-box[data-tone=blocked] { --tone: var(--red); }
+.lead-box[data-tone=waiting] { --tone: var(--blue); }
+.lead-box[data-tone=working] { --tone: var(--working); }
+.lead-box[data-tone=done] { --tone: var(--green); }
+.lead-box[data-tone=unknown] { border-style: dashed; }
+.lead-box > div { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.sheet .lead h3 { margin: 0; font-size: 15px; line-height: 1.35; letter-spacing: 0; }
+.lead-box p { color: var(--text); font-size: 13px; line-height: 1.45; }
+.lead-action {
+  flex: none; display: inline-flex; align-items: center; justify-content: center; min-height: 36px; padding: 0 14px;
+  border: 1px solid var(--border-strong); border-radius: 9px; background: var(--surface); font-size: 13px; font-weight: 600; text-decoration: none;
+}
+.sheet .lead-action { color: var(--text); }
+.lead-action:hover:not(:disabled) { background: var(--muted-bg); }
+.lead-note { padding-inline: 2px; font-size: 13px; line-height: 1.45; }
+.lead-note b { color: var(--text); }
+.run-line { font-size: 12.5px; }
+@media (max-width: 680px), (pointer: coarse) { .lead-action { min-height: 44px; } }
+/* On a phone the button sits below the text, so the text keeps its width. */
+@media (max-width: 680px) {
+  .lead-box { flex-direction: column; align-items: stretch; gap: 10px; }
+  .sheet .lead h3 { font-size: 16px; }
+  .lead-box p { font-size: 14px; }
+}

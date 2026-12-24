@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
+import { canvasNumber } from '../canvas/smoke-more.js';
 import { postNotice } from '../follow/work.js';
 import { openFixture } from './fixture.js';
 import { startFixtureServer } from './server.js';
@@ -21,9 +22,8 @@ const browser = await chromium.launch();
 try {
   const page = await browser.newPage();
   page.setDefaultTimeout(6000);
-  const number = async (tab: typeof page) => (await tab.locator('.canvas-number[data-number]').getAttribute('data-number'))!;
   await page.goto(url + '/#canvas?task=shared-layout');
-  const desktop = await number(page);
+  const desktop = await canvasNumber(page);
   const target = (address: string, ...args: string[]) => JSON.parse(execFileSync(process.execPath, [
     '--import', 'tsx', 'v2/client/local.ts', join(dir, 'planning.sqlite'), 'canvas', '--canvas', address, ...args,
   ], { encoding: 'utf8' }));
@@ -53,7 +53,7 @@ try {
   await page.getByRole('button', { name: 'Done', exact: true }).click();
   await page.goto(url + '/#canvas?task=keyboard');
   await page.reload();
-  assert.equal(await number(page), desktop);
+  assert.equal(await canvasNumber(page), desktop);
   await more.click();
   await page.getByRole('button', { name: 'Remove from agent selection' }).waitFor();
   assert.equal(await marker.count(), 2);
@@ -90,7 +90,7 @@ try {
   const phone = await browser.newPage({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
   phone.setDefaultTimeout(6000);
   await phone.goto(url + '/#canvas');
-  const mobile = await number(phone);
+  const mobile = await canvasNumber(phone);
   assert.notEqual(desktop, mobile);
   assert.equal(target(mobile, 'selected').itemId, null);
   await phone.locator('#card-keyboard').tap();
@@ -111,7 +111,7 @@ try {
   assert.equal(cli('selected').itemId, 'shared-layout');
   cli('open', 'release');
   await page.waitForURL('**/#release');
-  assert.equal(await number(page), desktop);
+  assert.equal(await canvasNumber(page), desktop);
   assert.equal(new URL(phone.url()).hash, '#canvas');
 } finally {
   await browser.close();

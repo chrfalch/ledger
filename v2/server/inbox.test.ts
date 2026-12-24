@@ -12,7 +12,8 @@ import { FollowStore, type Observation } from '../follow/store.js';
 import { postNotice } from '../follow/work.js';
 import { catchup } from './catchup.js';
 import { changes } from './changes.js';
-import { changeInbox, inbox, pullFor, sentences } from './inbox.js';
+import { changeInbox, inbox, sentences } from './inbox.js';
+import { pullFor } from '../follow/reference.js';
 
 function setup(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), 'inbox-'));

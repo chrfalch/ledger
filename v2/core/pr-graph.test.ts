@@ -30,3 +30,18 @@ test('aged checks remain historical while the pinned merge stays satisfied', () 
   assert.equal(project({ ...record, observation: { ...observation, base: undefined } }).lastKnown, undefined);
   assert.equal(project(record, 9).lastKnown, undefined);
 });
+
+test('failed checks stay with the results they belong to', () => {
+  const pr = { forge: 'github.com' as const, repoId: 'r', repo: 'org/app', number: 42 };
+  const failed = { count: 3, jobs: [{ name: 'lint', url: 'https://ci.example/1' }, { name: 'tests' }] };
+  const record: Followed = { ...pr, active: true, standalone: false, tasks: ['t'], gapAt: null,
+    observation: { at: 10, head: 'a'.repeat(40), base: 'main', draft: false, merged: false, state: 'open', checks: 'FAILURE', failed, reviews: 'r', comments: 'c' } };
+  const project = (r: Followed, now: number) => projectPrNodes([{ taskId: 't', pr, kind: 'delivery',
+    revision: 1, condition: 'merge', removed: false, base: 'main' }], [r], now)[0];
+  assert.deepEqual(project(record, 11).failed, failed);
+  const old = project(record, 11 + mergeFreshnessMs);
+  assert.equal(old.failed, undefined);
+  assert.deepEqual(old.lastKnown?.failed, failed);
+  const { failed: _, ...passed } = record.observation!;
+  assert.equal('failed' in project({ ...record, observation: passed }, 11), false);
+});

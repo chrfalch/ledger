@@ -9,6 +9,7 @@ import { add as addAnything } from '../canvas/smoke-add.js';
 import { chromium } from 'playwright';
 import { openFixture } from './fixture.js';
 import { startFixtureServer } from './server.js';
+import { more, chooseStates } from '../canvas/smoke-more.js';
 
 const browser = await chromium.launch();
 try {
@@ -25,7 +26,7 @@ try {
   page.on('response', response => {
     const pathname = new URL(response.url()).pathname;
     if (pathname === '/api/commands') actions.push(response.request().postDataJSON().action);
-    if (pathname.endsWith('/activity')) {
+    if (/^\/api\/spaces\/.*\/activity$/.test(pathname)) {
       activityRequests.push(response.url());
       if (response.status() === 409) {
         staleViews++;
@@ -121,7 +122,7 @@ try {
       await page.getByText('No results found').waitFor();
       await query.fill('smaller screen');
       await query.press('Enter');
-      await page.getByText('Inside a folded branch.').waitFor();
+      await page.locator('.lead-box').getByText(/which is folded\. Unfold that one to see/).waitFor();
       assert.equal(await page.locator('.details-sheet #heading').textContent(), rowTitle);
       await button('Close').click();
       await card.getByTitle('Unfold').waitFor();
@@ -140,7 +141,7 @@ try {
       await child.waitFor();
       await child.waitFor();
       await child.click();
-      await page.getByRole('dialog').getByText('Completed', { exact: true }).waitFor();
+      await page.getByRole('dialog').getByRole('heading', { name: 'Checked off', exact: true }).waitFor();
       const historyRegion = page.getByRole('region', { name: 'History' });
       await activityView('History');
       await historyRegion.getByText('Created as task').waitFor();
@@ -287,10 +288,12 @@ try {
       await page.locator('.card.idea').waitFor();
       await page.waitForFunction(saved => document.querySelector<HTMLElement>('.react-flow__viewport')?.style.transform === saved, beforeFocus);
       assert.deepEqual(placements(), before);
+      await button('More options').click();
       await page.getByRole('button', { name: /Theme: System/ }).click();
       await page.getByRole('button', { name: /Theme: Light/ }).click();
       assert.equal(await page.locator('html').getAttribute('data-theme'), 'dark');
       await page.getByRole('button', { name: /Theme: Dark/ }).click();
+      await page.keyboard.press('Escape');
       assert.ok((await keyboard.boundingBox())!.y > (await card.boundingBox())!.y);
       const pane = page.locator('.react-flow__pane');
       const box = (await pane.boundingBox())!;
@@ -407,6 +410,7 @@ try {
       const events = store.activity('canvas')!.entries;
       assert.ok(events.length > 12);
       await toggle.press('Enter');
+      await button('Raw log').click();
       await button('Plan history').click();
       await button('Load older').waitFor();
       assert.equal(await rows.count(), 12);
@@ -482,7 +486,6 @@ try {
 
       await page.setViewportSize({ width: 360, height: 640 });
       await page.emulateMedia({ colorScheme: 'dark' });
-      await button('More options').click();
       await toggle.press('Enter');
       await button('Plan history').click();
       await activity.getByText('Promoted idea to task').waitFor();
@@ -515,7 +518,6 @@ try {
       await page.locator('[data-id="ci-task"] strong').filter({ hasText: 'Run CI' }).waitFor();
       assert.equal(await viewport(), before);
       assert.match(await spaces.innerText(), /v2 release planning/);
-      await button('More options').click();
       await toggle.click();
       await button('Plan history').click();
       await rows.first().getByText('Promoted subtask to child task').waitFor();
@@ -649,7 +651,7 @@ try {
         const id = 'wrap-' + i;
         store.createAndPlace({ action: 'create', id, title: id, kind: 'task', operation: id }, spaceId, 'place-' + id);
       }
-      await button('Refresh').click();
+      await more(page, 'Refresh');
       await spaces.click();
       await button('Wrap test').click();
       await page.locator('#card-wrap-0').waitFor();
@@ -674,7 +676,8 @@ try {
       assert.deepEqual(await positions(), initial);
       await page.setViewportSize({ width: 1280, height: 800 });
       assert.deepEqual(store.view(spaceId), snapshot);
-      await button('Task state: All states').click();
+      await button('Task state: All states').waitFor();
+      await chooseStates(page);
       await page.getByRole('checkbox', { name: 'Verified' }).uncheck();
       await page.keyboard.press('Escape');
       await page.waitForFunction(() => location.hash === '#wrap');
@@ -704,7 +707,7 @@ try {
       const before = store.view(spaceId);
       const viewer = await page.evaluate(() => sessionStorage.getItem('ledger.v2.canvas')!);
       store.preferences(spaceId, viewer, { states: ['planned'], collapsed: false, camera: { x: 17, y: 50, zoom: 0.93 } });
-      await button('Refresh').click();
+      await more(page, 'Refresh');
       await spaces.click();
       await button('Offscreen').click();
       const first = page.locator('#card-far-0');
@@ -722,7 +725,7 @@ try {
       await page.waitForTimeout(350);
       assert.deepEqual(await pose(), arranged);
       assert.deepEqual(store.view(spaceId), before);
-      await page.getByRole('button', { name: /^Task state:/ }).click();
+      await chooseStates(page);
       await button('Clear task state filter').click();
       assert.deepEqual(await pose(), arranged);
       assert.deepEqual(store.view(spaceId), before);
@@ -737,7 +740,7 @@ try {
           childId: id, revision: 1, operation: 'child-' + id }, spaceId, 'place-' + id);
         store.report({ itemId: id, spaceId, revision: 0, agent: 'Test', stage: 'Verified', note: 'Checked' });
       }
-      await button('Refresh').click();
+      await more(page, 'Refresh');
       await spaces.click();
       await button('Container progress').click();
       const parent = page.locator('[data-id="container"] .card');
@@ -755,7 +758,7 @@ try {
       await page.locator('[data-id="container"] .state-review').getByText('2/2 verified').waitFor();
       await parent.getByTitle('Unfold', { exact: true }).click();
       await page.locator('#card-left').waitFor();
-      await page.getByRole('button', { name: /^Task state:/ }).click();
+      await chooseStates(page);
       await page.getByRole('checkbox', { name: 'Verified', exact: true }).uncheck();
       const hidden = parent.getByText('2 hidden');
       await hidden.hover();
@@ -781,7 +784,7 @@ try {
           childId: id, revision: 1, operation: 'child-' + id }, spaceId, 'place-' + id);
         store.report({ itemId: id, spaceId, revision: 0, agent: 'Test', stage, note: stage === 'Blocked' ? 'Quota exhausted' : 'Checked' });
       }
-      await button('Refresh').click();
+      await more(page, 'Refresh');
       await spaces.click();
       await button('Badge handoff').click();
       const outer = page.locator('[data-id="outer"] .card');
@@ -809,7 +812,7 @@ try {
           childId: id, revision: 1, operation: 'child-' + id }, spaceId, 'place-' + id);
       }
       store.apply({ action: 'add-dependency', operation: 'dep-nested', taskId: 'second', dependsOn: 'first', revision: 0 });
-      await button('Refresh').click();
+      await more(page, 'Refresh');
       await spaces.click();
       await button('Nested tasks').click();
       const frame = page.locator('.card.nest');
@@ -817,6 +820,11 @@ try {
       await frame.getByRole('checkbox', { name: 'inline' }).waitFor();
       const nestedEdge = page.locator('.react-flow__edge[data-id="dependency:first:second"]');
       await nestedEdge.waitFor({ state: 'attached' });
+      // The graph is drawn at the origin first, and then centred.
+      await page.waitForFunction(() => {
+        const { e, f } = new DOMMatrix(getComputedStyle(document.querySelector('.react-flow__viewport')!).transform);
+        return e !== 0 || f !== 0;
+      });
       const stacking = await nestedEdge.evaluate(g => {
         const path = g.querySelector<SVGPathElement>('.react-flow__edge-path')!;
         const mid = path.getPointAtLength(path.getTotalLength() / 2).matrixTransform(path.getScreenCTM()!);
@@ -866,8 +874,9 @@ try {
       assert.equal(graphBounds?.width, page.viewportSize()!.width);
       const transform = () => page.locator('.react-flow__viewport').evaluate(el => el.style.transform);
       const initialView = await transform();
-      for (const trigger of [spaces, page.getByRole('button', { name: /^Bookmarks/ })]) {
+      for (const [trigger, inside] of [[spaces], [button('More options')], [button('More options'), /^Bookmarks/]] as const) {
         await trigger.press('Enter');
+        if (inside) await page.getByRole('button', { name: inside }).press('Enter');
         assert.equal(await trigger.getAttribute('aria-expanded'), 'true');
         assert.deepEqual(await graph.boundingBox(), graphBounds);
         await page.keyboard.press('Escape');
@@ -982,9 +991,9 @@ try {
         store.createAndPlace({ action: 'create', id, title: id, kind: 'task', operation: id }, spaceId, 'place-' + id);
       }
       await ready();
-      await button('Refresh').click();
+      await more(page, 'Refresh');
       await spaces.click();
-      await button('Vertical').click();
+      await page.getByRole('group', { name: 'All spaces' }).getByRole('button', { name: 'Vertical', exact: true }).click();
       await page.locator('[data-id="vertical-0"]').waitFor();
       const checkWidth = () => page.waitForFunction(() => {
         const board = document.querySelector('.react-flow')!.getBoundingClientRect();
@@ -1003,7 +1012,7 @@ try {
       ]);
       await page.waitForFunction(() => document.querySelector('h1')?.textContent === 'Canvas workshop' && location.hash.startsWith('#canvas'));
       await spaces.click();
-      await button('Vertical').click();
+      await page.getByRole('group', { name: 'All spaces' }).getByRole('button', { name: 'Vertical', exact: true }).click();
       await page.waitForFunction(() => document.querySelector('h1')?.textContent === 'Vertical');
       await page.waitForTimeout(2500);
       assert.equal(await page.locator('h1').textContent(), 'Vertical');

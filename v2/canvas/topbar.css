@@ -22,12 +22,11 @@
 }
 
 .topbar-start {
-  flex: 1 1 auto;
+  flex: 0 1 auto;
 }
 
 .topbar-end {
-  flex: 0 0 auto;
-  margin-left: auto;
+  flex: none;
 }
 
 .topbar :focus-visible {
@@ -41,7 +40,7 @@
   display: flex;
   /* Let the change dot extend past the button corner. */
   overflow: visible;
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 650;
   letter-spacing: -0.015em;
 }
@@ -86,7 +85,7 @@
   gap: 4px;
   color: var(--text);
   font-weight: 650;
-  font-size: 14px;
+  font-size: 15px;
   letter-spacing: -0.015em;
   justify-content: flex-start;
 }
@@ -104,40 +103,14 @@
   transition: transform 120ms ease;
 }
 
-.space-trigger[aria-expanded="true"] .space-caret,
-.state-trigger[aria-expanded="true"] .state-caret,
-.topbar-add[aria-expanded="true"] .add-caret {
+.space-trigger[aria-expanded="true"] .space-caret {
   transform: rotate(180deg);
-}
-
-.bookmarks-trigger {
-  padding: 0 8px;
-  gap: 4px;
-  color: var(--text);
-}
-
-.bookmarks-trigger svg {
-  color: var(--muted);
-}
-
-.bookmarks-trigger:not([data-empty="true"]) svg {
-  color: var(--accent);
-  fill: currentColor;
-}
-
-.topbar-count {
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-  color: var(--muted);
-  font-weight: 600;
 }
 
 .state-trigger {
   padding: 0 8px;
-  gap: 5px;
-  color: var(--text);
-  border: 1px solid var(--border);
-  font-size: 12.5px;
+  gap: 6px;
+  border: 1px solid transparent;
 }
 
 .state-trigger[data-filtered="true"] {
@@ -162,12 +135,6 @@
   max-width: 140px;
 }
 
-.state-caret {
-  color: currentColor;
-  opacity: 0.75;
-  transition: transform 120ms ease;
-}
-
 .filter-dot {
   width: 6px;
   height: 6px;
@@ -176,19 +143,31 @@
   flex: none;
 }
 
+.overflow-trigger .filter-dot {
+  position: absolute;
+  top: 5px;
+  right: 4px;
+  width: 7px;
+  height: 7px;
+  box-shadow: 0 0 0 1.5px var(--surface);
+}
+.filter-dot[data-problem] { background: var(--amber); }
+
+/* It takes what the space name leaves. */
 .topbar-search {
-  display: flex;
-  align-items: center;
-}
-
-.topbar-search button {
-  min-width: 32px;
-  min-height: 32px;
+  flex: 1 1 0;
+  min-width: 240px;
+  max-width: 330px;
   height: 32px;
-  padding: 0;
+  margin: 0 auto;
+  padding: 0 10px;
+  gap: 8px;
+  justify-content: flex-start;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--surface-muted);
 }
-
-.topbar-add .add-caret { width: 12px; height: 12px; flex: none; transition: transform 120ms ease; }
+.topbar-search span { flex: 1; text-align: left; }
 
 button.primary.topbar-add {
   min-height: 32px;
@@ -196,10 +175,6 @@ button.primary.topbar-add {
   padding: 0 11px;
   gap: 5px;
   font-size: 12.5px;
-}
-
-.topbar-btn.theme-switch {
-  margin-left: 0;
 }
 
 .overflow-trigger {
@@ -320,6 +295,21 @@ button.primary.topbar-add {
   fill: currentColor;
 }
 
+.bookmarks-item:not([data-empty]) svg { color: var(--accent); fill: currentColor; }
+.state-item[data-filtered] :is(svg, .overlay-item-meta) { color: var(--accent); }
+.state-item[data-filtered] .overlay-item-meta { font-weight: 600; }
+
+.canvas-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 44px;
+  padding: 0 12px;
+  color: var(--muted);
+  font-size: 14px;
+}
+.canvas-row .canvas-number { padding: 4px 9px; font-size: 16px; color: var(--text); }
+
 .overlay-divider {
   height: 1px;
   margin: 6px 4px;
@@ -424,7 +414,7 @@ dialog.topbar-sheet {
   padding: 0;
   width: 100%;
   max-width: 100%;
-  height: auto;
+  height: fit-content;
   max-height: min(82dvh, calc(100dvh - 48px));
   border: 0;
   border-top: 1px solid var(--border);
@@ -489,29 +479,24 @@ dialog.topbar-sheet::backdrop {
 }
 
 @media (max-width: 1040px) {
-  .topbar-btn.drawer-toggle span {
-    display: none;
-  }
-
-  .topbar-btn.drawer-toggle {
-    padding: 0;
-  }
+  .topbar-btn.drawer-toggle > span { display: none; }
+  .topbar-btn.drawer-toggle { padding: 0 6px; }
 }
 
-@media (max-width: 680px) {
-  .topbar {
-    height: 48px;
-    min-height: 48px;
-    gap: 2px;
-  }
+@media (max-width: 900px) {
+  .state-trigger .state-summary,
+  .topbar-search kbd { display: none; }
+  .topbar-search { min-width: 178px; }
+}
 
-  .topbar-start,
-  .topbar-end {
-    gap: 0;
-  }
+/* A phone. The page sets this together with the buttons, so they never disagree. */
+[data-phone] {
+  --phone-bar: calc(60px + env(safe-area-inset-bottom));
 
-  .topbar-btn,
-  .topbar-search button {
+  .topbar { gap: 2px; }
+  .topbar-start { flex: 1; }
+
+  .topbar-btn {
     min-width: 44px;
     min-height: 44px;
     height: 44px;
@@ -520,90 +505,94 @@ dialog.topbar-sheet::backdrop {
   }
 
   .space-trigger {
-    min-width: 44px;
     /* Leave room above the corner for the change dot. */
     min-height: 36px;
     height: 36px;
-    font-size: 14px;
   }
 
   /* Keep the 44px touch target. */
-  .space-trigger::after {
+  .space-trigger::after,
+  .state-trigger::after {
     content: '';
     position: absolute;
     inset: -4px 0;
   }
 
-  .bookmarks-trigger {
-    padding: 0 6px;
-    gap: 3px;
-  }
-
-  .state-summary,
-  .state-caret,
-  .topbar-add-label {
-    display: none;
-  }
-
   .state-trigger {
-    border-color: transparent;
+    min-height: 34px;
+    height: 34px;
+    margin-left: auto;
+    padding: 0 10px;
   }
+  .state-trigger::after { inset: -6px 0; }
+  .state-trigger .state-summary { display: block; }
 
-  .state-trigger[data-filtered="true"] {
-    border-color: color-mix(in srgb, var(--accent) 40%, transparent);
-  }
+  .overflow-trigger .filter-dot { top: 9px; right: 9px; }
 
-  .state-trigger .filter-dot,
-  .overflow-trigger .filter-dot {
-    position: absolute;
-    top: 9px;
-    right: 9px;
-    width: 7px;
-    height: 7px;
-    box-shadow: 0 0 0 1.5px var(--surface);
-  }
+  .topbar-sheet .overlay-body { padding: 8px 10px; }
+  .topbar-sheet :is(.overlay-item, .state-option, .state-bulk button, .spaces-footer button, .space-search) { min-height: 44px; }
+  .topbar-sheet .spaces-footer { bottom: -8px; margin: 6px -10px -8px; padding: 4px 10px 8px; }
+  .topbar-sheet .spaces-footer p { font-size: 13px; }
+  .topbar-sheet .overlay-item { font-size: 14px; padding: 8px 12px; }
+  .topbar-sheet .overlay-item-meta { font-size: 13px; }
+  .topbar-sheet .state-option { font-size: 14px; }
+  .topbar-sheet .state-bulk button { font-size: 13px; padding: 0 12px; }
+  .topbar-sheet .overlay-empty { padding: 20px 12px; font-size: 14px; }
 
-  button.primary.topbar-add {
-    width: 44px;
-    min-width: 44px;
-    height: 44px;
-    min-height: 44px;
-    padding: 0;
-    border-radius: 10px;
-  }
-
-  .topbar-sheet .overlay-body {
-    padding: 8px 10px;
-  }
-
-  .topbar-sheet .overlay-item,
-  .topbar-sheet .state-option,
-  .topbar-sheet .state-bulk button {
-    min-height: 44px;
-  }
-
-  .topbar-sheet .overlay-item {
-    font-size: 14px;
-    padding: 8px 12px;
-  }
-
-  .topbar-sheet .state-option {
-    font-size: 14px;
-  }
-
-  .topbar-sheet .state-bulk button {
-    font-size: 13px;
-    padding: 0 12px;
-  }
-
-  .topbar-sheet .overlay-empty {
-    padding: 20px 12px;
-    font-size: 14px;
-  }
+  /* The keyboard needs the room, and a task or a form covers the bar. */
+  main:has(.surface :read-write:focus) .phone-bar { display: none; }
 }
 
-/* Keep the count column aligned when the current space changes. */
-.space-option:not([aria-current="true"]) .overlay-check { visibility: hidden; }
+/* It has its own place under the page, so it hides nothing. */
+.phone-bar {
+  flex: none;
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  align-items: center;
+  height: var(--phone-bar);
+  padding: 0 6px env(safe-area-inset-bottom);
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+}
+.phone-bar button {
+  position: relative;
+  flex-direction: column;
+  gap: 2px;
+  height: 52px;
+  padding: 0;
+  font-size: 11px;
+  font-weight: 600;
+  touch-action: manipulation;
+}
+.phone-bar button:not(.primary) svg { width: 22px; height: 22px; }
+.phone-bar [aria-current], .phone-bar [aria-current]:enabled:hover { color: var(--accent); background: none; }
+.phone-bar .inbox-count { position: absolute; top: 1px; left: calc(50% + 4px); }
+.phone-bar button.primary.topbar-add { justify-self: center; width: 46px; height: 46px; padding: 0; border-radius: 14px; }
+.phone-bar .topbar-add svg { width: 24px; height: 24px; }
+.phone-bar[data-empty] button:disabled { opacity: 0.5; }
+
+.space-option:not([aria-current="true"]) .overlay-check { display: none; }
+.space-option .change-dot { flex: none; }
+.unseen-dot { flex: none; width: 7px; height: 7px; margin: 0 5px; border-radius: 50%; background: var(--muted); }
+.overlay-group { padding: 8px 10px 4px; color: var(--muted); font-size: 12px; font-weight: 600; }
+.quick-filter { font-weight: 600; }
+.choose-states { color: var(--accent); font-weight: 600; }
+
+/* Always in reach below a long tree. */
+.spaces-footer {
+  position: sticky;
+  bottom: -6px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  margin: 6px -6px -6px;
+  padding: 4px 6px 10px;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+}
+.spaces-footer button { min-height: 36px; padding: 0 10px; gap: 5px; color: var(--accent); font-size: 13px; font-weight: 600; }
+.spaces-footer p { flex-basis: 100%; padding: 2px 10px 0; color: var(--muted); font-size: 12px; }
+.spaces-overlay .overlay-body { scroll-padding-block: 4px 100px; }
 
 .canvas-number {
   flex: none;
@@ -616,11 +605,6 @@ dialog.topbar-sheet::backdrop {
   border: 1px solid var(--border);
   border-radius: 5px;
   cursor: help;
-}
-@media (max-width: 380px) {
-  .canvas-number { padding-inline: 2px; }
-  .topbar .bookmarks-trigger { padding-inline: 0; }
-  .topbar .topbar-count { display: none; }
 }
 
 .topbar-popover.spaces-overlay {
@@ -645,7 +629,7 @@ dialog.topbar-sheet::backdrop {
   flex: 0 0 32px;
   color: var(--muted);
 }
-.space-toggle .change-dot {
+.space-toggle :is(.change-dot, .unseen-dot) {
   position: absolute;
   top: 5px;
   right: 2px;
@@ -653,6 +637,7 @@ dialog.topbar-sheet::backdrop {
   min-width: 8px;
   padding: 0;
 }
+.space-toggle .unseen-dot { margin: 0; }
 .space-branches .space-option .overlay-item-label {
   white-space: normal;
   overflow-wrap: anywhere;

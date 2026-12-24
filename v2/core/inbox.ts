@@ -1,15 +1,15 @@
 import type { DatabaseSync } from 'node:sqlite';
 import * as graph from './graph-attention.js';
+import { asksOperator } from './parent-progress.js';
 import { hasTable, recent, type Update } from './progress.js';
+
+export { asksOperator };
 
 // What an operator marks as done: one exact report, or one ready signal.
 export type InboxKey = { space: string; task: string; kind: 'report' | 'ready'; key: number };
 type Task = { space: string; task: string; title: string };
 export type InboxReport = Task & { report: Update };
 export type InboxReady = Task & { id: number; at: number; text: string };
-
-export const asksOperator = (report?: Update) =>
-  !!report && (report.needs !== undefined || (report.stage === 'Review' && report.review?.reviewer === 'operator'));
 
 // Current state, never an unread mark. Read the latest reports only, so the
 // cost does not grow with the cards in a space.

@@ -172,7 +172,7 @@ async function keyboard() {
   assert.match(await group('Tasks').innerText(), /Garden · Blocked/);
   await page.keyboard.press('Enter');
   await sheet('Lay the drip hose');
-  await page.getByText('Inside a folded branch.').waitFor();
+  await page.locator('.lead-box').getByText(/which is folded\. Unfold that one to see/).waitFor();
   assert.equal(new URL(page.url()).hash, '#garden?task=hose');
 
   // A task in another space, over the open one. Back returns.
@@ -300,7 +300,7 @@ async function actions() {
   await start();
   await query.fill('activity');
   await group('Do').getByRole('option', { name: 'Open Activity' }).click();
-  await page.locator('.diagnostics, .activity').first().waitFor();
+  await page.locator('.drawer.activity').first().waitFor();
   await start();
   await query.fill('activity');
   assert.deepEqual(await names(group('Do')), ['Add a task called “activity”'], 'It is open already');

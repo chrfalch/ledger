@@ -106,7 +106,7 @@ test('explicit PR routing starts at registration, deduplicates and keeps receipt
   assert.match(recent(sources, 'canvas', task)[0].deliveryReason!, /merged into/);
 });
 
-test('the live log puts undated plan edits first and dates new ones among observations', t => {
+test('the raw log puts undated plan edits first and dates new ones among observations', t => {
   const dir = mkdtempSync(join(tmpdir(), 'live-log-'));
   openFixture(dir).close();
   const legacy = new DatabaseSync(join(dir, 'planning.sqlite'));

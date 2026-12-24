@@ -1,3 +1,4 @@
+import { Ago } from './Ago';
 import { Icon as SourceIcon } from './icons';
 import type { Detail } from '../server/changes.js';
 import './change-visual.css';
@@ -163,7 +164,7 @@ export function ChangeVisual({ detail, compact, eventsOnly }: VisualProps) {
         {compact ? detail.label : <a href={detail.url} target="_blank" rel="noopener noreferrer">{detail.label}</a>}
       </span>
       <span className="change-message">{detail.text}</span>
-      {!compact && detail.observedAt !== undefined && <small>{new Date(detail.observedAt).toLocaleString()}</small>}
+      {!compact && detail.observedAt !== undefined && <small><Ago at={detail.observedAt} /></small>}
     </> : detail.url ? <PullUpdate detail={detail} compact={compact} eventsOnly={eventsOnly} /> : <>
       <Badge mark={workMark(detail)} />
       {detail.kind === 'question' && detail.answered !== undefined && <Badge mark={detail.answered

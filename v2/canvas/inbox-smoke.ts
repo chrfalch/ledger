@@ -8,6 +8,7 @@ import type { Report } from '../core/progress.js';
 import { FollowStore, type Observation } from '../follow/store.js';
 import { openFixture } from '../server/fixture.js';
 import { startFixtureServer } from '../server/server.js';
+import { more } from './smoke-more.js';
 
 // Invented spaces, tasks and PRs. SHOTS=DIR also saves screenshots.
 const directory = mkdtempSync(join(tmpdir(), 'ledger-inbox-smoke-'));
@@ -93,8 +94,8 @@ try {
   await needs.getByText('Mark #412 ready and pick a reviewer').waitFor();
   assert.deepEqual(await panel.locator('.inbox-title').allTextContents(), ['Add a rain widget to the Home Screen',
     'Install a signed build on a real phone', 'Choose the new app icon', 'Add dark mode to every page', 'Update the map library']);
-  assert.match(await needs.locator('li').first().innerText(), /Weather app · Claude asked 11 hours ago/);
-  assert.ok(await needs.locator('time').first().getAttribute('title'));
+  assert.match(await needs.locator('li').first().innerText(), /Weather app · Claude asked 11 h ago/);
+  assert.ok(await needs.locator('.ago').first().getAttribute('title'));
   assert.equal(await needs.getByRole('link', { name: /^Open PR/ }).getAttribute('href'), 'https://github.com/demo/weather/pull/412');
   assert.equal(await needs.getByRole('button', { name: /^Open task/ }).count(), 2);
   assert.ok(await section(/^Ready to start/).getByRole('button', { name: /^Copy for agent/ }).isVisible());
@@ -172,9 +173,17 @@ try {
 
   // The button that marks one space as seen has the same undo.
   const mark = page.getByRole('button', { name: 'Mark all as seen in Weather app' });
-  await mark.click();
+  const options = page.getByRole('button', { name: 'More options' });
+  await more(page, 'Mark all as seen in Weather app');
+  // The menu closes, so that the undo can be used, and has no such row now.
+  await options.and(page.locator(':focus')).waitFor();
+  await undo.waitFor();
+  await options.click();
+  await page.getByRole('button', { name: 'Workflows', exact: true }).waitFor();
   await mark.waitFor({ state: 'detached' });
+  await page.keyboard.press('Escape');
   await undo.getByRole('button', { name: 'Undo' }).click();
+  await options.click();
   await mark.waitFor();
   await page.close();
 

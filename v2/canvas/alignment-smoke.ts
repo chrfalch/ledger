@@ -25,7 +25,7 @@ try {
     const page = await browser.newPage({ viewport: { width, height: 850 }, reducedMotion: 'reduce' });
     page.setDefaultTimeout(5000);
     await page.goto(url + '/#demo');
-    await page.locator('.canvas-number[data-number]').waitFor();
+    await page.locator(width === 390 ? '.phone-bar' : '.canvas-number[data-number]').waitFor();
     const card = page.locator('#card-long');
     await card.waitFor();
     const metrics = (id: string) => page.locator('#card-' + id).evaluate(button => {

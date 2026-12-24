@@ -94,15 +94,16 @@ try {
   const dialog = workflows.or(preferences);
   const button = (name: string) => dialog.getByRole('button', { name, exact: true });
   const more = page.getByRole('button', { name: 'More options' });
-  async function open() {
+  async function open(empty = false) {
     await more.click();
     const menu = page.locator('.overflow-overlay');
     await menu.waitFor();
     const order = await menu.locator('.overlay-item-label, [role="separator"]').evaluateAll(items =>
       items.map(item => item.getAttribute('role') === 'separator' ? 'divider' : item.textContent));
-    assert.deepEqual(order.slice(-5), page.viewportSize()!.width <= 820
-      ? ['Activity', 'Workflows', 'divider', 'Theme', 'How agents work with me']
-      : ['Workflows', 'How agents work with me']);
+    // Only with something new, and that loads after the page.
+    const seen = order.filter(name => name === 'Mark all as seen');
+    assert.deepEqual(order, [...page.viewportSize()!.width <= 680 ? [...empty ? [] : ['Task state'], 'Machines'] : [],
+      'Workflows', 'Bookmarks', ...seen, 'divider', 'How agents work with me', 'Refresh', 'Theme']);
     await page.getByRole('button', { name: 'Workflows', exact: true }).click();
     await workflows.waitFor();
     assert.equal(await button('Preferences').count(), 0);
@@ -396,7 +397,7 @@ try {
   assert.match(await template.locator('.owned-run').innerText(), /mini-m4\s+Skipped\s+\d+ \w+, \d\d:\d\d/);
   assert.equal(await page.locator('.card .card-run').count(), 0);
   await template.locator('.content').click();
-  await page.locator('.item-sheet').getByText(/Nothing here is waiting/).waitFor();
+  await page.locator('.lead-box').getByText('This belongs to a saved workflow. Nothing here waits to be done.', {exact:true}).waitFor();
   await page.getByRole('link', {name:/Workflow and runs/}).click();
   await dialog.getByText('Runs · 1').waitFor();
   await page.keyboard.press('Escape');
@@ -405,7 +406,7 @@ try {
   await page.waitForFunction(() => location.hash === '#canvas');
   await page.goto(url + '/#child');
   await page.waitForFunction(() => document.querySelector('header')?.textContent?.includes('Child'));
-  await open();
+  await open(true);
   await dialog.getByText('From spaces above', {exact:true}).waitFor();
   await keyboard.click();
   await button('Preview local copy').click();

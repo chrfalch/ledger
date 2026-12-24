@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { historyPage, Journal } from '../follow/recent.js';
+import { Ago } from './Ago';
 import { ChangeVisual } from './ChangeVisual';
 import { TreeHistory, type HistoryTarget } from './TreeHistory';
 
@@ -33,12 +34,12 @@ function Updates({ space, task, journal }: { space: string; task: string; journa
       {(entry.kind === 'question' || entry.kind === 'instruction') && <div className="receipt-history">
         {Object.entries({ Sent: entry.sentAt, Received: entry.receivedAt,
           Answered: entry.answeredAt, Applied: entry.appliedAt }).map(([label, at]) =>
-          typeof at === 'number' && Number.isFinite(new Date(at).getTime()) && <small key={label}>{label} · <time dateTime={new Date(at).toISOString()}>{new Date(at).toLocaleString()}</time></small>)}
+          typeof at === 'number' && Number.isFinite(new Date(at).getTime()) && <small key={label}>{label} · <Ago at={at} /></small>)}
         {entry.kind === 'question' && !entry.answered ? <small>Waiting for an answer</small> :
           entry.appliedAt === undefined && <small>Application unconfirmed</small>}
       </div>}
       <small>{entry.seen ? 'Seen' : 'Unseen'} · {entry.observedAt !== undefined
-        ? 'Observed ' + new Date(entry.observedAt).toLocaleString() : 'Notice #' + entry.cursor}</small>
+        ? <>Observed <Ago at={entry.observedAt} /></> : 'Notice #' + entry.cursor}</small>
     </div>)}
     {failed ? <p role="alert">Could not load updates. <button type="button" onClick={() => {
       setFailed(false); setRetry(n => n + 1);

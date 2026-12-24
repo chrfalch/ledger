@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Ago } from './Ago';
 import { loadExecution } from './api';
 import { filterExecution } from './execution-filter';
 import type { Timeline } from '../lab/timeline.js';
@@ -92,9 +93,8 @@ export function Execution({ spaceId, itemId, parent }: {
       </span>
     </div>
     {visible.length ? <ol>{visible.map(event => {
-      const date = new Date(event.at);
       return <li key={event.sequence}>
-        <time dateTime={date.toISOString()} title={date.toLocaleString()}>{date.toLocaleTimeString([], { hour12: false })}</time>
+        <Ago at={event.at} />
         <div>
           <div className="execution-source">
             {event.source === 'parent' || event.source === 'worker' ? actor(event.sequence, event.source) :

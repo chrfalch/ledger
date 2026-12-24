@@ -20,6 +20,7 @@ import type { PrLink } from './pr-requirements.js';
 import * as graph from './graph-attention.js';
 import { automaticReports, prepareCompletions, writeCompletions } from './settlement.js';
 import { needsOperator, parentProgress } from './parent-progress.js';
+import { homes, taskEvents, type Span } from './activity-feed.js';
 import { inboxState, markDone, undoDone, type InboxKey } from './inbox.js';
 import { audit, report, recent, type Update } from './progress.js';
 import { requirements } from './requirements.js';
@@ -76,7 +77,8 @@ type SpaceEntry = {
   delivery?: Delivery;
   npmLinks?: NpmEvidence[];
   images?: TaskImage[];
-  foldedDelivery?: { stage?: Update['stage'] | 'Skipped'; ready?: boolean };
+  /** All that a task inside a folded one shows of its state. */
+  foldedState?: { stage?: import('./completion.js').Completion['stage']; ready?: boolean };
   childrenProgress?: { templates?: number; ready?: boolean; verified: number; skipped?: number; total: number; incomplete?: boolean; inherited?: Update['stage'] | 'Skipped' };
   item: Item;
   placement: Placement;
@@ -1403,6 +1405,17 @@ export class PlanningStore {
         });
       });
       return { spaces, steps, ...inboxState(this.#db, spaces.map(s => s.id)) };
+    }, 'read');
+  }
+
+  // Tasks and their recorded events, from one space or from all. Folded tasks
+  // are included, since an event says what happened then and not the state now.
+  activityFeed(space: string | undefined, span: Span) {
+    return this.#transaction(() => {
+      const spaces = this.listSpaces().map(s => s.id).filter(id => !space || id === space);
+      if (space && !spaces.length) return;
+      const tasks = homes(this.#db, spaces);
+      return { spaces, tasks, events: taskEvents(this.#db, spaces, tasks, span) };
     }, 'read');
   }
 

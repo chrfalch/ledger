@@ -4,16 +4,17 @@ import type { SpaceView } from '../core/planning.js';
 import { createPortal } from 'react-dom';
 import { parseReference } from '../follow/reference.js';
 import { ChangeVisual, PrIcon, PrReference } from './ChangeVisual';
+import { carriers } from './filters';
 import './changes.css';
 
-type Entry = SpaceView['entries'][number];
 type Group = { space: string; items: Receipt[] };
 type Reference = Pick<Detail, 'label' | 'state' | 'draft'>;
 type Snapshot = { references?: Reference[]; spaces: Group[]; details: Detail[] };
+type OfferUndo = (text: string, undo: SeenUndo) => void;
 const Context = createContext<{
   references: Reference[]; spaces: Group[]; marked: Map<string, string[]>; failed: boolean;
   clear: (group: Group) => Promise<SeenUndo | undefined>;
-  offerUndo: (undo: SeenUndo) => void;
+  offerUndo: OfferUndo;
 }>({ references: [], spaces: [], marked: new Map(), failed: false, clear: async () => undefined, offerUndo: () => {} });
 export const useChanges = () => useContext(Context);
 
@@ -28,7 +29,7 @@ async function load(path: string, signal: AbortSignal): Promise<Snapshot> {
 }
 
 export function ChangeProvider({ view, children, revision = 0, offerUndo }: {
-  view?: SpaceView; children: ReactNode; revision?: number; offerUndo: (undo: SeenUndo) => void;
+  view?: SpaceView; children: ReactNode; revision?: number; offerUndo: OfferUndo;
 }) {
   const [references, setReferences] = useState<Reference[]>([]);
   const [spaces, setSpaces] = useState<Group[]>([]);
@@ -66,25 +67,18 @@ export function ChangeProvider({ view, children, revision = 0, offerUndo }: {
     return body.undo as SeenUndo | undefined;
   }
   const marked = useMemo(() => {
-    const marked = new Map<string, string[]>();
-    const entries = new Map(view?.entries.map(e => [e.item.id,e]));
-    for (const { task } of spaces.find(g => g.space === view?.space.id)?.items ?? []) {
-      let current: string | undefined = task;
-      while (current && entries.has(current)) {
-        const ids = marked.get(current) ?? [];
-        ids.push(task);
-        marked.set(current, ids);
-        // A run without a parent is listed on its owner.
-        const entry: Entry | undefined = entries.get(current);
-        current = entry?.item.parentId ?? entry?.run?.owner;
-      }
-    }
-    return marked;
+    const changed = spaces.find(g => g.space === view?.space.id)?.items ?? [];
+    return carriers(changed.map(({ task }) => task), view?.entries);
   }, [spaces, view]);
   return <Context.Provider value={{ references, spaces, marked, failed, clear, offerUndo }}>{children}</Context.Provider>;
 }
 
-export function SpaceUpdates({ space, compact = false }: { space: SpaceView['space']; compact?: boolean }) {
+// An event of a PR is one update, also when several tasks follow that PR.
+const seenCount = ({ work, pr, attention }: SeenUndo) =>
+  work.length + new Set(pr.map(([, cursor]) => cursor)).size + attention.length;
+
+/** The row in More options. `done` closes the menu, so that the undo below it can be reached. */
+export function SpaceUpdates({ space, done }: { space: SpaceView['space']; done: () => void }) {
   const { spaces, clear, failed, offerUndo } = useChanges();
   const group = spaces.find(g => g.space === space.id);
   const [busy, setBusy] = useState(false);
@@ -92,21 +86,23 @@ export function SpaceUpdates({ space, compact = false }: { space: SpaceView['spa
   if (!group && !failed) return null;
   const label = failed ? 'Changes temporarily unavailable' : 'Mark all as seen in ' + space.title;
   return <>
-    <button type="button" className={compact ? 'overlay-item' : 'topbar-btn mark-space'}
-      aria-label={label} title={label} disabled={busy || failed} onClick={async () => {
-        if (!group) return;
+    <button type="button" className="overlay-item"
+      aria-label={label} title={label} disabled={failed} aria-disabled={busy || undefined} onClick={async () => {
+        // Still focusable meanwhile, so that Escape closes the menu.
+        if (!group || busy) return;
         setBusy(true);
         try {
           const undo = await clear(group);
-          setError(false);
-          if (undo) offerUndo(undo);
+          done();
+          const count = undo && seenCount(undo);
+          if (count) offerUndo(count + (count === 1 ? ' update' : ' updates') + ' in ' + space.title + ' marked as seen', undo);
         } catch { setError(true); } finally { setBusy(false); }
       }}>
-      <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
         strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m2 12 5 5L18 6M11 16l2 2L23 8"/></svg>
-      {compact && <span className="overlay-item-label">{label}</span>}
+      <span className="overlay-item-label">{failed ? label : 'Mark all as seen'}</span>
     </button>
-    {error && <span className="mark-error" role="alert">Could not mark changes seen.</span>}
+    {error && <p className="mark-error" role="alert">Could not mark changes seen.</p>}
   </>;
 }
 
@@ -215,8 +211,11 @@ export function ChangeBadge({ space, tasks, titles }: {
   </>;
 }
 
-export function WhatsNew({ space, task, automatic, entries, visit, shownDelivery }: {
-  shownDelivery?: { label: string; reason: string };
+const parts: Record<string, string> = { head: 'commits', state: 'state', checks: 'checks', reviews: 'reviews', comments: 'comments', base: 'base branch' };
+
+export function WhatsNew({ space, task, automatic, entries, visit, cards }: {
+  /** Pull requests that the panel already shows the state of. */
+  cards?: string[];
   space: string; task: string; automatic: boolean;
   entries: SpaceView['entries']; visit: (task: string) => void;
 }) {
@@ -248,8 +247,9 @@ export function WhatsNew({ space, task, automatic, entries, visit, shownDelivery
   return <section className="whats-new">
     <strong>What’s new</strong>
     {page?.details.map((entry,i) => {
-      const repeated = shownDelivery && shownDelivery.label === entry.label && shownDelivery.reason === entry.deliveryReason;
-      return <p key={i}><ChangeVisual detail={repeated ? { ...entry, deliveryReason: undefined } : entry} eventsOnly /></p>;
+      if (!entry.url || entry.issue || !cards?.includes(entry.label)) return <p key={i}><ChangeVisual detail={entry} eventsOnly /></p>;
+      const changed = entry.changes?.flatMap(change => parts[change] ?? []) ?? [];
+      return <p key={i}>{entry.label} {entry.kind === 'gap' ? 'could not be checked' : changed.length ? '· Changed: ' + changed.join(', ') : 'has new activity'}</p>;
     })}
     {children.length > 0 && <div className="changed-children">
       <p>Changes in {children.length} {children.length === 1 ? 'subtask' : 'subtasks'}</p>

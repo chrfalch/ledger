@@ -7,6 +7,7 @@ import { PlanningStore } from '../core/planning.js';
 import { createTree } from '../client/tree.js';
 import { applyFixtureCommand, type FixtureCommand } from '../server/commands.js';
 import type { TreeCommand } from '../server/server.js';
+import { more, chooseStates, manage } from './smoke-more.js';
 
 const store = PlanningStore.memory();
 for (const spaceId of ['design', 'research']) {
@@ -74,7 +75,7 @@ try {
         json: store.history(itemId).map(({ revision, kind, title }) => ({ revision, kind, title })),
       });
     }
-    if (path.endsWith('/activity')) {
+    if (/^\/api\/spaces\/.*\/activity$/.test(path)) {
       assert.equal(request.headers()['x-ledger-view'], 'test-view');
       if (failActivity) {
         failActivity = false;
@@ -123,14 +124,13 @@ try {
   await card.waitFor();
   await card.getByTitle('Bookmark').click();
   await card.getByTitle('Remove bookmark').waitFor();
-  const bookmarks = page.getByRole('button', { name: /^Bookmarks/ });
-  await bookmarks.click();
+  await more(page, 'Bookmarks (1)');
   const bookmarkIcon = page.locator('.bookmarks-list .bookmark-option svg').first();
   assert.equal(await bookmarkIcon.locator('path').getAttribute('d'),
     await card.getByTitle('Remove bookmark').locator('path').getAttribute('d'));
   assert.equal(await bookmarkIcon.evaluate(el => getComputedStyle(el).fill === getComputedStyle(el).color), true);
   await page.keyboard.press('Escape');
-  await bookmarks.and(page.locator(':focus')).waitFor();
+  await button('More options').and(page.locator(':focus')).waitFor();
   assert.equal(await page.locator('.zoom, .react-flow__node.draggable').count(), 0);
   const beforePan = (await card.boundingBox())!;
   await page.mouse.move(315, 120);
@@ -206,6 +206,7 @@ try {
   await button('Confirm removal').click();
   await button('Add an idea or task').waitFor();
   await button('Activity').press('Enter');
+  await button('Raw log').press('Enter');
   await button('Plan history').click();
   await page.getByText('Could not load activity.').waitFor();
   const mark = button('Mark as checked');
@@ -241,7 +242,7 @@ try {
   await card.waitFor();
   const first = (await page.locator('.card').first().boundingBox())!;
   assert.ok(first.width > 220 && first.x >= 0 && first.x + first.width <= 390);
-  await bookmarks.click();
+  await more(page, 'Bookmarks (1)');
   await page.getByRole('dialog', { name: 'Bookmarks' }).getByRole('button', { name: 'My change' }).click();
   await button('Close').click();
   const focused = (await card.boundingBox())!;
@@ -252,7 +253,7 @@ try {
   await button('Create space').click();
   await page.getByRole('button', { name: 'Space: New plan' }).waitFor();
   await spaces.click();
-  await button('Space settings').click();
+  await manage(page, 'Space settings');
   await page.getByRole('button', { name: /Change the name/ }).click();
   await page.getByLabel('Space name').fill('Updated plan');
   await button('Save').click();
@@ -351,7 +352,7 @@ try {
   assert.equal(await parent.getByRole('checkbox').count(), 0);
   assert.equal(await parent.getByTitle('Promote to child task').count(), 0);
   await child.locator('.content').click();
-  await dialog.locator('.task-now').getByText('Completed', { exact: true }).waitFor();
+  await dialog.locator('.lead-box').getByRole('heading', { name: 'Checked off', exact: true }).waitFor();
   assert.equal(await dialog.getByRole('link').getAttribute('href'), link);
   await openRevisions();
   await historyRegion.getByText('Created as task').waitFor();
@@ -366,8 +367,8 @@ try {
     configurable: true,
     get() { throw new DOMException('Blocked', 'SecurityError'); },
   }));
-  await button('More options').click();
   await button('Activity').click();
+  await button('Raw log').click();
   await button('Plan history').click();
   const activity = page.getByRole('complementary', { name: 'Space activity' });
   await activity.getByText('Promoted subtask to child task').waitFor();
@@ -438,13 +439,13 @@ try {
   const picker = page.getByRole('group', { name: 'Visible states' });
   const stateToggle = (name: string) => picker.getByRole('checkbox', { name, exact: true });
   async function selectOnly(state: string) {
-    if (await filter.getAttribute('aria-expanded') !== 'true') await filter.click();
+    if (await filter.getAttribute('aria-expanded') !== 'true') await chooseStates(page);
     await button('Select none').click();
     await stateToggle(state[0].toUpperCase() + state.slice(1)).check();
   }
   const clearFilter = button('Clear task state filter');
   store.report({ itemId: parentId, spaceId: 'research', revision: 0, agent: 'Neon', stage: 'Review', review: { reviewer: 'orchestrator', check: 'Compare layout with the fixture', evidence: 'Layout smoke results' }, note: 'Ready' });
-  await button('Refresh').click();
+  await more(page, 'Refresh');
   await parent.locator('[data-state="review"]').waitFor();
   const beforeFilter = commands.length;
   const research = store.view('research');
@@ -468,11 +469,11 @@ try {
   await page.waitForTimeout(400);
   const pose = await graphPose();
   store.createAndPlace({ action: 'create', operation: 'add-extra', id: '000-extra', kind: 'task', title: 'Extra' }, 'research', 'place-extra');
-  await button('Refresh').click();
+  await more(page, 'Refresh');
   await node('000-extra').waitFor();
   assert.deepEqual(await graphPose(), pose);
   store.apply({ action: 'remove-placement', operation: 'remove-extra', itemId: '000-extra', spaceId: 'research', revision: 1 });
-  await button('Refresh').click();
+  await more(page, 'Refresh');
   await node('000-extra').waitFor({ state: 'detached' });
   assert.deepEqual(await graphPose(), pose);
   assert.equal(commands.length, beforeFilter);
@@ -522,13 +523,13 @@ try {
   store.report({ itemId: 'st-blocked', spaceId: 'states', revision: 0, agent: 'Codex', stage: 'Blocked', note: 'Waiting on upstream fix' });
   store.report({ itemId: 'st-verified', spaceId: 'states', revision: 0, agent: 'Neon', stage: 'Verified', note: 'Checks passed' });
 
-  await button('Refresh').click();
+  await more(page, 'Refresh');
   await ready();
   await spaces.click();
   await button('State review').click();
   await node('st-blocked').waitFor();
 
-  await filter.click();
+  await chooseStates(page);
   await stateToggle('Verified').uncheck();
   await node('st-verified').waitFor({ state: 'detached' });
   assert.equal(await filter.getAttribute('aria-label'), 'Task state: Except Verified');
@@ -546,7 +547,7 @@ try {
   await page.getByText('Hidden by the current task state filter.').waitFor();
   await button('Close').click();
   assert.equal(await page.locator('.card').count(), 7);
-  await filter.click();
+  await chooseStates(page);
   await button('Select all').click();
   assert.equal(await page.locator('.card').count(), 9);
   for (const state of ['idea', 'working', 'review', 'waiting', 'blocked', 'deferred', 'verified']) {
@@ -766,10 +767,10 @@ try {
   for (const width of [320, 680, 681, 768, 1080, 390]) {
     await page.setViewportSize({ width, height: 1080 });
     const header = page.locator('main > header');
-    await page.waitForFunction(() => !!document.querySelector(".topbar .refresh") === (innerWidth > 820));
+    await page.locator('.phone-bar').waitFor({ state: width <= 680 ? 'visible' : 'detached' });
     assert.ok(await header.evaluate(el => el.scrollWidth <= el.clientWidth &&
       el.getBoundingClientRect().height <= 50), `Single row at ${width}px`);
-    for (const trigger of [spaces, bookmarks, button('Search or do anything'), button('Add item')]) {
+    for (const trigger of [spaces, button('More options'), button('Search or do anything'), button('Add item'), button('Activity')]) {
       const bounds = await trigger.boundingBox();
       assert.ok(bounds && bounds.width > 0 && bounds.x >= 0 && bounds.x + bounds.width <= width,
         `Navigation must fit at ${width}px`);
@@ -782,13 +783,14 @@ try {
   await spaces.click();
   await button('New space').waitFor();
   await page.keyboard.press('End');
-  await button('Removed spaces').and(page.locator(':focus')).waitFor();
+  await button('Manage').and(page.locator(':focus')).waitFor();
   await page.keyboard.press('Home');
   await page.locator('.space-option').first().and(page.locator(':focus')).waitFor();
   assert.deepEqual(await graph.boundingBox(), bounds);
   await page.keyboard.press('Escape');
   await spaces.and(page.locator(':focus')).waitFor();
-  await filter.click();
+  await more(page, /^Task state/);
+  await button('Choose states…').click();
   const popup = await picker.boundingBox();
   assert.ok(popup && popup.x >= 0 && popup.x + popup.width <= 390 && popup.y + popup.height <= 844);
   await page.keyboard.press('Escape');
@@ -827,7 +829,7 @@ try {
     stage: 'Working', note: 'Coordinating reviews' });
   store.apply({ action: 'set-container', operation: 'wait-container', id: 'st-waiting',
     revision: store.get('st-waiting')!.revision, containerOnly: true });
-  await button('Refresh').click();
+  await more(page, 'Refresh');
   await node('wait-checks').waitFor();
   await selectOnly('waiting');
   const frame = node('st-waiting').locator('.card.nest.state-waiting');
@@ -850,9 +852,9 @@ try {
     store.createAndPlace({action:'create',operation:id,id,kind:'task',title:id},'states',id+'-place');
     store.report({itemId:id, spaceId:'states', revision:0, agent:'Ledger', stage, note:'Historical record'});
   }
-  await button('Refresh').click();
+  await more(page, 'Refresh');
   await ready();
-  await filter.click();
+  await chooseStates(page);
   for (const stage of ['Archived', 'Abandoned']) {
     assert.equal(await stateToggle(stage).isChecked(),false);
     assert.equal(await node('old-' + stage).count(),0);
