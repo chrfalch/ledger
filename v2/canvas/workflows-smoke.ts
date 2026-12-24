@@ -439,16 +439,18 @@ try {
   await row('Repository').getByText(repo).waitFor();
   await row('Questions').getByText('Buttons, from everywhere').waitFor();
   // A second client changes the inherited defaults between the preview and the save.
-  await page.route('**/operator-preferences', async route => {
-    if (route.request().postDataJSON().action !== 'decide') return route.fallback();
-    await page.unroute('**/operator-preferences');
-    const other = prefs({ action: 'propose', key: 'answers', value: 'brief' });
-    prefs({ action: 'decide', ticket: other.ticket, answer: 'OK' });
-    await route.fallback();
+  let decides = 0;
+  await page.route('**/operator-preferences', route => {
+    if (route.request().postDataJSON().action === 'decide' && !decides++) {
+      const other = prefs({ action: 'propose', key: 'answers', value: 'brief' });
+      prefs({ action: 'decide', ticket: other.ticket, answer: 'OK' });
+    }
+    return route.fallback();
   });
   // The server refuses the old preview. The page makes a new one for the same click.
   await within('Questions', 'Plain text').click();
   await saved();
+  assert.equal(decides, 2, 'the first save was refused');
   assert.deepEqual([now({ repo }), now()], [{ version: 1, values: { questions: 'text' } }, { version: 4, values: { questions: 'widget', answers: 'brief' } }]);
   await row('Answers').getByText('Short, from everywhere').waitFor();
   await within('Questions', 'Same as everywhere').click();
