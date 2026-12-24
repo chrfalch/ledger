@@ -1,8 +1,22 @@
-import type { ReactNode } from 'react';
+import { useLayoutEffect, useRef, type ReactNode } from 'react';
 import { Mark } from './ChoicePicker';
 import type { IconName } from './choices';
 import { Icon } from './icons';
+import { useKeyboardInset } from './InPlace';
 import './settings.css';
+
+/** A dialog that is open for as long as it is there. */
+export function useSheet(focus: string) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useKeyboardInset(dialog);
+  useLayoutEffect(() => {
+    const element = dialog.current!;
+    element.showModal();
+    element.querySelector<HTMLElement>(focus)?.focus();
+    return () => element.close();
+  }, []);
+  return dialog;
+}
 
 /** One setting: its name, its value and what that means. */
 export function Row({ name, label, hint, children }: { name: string; label: string; hint?: ReactNode; children: ReactNode }) {

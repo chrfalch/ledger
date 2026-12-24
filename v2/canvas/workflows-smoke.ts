@@ -90,7 +90,7 @@ try {
     if (/\/workflows$/.test(r.url())) actions.push(r.postDataJSON().action);
   });
   const workflows = page.getByRole('dialog', { name: 'Workflows', exact: true });
-  const preferences = page.getByRole('dialog', { name: 'Preferences & guidance', exact: true });
+  const preferences = page.getByRole('dialog', { name: 'How agents work with me', exact: true });
   const dialog = workflows.or(preferences);
   const button = (name: string) => dialog.getByRole('button', { name, exact: true });
   const more = page.getByRole('button', { name: 'More options' });
@@ -101,8 +101,8 @@ try {
     const order = await menu.locator('.overlay-item-label, [role="separator"]').evaluateAll(items =>
       items.map(item => item.getAttribute('role') === 'separator' ? 'divider' : item.textContent));
     assert.deepEqual(order.slice(-5), page.viewportSize()!.width <= 820
-      ? ['Activity', 'Workflows', 'divider', 'Theme', 'Preferences & guidance']
-      : ['Workflows', 'Preferences & guidance']);
+      ? ['Activity', 'Workflows', 'divider', 'Theme', 'How agents work with me']
+      : ['Workflows', 'How agents work with me']);
     await page.getByRole('button', { name: 'Workflows', exact: true }).click();
     await workflows.waitFor();
     assert.equal(await button('Preferences').count(), 0);
@@ -411,91 +411,85 @@ try {
   await page.keyboard.press('Escape');
   await workflows.waitFor({state:'hidden'});
   await more.click();
-  await page.getByRole('button', {name:'Preferences & guidance', exact:true}).click();
+  await page.getByRole('button', {name:'How agents work with me', exact:true}).click();
   await preferences.waitFor();
   assert.equal(await button('Workflows').count(), 0);
-  const questions = dialog.getByRole('combobox', { name: 'Questions', exact: true });
-  await questions.selectOption('widget');
-  await button('Preview questions').click();
-  await button('Cancel').click();
-  await questions.waitFor();
-  assert.equal(await questions.inputValue(), '');
-  for (const value of ['widget', 'text']) {
-    await questions.selectOption(value);
-    await button('Preview questions').click();
-    await button('Confirm save').click();
-    await questions.waitFor();
-    assert.equal(await questions.inputValue(), value);
-  }
-  await dialog.locator('summary').filter({ hasText: 'Version history' }).click();
-  await button('Restore v1').click();
-  await button('Confirm restore').click();
-  await questions.waitFor();
-  assert.equal(await questions.inputValue(), 'widget');
-  assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth));
-  const selectScope = dialog.getByRole('combobox', { name: 'Scope', exact: true });
-  await selectScope.selectOption(repo);
-  await dialog.getByText('Current · v0').waitFor();
-  assert.match(await questions.innerText(), /Use global · Native widget/);
-  await questions.selectOption('text');
-  await button('Preview questions').click();
-  await button('Confirm save').waitFor();
-  // A second client changes the inherited defaults after this preview.
+  const row = (name: string) => preferences.getByRole('group', { name, exact: true });
+  const pressed = (name: string) => row(name).locator('[aria-pressed=true]');
+  const within = (name: string, choice: string) => row(name).getByRole('button', { name: choice, exact: true });
+  const saved = () => preferences.locator('.save-status .saved').waitFor();
   const prefs = (input: object) =>
-    preference(join(dir, 'operator-preferences.sqlite'), 'operator', [repo], input);
-  const other = prefs({ action: 'propose', key: 'answers', value: 'brief' });
-  assert.ok('ticket' in other);
-  prefs({ action: 'decide', ticket: other.ticket, answer: 'OK' });
-  await button('Confirm save').click();
-  await dialog.getByRole('alert').filter({ hasText: /changed/i }).waitFor();
-  await button('Reload').click();
-  await dialog.getByText('Current · v0').waitFor();
-  for (const value of ['text', '']) {
-    await questions.selectOption(value);
-    await button('Preview questions').click();
-    await button('Confirm save').click();
-    await questions.waitFor();
-    assert.equal(await questions.inputValue(), value);
+    preference(join(dir, 'operator-preferences.sqlite'), 'operator', [repo], input) as unknown as {
+      ticket: string; current: { version: number; values: Record<string, string> } };
+  const now = (scope = {}) => prefs({ action: 'history', ...scope }).current;
+  assert.equal(await pressed('Questions').textContent(), 'No preference');
+  for (const [name, value] of [['Buttons', 'widget'], ['Plain text', 'text']]) {
+    await within('Questions', name).click();
+    await within('Questions', name).and(page.locator('[aria-pressed=true]')).waitFor();
+    await saved();
+    assert.equal(now().values.questions, value);
   }
-  await dialog.locator('summary').filter({ hasText: 'Version history' }).click();
-  await dialog.getByText('Matches current preferences').waitFor();
-  await selectScope.selectOption('');
-  await dialog.getByText('Current · v4').waitFor();
-  assert.equal(await questions.inputValue(), 'widget');
-  await button('Guidance').click();
-  await button('Add guidance').click();
-  const input = dialog.getByRole('textbox', {name:'Guidance', exact:true});
-  await dialog.getByLabel('Rule name').fill('triage-details');
-  await input.fill('Show full URLs.');
-  await button('Preview rule').click();
-  await button('Confirm save').click();
-  await button('Edit').waitFor();
-  await selectScope.selectOption(repo + ':reviewer:sdk-duty');
-  await button('Override').click();
+  await preferences.locator('summary').filter({ hasText: 'Earlier versions' }).click();
+  await button('Restore version 1…').click();
+  await button('Restore').click();
+  await preferences.getByText('Version 1 is back.').waitFor();
+  assert.deepEqual(now(), { version: 3, values: { questions: 'widget' } });
+  assert.ok(await preferences.evaluate(el => el.scrollWidth <= el.clientWidth));
+  await within('For', 'This space').click();
+  await row('Repository').getByText(repo).waitFor();
+  await row('Questions').getByText('Buttons, from everywhere').waitFor();
+  // A second client changes the inherited defaults between the preview and the save.
+  await page.route('**/operator-preferences', async route => {
+    if (route.request().postDataJSON().action !== 'decide') return route.fallback();
+    await page.unroute('**/operator-preferences');
+    const other = prefs({ action: 'propose', key: 'answers', value: 'brief' });
+    prefs({ action: 'decide', ticket: other.ticket, answer: 'OK' });
+    await route.fallback();
+  });
+  // The server refuses the old preview. The page makes a new one for the same click.
+  await within('Questions', 'Plain text').click();
+  await saved();
+  assert.deepEqual([now({ repo }), now()], [{ version: 1, values: { questions: 'text' } }, { version: 4, values: { questions: 'widget', answers: 'brief' } }]);
+  await row('Answers').getByText('Short, from everywhere').waitFor();
+  await within('Questions', 'Same as everywhere').click();
+  await row('Questions').getByText('Buttons, from everywhere').waitFor();
+  assert.deepEqual(now({ repo }), { version: 2, values: {} });
+  await within('For', 'Everywhere').click();
+  await within('Questions', 'Buttons').and(page.locator('[aria-pressed=true]')).waitFor();
+
+  await button('Write another rule').click();
+  await dialog.getByLabel('Name').fill('triage-details');
+  await dialog.getByRole('textbox', { name: 'New rule' }).fill('Show full URLs.');
+  await button('Save rule').click();
+  await saved();
+  await within('For', 'One workflow').click();
+  await row('Workflow').getByText('sdk-duty').waitFor();
+  const rule = row('Rule triage-details');
+  const input = rule.getByRole('textbox', { name: 'Rule', exact: true });
+  const duty = { guidance: true, repo, role: 'reviewer', context: 'sdk-duty' };
+  await rule.getByText(/from everywhere/).waitFor();
+  await rule.locator('.agent-text').click();
   const text = 'Include the full URL and severity.\n' + 'x'.repeat(120);
   await input.fill(text);
-  await button('Preview rule').click();
   await button('Cancel').click();
-  await button('Override').click();
-  assert.equal(await input.inputValue(),'Show full URLs.');
+  await rule.locator('.agent-text').click();
+  assert.equal(await input.inputValue(), 'Show full URLs.');
+  assert.equal(now(duty).version, 0);
   await input.fill(text);
-  await button('Preview rule').click();
-  await dialog.getByText(/expo\/expo · reviewer · sdk-duty/).filter({visible:true}).first().waitFor();
-  await button('Confirm save').click();
-  await button('Remove').waitFor();
-  assert.equal(await dialog.locator('.guidance-text').textContent(),text);
-  assert.ok(await dialog.locator('.workflow-body').evaluate(el=>el.scrollWidth<=el.clientWidth));
-  await button('Remove').click();
-  await button('Confirm save').click();
-  await button('Override').waitFor();
-  assert.equal(await dialog.locator('.guidance-text').textContent(),'Show full URLs.');
-  await dialog.locator('summary').filter({hasText:'Version history'}).click();
-  await button('Restore v1').click();
-  await button('Confirm restore').click();
-  await button('Remove').waitFor();
-  assert.equal(await dialog.locator('.guidance-text').textContent(),text);
-  await button('Close preferences').click();
-  await dialog.waitFor({ state: 'hidden' });
+  await button('Save rule').click();
+  await saved();
+  assert.equal(await rule.locator('.agent-text > span').first().textContent(), text);
+  assert.ok(await preferences.locator('.sheet-body').evaluate(el => el.scrollWidth <= el.clientWidth));
+  await button('Go back to the rule from above · triage-details').click();
+  await rule.getByText(/from everywhere/).waitFor();
+  assert.equal(await rule.locator('.agent-text > span').first().textContent(), 'Show full URLs.');
+  await preferences.locator('summary').filter({ hasText: 'Earlier versions' }).click();
+  await button('Restore version 1…').click();
+  await button('Restore').click();
+  await preferences.getByText('Version 1 is back.').waitFor();
+  assert.equal(await rule.locator('.agent-text > span').first().textContent(), text);
+  await button('Close').click();
+  await preferences.waitFor({ state: 'hidden' });
   // A second start of the same head finds the open review and resumes it.
   await page.goto('about:blank');
   await page.goto(url + '/#canvas');

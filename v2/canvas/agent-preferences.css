@@ -1,0 +1,43 @@
+.agent-preferences .sheet-body { gap: 16px; }
+.agent-preferences .kinds { max-width: 100%; }
+.agent-preferences .kinds button { flex: 1 1 auto; min-width: 0; padding-inline: 10px; text-transform: none; }
+.agent-place { display: grid; gap: 16px; min-width: 0; }
+.agent-place .settings-head .save-status { margin-left: auto; }
+.agent-note { margin: 0; padding-top: 8px; border-top: 1px solid var(--border); color: var(--muted); font-size: 12.5px; line-height: 1.45; }
+.agent-wait { margin: 0; color: var(--muted); }
+.agent-rule { padding: 6px 0; border-top: 1px solid var(--border); }
+.agent-text { display: block; width: calc(100% + 16px); min-height: 32px; margin: 0 -8px; padding: 5px 8px; border: 1px solid transparent; border-radius: 8px; color: var(--text); font: inherit; font-size: 14px; line-height: 1.5; text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; }
+.agent-text:hover { border-color: var(--accent); background: none; }
+.agent-about { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 26px; }
+.agent-rule small { color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; }
+.agent-above { display: block; white-space: pre-wrap; }
+.agent-add { display: flex; align-items: center; justify-content: start; gap: 6px; width: 100%; min-height: 38px; padding: 0 10px; border: 1px dashed var(--border-strong); border-radius: 8px; color: var(--muted); font: inherit; font-size: 14px; }
+.agent-add svg { width: 14px; height: 14px; }
+.agent-editor { display: grid; gap: 8px; }
+.sheet .agent-editor textarea { width: 100%; min-height: 84px; max-height: 40dvh; resize: vertical; field-sizing: content; font: inherit; font-size: 16px; line-height: 1.45; }
+.agent-editor label { grid-template-columns: auto minmax(0, 1fr); align-items: center; color: var(--muted); font-size: 13px; }
+.agent-editor label input { color: var(--text); font-size: 13px; }
+.agent-editor p { margin: 0; color: var(--danger); font-size: 13px; }
+.agent-editor p:empty, .agent-versions > p:empty { display: none; }
+.agent-editor > div { display: flex; gap: 8px; }
+.agent-place summary { min-height: 36px; align-content: center; font-size: 13px; font-weight: 650; cursor: pointer; }
+.agent-versions { display: grid; gap: 4px; padding-bottom: 8px; font-size: 13px; }
+.agent-versions h4 { outline: none; }
+.agent-versions section { display: grid; justify-items: start; gap: 4px; padding: 8px 0; border-top: 1px solid var(--border); }
+.agent-versions :is(p, dl, dd) { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; text-align: left; }
+.sheet .agent-versions dl { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 0; border: 0; }
+.agent-versions dt { font-weight: 650; }
+.agent-versions del { color: var(--muted); }
+.agent-versions ins { text-decoration: none; }
+.agent-versions section > div { display: flex; gap: 8px; }
+
+@media (max-width: 680px), (pointer: coarse) {
+  .agent-text, .agent-place summary, .agent-preferences .kinds button { min-height: 44px; }
+  .settings-card :is(.agent-editor, .agent-versions) button { min-width: 44px; min-height: 44px; }
+  .settings-card .agent-about .link { min-width: 44px; }
+  .agent-editor label input { min-height: 44px; font-size: 16px; }
+}
+@media (max-width: 680px) {
+  .agent-preferences .kinds { width: 100%; }
+  .agent-preferences .kinds button { padding-inline: 4px; font-size: 13.5px; }
+}
