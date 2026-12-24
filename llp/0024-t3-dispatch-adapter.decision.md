@@ -100,8 +100,9 @@ enforcement, which W1a found the thread mode cannot establish.
 ### Receipt and availability
 
 The receipt is the thread ID, the reported mode, and the provider instance
-label as the account label. Its `link` is the thread link. It has no log
-ID.
+label as the account label. It has no log ID. Its `link` is the thread's
+URL, but only if probe 2 shows that T3 returns one the canvas can open.
+Otherwise the receipt has no link.
 
 The adapter is available when all of these hold:
 
@@ -119,7 +120,8 @@ board. Record the T3 version with each result.
    so, switch the lookup to it.
 2. **Outside caller.** Can a process outside any thread, such as the
    launchd dispatcher, call the MCP URL? Does it need a token? What is its
-   mode ceiling ("modes cannot exceed yours")?
+   mode ceiling ("modes cannot exceed yours")? Does the launch reply give
+   a thread URL that opens from another machine's browser?
 3. **Mode read-back.** For each mode, does the thread report the requested
    mode? What does the mode let the agent do without approval? Fill in the
    table above from the answer.

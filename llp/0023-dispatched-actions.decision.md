@@ -3,7 +3,7 @@
 **Type:** Decision
 **Status:** Draft
 **Date:** 2026-12-24
-**Related:** LLP 0004, LLP 0011, LLP 0012, LLP 0014, LLP 0017, LLP 0024, LLP 0025
+**Related:** LLP 0004, LLP 0011, LLP 0012, LLP 0014, LLP 0017, LLP 0024, LLP 0025, LLP 0026
 
 ## Decision
 
@@ -26,6 +26,10 @@ with a particular tool:
 
 An adapter is offered only on a machine where its own qualification has
 passed for the installed tool version.
+
+[LLP 0026](0026-dispatch-on-the-canvas.decision.md) says how the canvas
+shows actions and attempts: where Start appears, and the words in the lead
+box, the inbox and Activity. This LLP defines only what the canvas reads.
 
 Observation, completion and attention stay free of side effects. The
 action layer reads what they produce, and they never call it.
@@ -51,21 +55,14 @@ action layer reads what they produce, and they never call it.
   [Runtime mode](#runtime-mode).
 - [LLP 0014](0014-actionable-attention.decision.md#operator-inbox) limits
   "Needs you" to `needs` lines, reviews for the operator and workflow steps
-  that wait for the operator. This adds the four kinds of entry in [What
-  needs the operator](#what-needs-the-operator). The Inbox button, the
-  numbers in the space menu and the **Needs me** filter all read "Needs
-  you", so each new entry shows in all three. LLP 0014 ends a request with
-  the next report without it, the task finishing or Done. These entries
-  end by their own rules instead, and none of them uses `inbox_done`. A
-  task with an open attempt is not listed under "Ready to start". Each row
-  there gains **Start…** next to "Copy for agent".
-- [v2/README.md](../v2/README.md) says the lead box button "opens a PR, a
-  release, another task or the control below. It never approves, merges or
-  publishes." This adds the Start sheet and the attempt in **Run &
-  details** to what it opens, and adds "or dispatches" to what it never
-  does. See [Where Start appears](#where-start-appears).
-- The same README lists what the **Summary** of Activity covers. This adds
-  the attempt sentences in [In Activity](#in-activity).
+  that wait for the operator. This adds the reasons in [What needs the
+  operator](#what-needs-the-operator). The Inbox button, the numbers in the
+  space menu and the **Needs me** filter all read "Needs you", so each new
+  reason shows in all three. LLP 0014 still shows each task once and counts
+  tasks. It ends a request with the next report without it, the task
+  finishing or Done. These reasons end by their own rules instead, and none
+  of them uses `inbox_done`. A task with an open attempt is not listed under
+  "Ready to start".
 - [LLP 0011](0011-ledger-v2-implementation.plan.md) retired the R2 browser
   Start race and the W1 launch proofs from the backlog, and says no
   workstream there authorises a new live execution route. This LLP is that
@@ -129,10 +126,11 @@ state that fits wins, in this order:
 
 1. **unknown:** its latest attempt is unknown. This comes first so that
    nothing hides an attempt the operator still has to answer.
-2. **superseded:** while the action was proposed or had an open attempt, a
-   report came on the task or a subtask that is not the attempt's arrival.
-   See [Arrival](#arrival). It also covers a task that was abandoned or
-   archived, or that moved on to a revision the action no longer matches.
+2. **superseded:** while the action was proposed, or its latest attempt was
+   open or unknown, a report came on the task or a subtask that is not that
+   attempt's arrival. See [Arrival](#arrival). It also covers a task that
+   was abandoned or archived, or that moved on to a revision the action no
+   longer matches.
 3. **active:** it has an open attempt.
 4. **arrived:** its latest attempt has an arrival.
 5. **failed:** its latest attempt failed.
@@ -153,13 +151,18 @@ An **attempt** has:
 | `prompt` | Its revision and digest. |
 | `confirmations` | Any warnings from [Races with other starts](#races-with-other-starts) that the operator confirmed. |
 | `state` | `dispatched`, `claimed`, `delivered`, `failed` or `unknown`. |
+| `reason` | Why a `failed` attempt failed: `not collected`, `refused at claim` (with the check), `not served`, `branch exists`, `adapter` (with its message) or `not started`. |
+| `flags` | `no arrival`, `mode not confirmed` and `conflicting results`, each with when it began and ended. See [What needs the operator](#what-needs-the-operator). |
 | `receipt` | What the adapter returned. See [the contract](#the-adapter-contract). Never a path. |
 | `arrival` | When the agent's own report with the attempt's marker came, if it did. |
+| `candidate` | A report with the marker that came while the attempt was `unknown`. See [Unknown attempts](#unknown-attempts). |
 | `evidence` | Later or conflicting results and lookup findings. |
-| `events` | Each change of the attempt, with its time on the host's clock. See [Deadlines](#deadlines). |
+| `events` | Each change of the attempt, its flags and the operator's answers. Each has `at`, the time it took effect, and `recordedAt`, the time the host wrote it, both on the host's clock. See [Deadlines](#deadlines). |
 
 An attempt is **open** while it is `dispatched` or `claimed`, or when it is
-`delivered` without an arrival. An action has at most one open attempt.
+`delivered` without an arrival, unless its action is superseded.
+Superseding closes the attempt for good: it stays `delivered` and keeps its
+receipt and flags. An action has at most one open attempt.
 
 Each attempt is fixed once it is dispatched. A different machine, adapter,
 model, mode or prompt needs a new attempt, and so a new click. A `failed`
@@ -172,22 +175,23 @@ fits in a report note. It cannot be confused with v1's `#start:<id>`.
 
 ## Which tasks get Start
 
-A task gets Start when all of these hold:
+A task is **startable** when all of these hold:
 
-- Its lead in the task panel has the state `ready`, `new` or
-  `unreported`:
-  - `ready`: a task whose prerequisites are all Verified or Skipped, or a
-    task with a step rule whose approval was given;
-  - `new`: a Planned task with no prerequisites, no subtasks and no report;
-  - `unreported`: a Planned task with linked PRs or releases and no work
-    reported yet.
+- It is Planned, has no report and no subtasks, and is not checked off as
+  an inline row.
+- Every prerequisite is Verified or Skipped, or it has none.
+- If it has a step rule, the step was approved or applied. A pending,
+  declined or skipped step is not startable.
+- It is not a step of a saved workflow or of a workflow run.
 
-  The rule reads the lead's state, never its title, since a folded Planned
-  task is also titled "Not started".
-- It is not a step of a saved workflow, a checked-off inline row, a step of
-  a workflow run, or a step whose condition or approval is not yet
-  answered. The inbox already keeps run steps out of "Ready to start".
-- It has no open attempt and no `unknown` attempt.
+These are the tasks whose lead in the task panel has the state `ready`,
+`new` or `unreported` (see [LLP 0026](0026-dispatch-on-the-canvas.decision.md#the-base-lead)).
+
+A task **gets Start** when it is startable and no action on it has an open
+or `unknown` attempt. When the host checks this for an attempt it is
+claiming, that attempt is left out.
+
+### Triggers
 
 A task that gains a ready signal from its prerequisites gets a proposed
 `start` action, as in "Ready to start" in LLP 0014. A ready prompt from
@@ -195,93 +199,38 @@ delivery order, such as "merge this PR", is not a start and gets none. Only
 recorded changes create proposals, and an upgrade creates none in
 retrospect.
 
-Every other task that gets Start has no proposed action. Pressing Start
-creates an action whose trigger is the operator's request at the task's
-revision. That covers:
+When the operator opens the Start sheet, the host picks the action:
 
-- a task with no prerequisites;
-- a task whose prerequisites cleared before ready signals were recorded, so
-  it has no signal;
-- a task whose ready signal was dismissed. Its proposed action stays
-  dismissed, and the new action is separate.
+1. a proposed or `failed` action on the task whose trigger still holds,
+   which gets a new attempt;
+2. otherwise a new action whose trigger is the operator's request. This
+   covers a task with no prerequisites, a task that was ready before the
+   upgrade or before ready signals were recorded, a task whose ready
+   signal was dismissed, and a task whose earlier action arrived or was
+   superseded.
 
-[Dispatch check 2](#dispatch) repeats this rule under the write lock.
-
-### Where Start appears
-
-Start is offered in three places. Each one opens the Start sheet, and only
-the Start button on that sheet dispatches.
-
-- **The lead box of the task panel.** When the lead's state is `ready` or
-  `new`, its one button is **Start…**. An `unreported` lead keeps its own
-  button, which opens the PR when exactly one is unmet.
-- **More task actions (•••) of the task panel**, next to "Copy for T3", for
-  every task that gets Start, including `unreported` ones.
-- **A "Ready to start" row in the inbox**, next to "Copy for agent". On a
-  phone the button says "Start", as "Copy" does there. It opens the task
-  panel with the Start sheet over it. Closing the sheet returns focus to
-  the row, as closing the task does today.
-
-The lead box gets two new kinds of button. One opens the Start sheet. The
-other opens **Run & details**, which starts closed, and moves focus to the
-attempt in it.
-
-## What the operator sees of an attempt
-
-The lead box, the inbox and Activity take their words for an attempt from
-one table, in the same code. A cell with "none" means that place says
-nothing for that state. Activity sentences are in the past tense and
-the lead box says what is true now, so each place has its own column.
-
-| State | Lead (tone) | Lead button | Inbox "Needs you" | Activity sentence |
-|---|---|---|---|---|
-| `dispatched` | Starting on *machine* (working) | none | none | *You* started an agent on *machine* with *adapter*, in *mode* |
-| `claimed` | *machine* is starting the agent (working) | none | none | *machine* picked up the start |
-| `failed`, not collected | The start failed (blocked) | **Start…**, while the task gets Start | none | *machine* did not pick up the start in time |
-| `delivered`, no arrival yet | Waiting for the agent's first report (waiting) | Open thread, if the receipt has a link | none | *machine* started the agent, with the thread or session as a second line |
-| no arrival after 10 minutes | No first report from the agent (needs) | Open thread, if the receipt has a link | No first report from the agent, 10 minutes after the start | No first report from the agent, 10 minutes after the start |
-| arrival | the agent's own reports | as for its reports | none | *agent* started work from this start |
-| `failed`, adapter | The start failed (blocked) | **Start…**, while the task gets Start | none | The start failed, with the reason as a second line |
-| `unknown` | Did the agent start? (needs) | **Started or not…**, which opens the attempt | Did the agent start? | Ledger could not tell whether the agent started |
-| mode not confirmed | Check the agent's mode (needs) | Open the attempt | Check the agent's mode | The agent's mode could not be confirmed, with requested and reported mode as a second line |
-| conflicting results | Two results for one start (needs) | Open the attempt | Two results for one start | *machine* sent a second, different result |
-| answered Started | as `delivered` | as `delivered` | none | *You* said the agent started, with the thread or session |
-| answered Not started | You said it did not start (blocked) | **Start…**, while the task gets Start | none | *You* said the agent did not start |
-| superseded | the task's own lead | as for that lead | none | none. The report that superseded it has its own entry. |
-
-The lead box places these rows as follows:
-
-- The "needs" rows come right after the agent's own unanswered request to
-  the operator, and before a finished task's lead, since an archived or
-  abandoned task can still have an `unknown` attempt. When several apply,
-  the order is `unknown`, conflicting results, mode not confirmed, no
-  arrival.
-- The other rows take the place of the `ready`, `new` or `unreported` lead. They can
-  only appear there, because any report supersedes the attempt.
-- A parent shows a subtask's "needs" row as "A subtask needs you", as it
-  does for other requests.
-- A task inside a folded one shows its "needs" rows, as it does for
-  approvals. Its other rows stay hidden, and **Needs me** marks the folded
-  card.
-
-A dismissed action changes nothing in the lead box.
+An operator request's ID is made from the client ID of the sheet, so each
+opening of the sheet is its own request, and a retry of the same one is
+not. The **trigger time** is when the ready signal was raised, or, for an
+operator request, when the host made the prompt revision the sheet shows.
 
 ### What needs the operator
 
-Each of the four "needs" entries is listed once per task, longest waiting
-first, like other inbox rows. `at` is when the entry began, and `by` is
-the machine. The row links to the thread when the receipt has a link, and
-to the task otherwise. Agents see these rows through `ledger inbox`, but
-only the operator's answer on the canvas ends one that needs an answer.
+An `unknown` attempt and each flag are reasons for the task to be under
+"Needs you". The table says when each begins and ends, and which event
+records the operator's answer. Flags can apply on top of any state,
+including arrived and superseded.
 
-| Entry | Begins | Ends | Done button |
+| Reason | Begins | Ends | Operator's event |
 |---|---|---|---|
-| `unknown` | The attempt becomes `unknown`. | The operator answers Started or Not started, or a late result replaces `unknown`. | None. The answer is the record. |
-| conflicting results | A second, different final result. | The operator picks the result to keep, which is recorded as an attempt event. | None. The pick is the record. |
-| mode not confirmed | A `delivered` result whose effective mode differs or can't be read. | The operator accepts the mode, recorded as an attempt event, or the task finishes. | **Accept mode**. |
-| no arrival | 10 minutes after `delivered` with no arrival. | An arrival, a report that supersedes the action, or the task finishing. | **Done**, recorded as an attempt event. Undo removes it. |
+| `unknown` | The attempt becomes `unknown`. | The operator answers, or a late result from the claiming installation replaces `unknown`. | `answered started` or `answered not started` |
+| `conflicting results` | A second, different final result, or a marker report on a `failed` attempt. | The operator keeps one result. | `kept result` |
+| `mode not confirmed` | A `delivered` result whose effective mode differs or can't be read. | The operator accepts the mode, or the task finishes. | `accepted mode` |
+| `no arrival` | 10 minutes after `delivered`, or after `answered started` without a candidate, with no arrival. | An arrival, superseding, the task finishing, or the operator's Done. | `no arrival done`, which `no arrival undone` reverses |
 
-None of them ends when it is marked as seen.
+Agents see these reasons through `ledger inbox`. Only the operator's answer
+on the canvas records the events. None of them ends when it is marked as
+seen.
 
 ## The prompt
 
@@ -308,9 +257,7 @@ Start opens a sheet that shows, in order:
 
 1. **The machine.** The suggestion comes first (see [Choosing the
    target](#choosing-the-target)). It lists only machines whose dispatcher
-   reached the host in the last 2 minutes and serves the repository. Each
-   one shows that contact as an age, such as *just now* or *1 min ago*,
-   with the exact time one tap away, like every other time on the canvas.
+   reached the host in the last 2 minutes and serves the repository.
 2. **What that machine will use.** The adapter it offers for that
    repository, with that adapter's providers, models and runtime modes.
    The default mode is the narrowest one. The adapter's LLP says what each
@@ -321,7 +268,8 @@ Start opens a sheet that shows, in order:
 5. **Any warnings** from [Races with other starts](#races-with-other-starts).
    Each one has to be confirmed.
 
-The sheet fits a phone, up to 680 px wide, with the same order.
+Opening the sheet makes a prompt revision, and the operator request if
+[Triggers](#triggers) needs one.
 
 ## Dispatch
 
@@ -330,9 +278,10 @@ the choices, the prompt revision and an ID made by the client. The host
 checks again under the planning write lock, in this order, and stops at
 the first failure:
 
-1. The action is proposed or failed, and its trigger still holds. For the
-   operator's request this means the task is at the same revision.
-2. The task is still ready, as defined in [Which tasks get Start](#which-tasks-get-start).
+1. The action is proposed or failed, and its trigger still holds. For an
+   operator request this means the task is at the revision the prompt was
+   made from.
+2. The task still gets Start, as defined in [Which tasks get Start](#which-tasks-get-start).
 3. The prompt revision matches.
 4. The machine still offers the chosen adapter, provider, model and mode.
 5. No refusal from [Races with other starts](#races-with-other-starts)
@@ -361,7 +310,9 @@ sent again is signed again with a new `sentAt`.
    transaction the host:
    - does not hand out an attempt whose claim deadline has passed (see
      [Deadlines](#deadlines));
-   - repeats [dispatch checks](#dispatch) 2 and 3;
+   - repeats [dispatch checks](#dispatch) 2 and 3, leaving this attempt
+     out of check 2. If one fails, the attempt becomes `failed`, `refused
+     at claim`, with the check named;
    - moves the attempt to `claimed`, with a result deadline 5 minutes
      ahead.
 
@@ -377,8 +328,8 @@ sent again is signed again with a new `sentAt`.
    with a reason, or `unknown`. The host accepts a result only for the
    claimed attempt, and only from a key of the installation that claimed it.
    - `delivered` and `failed` are final. A later result that differs is
-     kept as evidence, and the attempt is listed under "Needs you" as
-     conflicting.
+     kept as evidence, and the attempt gets the `conflicting results`
+     flag.
    - `unknown` is not final. A later `delivered` or `failed` from the same
      installation replaces it.
    - A claimed attempt with no result by its deadline becomes `unknown`.
@@ -386,22 +337,19 @@ sent again is signed again with a new `sentAt`.
 
 ### Deadlines
 
-Every read of an attempt derives its state from the deadlines, so nothing
-waits for the machine to come back:
+Every read of an attempt derives its state and flags from the deadlines,
+so nothing waits for the machine to come back:
 
-- `dispatched` past its claim deadline reads as `failed`, "not collected".
+- `dispatched` past its claim deadline reads as `failed`, `not collected`.
 - `claimed` past its result deadline reads as `unknown`.
-- `delivered` 10 minutes after delivery with no arrival reads as "no
-  arrival", which changes no state.
+- `delivered` 10 minutes after delivery with no arrival reads with the
+  `no arrival` flag.
 
-The host records each of these as an attempt event on the first read,
-claim or poll after it, under the planning write lock, and stamps it with
-the deadline's time, not the time of the read. Activity uses that stamp.
-A machine that was offline claims nothing old.
-
-The [machine mailbox in v2/inbox](../v2/inbox/README.md) is not used. It is
-an unintegrated fixture with text-only notes, receipts made of random tokens
-and no reply channel.
+Reads never write. The host records each of these as an event on the next
+claim or poll, or on the [follow tick](../v2/follow/README.md) that checks
+local deadlines once a minute, whichever comes first, under the planning
+write lock. The event's `at` is the deadline. Its `recordedAt` is when it
+was written. A machine that was offline claims nothing old.
 
 ## The dispatcher
 
@@ -462,18 +410,28 @@ one in one of two ways:
   call is in flight for this action, and to repeat the lookup for each of
   its attempts. A lookup that finds nothing is not proof that nothing
   started. The sheet says so and asks the operator to confirm. Only then
-  does the attempt become `failed`, which allows Start again.
+  does the attempt become `failed`, `not started`, which allows Start
+  again.
 
-Only the operator's answer resolves an `unknown` attempt.
+Only the operator's answer, or a late result from the claiming
+installation, resolves an `unknown` attempt.
+
+A report with the attempt's marker that comes while it is `unknown` is
+recorded as its `candidate`. It does not supersede the action, and it does
+not resolve the attempt by itself, because the marker is the agent's own
+claim. "Started" is then filled in from the candidate, and answering it
+settles the attempt as `delivered` with the candidate as its arrival. If
+the operator answers Not started instead, the candidate is kept as
+evidence and the attempt is flagged `conflicting results`.
 
 ### Races with other starts
 
 The v2 client has no task reservations, so Ledger sees only the starts
 that something records. Before a dispatch the host checks for these:
 
-- **A report on the task, or on a subtask, newer than the trigger.** Refused.
+- **A report on the task, or on a subtask, newer than the trigger time.** Refused.
 - **An open attempt of another action on the same task.** Refused.
-- **A Working report on an ancestor newer than the trigger.** Shown as a
+- **A Working report on an ancestor newer than the trigger time.** Shown as a
   warning that names the agent, since an orchestrator may own the tree.
 - **A copy of this task's reference in the last hour.** Shown as a warning.
   The canvas records a copy event for "Copy for agent" in the inbox, "Copy
@@ -481,6 +439,9 @@ that something records. Before a dispatch the host checks for these:
   its ⌘C shortcut in search. When the clipboard fails, each of these shows
   the reference in a text box instead, and the event is recorded when that
   box is shown, since focusing it selects the text.
+- **The task is in a canvas selection that an agent can read.** Shown as a
+  warning, since **Select for agent** is another recorded way to hand a
+  task to an agent.
 
 A start that Ledger cannot see, such as text typed into a chat, shows up
 only when that agent reports. The window is short, because every
@@ -490,10 +451,13 @@ arrival. It is not closed.
 ### Arrival
 
 A report whose note carries the marker of the action's open attempt counts
-as that attempt's arrival. While an attempt is open, any other report on
-the task, or on a subtask, makes the action superseded. The attempt keeps
-its receipt. Once the attempt has arrived, later reports are ordinary
-progress.
+as that attempt's arrival. A marker report on an `unknown` attempt is its
+candidate (see [Unknown attempts](#unknown-attempts)), and one on a
+`failed` attempt is kept as evidence and flags `conflicting results`.
+
+While an attempt is open or `unknown`, any other report on the task, or on
+a subtask, makes the action superseded, which closes the attempt. Once the
+attempt has arrived, later reports are ordinary progress.
 
 The marker in a report is the agent's own claim. Ledger records it as
 arrival, not as proof of which thread wrote it.
@@ -539,38 +503,15 @@ text that other people wrote. So the mode is chosen for each dispatch:
 
 If the effective mode differs from the one requested, or can't be read,
 the attempt is still `delivered`, because the agent exists. It is listed
-under "Needs you" as "mode not confirmed", with the receipt. See [What
-needs the operator](#what-needs-the-operator).
+with the `mode not confirmed` flag. See [What needs the
+operator](#what-needs-the-operator).
 
 ## Receipts
 
 A receipt proves that the adapter accepted the work, not that the work
-began. If the attempt has no arrival within 10 minutes of delivery, it is
-listed under "Needs you" as "no first report". This changes no state and
-retries nothing. The 10 minutes is one constant and can become a setting
-per space later.
-
-The task panel's **Run & details** lists each attempt: who dispatched it,
-when, which machine claimed it, the adapter, the effective mode, the
-receipt and its events. The lead box opens it there.
-
-## In Activity
-
-The **Activity** panel in the top bar adds the sentences from [What the
-operator sees of an attempt](#what-the-operator-sees-of-an-attempt) to its
-**Summary**, in the task's group, for this space and for all spaces:
-
-- Each event has its own entry. None carries a fold key, so none is
-  folded with another and each keeps its second line.
-- The arrival's entry, "*agent* started work from this start", replaces
-  the ordinary entry for that report, so the report appears once.
-- An entry that needs the operator is marked `needs` while it is open and
-  `plain` after it ends, as agent requests are.
-- A failure is marked `bad`, an arrival `good` and the rest `plain`.
-- The time of each entry is the event's stamp. See [Deadlines](#deadlines).
-
-The **Raw log** has the same events with exact times. Reading either one
-marks nothing as seen. The task panel's own Activity section is unchanged.
+began. If the attempt has no arrival within 10 minutes of delivery, it gets
+the `no arrival` flag. This changes no state and retries nothing. The 10
+minutes is one constant and can become a setting per space later.
 
 ## Choosing the target
 
@@ -586,11 +527,8 @@ The suggestion on the Start sheet comes from recorded facts, in this order:
 The operator can choose any listed machine. The choice is stored on the
 attempt. A suggestion is never applied without the click.
 
-**Machines**, in the top bar, or in the top bar's More options on a phone, shows the same
-facts for each machine: whether a dispatcher is installed, when it last
-reached the host, which repositories it serves and which adapters have
-passed qualification there. Like the account suggestion there, it starts
-and reserves nothing.
+The dispatcher's report (see [The dispatcher](#the-dispatcher)) is what
+LLP 0026 shows under **Machines**.
 
 ## Relation to earlier work
 
@@ -641,8 +579,8 @@ stages and keep the evidence:
 - **Deadlines:**
   - a claim that arrives just after its deadline is refused, and the
     attempt is `failed`;
-  - an attempt to a machine that never polls again reads as `failed` after
-    its claim deadline, and Activity shows it at the deadline's time;
+  - an attempt to a machine that never polls again reads as `failed`,
+    `not collected`, after its claim deadline;
   - a claimed attempt with no result becomes `unknown`, and a late result
     replaces it;
   - a machine offline past the deadline launches nothing when it returns.
@@ -669,45 +607,32 @@ stages and keep the evidence:
 - **Other starts:**
   - a report on the task while its action is proposed or active
     supersedes the action;
-  - a Working ancestor and each kind of copy ask for confirmation;
+  - a Working ancestor, a selection for an agent and each kind of copy ask
+    for confirmation;
   - the agent's own report with the marker counts as arrival;
   - later reports after arrival supersede nothing.
-- **Inbox and board:**
+- **States and reasons:**
+  - a claim on a task that still gets Start passes check 2, with its own
+    attempt left out;
+  - a claim whose check fails ends the attempt `refused at claim`, with
+    the check named;
+  - a superseded attempt is no longer open, and the task can get Start
+    again;
+  - a marker report on an `unknown` attempt becomes its candidate, does not
+    supersede, and "Started" settles the attempt as arrived with no
+    `no arrival` flag;
+  - a marker report on a `failed` attempt flags `conflicting results`;
+  - each reason begins and ends as [What needs the
+    operator](#what-needs-the-operator) says, and each answer is recorded
+    as its event;
+  - Mark all as seen leaves every reason in place;
   - Dismiss and undo change the action's derived state with no call to
-    the action layer;
-  - each "Needs you" entry is counted on the Inbox button and in the space
-    menu, and its task, or the folded card holding it, shows under **Needs
-    me**;
-  - each entry ends exactly as [What needs the
-    operator](#what-needs-the-operator) says, and the count drops with it;
-  - Mark all as seen leaves every such entry in place;
-  - Start… on a "Ready to start" row opens the sheet over the task, says
-    "Start" on a phone, and returns focus to the row.
-- **Who gets Start:**
-  - each `ready`, `new` and `unreported` lead gets Start, including a task
-    whose signal was dismissed and one with no signal;
-  - only `ready` and `new` leads show Start… as their button;
-  - a template step, a checked-off row, a run step and a step with an
-    unanswered condition or approval do not;
-  - a task whose lead has another button offers Start in More task actions.
-- **Lead box:**
-  - pressing Start… opens the sheet and dispatches nothing;
-  - each row of [What the operator sees of an
-    attempt](#what-the-operator-sees-of-an-attempt) shows its lead, inbox
-    entry and Activity sentence from the one table;
-  - the needs rows come in the stated order and before a finished lead;
-  - the lead changes to "No first report from the agent" at 10 minutes
-    without a reload;
-  - a folded task shows its needs rows and hides the others;
-  - an arrival hands the lead back to the agent's reports;
-  - Open the attempt opens Run & details and focuses the attempt.
-- **Activity:** each event appears once, none is folded, the arrival
-  replaces its report's entry, and the raw log has the same events.
-- **Start sheet:** it works at 680 px wide with the same order.
-- **Machines:** it shows the dispatcher, last contact, repositories and
-  qualified adapters for each machine, and a machine without a dispatcher
-  says so.
-- **Run & details:** each attempt is listed with its receipt and events.
+    the action layer.
+- **Triggers:** a task ready before the upgrade, one with a dismissed
+  signal and one whose action arrived each get a new operator request, and
+  a retry with the same sheet ID gives the same request.
+- **Deadline events:** reads write nothing; each deadline event is recorded
+  within a minute with the deadline as `at`.
 - **Untrusted text:**
   - a description that tries to close the fence stays inside it;
   - a description that tells the agent to do something else is recorded,
