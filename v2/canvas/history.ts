@@ -11,8 +11,6 @@ export type RoundEvent = {
 };
 export type RoundPage = { rounds: Round[]; events?: RoundEvent[]; next?: string };
 
-export const when = (at: string | number) => new Date(at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
-
 // Keyset pages. Remount with a new key to change the filter. A cursor can
 // expire when membership changes, so recovery always restarts from the top.
 export function usePages<P extends { next?: string }>(

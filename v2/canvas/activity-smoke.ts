@@ -120,7 +120,7 @@ try {
   assert.equal(await widget.getByRole('link', { name: '#412' }).first().getAttribute('href'), 'https://github.com/demo/weather/pull/412');
   assert.match(await group('Install a signed build on a real phone').innerText(), /Codex is blocked[\s\S]*Codex worked on it[\s\S]*1 earlier/);
   assert.match(await group('Move colours to design tokens').innerText(), /Claude finished it/);
-  assert.match(await widget.locator('time').last().getAttribute('title') ?? '', /^Seen .*\d{4}/);
+  assert.match(await widget.locator('.ago').last().getAttribute('title') ?? '', /^Seen .*\d{4}/);
   assert.match(await panel.locator('section').last().getAttribute('aria-label') ?? '', /day,? /);
   assert.deepEqual(await cut(page), []);
   await shoot(page, 'desktop-summary-all-dark');
@@ -135,7 +135,7 @@ try {
   assert.match(await focused(page) ?? '', /^Older page \d+$/);
 
   // New activity waits for the reader. Nothing moves and focus stays.
-  const old = group('Older page 20').getByRole('button');
+  const old = group('Older page 20').getByRole('button', { name: 'Older page 20', exact: true });
   await old.focus();
   const top = () => group('Older page 20').evaluate(el => el.getBoundingClientRect().top);
   const was = await top();

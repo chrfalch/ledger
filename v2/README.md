@@ -286,6 +286,10 @@ Search and Activity. The canvas number, the state filter and Machines are then
 in More options. A filter that hides tasks also shows in the top bar. A dot on
 More options means that unread changes could not be read, or that Machines is open.
 
+Times read like *3 min ago* and stay current while the page is open. Point at
+one, tap it or press Enter for the exact time. PR cards on the graph show it in
+their tooltip. The raw log shows exact times.
+
 Share a space with `#SPACE` or a task with `#SPACE?task=ITEM`. Back and
 Forward navigate spaces and task sheets. Returning to a space restores its
 last open task or idea if still placed there. Explicit task links take

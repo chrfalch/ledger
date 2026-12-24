@@ -57,11 +57,12 @@ try {
   assert.equal(await panel.locator('[data-source=PR] b, [data-source=Agent] b').count(), 0);
   await panel.getByRole('searchbox').fill('Live update');
   assert.equal(await panel.locator('.log-line').count(), 1);
+  // Reading the log marks nothing as seen. Opening a task does, after a moment.
+  assert.equal(pending(file).unread, 2);
   await panel.getByRole('link').click();
   await page.locator('.sheet').waitFor();
   await page.locator('.lead-note time[datetime]').waitFor();
   assert.equal(new URL(page.url()).hash, '#canvas?task=keyboard');
-  assert.equal(pending(file).unread, 2);
   // Closing the task comes back to the log and its filter.
   await page.keyboard.press('Escape');
   await panel.waitFor();

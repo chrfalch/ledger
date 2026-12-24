@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Ago } from './Ago';
 import './worktree.css';
 
 export type WorktreeStatus = {
@@ -107,7 +108,7 @@ export function Worktree({ spaceId, itemId }: { spaceId: string; itemId: string 
         <dt>Size</dt><dd>{formatBytes(worktree.bytes)}</dd>
         <dt>Observed</dt>
         <dd>{validDate
-          ? <time dateTime={observed.toISOString()} title={observed.toISOString()}>{observed.toLocaleString()}</time>
+          ? <Ago at={worktree.observedAt} />
           : 'Unknown'}</dd>
       </dl>
       {failed && <small className="worktree-note" role="status">Worktree refresh failed. Retrying…</small>}

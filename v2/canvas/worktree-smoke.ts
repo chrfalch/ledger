@@ -99,7 +99,7 @@ try {
   };
   await page.clock.fastForward(2500);
   await region.waitFor();
-  assert.equal(await region.locator('button, input, select, textarea').count(), 0);
+  assert.equal(await region.locator('button:not(.ago), input, select, textarea').count(), 0);
   await region.getByText('Clean', { exact: true }).waitFor();
   await region.getByText('mini-1', { exact: true }).waitFor();
   await region.getByText('worker-a', { exact: true }).waitFor();

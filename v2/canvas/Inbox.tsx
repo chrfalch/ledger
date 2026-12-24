@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import type { Inbox as Feed, InboxAction, InboxRow } from '../server/inbox.js';
+import { Ago } from './Ago';
 import { changeInbox, loadInbox } from './api';
 import { Icon } from './icons';
 import { taskReference } from './reference';
@@ -34,19 +35,6 @@ export function useInbox(epoch: number, open: boolean) {
     return () => { controller.abort(); clearTimeout(timer); };
   }, [epoch, open]);
   return { feed, failed };
-}
-
-function age(at: number, short: boolean) {
-  const minutes = Math.max(0, Math.floor((Date.now() - at) / 60_000));
-  if (minutes < 1) return short ? 'now' : 'just now';
-  const [n, unit, letter] = minutes < 60 ? [minutes, 'minute', 'min'] : minutes < 1440 ? [Math.floor(minutes / 60), 'hour', 'h'] :
-    [Math.floor(minutes / 1440), 'day', 'd'];
-  return short ? n + ' ' + letter : n + ' ' + unit + (n === 1 ? '' : 's') + ' ago';
-}
-
-function When({ at, short }: { at: number; short: boolean }) {
-  const date = new Date(at);
-  return <time dateTime={date.toISOString()} title={date.toLocaleString()}>{age(at, short)}</time>;
 }
 
 const sections = [
@@ -138,7 +126,7 @@ export function Inbox({ feed, failed, returnTo, open, close, changed }: {
           onFocus={event => event.currentTarget.select()} />}
       </div>
       <small className="inbox-meta">{names.get(space) ?? space}{(row.by || row.at) && ' · '}
-        {!phone && (row.by ? row.by + ' ' + verb + ' ' : row.at ? verb + ' ' : '')}{row.at && <When at={row.at} short={phone} />}</small>
+        {!phone && (row.by ? row.by + ' ' + verb + ' ' : row.at ? verb + ' ' : '')}{row.at && <Ago at={row.at} />}</small>
       <div className="inbox-actions">
         {done && <button type="button" className="inbox-done" disabled={!!busy} aria-label={label + ': ' + title}
           title={kind === 'needs' ? 'Mark this request done. Agents can see it.' : 'Remove this from the inbox'}
@@ -184,7 +172,7 @@ export function Inbox({ feed, failed, returnTo, open, close, changed }: {
             <button type="button" className="inbox-title" data-inbox-row={task} onClick={() => open({ space, task })}>{title}</button>
             {lines.map(line => <p key={line.text}>{line.url ? <a href={line.url} target="_blank" rel="noreferrer">{line.text}</a> : line.text}</p>)}
           </div>
-          <small className="inbox-meta">{names.get(space) ?? space}{at && <> · <When at={at} short={phone} /></>}</small>
+          <small className="inbox-meta">{names.get(space) ?? space}{at && <> · <Ago at={at} /></>}</small>
         </li>)}</ul>}
     </div>
     {!!count && <footer>

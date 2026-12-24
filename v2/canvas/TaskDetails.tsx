@@ -4,7 +4,7 @@ import { Coordinator } from './Coordinator';
 import { Execution } from './Execution';
 import { runLabel } from './flow';
 import { Icon } from './icons';
-import { Ago } from './LeadBox';
+import { Ago } from './Ago';
 import { PlacementPreview } from './PlacementPreview';
 import { UpdateHistory } from './UpdateHistory';
 import { Usage } from './Usage';
@@ -25,7 +25,7 @@ function Reports({ updates = [] }: { updates: Entry['updates'] }) {
       <span className={'chip report ' + update.stage}>
         <span className="chip-text">{update.stage} · {update.agent}</span>
       </span>
-      <time dateTime={new Date(update.at).toISOString()}>{new Date(update.at).toLocaleString()}</time>
+      <Ago at={update.at} />
       <p>{update.note}</p>
     </div>)}
   </section>;
