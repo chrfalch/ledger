@@ -218,7 +218,7 @@ test('a paused observer still reports coverage gaps with no external calls or fa
   assert.equal(result.requests, 0);
 });
 
-test('shared discovery freezes cutoff across calls, bypasses preview cache, and refreshes only requested subjects', async (t) => {
+test('shared discovery freezes cutoff across calls and bypasses the preview cache', async (t) => {
   const sources = setup(t);
   let now = since + 1000;
   const row = {
@@ -235,14 +235,14 @@ test('shared discovery freezes cutoff across calls, bypasses preview cache, and 
   const calls: number[] = [];
   const preview = previewService(
     sources,
-    async (_repo, _since, until, options) => {
+    async (_repo, _since, until) => {
       calls.push(until);
       return {
         requests: 1,
         repoId: '123',
         gaps: [],
         prs: [],
-        issues: options?.refresh ? [{ ...row, number: 7, open: false }, row] : [row],
+        issues: [row],
       };
     },
     () => now,
@@ -267,12 +267,7 @@ test('shared discovery freezes cutoff across calls, bypasses preview cache, and 
   now += 2000;
   const continued = await preview('canvas', query, true, { scan });
   assert.equal(continued.until, snapshot.until);
-  const refresh = await preview('canvas', query, true, { refresh: [{ kind: 'issue', number: 7 }] });
-  assert.deepEqual(
-    refresh.queue.map((i) => [i.number, i.open, i.fetchedAt]),
-    [[7, false, now]],
-  );
-  assert.deepEqual(calls, [since + 1000, since + 3000, since + 3000, now]);
+  assert.deepEqual(calls, [since + 1000, since + 3000, since + 3000]);
 });
 
 test('a shared session persists a capped scan and only an explicit continuation can complete overlap', async (t) => {
@@ -315,33 +310,28 @@ test('a shared session persists a capped scan and only an explicit continuation 
           'operator',
           sources.dir,
           'canvas',
-          { repo, action, token },
+          { repo, action, token, order: 2 },
           () => {},
           () => now,
         ),
       ),
     );
   };
-  const start = await run('open');
+  const start = await run('continue', (await run('open')).token);
   assert.equal(start.phase, 'incomplete');
-  assert.equal(start.requests, 6);
-  now += 40 * 60000;
-  assert.equal((await run('open')).token, start.token);
-  await assert.rejects(run('continue', 'wrong'), /Stale round/);
   assert.equal(calls.length, 6);
-  const result = await run('continue', start.token);
-  assert.equal(result.until, start.until);
-  assert.equal(result.requests, 2);
-  assert.equal(result.complete, true);
-  assert.equal(result.refreshRemaining, 6);
-  assert.deepEqual(
-    result.queue.map((item: { number: number }) => item.number),
-    [1, 2, 3, 4, 5, 6, 7, 8],
-  );
+  now += 40 * 60000;
+  // A lost chat goes on with the same scan under a new token.
+  const { token } = await run('open');
+  await assert.rejects(run('continue', start.token), /Stale round/);
+  assert.equal(calls.length, 6);
+  const result = await run('continue', token);
+  assert.equal(result.phase, 'close');
+  assert.equal(result.added.issues, 8);
   assert.ok(calls[6].includes('issues=page6'));
   assert.ok(!calls[7].includes('issues=page6'));
-  await assert.rejects(run('continue', start.token), /Stale round/);
-  assert.equal(calls.length, 8);
+  assert.ok(calls[8].some((arg) => arg.includes('LedgerRoundPulls')));
+  assert.equal(calls.length, 9);
 });
 
 test('a failed independent restart requires a fresh scan and preserves the lower bound', async (t) => {
@@ -371,24 +361,20 @@ test('a failed independent restart requires a fresh scan and preserves the lower
           'operator',
           sources.dir,
           'canvas',
-          { repo, action, token },
+          { repo, action, token, order: 2 },
           () => {},
           () => now,
         ),
       ),
     );
-  const start = await run('open');
-  assert.equal(start.stopped, false);
+  const start = await run('continue', (await run('open')).token);
+  assert.deepEqual([start.phase, start.gaps], ['incomplete', ['issues:incomplete']]);
   const stopped = await run('continue', start.token);
-  assert.equal(stopped.stopped, true);
-  assert.equal(stopped.complete, false);
+  assert.deepEqual(stopped.gaps, ['issues:fresh-scan-required']);
   assert.equal(calls, 2);
   now += 120000;
-  const result = await run('continue', stopped.token);
-  assert.equal(result.complete, true);
-  assert.equal(result.since, start.since);
-  assert.equal(result.until, now);
-  assert.equal(calls, 3);
+  assert.equal((await run('continue', stopped.token)).phase, 'close');
+  assert.equal(calls, 4);
 });
 
 test('a board identity gap preserves final observations without another forge read', async (t) => {

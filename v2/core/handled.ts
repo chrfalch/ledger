@@ -24,7 +24,7 @@ export function readHandled(db: DatabaseSync): Handled {
   const decisions = exists('round_events') ? db.prepare(`SELECT json_extract(s.scope,'$[1]') AS space,
       s.repoId, e.number, e.head, MAX(e.at) AS at
     FROM round_events e JOIN round_sessions s ON s.roundId=e.roundId
-    WHERE e.kind IN ('workflow','skip','done') AND e.subjectKind='pr' AND e.head IS NOT NULL
+    WHERE e.kind IN ('setup','workflow','skip','done') AND e.subjectKind='pr' AND e.head IS NOT NULL
       AND e.outcome IS NOT 'legacy' GROUP BY 1,2,3,4`).all() as Decision[] : [];
   return { reports, decisions };
 }

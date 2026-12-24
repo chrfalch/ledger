@@ -34,7 +34,7 @@ export function previewService(sources: Sources, discover: Discover, clock = Dat
       .find((s) => s.id === space)
       ?.repositories?.some((r) => r.toLowerCase() === repo);
 
-  return async (space: string, query: string, includeUpdates = false, options?: ReadOptions) => {
+  const preview = async (space: string, query: string, includeUpdates = false, options?: ReadOptions) => {
     const params = new URLSearchParams(query);
     const repo = params.get('repo')?.toLowerCase();
     const start = params.get('since') ?? '';
@@ -99,15 +99,13 @@ export function previewService(sources: Sources, discover: Discover, clock = Dat
     const updates = includeUpdates
       ? updated.filter((i) => links.get('pr:' + i.number)?.some((l) => !l.passive))
       : [];
-    const targets = options?.refresh;
-    const queue = [...prs, ...(targets ? updated : updates), ...data.issues]
-      .filter((item) =>
-        targets
-          ? targets.some((t) => t.kind === item.kind && t.number === item.number)
-          : (item.arrivalAt ?? item.at) >= since &&
-            (item.arrivalAt ?? item.at) <= until &&
-            item.open &&
-            (item.kind === 'issue' || (item.external === true && item.draft === false)),
+    const queue = [...prs, ...updates, ...data.issues]
+      .filter(
+        (item) =>
+          (item.arrivalAt ?? item.at) >= since &&
+          (item.arrivalAt ?? item.at) <= until &&
+          item.open &&
+          (item.kind === 'issue' || (item.external === true && item.draft === false)),
       )
       .sort((a, b) => a.at - b.at || a.number - b.number || a.kind.localeCompare(b.kind))
       .map((item) => {
@@ -139,7 +137,7 @@ export function previewService(sources: Sources, discover: Discover, clock = Dat
     // A board-only gap must not force a second traversal or lose the
     // final page. Resume with the same observations and rejoin locally.
     let scan: Scan | undefined = data.scan;
-    if (includeUpdates && !targets && gaps.size && !data.gaps.length && data.repoId) {
+    if (includeUpdates && gaps.size && !data.gaps.length && data.repoId) {
       const done = { phase: 'done' as const, oldest: since, cursors: [], restarted: false };
       scan = {
         repo,
@@ -169,4 +167,14 @@ export function previewService(sources: Sources, discover: Discover, clock = Dat
       changes: board.unread,
     };
   };
+  // Facts for the questions of one round. The caller checks the registration
+  // again in the transaction that uses them.
+  const pulls = async (repo: string, request: NonNullable<ReadOptions['pulls']>) => {
+    try {
+      return await discover(repo, 0, clock(), { pulls: request });
+    } catch {
+      return { repoId: '', prs: [], issues: [], requests: 0, gaps: ['pulls'] } satisfies Discovery as Discovery;
+    }
+  };
+  return Object.assign(preview, { pulls });
 }

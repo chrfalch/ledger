@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { Budget } from '../follow/budget.js';
-import { discoverWithBudget } from './discovery.js';
+import { discoverWithBudget, type ReadOptions } from './discovery.js';
 
 const iso = (n: number) => new Date(n).toISOString();
 const node = (number: number, extra = {}) => ({
@@ -257,7 +257,7 @@ test('bounded restart after cursor loop, missing readiness stops that feed until
   assert.equal(calls.length, 3);
 });
 
-test('six discovery requests per continuation, refresh is a single budgeted typed lookup', async () => {
+test('six discovery requests per continuation', async () => {
   const responses = Array.from({ length: 7 }, (_, i) =>
     reply({
       prs: page([node(i + 1, { createdAt: iso(1500), updatedAt: iso(2000) })], String(i)),
@@ -270,21 +270,46 @@ test('six discovery requests per continuation, refresh is a single budgeted type
   assert.deepEqual(scan.gaps, ['prs:budget']);
   assert.equal((await read({ scan: scan.scan })).requests, 1);
   assert.equal(state.calls.length, 7);
-  const refresh = [
-    { kind: 'pr' as const, number: 10 },
-    { kind: 'issue' as const, number: 2 },
+});
+
+const pull = (number: number, extra = {}) => ({
+  ...node(number), state: 'OPEN', baseRefName: 'main', additions: 30, deletions: 4, changedFiles: 3,
+  files: { nodes: [{ path: 'src/water/can.ts', additions: 20, deletions: 4 }, { path: 'src/water/tap/on.ts', additions: 6, deletions: 0 }, { path: 'README.md', additions: 4, deletions: 0 }] },
+  assignees: { nodes: [] }, reviewRequests: { nodes: [] }, latestReviews: { nodes: [] },
+  commits: { nodes: [{ commit: { oid: 'a'.repeat(40), statusCheckRollup: { state: 'SUCCESS' }, checkSuites: { totalCount: 0, nodes: [] } } }] },
+  ...extra,
+});
+
+test('the facts of named pull requests and the next older ones cost one request', async () => {
+  const user = (login: string) => ({ __typename: 'User', login });
+  const edges = [pull(30), pull(31, { isDraft: true }), pull(32, { authorAssociation: 'MEMBER' }), pull(33), pull(34)]
+    .map((node, i) => ({ cursor: 'c' + i, node }));
+  const responses = [
+    reply({
+      pull0: pull(10, {
+        assignees: { nodes: [{ login: 'kim' }] },
+        reviewRequests: { nodes: [{ requestedReviewer: user('garden-bot') }, { requestedReviewer: { __typename: 'Team', name: 'Water' } }] },
+        latestReviews: { nodes: [{ state: 'APPROVED', authorAssociation: 'MEMBER', author: user('sam') }, { state: 'COMMENTED', authorAssociation: 'NONE', author: user('stranger') }] },
+        commits: { nodes: [{ commit: { oid: 'a'.repeat(40), statusCheckRollup: { state: 'SUCCESS' }, checkSuites: { totalCount: 2, nodes: [{ conclusion: 'ACTION_REQUIRED', workflowRun: { databaseId: 1 } }, { conclusion: 'SUCCESS', workflowRun: { databaseId: 2 } }] } } }] },
+      }),
+      pull1: pull(11, { state: 'MERGED', commits: { nodes: [{ commit: { oid: 'b'.repeat(40), statusCheckRollup: { state: 'SUCCESS' } } }] } }),
+      pull2: null,
+      older: { pageInfo: { hasNextPage: true }, edges },
+    }),
   ];
-  const batch = resumable([
-    reply({ item0: node(10, { state: 'CLOSED' }), item1: node(2, { state: 'OPEN' }) }),
-  ]);
-  const data = await batch.read({ refresh });
+  const state: Budget = { calls: [], pause: 0, failures: 0 };
+  const read = (options: ReadOptions) =>
+    discoverWithBudget('example/app', 0, 5000, 6, state, () => {}, async () => responses.shift()!, undefined, options);
+  const data = await read({ pulls: { numbers: [10, 11, 12], older: { count: 2, skip: p => p.number === 30 } } });
   assert.equal(data.requests, 1);
-  assert.equal(data.prs[0].open, false);
-  assert.equal(data.issues[0].open, true);
-  assert.equal(data.issues[0].fetchedAt, 5000);
-  assert.match(batch.calls[0].join(' '), /pullRequest\(number:10\).*issue\(number:2\)/s);
-  await assert.rejects(batch.read({ refresh: Array(51).fill(refresh[0]) }));
-  assert.equal(batch.calls.length, 1);
+  assert.deepEqual(data.gaps, ['pulls'], 'a pull request that is missing is reported');
+  const [ten, eleven] = data.pulls!;
+  assert.deepEqual([ten.ci, ten.others, ten.areas], ['CI has not run, 1 CI run waits for approval',
+    ['kim is assigned', 'Team Water was asked to review', 'sam approved'], ['src/water', 'README.md']]);
+  assert.deepEqual([eleven.state, eleven.ci], ['merged', 'CI has not reported']);
+  assert.deepEqual(data.older, { numbers: [33, 34], next: 'c4' });
+  const refused = await read({ pulls: { numbers: Array(16).fill(1) } });
+  assert.deepEqual([refused.gaps, state.calls.length], [['pulls'], 1]);
 });
 
 test('a second ready transition after cutoff cannot hide an earlier ready arrival', async () => {

@@ -237,6 +237,14 @@ export class RunIndex {
       conflict: rows[0]?.stage === 'Removed' || rows[1]?.terminal === 0,
     };
   }
+  /** Unfinished reviews of one repository's pull requests, on any head. */
+  openReviews(operator: string, space: string, repoId: string, num?: number) {
+    if (!this.exists()) return [];
+    return this.db.prepare(`SELECT run, root, num, head FROM run_summary WHERE operator=? AND space=? AND repoId=? AND terminal=0
+      AND stage<>'Removed'${num === undefined ? '' : ' AND num=?'} ORDER BY seq`)
+      .all(operator, space, repoId, ...(num === undefined ? [] : [num]))
+      .map(r => ({ runId: String(r.run), taskId: String(r.root), number: Number(r.num), head: String(r.head) }));
+  }
   match(operator: string, space: string, repoId: string, num: number, head: string) {
     const { prior, conflict } = this.inspect(operator, space, repoId, num, head);
     check(!conflict, 'Reconcile conflicting or missing review tasks');
@@ -261,22 +269,6 @@ export class RunIndex {
       !this.unresolved(operator, space, repo, repoId, num).length,
       'Reconcile previous repository identity before starting this review',
     );
-  }
-  // Caller rechecks the exact offer, observation and tracking links under the writer lock.
-  adopt(operator: string, space: string, runId: string, repoId: string, tracking?: string) {
-    const run = this.run(operator, space, runId);
-    const { number } = parseReference(run.inputs.pr!);
-    const subject = { repoId, number, trackingTaskId: tracking };
-    const changed = this.db
-      .prepare(
-        `UPDATE run_summary SET repoId=?,tracking=?,claimed=1
-      WHERE operator=? AND space=? AND run=? AND repoId IS NULL AND terminal=0 AND stage<>'Removed'`,
-      )
-      .run(repoId, tracking ?? null, operator, space, runId);
-    check(changed.changes === 1, 'Attempt changed. Refresh and offer again.');
-    this.db
-      .prepare("INSERT INTO repeatable_records VALUES(?,'adoption',?,?,?)")
-      .run(operator, run.definitionId, runId, JSON.stringify(subject));
   }
   run(operator: string, space: string, id: string): Run {
     check(this.exists(), 'Unknown run');

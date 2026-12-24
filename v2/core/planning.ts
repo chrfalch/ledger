@@ -421,6 +421,8 @@ export class PlanningStore {
         throw Error('Planning fixtures require SQLite WAL on local disk');
       this.#db.exec('PRAGMA synchronous=FULL');
       this.#db.function('ledger_review_writer', () => 1);
+      // An older program lacks this and cannot overwrite a round in the present order.
+      this.#db.function('ledger_round_order', () => 2);
       if (!create) {
         const index = this.runIndex();
         if (!index.exists() && index.exists('repeatable_records')) this.#transaction(() => {

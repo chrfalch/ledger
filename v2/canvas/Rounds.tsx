@@ -71,7 +71,7 @@ export function RunRow({ space, run, openTask, openRound, disabled, children }: 
 
 const eventNames: Record<string, string> = {
   import: 'Round imported', open: 'Round opened', discover: 'Found', offer: 'Offered', add: 'Added to the board', link: 'Linked',
-  skip: 'Skipped', adopt: 'Existing review adopted', workflow: 'Review started', start: 'Review started', resume: 'Review resumed',
+  skip: 'Skipped', setup: 'Review set up', adopt: 'Existing review adopted', workflow: 'Review started', start: 'Review started', resume: 'Review resumed',
   done: 'Decided', handoff: 'Handed over', park: 'Parked', carry: 'Carried forward',
   cancel: 'Round cancelled', finish: 'Round finished',
 };
