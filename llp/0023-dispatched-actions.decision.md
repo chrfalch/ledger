@@ -51,14 +51,20 @@ action layer reads what they produce, and they never call it.
   [Runtime mode](#runtime-mode).
 - [LLP 0014](0014-actionable-attention.decision.md#operator-inbox) limits
   "Needs you" to `needs` lines, reviews for the operator and workflow steps
-  that wait for the operator. This adds four kinds of entry, all counted in
-  the number on the button:
+  that wait for the operator. This adds four kinds of entry. The Inbox
+  button, the numbers in the space menu and the **Needs me** filter all read
+  "Needs you", so each new entry shows in all three:
   - an `unknown` attempt;
   - an attempt whose mode is not confirmed;
   - an attempt with conflicting results;
   - a delivered attempt with no arrival after 10 minutes.
 
-  A task with an open attempt is not listed under "Ready to start".
+  A task with an open attempt is not listed under "Ready to start". Each
+  row there gains **Start…** next to "Copy for agent".
+- The task panel's lead box offers at most one button, which opens a PR, a
+  release, another task or a control below it. For a task that gets Start,
+  that button is **Start…**. It opens the Start sheet and dispatches
+  nothing by itself. See [Where Start appears](#where-start-appears).
 - [LLP 0011](0011-ledger-v2-implementation.plan.md) retired the R2 browser
   Start race and the W1 launch proofs from the backlog, and says no
   workstream there authorises a new live execution route. This LLP is that
@@ -113,7 +119,7 @@ from a hash of its trigger and verb. That way the same fact never yields
 two actions. It also has:
 
 - `trigger`: a ready signal at a task revision, or the operator's request
-  on the task sheet;
+  in the task panel;
 - `verb`: phase 1 has only `start`;
 - `task`: space and item.
 
@@ -169,7 +175,7 @@ Phase 1 uses the same readiness as "Ready to start" in LLP 0014:
 - A task is no longer ready when it has a report, or a subtask has one newer
   than the ready signal.
 
-The task sheet also offers Start, with the operator's request as the
+The task panel also offers Start, with the operator's request as the
 trigger:
 
 - for a task listed under "Ready to start" that has no action yet, such as
@@ -182,6 +188,39 @@ the second.
 
 Proposals follow LLP 0014: only recorded changes create them, and an
 upgrade creates none in retrospect.
+
+### Where Start appears
+
+Start is offered in three places. Each one opens the Start sheet, and only
+the Start button on that sheet dispatches.
+
+- **The lead box of the task panel.** When the lead says "Ready to start"
+  or "Not started" and the task gets Start, its one button is **Start…**.
+  Every other lead keeps its own button.
+- **More options of the task panel**, next to "Copy for T3", for every task
+  that gets Start. This covers a task whose lead button is something else,
+  such as a Planned task with a linked PR, whose lead opens that PR.
+- **A "Ready to start" row in the inbox**, next to "Copy for agent". On a
+  phone the button says "Start", as "Copy" does there.
+
+While an attempt is open, or one needs the operator, the lead box speaks
+for it instead. Its words come from the same code as the inbox entries and
+the Activity summary, so the three cannot disagree:
+
+| Attempt | Lead | Tone | Button |
+|---|---|---|---|
+| `dispatched` | Starting on *machine* | working | none |
+| `claimed` | *machine* is starting the agent | working | none |
+| `delivered`, no arrival yet | Waiting for the agent's first report | waiting | Open thread, if the adapter has a link |
+| `delivered`, no arrival after 10 minutes | No report from the agent yet | needs | Open thread, if there is one |
+| `unknown` | Did the agent start? | needs | **Started or not…**, which opens the attempt below |
+| mode not confirmed | Check the agent's mode | needs | Open thread, if there is one |
+| conflicting results | Two results for one start | needs | Open the attempt below |
+| `failed` | The start failed | blocked | **Start…**, while the task still gets Start |
+
+The "needs" rows count as the operator's own part, so they come first, as
+the lead box already orders them. An arrival hands the lead back to the
+agent's reports.
 
 ## The prompt
 
@@ -208,7 +247,9 @@ Start opens a sheet that shows, in order:
 
 1. **The machine.** The suggestion comes first (see [Choosing the
    target](#choosing-the-target)). It lists only machines whose dispatcher
-   reached the host in the last 2 minutes and serves the repository.
+   reached the host in the last 2 minutes and serves the repository. Each
+   one shows that contact as an age, such as *40 s ago*, with the exact
+   time one tap away, like every other time on the canvas.
 2. **What that machine will use.** The adapter it offers for that
    repository, with that adapter's providers, models and runtime modes.
    The default mode is the narrowest one. The adapter's LLP says what each
@@ -218,6 +259,8 @@ Start opens a sheet that shows, in order:
 4. **The prompt**, with part 4 editable.
 5. **Any warnings** from [Races with other starts](#races-with-other-starts).
    Each one has to be confirmed.
+
+The sheet fits a phone, up to 680 px wide, with the same order.
 
 ## Dispatch
 
@@ -359,9 +402,10 @@ that something records. Before a dispatch the host checks for these:
 - **A Working report on an ancestor newer than the trigger.** Shown as a
   warning that names the agent, since an orchestrator may own the tree.
 - **A copy of this task's text in the last hour.** Shown as a warning. The
-  canvas records each copy: "Copy for agent" in the inbox, "Copy for T3" on
-  the task sheet, the copy command in search, and a selection in the
-  fallback text box that the inbox shows when the clipboard fails.
+  canvas records each copy: "Copy for agent" in the inbox, "Copy for T3" in
+  More options of the task panel, "Copy for agent" in search, and a
+  selection in the fallback text box that the inbox, the task panel and
+  search show when the clipboard fails.
 
 A start that Ledger cannot see, such as text typed into a chat, shows up
 only when that agent reports. The window is short, because every
@@ -429,8 +473,27 @@ the thread, or names the session and the machine. This changes no state and
 retries nothing. An arrival removes it. The 10 minutes is one constant and
 can become a setting per space later.
 
-The task's history shows each attempt: who dispatched it, when, which
-machine claimed it, the adapter, the effective mode and the receipt.
+### In Activity
+
+Each attempt adds plain sentences to the **Summary** of Activity, in the
+task's group, for this space and for all spaces:
+
+- *You* started an agent on *machine* with *adapter* and *mode*;
+- *machine* started it, with the thread or session as a second line;
+- the agent reported for the first time, which is the arrival;
+- the start failed, with the reason as a second line;
+- Ledger could not tell whether the agent started;
+- no first report 10 minutes after the start;
+- *You* answered Started or Not started.
+
+The time of each sentence is when the host recorded it. A failure and each
+entry that needs the operator have their own line and are never folded
+with others. The **Raw log** has the same events with exact times. Reading
+either one marks nothing as seen.
+
+The task panel's **Run & details** lists each attempt: who dispatched it,
+when, which machine claimed it, the adapter, the effective mode and the
+receipt. The lead box links there for an attempt.
 
 ## Choosing the target
 
@@ -445,6 +508,12 @@ The suggestion on the Start sheet comes from recorded facts, in this order:
 
 The operator can choose any listed machine. The choice is stored on the
 attempt. A suggestion is never applied without the click.
+
+**Machines**, in the top bar or in More options on a phone, shows the same
+facts for each machine: whether a dispatcher is installed, when it last
+reached the host, which repositories it serves and which adapters have
+passed qualification there. Like the account suggestion there, it starts
+and reserves nothing.
 
 ## Relation to earlier work
 
@@ -524,10 +593,21 @@ stages and keep the evidence:
   - a Working ancestor and each kind of copy ask for confirmation;
   - the agent's own report with the marker counts as arrival;
   - later reports after arrival supersede nothing.
-- **Inbox:**
+- **Inbox and board:**
   - Dismiss and undo change the action's derived state with no call to
     the action layer;
-  - each new "Needs you" entry is counted.
+  - each new "Needs you" entry is counted on the Inbox button and in the
+    space menu, and its task shows under **Needs me**;
+  - Mark all as seen leaves every such entry in place.
+- **Lead box:**
+  - a ready task's lead offers Start…, and pressing it dispatches nothing;
+  - each attempt state shows the lead from [Where Start
+    appears](#where-start-appears), with the same words as its inbox entry
+    and its Activity sentence;
+  - an arrival hands the lead back to the agent's reports.
+- **Activity:** each sentence from [In Activity](#in-activity) appears once,
+  failures and questions are never folded, and the raw log has the same
+  events.
 - **Untrusted text:**
   - a description that tries to close the fence stays inside it;
   - a description that tells the agent to do something else is recorded,
