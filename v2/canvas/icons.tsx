@@ -1,4 +1,5 @@
 const paths = {
+  board: 'M3 4h7v7H3zM14 13h7v7h-7zM10 7.5h7.5V13',
   workflow: 'M9 3h6v5H9zM3 16h6v5H3zM15 16h6v5h-6zM12 8v4M6 16v-4h12v4',
   repository: 'M5 19V5a2 2 0 0 1 2-2h12v18H7a2 2 0 0 1 0-4h12M9 7v6',
   issue: 'M12 2a10 10 0 1 0 0 20 10 10 0 1 0 0-20ZM12 10a2 2 0 1 0 0 4 2 2 0 1 0 0-4Z',

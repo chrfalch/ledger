@@ -4,6 +4,7 @@ import { chromium } from 'playwright';
 import { PlanningStore } from '../core/planning.js';
 import type { PrNode } from '../core/pr-graph.js';
 import { applyFixtureCommand } from '../server/commands.js';
+import { more } from './smoke-more.js';
 
 const store = PlanningStore.memory();
 store.apply({ action: 'create-space', operation: 'space', spaceId: 's', title: 'Space' });
@@ -138,13 +139,13 @@ try {
   const camera = () => page.locator('.react-flow__viewport').evaluate(el => el.style.transform);
   const before = await camera();
   prs[0].state = 'open';
-  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await more(page, 'Refresh');
   await first.getByText('Ready for review', { exact: true }).waitFor();
   assert.equal(await camera(), before);
   assert.deepEqual(store.view('s')!.entries.find(e => e.item.id === 'root')!.placement.position, { x: 120, y: 140 });
   for (const [state, label] of [['closed', 'Blocked'], ['open', 'Waiting'], ['merged', 'Verified']] as const) {
     prs[0].state = state;
-    await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+    await more(page, 'Refresh');
     await compile.getByText(label, { exact: true }).waitFor();
   }
   assert.equal(store.view('s')!.entries.find(e => e.item.id === 'compile')!.updates?.[0].stage, 'Working');
@@ -152,14 +153,14 @@ try {
   const badgeColor = (article: typeof first) => article.getByText('Merged', { exact: true })
     .evaluate(el => getComputedStyle(el).color);
   prs[1].lastKnown = { state: 'merged', checks: 'SUCCESS' };
-  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await more(page, 'Refresh');
   await second.getByText(/Last check ·/).waitFor();
   assert.ok(await second.getByText(/Last check ·/).evaluate(el => el.scrollWidth <= el.clientWidth));
   assert.equal(await badgeColor(second), await badgeColor(first));
   assert.match(await second.innerText(), /Last CI/);
   assert.doesNotMatch(await second.innerText(), /Stale/);
   prs[1].lastKnown = { state: 'open', checks: 'SUCCESS' };
-  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await more(page, 'Refresh');
   await second.getByText(/Stale ·/).waitFor();
   const filter = page.getByRole('button', { name: /^Task state:/ });
   await filter.click();
@@ -218,7 +219,7 @@ try {
   assert.equal(await compile.locator('code').count(), 0);
   assert.deepEqual(moves, []);
   showIssue = true;
-  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await more(page, 'Refresh');
   const shared = page.getByRole('article', { name: 'Issue expo/expo#42' });
   await shared.waitFor();
   assert.equal(await shared.count(), 1);

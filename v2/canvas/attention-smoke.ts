@@ -44,8 +44,7 @@ try {
   const desktop = page.viewportSize()!;
   for (const viewport of [{ width: 375, height: 730 }, desktop]) {
     await page.setViewportSize(viewport);
-    // The styles follow the new size before the buttons do.
-    await page.locator('.topbar').getByRole('button', { name: 'Machines', exact: true }).waitFor({ state: viewport.width === 375 ? 'detached' : 'visible' });
+    await page.locator('.phone-bar').waitFor({ state: viewport.width === 375 ? 'visible' : 'detached' });
     const { dx, dy, inside, unclipped, touch, shown, hidden } = await menu.evaluate(button => {
       const dot = button.querySelector<HTMLElement>('.change-dot')!;
       const corner = button.getBoundingClientRect();

@@ -9,6 +9,7 @@ import { chromium } from 'playwright';
 import { openFixture } from '../server/fixture.js';
 import { startFixtureServer } from '../server/server.js';
 import { postNotice, pending } from '../follow/work.js';
+import { more } from './smoke-more.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'changed-tasks-'));
 const store = openFixture(dir);
@@ -99,11 +100,10 @@ try {
   await page.reload();
   await button('Activity').waitFor();
   assert.equal(await panel.count(), 0);
-  await button('Mark all as seen in Canvas workshop').click();
-  await button('Mark all as seen in Canvas workshop').waitFor({ state: 'detached' });
+  await more(page, 'Mark all as seen in Canvas workshop');
+  await page.locator('.overflow-trigger:focus').waitFor();
   assert.equal(pending(file).unread, 1);
   await page.setViewportSize({ width: 360, height: 690 });
-  await button('More options').click();
   await button('Activity').click();
   await panel.getByText(/Build ready/).waitFor();
   // Long lines wrap. Nothing is cut off.

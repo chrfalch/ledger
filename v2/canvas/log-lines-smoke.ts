@@ -59,7 +59,6 @@ try {
     page.on('pageerror', e => errors.push(e.message));
     await page.goto(url + '/#canvas');
     const button = (name: string) => page.getByRole('button', { name, exact: true });
-    if (width < 600) await button('More options').click();
     await button('Activity').click();
     await button('This space').click();
     await button('Raw log').click();

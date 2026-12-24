@@ -196,12 +196,13 @@ export function Inbox({ feed, failed, returnTo, open, close, changed }: {
   </aside>;
 }
 
-export function InboxButton({ count, open, disabled, toggle, trigger }: {
-  count: number; open: boolean; disabled: boolean; toggle: () => void; trigger: React.RefObject<HTMLButtonElement | null>;
+export function InboxButton({ count, phone, disabled, trigger, ...rest }: {
+  count: number; phone: boolean; disabled: boolean; trigger: React.RefObject<HTMLButtonElement | null>; onClick: () => void;
+  'aria-expanded'?: boolean; 'aria-current'?: 'page';
 }) {
-  return <button type="button" ref={trigger} className="topbar-btn drawer-toggle inbox-toggle" title="Inbox"
+  return <button type="button" ref={trigger} className={phone ? undefined : 'topbar-btn drawer-toggle'} title="Inbox"
     aria-label={count ? 'Inbox, ' + count + (count === 1 ? ' task needs you' : ' tasks need you') : 'Inbox'}
-    aria-expanded={open} disabled={disabled} onClick={toggle}>
+    disabled={disabled} {...rest}>
     <Icon name="inbox" /><span>Inbox</span>{!!count && <b className="inbox-count" aria-hidden="true">{count > 99 ? '99+' : count}</b>}
   </button>;
 }

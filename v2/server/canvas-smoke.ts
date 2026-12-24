@@ -9,6 +9,7 @@ import { add as addAnything } from '../canvas/smoke-add.js';
 import { chromium } from 'playwright';
 import { openFixture } from './fixture.js';
 import { startFixtureServer } from './server.js';
+import { more } from '../canvas/smoke-more.js';
 
 const browser = await chromium.launch();
 try {
@@ -287,10 +288,12 @@ try {
       await page.locator('.card.idea').waitFor();
       await page.waitForFunction(saved => document.querySelector<HTMLElement>('.react-flow__viewport')?.style.transform === saved, beforeFocus);
       assert.deepEqual(placements(), before);
+      await button('More options').click();
       await page.getByRole('button', { name: /Theme: System/ }).click();
       await page.getByRole('button', { name: /Theme: Light/ }).click();
       assert.equal(await page.locator('html').getAttribute('data-theme'), 'dark');
       await page.getByRole('button', { name: /Theme: Dark/ }).click();
+      await page.keyboard.press('Escape');
       assert.ok((await keyboard.boundingBox())!.y > (await card.boundingBox())!.y);
       const pane = page.locator('.react-flow__pane');
       const box = (await pane.boundingBox())!;
@@ -483,7 +486,6 @@ try {
 
       await page.setViewportSize({ width: 360, height: 640 });
       await page.emulateMedia({ colorScheme: 'dark' });
-      await button('More options').click();
       await toggle.press('Enter');
       await button('Plan history').click();
       await activity.getByText('Promoted idea to task').waitFor();
@@ -516,7 +518,6 @@ try {
       await page.locator('[data-id="ci-task"] strong').filter({ hasText: 'Run CI' }).waitFor();
       assert.equal(await viewport(), before);
       assert.match(await spaces.innerText(), /v2 release planning/);
-      await button('More options').click();
       await toggle.click();
       await button('Plan history').click();
       await rows.first().getByText('Promoted subtask to child task').waitFor();
@@ -650,7 +651,7 @@ try {
         const id = 'wrap-' + i;
         store.createAndPlace({ action: 'create', id, title: id, kind: 'task', operation: id }, spaceId, 'place-' + id);
       }
-      await button('Refresh').click();
+      await more(page, 'Refresh');
       await spaces.click();
       await button('Wrap test').click();
       await page.locator('#card-wrap-0').waitFor();
@@ -705,7 +706,7 @@ try {
       const before = store.view(spaceId);
       const viewer = await page.evaluate(() => sessionStorage.getItem('ledger.v2.canvas')!);
       store.preferences(spaceId, viewer, { states: ['planned'], collapsed: false, camera: { x: 17, y: 50, zoom: 0.93 } });
-      await button('Refresh').click();
+      await more(page, 'Refresh');
       await spaces.click();
       await button('Offscreen').click();
       const first = page.locator('#card-far-0');
@@ -738,7 +739,7 @@ try {
           childId: id, revision: 1, operation: 'child-' + id }, spaceId, 'place-' + id);
         store.report({ itemId: id, spaceId, revision: 0, agent: 'Test', stage: 'Verified', note: 'Checked' });
       }
-      await button('Refresh').click();
+      await more(page, 'Refresh');
       await spaces.click();
       await button('Container progress').click();
       const parent = page.locator('[data-id="container"] .card');
@@ -782,7 +783,7 @@ try {
           childId: id, revision: 1, operation: 'child-' + id }, spaceId, 'place-' + id);
         store.report({ itemId: id, spaceId, revision: 0, agent: 'Test', stage, note: stage === 'Blocked' ? 'Quota exhausted' : 'Checked' });
       }
-      await button('Refresh').click();
+      await more(page, 'Refresh');
       await spaces.click();
       await button('Badge handoff').click();
       const outer = page.locator('[data-id="outer"] .card');
@@ -810,7 +811,7 @@ try {
           childId: id, revision: 1, operation: 'child-' + id }, spaceId, 'place-' + id);
       }
       store.apply({ action: 'add-dependency', operation: 'dep-nested', taskId: 'second', dependsOn: 'first', revision: 0 });
-      await button('Refresh').click();
+      await more(page, 'Refresh');
       await spaces.click();
       await button('Nested tasks').click();
       const frame = page.locator('.card.nest');
@@ -872,8 +873,9 @@ try {
       assert.equal(graphBounds?.width, page.viewportSize()!.width);
       const transform = () => page.locator('.react-flow__viewport').evaluate(el => el.style.transform);
       const initialView = await transform();
-      for (const trigger of [spaces, page.getByRole('button', { name: /^Bookmarks/ })]) {
+      for (const [trigger, inside] of [[spaces], [button('More options')], [button('More options'), /^Bookmarks/]] as const) {
         await trigger.press('Enter');
+        if (inside) await page.getByRole('button', { name: inside }).press('Enter');
         assert.equal(await trigger.getAttribute('aria-expanded'), 'true');
         assert.deepEqual(await graph.boundingBox(), graphBounds);
         await page.keyboard.press('Escape');
@@ -988,7 +990,7 @@ try {
         store.createAndPlace({ action: 'create', id, title: id, kind: 'task', operation: id }, spaceId, 'place-' + id);
       }
       await ready();
-      await button('Refresh').click();
+      await more(page, 'Refresh');
       await spaces.click();
       await button('Vertical').click();
       await page.locator('[data-id="vertical-0"]').waitFor();

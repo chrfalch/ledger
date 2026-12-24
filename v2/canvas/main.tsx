@@ -64,6 +64,7 @@ function App() {
   const cameBack = useRef<string>(undefined);
   const activityOpen = panel?.type === 'activity' || panel?.type === 'plan-history';
   const drawerOpen = activityOpen || machinesOpen || inboxOpen;
+  const phone = useMediaQuery('(max-width: 680px)');
   const desktop = useMediaQuery('(min-width: 1100px)');
   const docked = desktop && panel?.type === 'details';
   const modalOpen = !!panel && !drawerOpen && !docked;
@@ -471,7 +472,7 @@ function App() {
   </div> : hidden && <p role="status">{hidden}</p>;
 
   return (
-    <div onInputCapture={event => { if ((event.target as Element).closest('dialog:not(.topbar-sheet, .learning, .new-task, .task-search)') && !(event.target as Element).closest('[data-in-place]')) dirty.current = true; }} className="app" data-docked={docked || undefined} aria-busy={busy}>
+    <div onInputCapture={event => { if ((event.target as Element).closest('dialog:not(.topbar-sheet, .learning, .new-task, .task-search)') && !(event.target as Element).closest('[data-in-place]')) dirty.current = true; }} className="app" data-docked={docked || undefined} data-phone={phone || undefined} aria-busy={busy}>
       {removal && <SpaceRemoval spaces={spaces} view={removal === 'remove' ? view : undefined} tag={viewTag}
         close={() => { setRemoval(undefined); if (removal === 'remove') setPanel({ type: 'space-settings' }); }} done={id => {
           setRemoval(undefined);
@@ -491,7 +492,7 @@ function App() {
           busy={busy}
           disabled={disabled}
           gesturing={gesturing}
-          panelOpen={!!panel && !docked && panel.type !== 'activity'}
+          phone={phone}
           modalOpen={modalOpen}
           drawerOpen={drawerOpen}
           machinesOpen={machinesOpen}
@@ -519,41 +520,43 @@ function App() {
             const from = panel?.type === 'details' ? panel.id : undefined;
             if (leave()) setPanel({ type: 'add', kind, from, start });
           }}
-        />
-        {(!panel || drawerOpen) && notice}
-        <div className="surface" onClick={event => {
-          if (drawerOpen && event.target === event.currentTarget) setPanel(undefined);
-        }}>
-          {inboxOpen && <Inbox {...inbox} returnTo={cameBack.current} open={openFrom('inbox')}
-            changed={next => { if (next) setUndo(next); setEpoch(n => n + 1); }}
-            close={() => { setPanel(undefined); inboxButton.current?.focus(); }} />}
-          {panel?.type === 'activity' && space && <Activity spaces={spaces} space={space} returning={!!cameBack.current} open={openFrom('activity')}
-            history={() => setPanel({ type: 'plan-history' })}
-            close={() => { setPanel(undefined); (activityButton.current ?? overflowButton.current)?.focus(); }} />}
-          {machinesOpen && <Machines close={() => { setPanel(undefined); (machinesButton.current ?? overflowButton.current)?.focus(); }} />}
-          <div className="board" ref={board} inert={drawerOpen}>
-            <AgentBadge entries={entries} />
-            {space && <RemovalFade key={space.id} entries={entries} />}
-            {entries.length ? <Canvas workers={view?.workers} prNodes={view?.prNodes} issueNodes={view?.issueNodes} camera={restored.camera} recordCamera={recordCamera} cue={cue} related={related} clearRelated={() => setRelated(undefined)} filter={filter} board={board} key={space!.id + ':' + focusId + ':' + restored.epoch} entries={entries} jump={jump}
-              setGesturing={setGesturing}
-              busy={disabled} dockedTask={docked ? detailId : undefined} open={selectCard} save={save} visit={visitFromBoard} /> :
-              <div className="empty">
-                <Icon name="space" />
-                <h2>{busy ? 'Loading canvas…' : space ? 'This space is empty' : 'No space open'}</h2>
-                {!disabled && <button className="secondary" onClick={() => setPanel(space ? { type: 'add', kind: 'task' } : { type: 'create-space' })}>
-                  {space ? 'Add an idea or task' : 'Create a space'}
-                </button>}
-              </div>}
+          onBoard={() => { if (leave()) setPanel(undefined); }}
+        >
+          {(!panel || drawerOpen) && notice}
+          <div className="surface" onClick={event => {
+            if (drawerOpen && event.target === event.currentTarget) setPanel(undefined);
+          }}>
+            {inboxOpen && <Inbox {...inbox} returnTo={cameBack.current} open={openFrom('inbox')}
+              changed={next => { if (next) setUndo(next); setEpoch(n => n + 1); }}
+              close={() => { setPanel(undefined); inboxButton.current?.focus(); }} />}
+            {panel?.type === 'activity' && space && <Activity spaces={spaces} space={space} returning={!!cameBack.current} open={openFrom('activity')}
+              history={() => setPanel({ type: 'plan-history' })}
+              close={() => { setPanel(undefined); (activityButton.current ?? overflowButton.current)?.focus(); }} />}
+            {machinesOpen && <Machines close={() => { setPanel(undefined); (machinesButton.current ?? overflowButton.current)?.focus(); }} />}
+            <div className="board" ref={board} inert={drawerOpen}>
+              <AgentBadge entries={entries} />
+              {space && <RemovalFade key={space.id} entries={entries} />}
+              {entries.length ? <Canvas workers={view?.workers} prNodes={view?.prNodes} issueNodes={view?.issueNodes} camera={restored.camera} recordCamera={recordCamera} cue={cue} related={related} clearRelated={() => setRelated(undefined)} filter={filter} board={board} key={space!.id + ':' + focusId + ':' + restored.epoch} entries={entries} jump={jump}
+                setGesturing={setGesturing}
+                busy={disabled} dockedTask={docked ? detailId : undefined} open={selectCard} save={save} visit={visitFromBoard} /> :
+                <div className="empty">
+                  <Icon name="space" />
+                  <h2>{busy ? 'Loading canvas…' : space ? 'This space is empty' : 'No space open'}</h2>
+                  {!disabled && <button className="secondary" onClick={() => setPanel(space ? { type: 'add', kind: 'task' } : { type: 'create-space' })}>
+                    {space ? 'Add an idea or task' : 'Create a space'}
+                  </button>}
+                </div>}
+            </div>
           </div>
-        </div>
-        {panel?.type === 'plan-history' && view && viewTag && <PlanHistory showLog={() => { cameBack.current = undefined; setPanel({ type: 'activity' }); }} key={viewTag} view={view} viewTag={viewTag}
-          close={() => { setPanel(undefined); (activityButton.current ?? overflowButton.current)?.focus(); }}
-          refresh={() => refresh(view.space.id)}
-          jump={id => {
-            setPanel(undefined);
-            jump.current?.(id);
-            requestAnimationFrame(() => document.getElementById('card-' + id)?.focus({ preventScroll: true }));
-          }} />}
+          {panel?.type === 'plan-history' && view && viewTag && <PlanHistory showLog={() => { cameBack.current = undefined; setPanel({ type: 'activity' }); }} key={viewTag} view={view} viewTag={viewTag}
+            close={() => { setPanel(undefined); (activityButton.current ?? overflowButton.current)?.focus(); }}
+            refresh={() => refresh(view.space.id)}
+            jump={id => {
+              setPanel(undefined);
+              jump.current?.(id);
+              requestAnimationFrame(() => document.getElementById('card-' + id)?.focus({ preventScroll: true }));
+            }} />}
+        </TopBar>
       </main>
       {panel?.type === 'add' && view && <NewTask spaces={spaces} view={view} kind={panel.kind} start={panel.start} created={created} close={closeNew}
         parent={newParent && { id: newParent.id, title: newParent.title }} />}

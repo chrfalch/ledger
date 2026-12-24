@@ -132,7 +132,6 @@ try {
   await page.getByRole('button', { name: 'More options' }).click();
   await page.getByRole('button', { name: 'Mark all as seen in ' + store.view('canvas')!.space.title }).click();
   await cleared;
-  await page.keyboard.press('Escape');
   await menu.locator('.change-dot').waitFor({ state: 'detached' });
   assert.equal(pending(file).unread, 0);
   assert.equal(pending(file).questions, 1);

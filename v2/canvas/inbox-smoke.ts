@@ -8,6 +8,7 @@ import type { Report } from '../core/progress.js';
 import { FollowStore, type Observation } from '../follow/store.js';
 import { openFixture } from '../server/fixture.js';
 import { startFixtureServer } from '../server/server.js';
+import { more } from './smoke-more.js';
 
 // Invented spaces, tasks and PRs. SHOTS=DIR also saves screenshots.
 const directory = mkdtempSync(join(tmpdir(), 'ledger-inbox-smoke-'));
@@ -172,9 +173,17 @@ try {
 
   // The button that marks one space as seen has the same undo.
   const mark = page.getByRole('button', { name: 'Mark all as seen in Weather app' });
-  await mark.click();
+  const options = page.getByRole('button', { name: 'More options' });
+  await more(page, 'Mark all as seen in Weather app');
+  // The menu closes, so that the undo can be used, and has no such row now.
+  await options.and(page.locator(':focus')).waitFor();
+  await undo.waitFor();
+  await options.click();
+  await page.getByRole('button', { name: 'Workflows', exact: true }).waitFor();
   await mark.waitFor({ state: 'detached' });
+  await page.keyboard.press('Escape');
   await undo.getByRole('button', { name: 'Undo' }).click();
+  await options.click();
   await mark.waitFor();
   await page.close();
 
