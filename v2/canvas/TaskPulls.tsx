@@ -93,7 +93,7 @@ function Pulls({ entry, view, disabled, save, refresh }: Props) {
   const nodes = (view.prNodes ?? []).filter(node => node.links.some(link => link.taskId === item.id));
   // The space view carries the same evidence. Reload when it moves.
   const signature = JSON.stringify([entry.delivery, nodes.map(node => [node.repoId, node.number, node.state,
-    node.checks, node.approvals, node.changesRequested, node.fresh, node.title, node.observedAt, node.lastKnown, node.links.find(link => link.taskId === item.id)?.condition])]);
+    node.checks, node.passed, node.approvals, node.changesRequested, node.fresh, node.title, node.observedAt, node.lastKnown, node.links.find(link => link.taskId === item.id)?.condition])]);
   useEffect(() => {
     if (!task) return;
     const controller = new AbortController();
@@ -224,6 +224,7 @@ function Pulls({ entry, view, disabled, save, refresh }: Props) {
         {(evidence?.title || node?.title) && <strong className="pull-title">{evidence?.title || node?.title}</strong>}
         {status && <div className="pull-results">
           {status.failed ? <FailedChecks failed={status.failed} stale={!evidence?.fresh} /> : <CiStatus value={status.checks} stale={!evidence?.fresh} />}
+          {!!status.passed && <span className="pull-stale">{status.passed} {status.passed === 1 ? 'check' : 'checks'} passed</span>}
           <ReviewStatus status={node?.fresh ? node : node?.lastKnown} />
           {noReview(link) && <span className="pull-stale">{noReview(link)}</span>}
         </div>}

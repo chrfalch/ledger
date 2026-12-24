@@ -20,6 +20,7 @@ export type Hint = {
   changesRequested?: string[];
   checks: string;
   failed?: Failed;
+  passed?: number;
   comments?: string;
   updatedAt: string;
   fingerprint: string;
@@ -109,7 +110,7 @@ function decode(ref: Ref, data: unknown, at: number, own: ReadonlySet<string>): 
   if (rollup !== null && !['EXPECTED', 'ERROR', 'FAILURE', 'PENDING', 'SUCCESS'].includes(rollup?.state))
     return null;
   const reviewEvidence = parseReviewEvidence(pr, pr.headRefOid);
-  const { checks, failed } = rollup ? readChecks(rollup) : { checks: 'unknown' };
+  const { checks, failed, passed } = rollup ? readChecks(rollup) : { checks: 'unknown' };
   const hint = {
     head: pr.headRefOid,
     state: pr.state.toLowerCase() as Hint['state'],
@@ -157,9 +158,10 @@ function decode(ref: Ref, data: unknown, at: number, own: ReadonlySet<string>): 
       /* Request details separately when the comment page is incomplete. */
     }
   }
-  // The author stays out of the fingerprint. A rename is not a change to the PR.
+  // The author and the number of passed checks stay out of the fingerprint.
+  // A rename, or one more check that passes, is not a change to the PR.
   return { at, ...hint, author: loginOf(pr.author),
-    ...(pr.gateReviews.totalCount <= 100 && readDecisions(pr.gateReviews.nodes)), ...(failed && { failed }), comments, fingerprint, summary, others, feedback, ...(reviewEvidence && { reviewEvidence }) };
+    ...(pr.gateReviews.totalCount <= 100 && readDecisions(pr.gateReviews.nodes)), ...(failed && { failed }), ...(passed !== undefined && { passed }), comments, fingerprint, summary, others, feedback, ...(reviewEvidence && { reviewEvidence }) };
 }
 
 export async function readBatch(refs: Ref[], run = gh, discover?: (i:number, repoId:string)=>void,
