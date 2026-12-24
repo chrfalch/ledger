@@ -9,7 +9,7 @@ import { add as addAnything } from '../canvas/smoke-add.js';
 import { chromium } from 'playwright';
 import { openFixture } from './fixture.js';
 import { startFixtureServer } from './server.js';
-import { more } from '../canvas/smoke-more.js';
+import { more, chooseStates } from '../canvas/smoke-more.js';
 
 const browser = await chromium.launch();
 try {
@@ -676,7 +676,8 @@ try {
       assert.deepEqual(await positions(), initial);
       await page.setViewportSize({ width: 1280, height: 800 });
       assert.deepEqual(store.view(spaceId), snapshot);
-      await button('Task state: All states').click();
+      await button('Task state: All states').waitFor();
+      await chooseStates(page);
       await page.getByRole('checkbox', { name: 'Verified' }).uncheck();
       await page.keyboard.press('Escape');
       await page.waitForFunction(() => location.hash === '#wrap');
@@ -724,7 +725,7 @@ try {
       await page.waitForTimeout(350);
       assert.deepEqual(await pose(), arranged);
       assert.deepEqual(store.view(spaceId), before);
-      await page.getByRole('button', { name: /^Task state:/ }).click();
+      await chooseStates(page);
       await button('Clear task state filter').click();
       assert.deepEqual(await pose(), arranged);
       assert.deepEqual(store.view(spaceId), before);
@@ -757,7 +758,7 @@ try {
       await page.locator('[data-id="container"] .state-review').getByText('2/2 verified').waitFor();
       await parent.getByTitle('Unfold', { exact: true }).click();
       await page.locator('#card-left').waitFor();
-      await page.getByRole('button', { name: /^Task state:/ }).click();
+      await chooseStates(page);
       await page.getByRole('checkbox', { name: 'Verified', exact: true }).uncheck();
       const hidden = parent.getByText('2 hidden');
       await hidden.hover();
@@ -992,7 +993,7 @@ try {
       await ready();
       await more(page, 'Refresh');
       await spaces.click();
-      await button('Vertical').click();
+      await page.getByRole('group', { name: 'All spaces' }).getByRole('button', { name: 'Vertical', exact: true }).click();
       await page.locator('[data-id="vertical-0"]').waitFor();
       const checkWidth = () => page.waitForFunction(() => {
         const board = document.querySelector('.react-flow')!.getBoundingClientRect();
@@ -1011,7 +1012,7 @@ try {
       ]);
       await page.waitForFunction(() => document.querySelector('h1')?.textContent === 'Canvas workshop' && location.hash.startsWith('#canvas'));
       await spaces.click();
-      await button('Vertical').click();
+      await page.getByRole('group', { name: 'All spaces' }).getByRole('button', { name: 'Vertical', exact: true }).click();
       await page.waitForFunction(() => document.querySelector('h1')?.textContent === 'Vertical');
       await page.waitForTimeout(2500);
       assert.equal(await page.locator('h1').textContent(), 'Vertical');

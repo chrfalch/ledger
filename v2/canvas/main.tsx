@@ -1,7 +1,7 @@
 import { SpaceRemoval } from './SpaceRemoval';
 import { ChangeProvider } from './Changes';
 import { AgentSelection, AgentBadge } from './AgentSelection';
-import { rememberTask } from './recent';
+import { rememberSpace, rememberTask } from './recent';
 import { loadPreferences, readRoute, savePreferences } from './navigation';
 
 import type { Viewport } from '@xyflow/react';
@@ -19,7 +19,8 @@ import { Activity } from './Activity';
 import { PlanHistory } from './PlanHistory';
 import { runPlace, runRows } from './runRows';
 import { defaultStates } from '../core/preferences.js';
-import { Canvas, cardState, cardStates, type StateFilter } from './Canvas';
+import { Canvas, cardState, cardStates } from './Canvas';
+import { carriers, readNeedsMe, saveNeedsMe, standsFor, type StateFilter } from './filters';
 import { Icon } from './icons';
 import { Inbox, UndoNotice, useInbox, type InboxTarget, type Undo } from './Inbox';
 import { Machines } from './Machines';
@@ -73,6 +74,11 @@ function App() {
   const board = useRef<HTMLDivElement>(null);
   const jump = useRef<(id: string) => void>(null);
   const [filter, setFilter] = useState<StateFilter>(defaultStates);
+  const [needsMe, setNeedsMe] = useState(false);
+  // The rows of the inbox decide, so that both always agree. Other news must not lay out the graph again.
+  const needRows = inbox.feed?.needs;
+  const neededIds = needRows?.map(row => row.task).join();
+  const needed = useMemo(() => needRows?.map(row => row.task), [neededIds]);
   const [related, setRelated] = useState<string>();
   const [focusId, setFocusId] = useState<string>();
   const [removal, setRemoval] = useState<'remove' | 'restore'>();
@@ -227,6 +233,7 @@ function App() {
         const newer = saved ? defaultStates.filter(s => (added[s] ?? 0) > (saved.stateVersion ?? 1)) : [];
         if (defaultStates.every(s => newer.includes(s) || states.has(s))) newer.forEach(s => states.add(s));
         setFilter(cardStates.filter(s => states.has(s)));
+        setNeedsMe(!!nextSpace && readNeedsMe(nextSpace));
         setRelated(snapshot.view?.entries.find(e => e.item.id === value.related)?.item.id);
         // Only resume on entry. Following history back to the bare current
         // space dismisses the sheet. A specific link always wins, even if stale.
@@ -241,6 +248,7 @@ function App() {
       } else if (focus && !route) {
         setRelated(undefined);
         setFilter(defaultStates);
+        filterNeedsMe(false);
         setFocusId(focus);
         setRestored(prev => ({ epoch: prev.epoch }));
       }
@@ -249,6 +257,11 @@ function App() {
     } finally {
       setBusy(false);
     }
+  }
+
+  function filterNeedsMe(on: boolean) {
+    setNeedsMe(on);
+    if (space) saveNeedsMe(space.id, on);
   }
 
   function afterWorkflow(task?: string) {
@@ -269,6 +282,7 @@ function App() {
   useEffect(() => {
     if (explicit && space && selected && detailId) rememberTask({ id: detailId, space: space.id, title: selected.item.title });
   }, [space?.id, detailId, explicit]);
+  useEffect(() => { if (space) rememberSpace(space.id); }, [space?.id]);
   const drawer = machinesOpen ? panel.type : undefined;
   useEffect(() => {
     if (!space) {
@@ -463,8 +477,11 @@ function App() {
   // A listed run has no card. Its owner decides whether it is on the board.
   const place = panel?.type === 'details' && selected ? runPlace(selected.item.id, tasks) : undefined;
   const shown = panel?.type === 'details' ? place ? tasks.get(place.owner) : selected : undefined;
-  const waiting = shown && runRows(entries).entries.find(e => e.item.id === shown.item.id)?.runs?.current.some(run => run.needs);
-  const hidden = shown && !waiting && !filter.includes(cardState(shown)) && (place ? 'Its task is hidden' : 'Hidden') + ' by the current task state filter.';
+  const rows = shown && runRows(entries);
+  const visible = shown && rows && (needsMe
+    ? !needed || standsFor(shown.item.id, carriers(needed, entries).get(shown.item.id), rows.places, shown.placement.folded)
+    : filter.includes(cardState(shown)) || rows.entries.find(e => e.item.id === shown.item.id)?.runs?.current.some(run => run.needs));
+  const hidden = shown && !visible && (place ? 'Its task is hidden' : 'Hidden') + ' by the current task state filter.';
   const notice = problem ? <div role="alert">
     <span>{problem.message}</span>
     {problem.retry && <button onClick={problem.retry}>Retry</button>}
@@ -490,6 +507,7 @@ function App() {
           viewTag={viewTag}
           trial={trial}
           filter={filter}
+          needsMe={needsMe}
           busy={busy}
           disabled={disabled}
           gesturing={gesturing}
@@ -498,7 +516,7 @@ function App() {
           drawerOpen={drawerOpen}
           machinesOpen={machinesOpen}
           activityOpen={activityOpen}
-          inbox={{ count: inbox.feed?.needs.length ?? 0, open: inboxOpen, trigger: inboxButton,
+          inbox={{ needs: inbox.feed?.needs, open: inboxOpen, trigger: inboxButton,
             toggle: () => { if (leave()) { cameBack.current = undefined; setPanel(inboxOpen ? undefined : { type: 'inbox' }); } } }}
           machinesButton={machinesButton}
           activityButton={activityButton}
@@ -510,7 +528,9 @@ function App() {
           view={view}
           onVisit={visitFromBoard}
           onVisitAnywhere={visitAnywhere}
-          onFilterChange={next => { setRestored({ epoch: restored.epoch }); setRelated(undefined); setFilter(next); }}
+          onFilterChange={next => { setRestored({ epoch: restored.epoch }); setRelated(undefined);
+            filterNeedsMe(next === 'needs-me');
+            if (next !== 'needs-me') setFilter(next); }}
           workflow={workflow?.space === space?.id ? workflow?.id : undefined}
           onWorkflowClose={() => setWorkflow(undefined)}
           onWorkflow={afterWorkflow}
@@ -537,7 +557,7 @@ function App() {
             <div className="board" ref={board} inert={drawerOpen}>
               <AgentBadge entries={entries} />
               {space && <RemovalFade key={space.id} entries={entries} />}
-              {entries.length ? <Canvas workers={view?.workers} prNodes={view?.prNodes} issueNodes={view?.issueNodes} camera={restored.camera} recordCamera={recordCamera} cue={cue} related={related} clearRelated={() => setRelated(undefined)} filter={filter} board={board} key={space!.id + ':' + focusId + ':' + restored.epoch} entries={entries} jump={jump}
+              {entries.length ? <Canvas workers={view?.workers} prNodes={view?.prNodes} issueNodes={view?.issueNodes} camera={restored.camera} recordCamera={recordCamera} cue={cue} related={related} clearRelated={() => setRelated(undefined)} filter={filter} needsMe={needsMe} needed={needed} board={board} key={space!.id + ':' + focusId + ':' + restored.epoch} entries={entries} jump={jump}
                 setGesturing={setGesturing}
                 busy={disabled} dockedTask={docked ? detailId : undefined} open={selectCard} save={save} visit={visitFromBoard} /> :
                 <div className="empty">

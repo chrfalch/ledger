@@ -7,6 +7,7 @@ import { join, resolve } from 'node:path';
 import { chromium, type Locator, type Page } from 'playwright';
 import { startFixtureServer } from '../server/server.js';
 import { panelFixture } from './panel-fixture.js';
+import { chooseStates } from './smoke-more.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'bars-smoke-'));
 const garden = panelFixture(dir);
@@ -95,7 +96,7 @@ async function widths(at: string) {
   for (const filtered of [false, true]) {
     if (filtered) {
       await setWidth(page, 1440);
-      await button(/^Task state:/).click();
+      await chooseStates(page);
       await page.getByRole('checkbox', { name: 'Verified' }).uncheck();
       await page.keyboard.press('Escape');
       await button('Task state: Except Verified').waitFor();
@@ -371,6 +372,7 @@ async function phone(width: number, colorScheme: 'light' | 'dark') {
 
   // A filter that hides tasks always shows.
   await choose(/^Task state: All states/);
+  await button('Choose states…').tap();
   const states = page.getByRole('dialog', { name: 'Task state' });
   await states.getByRole('checkbox', { name: 'Verified' }).tap();
   await states.getByRole('button', { name: 'Close Task state' }).tap();
@@ -383,6 +385,7 @@ async function phone(width: number, colorScheme: 'light' | 'dark') {
   await menu.getByRole('button', { name: 'Task state: Except Verified' }).waitFor();
   await page.keyboard.press('Escape');
   await chip.tap();
+  await button('Choose states…').tap();
   await states.getByRole('button', { name: 'Clear task state filter' }).tap();
   await chip.waitFor({ state: 'detached' });
   await focused(options);

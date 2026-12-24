@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path';
 import { chromium } from 'playwright';
 import { openFixture } from '../server/fixture.js';
 import { startFixtureServer } from '../server/server.js';
+import { chooseStates } from './smoke-more.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'attention-'));
 const store = openFixture(dir);
@@ -20,6 +21,7 @@ try {
   const group = (id: number) => ({
     space: 'canvas', items: [{ task: 'shared-layout', work: 4, pr: 0, attention: [id] }],
   });
+  store.report({ spaceId: 'release', itemId: 'baseline', revision: 0, agent: 'Claude', stage: 'Waiting', note: 'Two ways.', needs: 'Choose one' });
   const events = [
     { kind: 'ready', label: 'Ready', text: 'All prerequisites verified.' },
     { kind: 'decision', label: 'Decision', text: 'Review the evidence.' },
@@ -75,9 +77,10 @@ try {
     if (viewport.width === 375) assert.ok(touch, 'Keep the 44px touch target');
   }
   await menu.click();
-  assert.deepEqual(await page.locator('.space-option .change-dot').allTextContents(), ['1', '1']);
+  assert.deepEqual(await page.locator('.space-option .change-dot').allTextContents(), ['1']);
+  assert.equal(await page.locator('.space-option .unseen-dot').count(), 1);
   await page.keyboard.press('Escape');
-  await page.getByRole('button', { name: /^Task state:/ }).click();
+  await chooseStates(page);
   await page.getByRole('button', { name: 'Select none' }).click();
   await page.keyboard.press('Escape');
   const badge = page.locator('.card:has(#card-shared-layout) > .change-dot');
@@ -102,7 +105,11 @@ try {
   await changes.getByText('Which platform?').waitFor();
   assert.deepEqual((await seen).postDataJSON(), group(3));
   await badge.waitFor({ state: 'detached' });
-  await menu.locator('.change-dot').waitFor({ state: 'detached' });
+  await menu.click();
+  await page.locator('.space-option').first().waitFor();
+  await page.locator('.space-option .unseen-dot').waitFor({ state: 'detached' });
+  await page.keyboard.press('Escape');
+  await page.locator('.space-option').first().waitFor({ state: 'detached' });
   await page.keyboard.press('Escape');
   await page.locator('#card-shared-layout').waitFor({ state: 'detached' });
   // Exercise the actual planner, changes endpoint and automatic resolution too.

@@ -4,9 +4,9 @@ import type { SpaceView } from '../core/planning.js';
 import { createPortal } from 'react-dom';
 import { parseReference } from '../follow/reference.js';
 import { ChangeVisual, PrIcon, PrReference } from './ChangeVisual';
+import { carriers } from './filters';
 import './changes.css';
 
-type Entry = SpaceView['entries'][number];
 type Group = { space: string; items: Receipt[] };
 type Reference = Pick<Detail, 'label' | 'state' | 'draft'>;
 type Snapshot = { references?: Reference[]; spaces: Group[]; details: Detail[] };
@@ -67,20 +67,8 @@ export function ChangeProvider({ view, children, revision = 0, offerUndo }: {
     return body.undo as SeenUndo | undefined;
   }
   const marked = useMemo(() => {
-    const marked = new Map<string, string[]>();
-    const entries = new Map(view?.entries.map(e => [e.item.id,e]));
-    for (const { task } of spaces.find(g => g.space === view?.space.id)?.items ?? []) {
-      let current: string | undefined = task;
-      while (current && entries.has(current)) {
-        const ids = marked.get(current) ?? [];
-        ids.push(task);
-        marked.set(current, ids);
-        // A run without a parent is listed on its owner.
-        const entry: Entry | undefined = entries.get(current);
-        current = entry?.item.parentId ?? entry?.run?.owner;
-      }
-    }
-    return marked;
+    const changed = spaces.find(g => g.space === view?.space.id)?.items ?? [];
+    return carriers(changed.map(({ task }) => task), view?.entries);
   }, [spaces, view]);
   return <Context.Provider value={{ references, spaces, marked, failed, clear, offerUndo }}>{children}</Context.Provider>;
 }

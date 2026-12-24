@@ -6,6 +6,7 @@ import { rolledUp } from './rollup';
 import { deliveryNote, stateLabel } from './delivery';
 import { PullRequest, resourceNodes, reference, type PullNode } from './PullRequests';
 import { ChangeBadge, PullLink, useChanges } from './Changes';
+import { carriers, standsFor, type StateFilter } from './filters';
 import { useAgentSelection } from './AgentSelection';
 import { displayStage, usesChildProgress } from '../core/parent-progress';
 import {
@@ -38,7 +39,6 @@ type CardNode = Node<DisplayEntry & Actions & { toggleRuns?: () => void; active?
 
 export { cardStates };
 type CardState = typeof cardStates[number];
-export type StateFilter = readonly CardState[];
 
 export function cardState(entry: Entry): CardState {
   if (entry.item.kind === 'idea') return 'idea';
@@ -283,9 +283,9 @@ function anchors(from: CardNode | PullNode, to: CardNode | PullNode): { sourceHa
     : { sourceHandle: 'up', targetHandle: 'below' };
 }
 
-function Camera({ dockedTask, recordCamera, restored, readFromTop, related, clearRelated, hidden, setGesturing }: {
+function Camera({ dockedTask, recordCamera, restored, readFromTop, related, clearRelated, hidden, shown, setGesturing }: {
   dockedTask?: string; related?: string; clearRelated: () => void; setGesturing: (active: boolean) => void;
-  recordCamera: (camera: Viewport) => void; restored: boolean; readFromTop: boolean; hidden: boolean;
+  recordCamera: (camera: Viewport) => void; restored: boolean; readFromTop: boolean; hidden: boolean; shown: string;
 }) {
   const { x, y, zoom } = useViewport();
   const report = useRef(recordCamera);
@@ -301,9 +301,12 @@ function Camera({ dockedTask, recordCamera, restored, readFromTop, related, clea
     if (surface) return installTouchNavigation(surface, getViewport, setViewport, setGesturing);
   }, [getViewport, setViewport, setGesturing, related]);
   // Older filtered views saved a camera without its temporary layout. Check
-  // once on entry, never while the user pans or the live board changes.
+  // on entry and after another filter, never while the user pans or the live board changes.
   const checkCamera = useRef(restored);
+  const checked = useRef(shown);
   useEffect(() => {
+    if (checked.current !== shown) checkCamera.current = true;
+    checked.current = shown;
     if (!checkCamera.current || hidden) return;
     const frame = requestAnimationFrame(() => {
       const flow = controls.current?.closest<HTMLElement>('.react-flow');
@@ -323,7 +326,7 @@ function Camera({ dockedTask, recordCamera, restored, readFromTop, related, clea
         y: Math.max(autoFit.padding.top, 54 * zoom) - first.position.y * zoom });
     });
     return () => cancelAnimationFrame(frame);
-  }, [hidden, getNodes, getViewport, setViewport]);
+  }, [hidden, shown, getNodes, getViewport, setViewport]);
   const previous = useRef<ReturnType<typeof getViewport> | null>(null);
   // Undo only our own reveal pan. Keep any subsequent manual navigation.
   const reveal = useRef<{ before: Viewport; after: Viewport } | null>(null);
@@ -422,7 +425,7 @@ function Camera({ dockedTask, recordCamera, restored, readFromTop, related, clea
   </div>;
 }
 
-export function Canvas({ dockedTask, workers, prNodes, issueNodes, camera, recordCamera, cue, related, clearRelated, board, entries: saved, filter, jump, setGesturing, ...actions }: Actions & {
+export function Canvas({ dockedTask, workers, prNodes, issueNodes, camera, recordCamera, cue, related, clearRelated, board, entries: saved, filter, needsMe, needed, jump, setGesturing, ...actions }: Actions & {
   dockedTask?: string; related?: string; clearRelated: () => void;
   board: RefObject<HTMLDivElement | null>;
   camera?: Viewport; recordCamera: (camera: Viewport) => void;
@@ -432,6 +435,10 @@ export function Canvas({ dockedTask, workers, prNodes, issueNodes, camera, recor
   prNodes?: SpaceView['prNodes'];
   issueNodes?: SpaceView['issueNodes'];
   filter: StateFilter;
+  /** Show only what needs the operator, whatever its state. */
+  needsMe: boolean;
+  /** Tasks that need the operator, as in the inbox. Absent until that is known. */
+  needed?: string[];
   jump: RefObject<((id: string) => void) | null>;
   setGesturing: (active: boolean) => void;
 }) {
@@ -482,17 +489,17 @@ export function Canvas({ dockedTask, workers, prNodes, issueNodes, camera, recor
   }, [allCards]);
   const byId = useMemo(() => new Map(all.map(e => [e.item.id, e])), [all]);
   const titles = useMemo(() => new Map(saved.map(({ item }) => [item.id, item.title])), [saved]);
-  const filtered = filter.length !== cardStates.length;
+  const filtered = needsMe || filter.length !== cardStates.length;
   const focus = related ? entries.find(e => e.item.id === related) : undefined;
   const { marked } = useChanges();
+  const waiting = useMemo(() => needsMe ? carriers(needed ?? [], saved) : undefined, [needsMe, needed, saved]);
   // A folded card carries its descendants’ badges. Expanded parents should
   // not bypass the state filter merely because a child has an update.
   const passesState = useMemo(() => (entry: DisplayEntry) => {
     // A filter must never hide a run that waits for the operator.
-    if (filter.includes(cardState(entry)) || entry.runs?.current.some(run => run.needs)) return true;
-    const affected = marked.get(entry.item.id);
-    return !!affected && (affected.some(id => id === entry.item.id || places.get(id)?.owner === entry.item.id) || (!focus && entry.placement.folded));
-  }, [filter, marked, focus, places]);
+    if (!waiting && (filter.includes(cardState(entry)) || entry.runs?.current.some(run => run.needs))) return true;
+    return standsFor(entry.item.id, (waiting ?? marked).get(entry.item.id), places, !focus && entry.placement.folded);
+  }, [filter, waiting, marked, focus, places]);
   // Project rows before sizing frames so excluded children don't return as
   // text links or reserve header space. Preserve checklist and out-of-space rows.
   const hidden = useMemo(() => {
@@ -681,10 +688,11 @@ export function Canvas({ dockedTask, workers, prNodes, issueNodes, camera, recor
       )}
       <Background gap={20} size={1} color="var(--dots)" />
       {!nodes.length && <div className="empty filter-empty" role="status">
-        {filter.length ? 'No visible cards match the selected states.' : 'No states selected.'} Select all states to see all cards.
+        {needsMe ? needed ? 'Nothing in this space needs you.' : 'Checking what needs you…' :
+          (filter.length ? 'No visible cards match the selected states.' : 'No states selected.') + ' Select all states to see all cards.'}
       </div>}
       <Camera dockedTask={dockedTask && (places.get(dockedTask)?.root ?? dockedTask)} recordCamera={recordCamera} restored={!!camera} readFromTop={!camera && !focus}
-        setGesturing={setGesturing} related={focus?.item.id} clearRelated={clearRelated} hidden={!nodes.length} />
+        setGesturing={setGesturing} related={focus?.item.id} clearRelated={clearRelated} hidden={!nodes.length} shown={needsMe ? 'needs-me' : filter.join()} />
     </ReactFlow>
   );
 }

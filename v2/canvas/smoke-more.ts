@@ -19,3 +19,16 @@ export async function canvasNumber(page: Page) {
   }
   return number!;
 }
+
+/** Opens the full list of states. */
+export async function chooseStates(page: Page) {
+  await page.getByRole('button', { name: /^Task state:/ }).click();
+  await page.getByRole('button', { name: 'Choose states…' }).click();
+  await page.locator('.state-overlay').waitFor();
+}
+
+/** Opens Manage in the open space menu and uses something in it. */
+export async function manage(page: Page, name: string) {
+  await page.getByRole('button', { name: 'Manage', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Manage spaces' }).getByRole('button', { name, exact: true }).click();
+}

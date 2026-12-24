@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path';
 import { chromium } from 'playwright';
 import type { SpaceView } from '../core/planning.js';
 import type { RunSummary } from '../procedures/types.js';
+import { chooseStates } from './smoke-more.js';
 
 const dist = resolve(process.env.CANVAS_DIST ?? 'v2/canvas/dist');
 const html = readFileSync(join(dist, 'index.html'), 'utf8');
@@ -172,13 +173,12 @@ try {
     assert.equal(await node('bot').count(), 0);
 
     // No state filter can hide a run that waits for the operator.
-    const states = page.getByRole('button', { name: /state/i }).first();
-    await states.click();
+    await chooseStates(page);
     await page.getByRole('button', { name: 'Select none' }).click();
     await page.keyboard.press('Escape');
     await run('now').waitFor();
     assert.equal(await node('other').count(), 0);
-    await states.click();
+    await chooseStates(page);
     await page.getByRole('button', { name: 'Select all' }).click();
     await page.keyboard.press('Escape');
     await node('other').waitFor();

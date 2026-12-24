@@ -8,6 +8,7 @@ import { join, resolve } from 'node:path';
 import { chromium, type Locator, type Page } from 'playwright';
 import { PlanningStore } from '../core/planning.js';
 import { startFixtureServer } from '../server/server.js';
+import { manage } from './smoke-more.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'ledger-settings-smoke-'));
 const shots = process.env.SMOKE_SHOTS;
@@ -67,7 +68,8 @@ async function open(viewport: { width: number; height: number }, touch = false) 
   };
   const settings = async (choice = 'Space settings') => {
     await page.locator('.space-trigger').click();
-    await button(choice).click();
+    if (choice === 'New space') await button(choice).click();
+    else await manage(page, choice);
     await page.locator('.space-settings').waitFor();
   };
   return { page, card, row, button, option, saved, undo, visit, settings, writes };

@@ -8,6 +8,7 @@ import { join, resolve } from 'node:path';
 import { chromium } from 'playwright';
 import { openFixture } from '../server/fixture.js';
 import { startFixtureServer } from '../server/server.js';
+import { chooseStates } from './smoke-more.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'changed-tasks-'));
 const store = openFixture(dir);
@@ -39,8 +40,7 @@ try {
   const errors: string[] = [];
   page.on('pageerror', e => errors.push(e.message));
   await page.goto(url + '/#canvas');
-  const filter = page.getByRole('button', { name: /^Task state:/ });
-  await filter.click();
+  await chooseStates(page);
   await page.getByRole('button', { name: 'Select none' }).click();
   await page.keyboard.press('Escape');
   const badge = page.locator('.card:has(#card-keyboard) > .change-dot');
@@ -67,7 +67,7 @@ try {
   assert.equal(await page.getByRole('group', { name: 'Pull requests' }).count(), 0);
   await lead.getByText(/which is folded\. Unfold that one to see/).waitFor();
   await page.keyboard.press('Escape');
-  await filter.click();
+  await chooseStates(page);
   await page.getByRole('button', { name: 'Select all' }).click();
   await page.keyboard.press('Escape');
   const parent = page.locator('.react-flow__node[data-id=keyboard]');
