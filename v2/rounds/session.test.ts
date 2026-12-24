@@ -415,11 +415,18 @@ test('a yes from before Ledger kept what it allowed is asked again, once', async
   await f.run('setup', (await f.first()).token);
   f.items.length = 0;
   f.observe(1);
+  // Another chat takes over a moment later. It hears about the unfinished yes at once.
+  const { wrong } = await f.run();
+  assert.match(wrong.items[0].why, /You agreed to a review, but .* did not finish/);
+  assert.match(wrong.items[0].todo, / left 1$/);
   assert.equal((await f.first()).phase, 'done', 'a yes with a record is finished with `left`');
   const rounds = new DatabaseSync(join(f.dir, 'planning.sqlite'));
   rounds.exec('DELETE FROM round_setups');
   rounds.close();
-  const question = await f.first();
+  f.later(3600_000);
+  const close = await f.run('continue', (await f.run()).token);
+  assert.deepEqual(close.moved.wrong.items.map((i: any) => [i.why, i.question]), [['You agreed to a review, but the bot was never asked', 'Comes back in this round']]);
+  const question = await f.run('next', close.token);
   assert.equal(question.pullRequest.why, 'You agreed to a review earlier, but it never started');
   await f.run('setup', question.token);
   assert.equal((await f.first()).phase, 'done');
