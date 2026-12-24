@@ -113,11 +113,15 @@ test('a full round: what moved, new work, close candidates, one question each, s
   assert.equal(open.phase, 'moved');
   assert.deepEqual([open.ready.items, open.author.items, open.wrong.items, open.ended.items], [[], [], [], []]);
   assert.deepEqual(f.reads, [], 'the first answer does not wait for GitHub');
-  assert.match(open.next[1], new RegExp('ledger-v2 --space garden on-call-round team/garden continue ' + open.token));
+  assert.match(open.next[0], new RegExp('Do not stop here.*ledger-v2 --space garden on-call-round team/garden continue ' + open.token));
 
   const close = await f.run('continue', open.token);
   assert.equal(close.phase, 'close');
   assert.deepEqual(close.added, { pullRequests: 2, issues: 1 });
+  // One message carries everything so far, since text between commands gets lost.
+  assert.deepEqual(close.moved, { ready: open.ready, author: open.author, wrong: open.wrong, ended: open.ended });
+  assert.match(close.next.join(), /ONE message and end your turn.*What moved.*Close candidates.*go through the 2 pull requests/);
+  assert.match(close.next.at(-1), new RegExp('Only when the operator has answered.* next ' + close.token));
   assert.deepEqual(close.newItems.items.map((i: any) => i.url), [1, 2].map(n => 'https://github.com/team/garden/pull/' + n).concat('https://github.com/team/garden/issues/3'));
   assert.deepEqual(close.olderItems.map((i: any) => [i.url, i.opened]), [['https://github.com/team/garden/pull/90', '90 days ago']]);
 
@@ -382,6 +386,10 @@ test('what moved shows each reason as new once and keeps what still needs the op
   f.observe(2);
   const open = await f.run();
   assert.deepEqual(open.ready.items.map((i: any) => [i.url.at(-1), i.new]), [['1', true]]);
+  // A chat that was lost before the operator answered has told nothing.
+  const again = await f.run('continue', (await f.run()).token);
+  assert.deepEqual(again.moved.ready.items.map((i: any) => i.new), [true]);
+  await f.run('next', again.token);
   assert.deepEqual((await f.run()).ready.items.map((i: any) => i.new), [false]);
   // A push takes the decision away. The skipped one was quiet until now.
   f.later(60_000);
@@ -399,6 +407,22 @@ test('what moved shows each reason as new once and keeps what still needs the op
   const { reviewTask } = await f.run('setup', question.token);
   assert.notEqual(reviewTask, old);
   assert.equal(f.stage(old)?.stage, 'Abandoned');
+});
+
+test('a yes from before Ledger kept what it allowed is asked again, once', async t => {
+  const f = setup(t);
+  f.pull(1);
+  await f.run('setup', (await f.first()).token);
+  f.items.length = 0;
+  f.observe(1);
+  assert.equal((await f.first()).phase, 'done', 'a yes with a record is finished with `left`');
+  const rounds = new DatabaseSync(join(f.dir, 'planning.sqlite'));
+  rounds.exec('DELETE FROM round_setups');
+  rounds.close();
+  const question = await f.first();
+  assert.equal(question.pullRequest.why, 'You agreed to a review earlier, but it never started');
+  await f.run('setup', question.token);
+  assert.equal((await f.first()).phase, 'done');
 });
 
 test('merged and closed subjects finish their tasks and end the whole review tree', async t => {
@@ -421,6 +445,7 @@ test('merged and closed subjects finish their tasks and end the whole review tre
   assert.deepEqual(open.ended.items.sort(), ['Issue #2 closed', 'PR #1 merged']);
   assert.deepEqual([open.ready.items, open.author.items, open.wrong.items], [[], [], []]);
   f.later(60_000);
+  await f.run('next', (await f.run('continue', open.token)).token);
   assert.deepEqual((await f.run()).ended.items, []);
   // A later look at an open issue puts its task back.
   f.db.prepare('UPDATE issue_sources SET snapshot=?').run(JSON.stringify({ at: Date.now(), title: 'Dry soil', state: 'open', labels: [], assignees: [], comments: 'c' }));

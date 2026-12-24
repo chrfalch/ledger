@@ -77,6 +77,13 @@ export function askAgain(o: Observation, decision: Decision): string | undefined
   if ((t.decision?.at ?? 0) > decision.at) return 'The review bot decided after you skipped it';
 }
 
+/** A yes from before Ledger kept what it allowed. Nothing records what to finish, so it is asked again. */
+export function neverStarted(o: Observation, decision: Decision, setUp: SetUp | undefined): string | undefined {
+  const t = o.triage;
+  if (o.state !== 'open' || o.draft || !t || decision.kind === 'skip' || decision.head !== o.head || setUp) return;
+  if (!t.pending && !['current', 'unknown'].includes(coverage(o) ?? '') && t.teamReview?.head !== o.head) return 'You agreed to a review earlier, but it never started';
+}
+
 /** Who acts next on a pull request under review, when it is not the operator. */
 export function waitingFor(o: Observation): 'the review bot' | 'the author' | 'CI' | undefined {
   const t = o.triage;
