@@ -9,7 +9,8 @@ import { previewWorkspace, workspace } from '../client/workspace.js';
 import { applySignedTree } from './signed-tree.js';
 import { signedProposal, signedReport } from './planning-grant.js';
 import { historyPage, type Journal } from '../follow/recent.js';
-import { changes, clearChanges, diagnostics } from './changes.js';
+import { activityFeed } from './activity.js';
+import { allDiagnostics, changes, clearChanges, diagnostics } from './changes.js';
 import { changeInbox, inbox as readOperatorInbox } from './inbox.js';
 import { pending, see, type Notice } from '../follow/work.js';
 import { access, observedPrs, readInbox, markRead } from './pr-inbox.js';
@@ -301,11 +302,18 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
         return json(response, 200, snapshot);
       }
       if (path === '/api/inbox') return json(response, 200, readOperatorInbox({ store, inboxFile, workFile, handledFile }));
-      if (path === '/api/search') {
-        // Only the verified operator or the local fixture reads across spaces.
+      // Only the verified operator or the local fixture reads across spaces.
+      const feed = /^\/api\/activity(?:\/([A-Za-z0-9_-]{1,128}))?(?:\?before=([1-9][0-9]*))?$/.exec(path);
+      if (feed || path === '/api/search' || path === '/api/diagnostics') {
         if (request.headersDistinct['x-ledger-key'] || request.headersDistinct['x-ledger-signature'])
           throw new RequestError(403, 'Operator view only');
-        return json(response, 200, searchIndex());
+        if (path === '/api/search') return json(response, 200, searchIndex());
+        if (!feed) return json(response, 200, { ...allDiagnostics({ store, inboxFile, workFile }), observer: observerHealth(inboxFile) });
+        const before = feed[2] ? Number(feed[2]) : undefined;
+        if (feed[2] && !Number.isSafeInteger(before)) throw new RequestError(400, 'Invalid activity cursor');
+        const page = activityFeed({ store, inboxFile, workFile }, feed[1], before);
+        if (!page) throw new RequestError(404, 'Unknown space');
+        return json(response, 200, page);
       }
       const notices = /^\/api\/work-inbox(?:\?after=(0|[1-9][0-9]*))?$/.exec(path);
       if (notices) {

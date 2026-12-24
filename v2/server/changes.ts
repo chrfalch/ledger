@@ -9,6 +9,8 @@ import { pullDetail, pullReference, workDetail, type Projected, type PullReferen
 import { applyHandled } from '../follow/recent.js';
 import { FollowStore } from '../follow/store.js';
 import { quietEvents } from '../follow/quiet.js';
+import { reviewerNames } from '../canvas/progress.js';
+import type { Update } from '../core/progress.js';
 
 export type Receipt = { task: string; work: number; pr: number; attention?: number[] };
 
@@ -195,9 +197,37 @@ export type LogLine = {
   // What a plan edit changed. Other sources name their own subject.
   subject?: 'task' | 'idea' | 'row' | 'dependency' | 'step' | 'pr';
   // Absent when the journal recorded no time. Never estimate one.
-  at?: number; sequence?: number; text: string; tasks: { id: string; title: string }[];
+  at?: number; sequence?: number; text: string; space: string;
+  tasks: { id: string; title: string; space: string }[];
   pull?: import('../follow/detail.js').Detail;
 };
+
+// Only what this exact report said. Never add a later review or PR status.
+function reviewText({ stage, note, review }: Update) {
+  if (stage !== 'Review') return '';
+  return ' · ' + (!review ? 'Reviewer unknown' : [reviewerNames[review.reviewer] + ' review', review.check, review.evidence]
+    .filter(detail => detail !== note).join(' · '));
+}
+
+// The logs of all spaces as one, with one line for an event that several show.
+export function allDiagnostics(sources: Sources) {
+  const lines = new Map<string, LogLine>();
+  const unavailable = new Set<string>();
+  for (const { id } of sources.store.listSpaces()) {
+    const log = diagnostics(sources, id)!;
+    log.unavailable.forEach(source => unavailable.add(source));
+    for (const line of log.lines) {
+      // Each space counts the reports of a shared task on its own.
+      if (line.source === 'Agent') line.key += '@' + id;
+      const known = lines.get(line.key);
+      if (!known) lines.set(line.key, line);
+      else known.tasks.push(...line.tasks.filter(task => !known.tasks.some(other => other.id === task.id)));
+    }
+  }
+  return { lines: [...lines.values()].sort(byTime).slice(-400), unavailable: [...unavailable] };
+}
+
+const byTime = (a: { at?: number }, b: { at?: number }) => (a.at ?? 0) - (b.at ?? 0);
 
 export function diagnostics({ store, inboxFile, workFile }: Sources, space: string) {
   const snapshot = store.activitySnapshot(space);
@@ -205,7 +235,7 @@ export function diagnostics({ store, inboxFile, workFile }: Sources, space: stri
   const { cards, edits, times, spaceEvents, prEvents } = snapshot;
   const kinds = new Map(cards.map(({ item }) => [item.id, item.kind]));
   const titles = new Map(cards.map(({ item }) => [item.id, item.title]));
-  const tasks = (...ids: string[]) => ids.filter(id => titles.has(id)).map(id => ({ id, title: titles.get(id)! }));
+  const tasks = (...ids: string[]) => ids.filter(id => titles.has(id)).map(id => ({ id, title: titles.get(id)!, space }));
   const scope = JSON.stringify(cards.filter(e => e.item.kind === 'task').map(e => e.item.id));
   const lines: LogLine[] = [];
   for (const event of edits) {
@@ -216,12 +246,12 @@ export function diagnostics({ store, inboxFile, workFile }: Sources, space: stri
       'title' in event ? ' · ' + event.title : '';
     const subject = 'dependsOn' in event ? 'dependency' : event.action === 'set-step' ? 'step' :
       event.action.endsWith('-row') ? 'row' : 'kind' in event ? event.kind : kinds.get(event.itemId);
-    lines.push({ key: 'edit-' + event.sequence, source: 'Plan', sequence: event.sequence, subject,
+    lines.push({ space, key: 'edit-' + event.sequence, source: 'Plan', sequence: event.sequence, subject,
       at: times.get(event.sequence) ?? undefined,
       text: action + ' · r' + event.revision + (event.saves ? ' · ' + event.saves + ' saves' : '') + detail, tasks: tasks(event.itemId, ...related) });
   }
   for (const row of spaceEvents) {
-    lines.push({ key: 'space-' + row.sequence, source: 'Space', sequence: Number(row.sequence),
+    lines.push({ space, key: 'space-' + row.sequence, source: 'Space', sequence: Number(row.sequence),
       at: row.at === null ? undefined : Number(row.at),
       text: String(row.action).replaceAll('-', ' ') + ' · r' + row.revision, tasks: tasks(String(row.item ?? '')) });
   }
@@ -229,7 +259,7 @@ export function diagnostics({ store, inboxFile, workFile }: Sources, space: stri
   for (const row of prEvents.reverse()) {
     const label = row.repo + '#' + row.number;
     const text = String(row.action).replaceAll('-', ' ').replace('pr', 'PR') + ' · r' + row.revision;
-    lines.push({ key: 'link-' + row.sequence, source: 'Plan', sequence: Number(row.sequence), at: Number(row.at),
+    lines.push({ space, key: 'link-' + row.sequence, source: 'Plan', sequence: Number(row.sequence), at: Number(row.at),
       subject: 'pr', text, tasks: tasks(String(row.taskId)),
       ...(row.number !== null && { pull: { label, text, url: parseReference(label).url } }) });
   }
@@ -242,19 +272,19 @@ export function diagnostics({ store, inboxFile, workFile }: Sources, space: stri
       const rows = db.prepare(`SELECT cursor,task,kind,message,answer IS NOT NULL AS answered,
         CASE WHEN answer IS NULL THEN ${sent} ELSE ${answered} END AS at FROM notices
         WHERE space=? AND task IN (SELECT value FROM json_each(?)) ORDER BY cursor DESC LIMIT 60`).all(space, scope);
-      for (const row of rows.reverse()) lines.push({ key: 'notice-' + row.cursor + '-' + row.answered,
+      for (const row of rows.reverse()) lines.push({ space, key: 'notice-' + row.cursor + '-' + row.answered,
         source: 'Work', sequence: Number(row.cursor), at: row.at === null ? undefined : Number(row.at), tasks: tasks(String(row.task)),
         text: row.kind + (row.answered ? ' (answered)' : '') + ' · ' + row.message });
     });
   } catch { unavailable.push('Work'); }
   const timed: LogLine[] = [];
   for (const { item, updates } of cards) for (const u of updates ?? []) {
-    timed.push({ key: 'report-' + item.id + '-' + u.revision, source: 'Agent', at: u.at,
-      text: u.agent + ' · ' + u.stage + ' · ' + u.note, tasks: tasks(item.id) });
+    timed.push({ space, key: 'report-' + item.id + '-' + u.revision, source: 'Agent', at: u.at,
+      text: u.agent + ' · ' + u.stage + ' · ' + u.note + reviewText(u), tasks: tasks(item.id) });
   }
   for (const { item, npmLinks } of cards) for (const release of npmLinks ?? []) {
     const text = release.name + '@' + release.version + ' · ' + release.status;
-    timed.push({ key: 'release-' + item.id + '-' + text + '@' + release.checkedAt, source: 'Release',
+    timed.push({ space, key: 'release-' + item.id + '-' + text + '@' + release.checkedAt, source: 'Release',
       at: release.checkedAt ?? undefined, text, tasks: tasks(item.id) });
   }
   try {
@@ -268,7 +298,7 @@ export function diagnostics({ store, inboxFile, workFile }: Sources, space: stri
       for (const row of rows.reverse()) {
         const pull = pullDetail(row, links).detail;
         recorded.add(pull.label + '@' + pull.observedAt);
-        timed.push({ key: 'pr-' + row.cursor, source: pull.issue ? 'Issue' : 'PR', at: pull.observedAt, pull,
+        timed.push({ space, key: 'pr-' + row.cursor, source: pull.issue ? 'Issue' : 'PR', at: pull.observedAt, pull,
           text: pull.text, tasks: tasks(...JSON.parse(String(row.tasks))) });
       }
       // Unchanged polls advance the latest observation without emitting a notification.
@@ -278,7 +308,7 @@ export function diagnostics({ store, inboxFile, workFile }: Sources, space: stri
         const pull = pullDetail({ body: JSON.stringify(record), kind: record.gapAt === null ? 'observe' : 'gap', cursor: 0 }).detail;
         const key = pull.label + '@' + pull.observedAt;
         if (recorded.has(key)) continue;
-        timed.push({ key: 'latest-' + key, source: 'PR', at: pull.observedAt, pull, tasks: refs,
+        timed.push({ space, key: 'latest-' + key, source: 'PR', at: pull.observedAt, pull, tasks: refs,
           text: record.gapAt !== null ? 'Observation gap' : !record.observation ? 'Awaiting first check' :
             'Last checked · ' + pull.head + ' · Checks ' + pull.checks });
       }
@@ -286,6 +316,5 @@ export function diagnostics({ store, inboxFile, workFile }: Sources, space: stri
   } catch { unavailable.push('PR'); }
   // Bound observations before merging, so a burst of plan edits cannot push
   // them out. The sort is stable: undated lines keep their journal order first.
-  const byTime = (a: LogLine, b: LogLine) => (a.at ?? 0) - (b.at ?? 0);
   return { lines: lines.concat(timed.sort(byTime).slice(-120)).sort(byTime), unavailable };
 }

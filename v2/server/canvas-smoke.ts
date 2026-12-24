@@ -25,7 +25,7 @@ try {
   page.on('response', response => {
     const pathname = new URL(response.url()).pathname;
     if (pathname === '/api/commands') actions.push(response.request().postDataJSON().action);
-    if (pathname.endsWith('/activity')) {
+    if (/^\/api\/spaces\/.*\/activity$/.test(pathname)) {
       activityRequests.push(response.url());
       if (response.status() === 409) {
         staleViews++;
@@ -407,6 +407,7 @@ try {
       const events = store.activity('canvas')!.entries;
       assert.ok(events.length > 12);
       await toggle.press('Enter');
+      await button('Raw log').click();
       await button('Plan history').click();
       await button('Load older').waitFor();
       assert.equal(await rows.count(), 12);

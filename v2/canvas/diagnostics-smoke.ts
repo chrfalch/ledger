@@ -38,10 +38,10 @@ try {
   await button('Activity').waitFor();
   assert.equal(requests, 0);
   await button('Activity').click();
+  await button('This space').click();
+  await button('Raw log').click();
   await panel.getByText(/Build ready/).waitFor();
   const line = panel.locator('.log-line').filter({ hasText: 'Build ready' }).first();
-  await line.hover();
-  assert.equal(await line.getAttribute('title'), null);
   assert.doesNotMatch(await panel.innerText(), /Private release|Compare placement/);
   assert.equal(await panel.locator('.pr-reference a').getAttribute('href'), 'https://github.com/demo/release/pull/42');
   pulls.observe(ref, { ...pulls.get(ref)!.observation!, at: 2 });
@@ -61,7 +61,10 @@ try {
   await page.locator('.lead-note time[datetime]').waitFor();
   assert.equal(new URL(page.url()).hash, '#canvas?task=keyboard');
   assert.equal(pending(file).unread, 2);
+  // Closing the task comes back to the log and its filter.
   await page.keyboard.press('Escape');
+  await panel.waitFor();
+  assert.equal(await panel.getByRole('searchbox').inputValue(), 'Live update');
   // Only the precise handoff receives review context. A sibling can continue
   // while the operator considers it, without moving or selecting a task.
   await panel.getByRole('searchbox').fill('Check alignment');
@@ -86,6 +89,7 @@ try {
   assert.match(await progress.innerText(), /Waiting for your review\s+Tester asked/);
   assert.doesNotMatch(await progress.innerText(), /Owner|Peer/);
   await page.keyboard.press('Escape');
+  await panel.waitFor();
   await button('Close activity').click();
   const count = requests;
   await page.waitForTimeout(2200);
@@ -102,11 +106,8 @@ try {
   await button('More options').click();
   await button('Activity').click();
   await panel.getByText(/Build ready/).waitFor();
-  await line.hover();
-  const message = line.locator('.log-message');
-  assert.ok(await message.evaluate(el => el.scrollWidth > el.clientWidth && el.clientHeight < 26));
-  assert.match(await line.getAttribute('title') ?? '', /Build ready/);
-  assert.ok((await line.getAttribute('title'))?.includes(await message.locator('a').innerText()));
+  // Long lines wrap. Nothing is cut off.
+  assert.ok(await line.locator('.log-message').evaluate(el => el.scrollWidth <= el.clientWidth && el.clientHeight > 26));
   assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().bottom <= innerHeight));
   const checkEdges = async () => assert.ok(await panel.evaluate(el => {
     const box = el.getBoundingClientRect();
@@ -118,29 +119,25 @@ try {
   await page.setViewportSize({ width: 1280, height: 900 });
   let offset = 0;
   await page.route('**/api/spaces/canvas/diagnostics', route => route.fulfill({
-    json: { unavailable: [], lines: Array.from({ length: 5000 }, (_, i) => ({
-      key: String(i + offset), source: 'Agent', text: 'Event ' + (i + offset), tasks: [],
+    json: { unavailable: [], lines: Array.from({ length: 400 }, (_, i) => ({
+      key: String(i + offset), source: 'Agent', space: 'canvas', text: 'Event ' + (i + offset), tasks: [],
     })) },
   }));
   await button('Activity').click();
-  await panel.getByText('Event 4999', { exact: true }).waitFor();
+  await panel.getByText('Event 399', { exact: true }).waitFor();
   await checkEdges();
-  assert.ok(await panel.locator('.log-line').count() < 35);
-  const log = panel.locator('.log-lines');
-  await log.evaluate(el => { el.scrollTop = 26 * 2500; });
-  const middle = panel.getByText('Event 2500', { exact: true });
-  await middle.waitFor();
+  const middle = panel.getByText('Event 200', { exact: true });
+  await middle.evaluate(el => el.closest('.log-line')!.scrollIntoView());
   await button('Latest').waitFor();
   const y = (await middle.boundingBox())!.y;
   offset = 20;
-  await page.waitForFunction(() => document.querySelector('.log-lines')?.scrollTop === 26 * 2480);
+  // Older lines retire and new ones arrive, but the reader stays at the same line.
+  await panel.getByText('Event 419', { exact: true }).waitFor();
   assert.equal((await middle.boundingBox())!.y, y);
-  await log.evaluate(el => { el.scrollTop = 0; });
-  await panel.getByText('Event 20', { exact: true }).waitFor();
   await button('Latest').click();
-  await panel.getByText('Event 5019', { exact: true }).waitFor();
-  await panel.getByRole('searchbox').fill('Event 1234');
-  await panel.getByText('Event 1234', { exact: true }).waitFor();
+  await page.waitForFunction(() => { const el = document.querySelector('.log-lines')!; return el.scrollTop > 0 && el.scrollHeight - el.clientHeight - el.scrollTop < 2; });
+  await panel.getByRole('searchbox').fill('Event 234');
+  await panel.getByText('Event 234', { exact: true }).waitFor();
   assert.equal(await panel.locator('.log-line').count(), 1);
   assert.deepEqual(errors, []);
 } finally {

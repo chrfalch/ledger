@@ -15,8 +15,8 @@ import { onAdded } from './addQueue';
 import { onTextSaved, textEdits } from './textEdits';
 import { UnsavedNotice } from './Unsaved';
 import { RemovalFade } from './RemovalFade';
-import { Diagnostics } from './Diagnostics';
 import { Activity } from './Activity';
+import { PlanHistory } from './PlanHistory';
 import { runPlace, runRows } from './runRows';
 import { defaultStates } from '../core/preferences.js';
 import { Canvas, cardState, cardStates, type StateFilter } from './Canvas';
@@ -48,7 +48,7 @@ function App() {
     spaces: [], view: undefined, viewTag: undefined,
   });
   const [workflow, setWorkflow] = useState<{ space: string; id: string }>();
-  const [panel, setPanel] = useState<Panel | { type: 'create-space'; parentSpaceId?: string } | { type: 'space-settings' } | { type: 'add'; kind: Item['kind']; from?: string; start?: string } | { type: 'activity' } | { type: 'machines' } | { type: 'inbox' }>();
+  const [panel, setPanel] = useState<Panel | { type: 'create-space'; parentSpaceId?: string } | { type: 'space-settings' } | { type: 'add'; kind: Item['kind']; from?: string; start?: string } | { type: 'activity' } | { type: 'plan-history' } | { type: 'machines' } | { type: 'inbox' }>();
   const activityButton = useRef<HTMLButtonElement>(null);
   const machinesButton = useRef<HTMLButtonElement>(null);
   const overflowButton = useRef<HTMLButtonElement>(null);
@@ -58,12 +58,11 @@ function App() {
   const [epoch, setEpoch] = useState(0);
   const inbox = useInbox(epoch, inboxOpen);
   const [undo, setUndo] = useState<Undo>();
-  // The task that was opened from the inbox. Closing it returns there, until
-  // the operator goes somewhere else.
-  const fromInbox = useRef<string>(undefined);
-  const inboxTask = useRef<string>(undefined);
-  const [live, setLive] = useState(false);
-  const activityOpen = panel?.type === 'activity';
+  // The task that was opened from the inbox or from Activity. Closing it returns
+  // there, until the operator goes somewhere else.
+  const origin = useRef<{ panel: 'inbox' | 'activity'; task: string }>(undefined);
+  const cameBack = useRef<string>(undefined);
+  const activityOpen = panel?.type === 'activity' || panel?.type === 'plan-history';
   const drawerOpen = activityOpen || machinesOpen || inboxOpen;
   const desktop = useMediaQuery('(min-width: 1100px)');
   const docked = desktop && panel?.type === 'details';
@@ -103,7 +102,7 @@ function App() {
   function selectCard(id: string) {
     if (panel?.type === 'details' && panel.id === id) return;
     if (!canSwitch()) return;
-    fromInbox.current = undefined;
+    origin.current = undefined;
     openTask(id);
   }
 
@@ -116,7 +115,7 @@ function App() {
 
   function visitFromBoard(id: string) {
     if (!canSwitch()) return;
-    fromInbox.current = undefined;
+    origin.current = undefined;
     visit(id);
   }
 
@@ -129,27 +128,28 @@ function App() {
     followLink();
   }
 
-  function showInbox() {
-    inboxTask.current = fromInbox.current;
-    fromInbox.current = undefined;
-    setPanel({ type: 'inbox' });
+  function showOrigin() {
+    const { panel: type, task } = origin.current!;
+    cameBack.current = task;
+    origin.current = undefined;
+    setPanel({ type });
   }
 
   // A link, so that Back returns here as well.
-  function openFromInbox({ space: target, task }: InboxTarget) {
-    fromInbox.current = task;
+  const openFrom = (type: 'inbox' | 'activity') => ({ space: target, task }: InboxTarget) => {
+    origin.current = { panel: type, task };
     location.hash = '#' + target + '?task=' + encodeURIComponent(task);
-  }
+  };
 
   function closePanel() {
-    if (fromInbox.current && panel?.type === 'details') showInbox();
+    if (origin.current && panel?.type === 'details') showOrigin();
     else setPanel(undefined);
   }
 
-  // Any other choice in the top bar leaves the inbox task.
+  // Any other choice in the top bar leaves that task.
   function leave() {
     if (!canSwitch()) return false;
-    fromInbox.current = undefined;
+    origin.current = undefined;
     return true;
   }
 
@@ -215,10 +215,9 @@ function App() {
       if (!keepDetails || !snapshot.view?.entries.some(e => e.item.id === keepDetails)) setPanel(undefined);
       // A new item opens while its images upload or its PR is linked.
       else if (panel?.type === 'add') open(keepDetails, false);
-      const returning = !!route && route !== 'agent' && linked === undefined && !definition && !!fromInbox.current;
-      if (returning) showInbox();
+      const returning = !!route && route !== 'agent' && linked === undefined && !definition && !!origin.current;
+      if (returning) showOrigin();
       if (switching) {
-        setLive(false);
         const value = saved ?? { collapsed: false, states: [...defaultStates] };
         preferences.current = saved === undefined || !nextSpace ? null : { space: nextSpace, value };
         // Extend prior defaults while preserving explicitly narrowed filters.
@@ -492,13 +491,13 @@ function App() {
           busy={busy}
           disabled={disabled}
           gesturing={gesturing}
-          panelOpen={!!panel && !docked}
+          panelOpen={!!panel && !docked && panel.type !== 'activity'}
           modalOpen={modalOpen}
           drawerOpen={drawerOpen}
           machinesOpen={machinesOpen}
-          activityOpen={live || activityOpen}
+          activityOpen={activityOpen}
           inbox={{ count: inbox.feed?.needs.length ?? 0, open: inboxOpen, trigger: inboxButton,
-            toggle: () => { if (leave()) { inboxTask.current = undefined; setPanel(inboxOpen ? undefined : { type: 'inbox' }); } } }}
+            toggle: () => { if (leave()) { cameBack.current = undefined; setPanel(inboxOpen ? undefined : { type: 'inbox' }); } } }}
           machinesButton={machinesButton}
           activityButton={activityButton}
           overflowButton={overflowButton}
@@ -515,7 +514,7 @@ function App() {
           onWorkflow={afterWorkflow}
           onRefresh={() => refresh(space?.id, undefined, detailId)}
           onToggleMachines={() => leave() && setPanel(machinesOpen ? undefined : { type: 'machines' })}
-          onToggleActivity={() => { if (!leave()) return; setPanel(undefined); setLive(!live && !activityOpen); }}
+          onToggleActivity={() => { if (leave()) { cameBack.current = undefined; setPanel(activityOpen ? undefined : { type: 'activity' }); } }}
           onAddItem={(kind, start) => {
             const from = panel?.type === 'details' ? panel.id : undefined;
             if (leave()) setPanel({ type: 'add', kind, from, start });
@@ -525,9 +524,12 @@ function App() {
         <div className="surface" onClick={event => {
           if (drawerOpen && event.target === event.currentTarget) setPanel(undefined);
         }}>
-          {inboxOpen && <Inbox {...inbox} returnTo={inboxTask.current} open={openFromInbox}
+          {inboxOpen && <Inbox {...inbox} returnTo={cameBack.current} open={openFrom('inbox')}
             changed={next => { if (next) setUndo(next); setEpoch(n => n + 1); }}
             close={() => { setPanel(undefined); inboxButton.current?.focus(); }} />}
+          {panel?.type === 'activity' && space && <Activity spaces={spaces} space={space} returning={!!cameBack.current} open={openFrom('activity')}
+            history={() => setPanel({ type: 'plan-history' })}
+            close={() => { setPanel(undefined); (activityButton.current ?? overflowButton.current)?.focus(); }} />}
           {machinesOpen && <Machines close={() => { setPanel(undefined); (machinesButton.current ?? overflowButton.current)?.focus(); }} />}
           <div className="board" ref={board} inert={drawerOpen}>
             <AgentBadge entries={entries} />
@@ -544,7 +546,7 @@ function App() {
               </div>}
           </div>
         </div>
-        {activityOpen && view && viewTag && <Activity showLog={() => { setPanel(undefined); setLive(true); }} key={viewTag} view={view} viewTag={viewTag}
+        {panel?.type === 'plan-history' && view && viewTag && <PlanHistory showLog={() => { cameBack.current = undefined; setPanel({ type: 'activity' }); }} key={viewTag} view={view} viewTag={viewTag}
           close={() => { setPanel(undefined); (activityButton.current ?? overflowButton.current)?.focus(); }}
           refresh={() => refresh(view.space.id)}
           jump={id => {
@@ -552,16 +554,6 @@ function App() {
             jump.current?.(id);
             requestAnimationFrame(() => document.getElementById('card-' + id)?.focus({ preventScroll: true }));
           }} />}
-        {live && space && <Diagnostics key={space.id} space={space.id} entries={entries}
-          close={() => { setLive(false); (activityButton.current ?? overflowButton.current)?.focus(); }}
-          history={() => { if (!canSwitch()) return; setLive(false); setPanel({ type: 'activity' }); }}
-          inspect={id => {
-            if (!entries.some(e => e.item.id === id) || !canSwitch()) return false;
-            open(id, false);
-            rememberTask({ id, space: space.id, title: tasks.get(id)!.item.title });
-            return true;
-          }}
-          covered={!!panel} />}
       </main>
       {panel?.type === 'add' && view && <NewTask spaces={spaces} view={view} kind={panel.kind} start={panel.start} created={created} close={closeNew}
         parent={newParent && { id: newParent.id, title: newParent.title }} />}

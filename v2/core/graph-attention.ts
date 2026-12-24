@@ -14,6 +14,15 @@ function exists(db: DatabaseSync) {
   return !!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='graph_attention'").get();
 }
 
+// What Ledger itself raised, whether seen, resolved or not. A signal without
+// causes or a source only repeats a report.
+export function raised(db: DatabaseSync) {
+  if (!exists(db)) return;
+  const source = supportsIncidents(db) ? 'source' : 'NULL';
+  return `SELECT id, space, task, kind, text, at, ${source} AS source FROM graph_attention
+    WHERE causes IS NOT NULL OR ${source} IS NOT NULL`;
+}
+
 // Every open signal, seen or not. `own` marks a task's own signal, which has no
 // separate source such as an npm incident or a delivery step.
 export function signals(db: DatabaseSync, space?: string) {

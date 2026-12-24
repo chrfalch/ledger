@@ -82,6 +82,7 @@ try {
   assert.equal(await requirements.locator('.pr-reference a').getAttribute('href'), link);
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'Activity', exact: true }).click();
+  await page.getByRole('button', { name: 'Raw log' }).click();
   const line = page.locator('.log-line').filter({ hasText: reason }).first();
   assert.equal(await line.locator('.pr-reference a').getAttribute('href'), link);
   assert.deepEqual(errors, []);

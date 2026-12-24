@@ -372,7 +372,7 @@ dialog.details-sheet {
   box-shadow: none;
 }
 .app[data-docked] { --pane-width: clamp(440px, 38vw, 640px); }
-.app[data-docked] main > :is(.surface, .diagnostics) {
+.app[data-docked] main > .surface {
   width: calc(100% - var(--pane-width));
 }
 .app[data-docked] .surface { isolation: isolate; }
@@ -506,9 +506,9 @@ dialog.details-sheet::backdrop { background: transparent; }
 .drawer header { justify-content: space-between; padding: 14px 20px; }
 .drawer header p { font-size: 12px; margin-top: 2px; }
 .drawer-body { overflow: auto; overscroll-behavior: contain; padding: 8px 10px 18px; }
-.activity ol { list-style: none; padding: 0; margin: 0; }
-.activity li { position: relative; }
-.activity li:not(:last-child)::before {
+.plan-history ol { list-style: none; padding: 0; margin: 0; }
+.plan-history li { position: relative; }
+.plan-history li:not(:last-child)::before {
   content: '';
   position: absolute;
   top: 43px;
@@ -517,7 +517,7 @@ dialog.details-sheet::backdrop { background: transparent; }
   border-left: 1px solid var(--border);
   pointer-events: none;
 }
-.activity li button {
+.plan-history li button {
   display: grid;
   grid-template-columns: 30px minmax(0, 1fr) auto;
   gap: 12px;
@@ -535,7 +535,7 @@ dialog.details-sheet::backdrop { background: transparent; }
   border-radius: 50%;
   background: color-mix(in srgb, var(--kind) 10%, var(--surface));
 }
-.activity li button > svg { color: var(--muted); }
+.plan-history li button > svg { color: var(--muted); }
 .activity-copy { display: grid; gap: 3px; font-weight: 400; }
 .activity-copy strong { color: var(--text); font-size: 14px; font-weight: 620; }
 .activity-detail { color: var(--text); padding-left: 9px; border-left: 2px solid var(--dots); }
