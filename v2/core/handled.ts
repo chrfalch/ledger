@@ -28,17 +28,3 @@ export function readHandled(db: DatabaseSync): Handled {
       AND e.outcome IS NOT 'legacy' GROUP BY 1,2,3,4`).all() as Decision[] : [];
   return { reports, decisions };
 }
-
-// Logins are matched in memory while reading GitHub and never reach the journal.
-export function ownLogins(db: DatabaseSync): Set<string> {
-  const own = new Set<string>();
-  const tables = db.prepare("SELECT name FROM sqlite_schema WHERE name IN ('events','removed_spaces')")
-    .all().map(row => row.name);
-  if (!tables.includes('events')) return own;
-  const removed = tables.includes('removed_spaces') ? 'AND e.space NOT IN (SELECT id FROM removed_spaces)' : '';
-  for (const { list } of db.prepare(`SELECT json_extract(e.result,'$.logins.own') AS list FROM events e
-    WHERE e.item IS NULL AND e.space IS NOT NULL ${removed} AND e.revision=
-      (SELECT MAX(revision) FROM events WHERE space=e.space AND item IS NULL)`).all())
-    for (const login of list ? JSON.parse(String(list)) as string[] : []) own.add(login);
-  return own;
-}

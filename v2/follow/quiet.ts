@@ -46,7 +46,7 @@ type Entry = { cursor: number; at: number; head?: string; ended: boolean; rerun:
 
 type Checks = { checks: string; failed?: Failed; required?: string[] };
 const running = (c: Checks) => ['PENDING', 'EXPECTED'].includes(c.checks);
-const settled = (c: Checks) => ['SUCCESS', 'FAILURE', 'ERROR', 'CANCELLED'].includes(c.checks);
+const settled = (c: Checks) => ['SUCCESS', 'FAILURE', 'ERROR', 'CANCELLED', 'ACTION_REQUIRED'].includes(c.checks);
 
 // Undefined unless every failing job is named. At most ten names are stored.
 function failedJobs({ failed }: Checks) {

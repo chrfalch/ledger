@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 import { parseReference } from './reference.js';
 import { reviewStates, type ReviewState, type Observation, type Ref } from './store.js';
-import { authorFields, checkFields, labelFields, labelledMerged, latestFeedback, loginOf, readDecisions, readChecks, readFeedback, reviewerFields } from './evidence.js';
+import { authorFields, checkFields, labelFields, labelledMerged, latestFeedback, loginOf, readDecisions, readCommitChecks, readFeedback, reviewerFields } from './evidence.js';
 
 // Query status metadata without bodies. Inline comments belong to review
 // threads and are not part of the PR's top-level issue comments connection.
@@ -124,7 +124,7 @@ export async function readGitHub(ref: ReturnType<typeof parseReference>, run: Ru
     commits[0]?.commit?.oid === head);
   const rollup = commits[0].commit.statusCheckRollup;
   if (rollup !== null) token(rollup?.state);
-  const checks = rollup === null ? { checks: 'unknown' } : readChecks(rollup);
+  const checks = readCommitChecks(commits[0].commit);
   requireData(pr.isDraft === undefined || typeof pr.isDraft === 'boolean');
   requireData(pr.merged === undefined || pr.merged === (pr.state === 'MERGED'));
   requireData(pr.title === undefined || typeof pr.title === 'string');

@@ -1,0 +1,92 @@
+import { isInternal, type PlanningStore, type Space } from '../core/planning.js';
+import type { Reason } from '../core/inbox.js';
+import type { Observation } from '../follow/store.js';
+import { coverage, reviewPatience } from '../follow/triage.js';
+import { observedPrs } from '../server/pr-inbox.js';
+import type { Decision } from './journal.js';
+
+export type Group = 'ready' | 'author' | 'wrong';
+export type Fact = { id: string; group: Group; why: string; at: number };
+export type PullReason = Reason & { group: Group; number: number; url: string };
+
+/** What the checks of a commit really say. Runs that wait for approval have not run. */
+export function ciState(o: Pick<Observation, 'checks' | 'awaiting' | 'failed'>): string {
+  const waiting = o.awaiting ? `${o.awaiting} CI ${o.awaiting === 1 ? 'run waits' : 'runs wait'} for approval` : '';
+  const jobs = o.failed?.jobs.slice(0, 3).map(job => job.name).join(', ');
+  const said = { SUCCESS: 'CI passed', FAILURE: 'CI failed', ERROR: 'CI failed', CANCELLED: 'CI was cancelled',
+    PENDING: 'CI is running', EXPECTED: 'CI is running', ACTION_REQUIRED: 'CI has not run' }[o.checks] ?? 'CI has not reported';
+  return said + (jobs ? ': ' + jobs : '') + (waiting && ', ' + waiting);
+}
+
+const askGrace = 15 * 60_000;
+
+// Every reason that this PR needs the operator now, most pressing first. Each
+// begins at `at` and ends when the facts below no longer hold.
+// @ref LLP 0014#pull-requests-from-outside
+export function pullFacts(o: Observation, decision: Decision | undefined, asks: boolean, now: number): Fact[] {
+  const t = o.triage;
+  if (o.state !== 'open' || !t) return [];
+  const bot = t.decision, covers = coverage(o), seen = o.headSeen?.at ?? 0;
+  const skipped = decision?.kind === 'skip' ? decision : undefined;
+  const agreed = !!decision && !skipped && decision.head === o.head;
+  const reviewed = t.teamReview?.head === o.head;
+  // A colleague already answered the bot's decision on this commit.
+  const settled = reviewed && t.teamReview!.at > (bot?.at ?? 0);
+  const replied = t.author !== undefined && t.author > Math.max(t.team ?? 0, bot?.at ?? 0) ? t.author : undefined;
+  const ci = ciState(o);
+  const asked = t.asked?.some(r => r.at >= (o.headSeen?.after ?? t.committed ?? 0));
+  const facts: (Fact | false | undefined)[] = [
+    bot?.value === 'changes' && covers === 'current' && !settled && !replied &&
+      { id: 'changes', group: 'wrong', why: 'The review bot asked for changes', at: bot.at },
+    agreed && ['FAILURE', 'ERROR'].includes(o.checks) &&
+      { id: 'ci', group: 'wrong', at: seen, why: ci + (bot && bot.value !== 'changes' && covers === 'current' ? '. The review bot says it is ready' : '') },
+    bot && covers === 'unknown' && !settled && !t.unread &&
+      { id: 'unproven', group: 'wrong', why: 'The review bot decided, but not provably on the latest commit. Check it on the PR', at: bot.at },
+    bot && bot.value !== 'changes' && covers === 'current' && !settled && !t.unread &&
+      { id: 'ready', group: 'ready', why: 'The review bot says it is ready for your review' + (bot.value === 'comments' ? ', with comments' : '') + '. ' + ci, at: bot.at },
+    replied !== undefined && (t.team !== undefined || bot) &&
+      { id: 'reply', group: 'author', why: 'The author replied and nobody has answered', at: replied },
+    skipped && t.author !== undefined && t.author > skipped.at &&
+      { id: 'reply', group: 'author', why: 'The author commented after you skipped it', at: t.author },
+    !agreed && skipped && skipped.head !== o.head &&
+      { id: 'pushed', group: 'author', why: 'New commits after you skipped it', at: seen },
+    !agreed && !skipped && !(t.pending && asked) && (covers === 'old' || (t.teamReview && !reviewed)) &&
+      { id: 'pushed', group: 'author', why: 'New commits after ' + (t.teamReview && !reviewed ? 'your review' : 'the bot\'s review'), at: seen },
+    t.pending && t.asked && now - t.asked[0].at > reviewPatience && !((bot?.at ?? 0) > t.asked[0].at) &&
+      { id: 'lost', group: 'wrong', why: 'No result 2 hours after the bot was asked for a review' +
+        (t.asked[0].trusted ? '' : '. The request came from outside your team and may be ignored'), at: t.asked[0].at + reviewPatience },
+    agreed && asks && !t.pending && covers !== 'current' && !reviewed && now - decision.at > askGrace && !asked &&
+      { id: 'unasked', group: 'wrong', why: 'You agreed to a review, but the bot was never asked', at: decision.at },
+  ];
+  return facts.filter((fact): fact is Fact => !!fact)
+    .filter(fact => !o.draft || fact.group === 'author')
+    .filter(fact => !skipped || fact.at > skipped.at);
+}
+
+// Pull requests from outside in repositories with on-call rounds. Other tracked
+// PRs only report changes. One reason for each PR, the first not marked done.
+export function pullReasons(store: PlanningStore, inboxFile: string | undefined, now = Date.now(), only?: string): PullReason[] {
+  const spaces = new Map<string, Space>(store.listSpaces().map(space => [space.id, space]));
+  const found: PullReason[] = [];
+  const read = new Set<string>();
+  for (const { space, repoId } of store.roundLog().repositories()) {
+    const settings = spaces.get(space);
+    if (!settings || (only && only !== space) || read.has(space + ':' + repoId)) continue;
+    read.add(space + ':' + repoId);
+    const links = store.readPrRequirements(space).links.filter(l => !l.removed && l.kind === 'tracking' && l.pr.repoId === repoId);
+    const decisions = store.roundLog().decisions(space, repoId);
+    const tasks = new Map(links.map(link => [link.pr.number, link.taskId]));
+    for (const { repo, number, observation: o } of observedPrs(inboxFile, links)) {
+      const task = tasks.get(number)!;
+      const item = store.get(task);
+      if (!o || !item || (o.author && isInternal(settings, o.author))) continue;
+      const url = 'https://github.com/' + repo + '/pull/' + number;
+      const reasons = pullFacts(o, decisions.get(number), !!settings.logins?.reviewBots?.length, now)
+        .map(({ id, ...fact }) => ({ ...fact, space, task, title: item.title, number, url, key: ['pr', repoId, number, id, fact.at].join(':'),
+          pull: { label: repo + '#' + number, url } }));
+      const open = reasons.find(reason => !store.reasonDone(reason));
+      if (open) found.push(open);
+    }
+  }
+  return found;
+}

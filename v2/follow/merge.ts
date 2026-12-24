@@ -1,6 +1,7 @@
 import { latestFeedback, type Approval, type Failed, type Feedback } from './evidence.js';
 import { parseReference } from './reference.js';
 import type { FollowStore, Followed, Key, Ref } from './store.js';
+import { coverage, type BotDecision } from './triage.js';
 
 // This is an age limit on explicitly pulled evidence. It never schedules a refresh.
 export const mergeFreshnessMs = 15 * 60 * 1000;
@@ -11,6 +12,9 @@ export type PrSnapshot = {
   // The earliest planned read. Budget limits and outages can delay it.
   nextCheckAt?: number;
   // feedbackIncomplete: newer comments may exist that Ledger has not read yet.
+  // awaiting: workflow runs that have not started, because a maintainer has to approve them.
+  // botDecision: `covers` is "unknown" when nothing proves which commit the bot read.
+  awaiting?: number; botDecision?: { value: BotDecision['value']; covers: 'current' | 'old' | 'unknown' };
   failed?: Failed; passed?: number; feedback?: Feedback[]; feedbackIncomplete?: true;
 };
 
@@ -35,7 +39,9 @@ export function prSnapshot(record: Followed | undefined, now = Date.now()): PrSn
     checks: o.checks, reviews: count === undefined ? undefined : count + (count === 1 ? ' review' : ' reviews'),
     ...(o.approvals && { approvals: o.approvals }),
     ...(o.changesRequested && { changesRequested: o.changesRequested }),
-    ...(o.failed && { failed: o.failed }), ...(o.passed !== undefined && { passed: o.passed }), ...(feedback.length && { feedback }),
+    ...(o.failed && { failed: o.failed }), ...(o.passed !== undefined && { passed: o.passed }),
+    ...(o.awaiting && { awaiting: o.awaiting }),
+    ...(o.triage?.decision && { botDecision: { value: o.triage.decision.value, covers: coverage(o)! } }), ...(feedback.length && { feedback }),
     ...((o.commentsDue || !o.feedback?.comments || !o.feedback.reviews) && { feedbackIncomplete: true as const }) };
 }
 

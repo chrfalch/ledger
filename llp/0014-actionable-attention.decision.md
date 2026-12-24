@@ -47,8 +47,10 @@ decision or approval. Ready still applies to every other task.
 
 An observation names who acted and which jobs failed, so an agent can tell a
 bot from a reviewer without calling GitHub. It keeps logins, job names and
-links. Comment text, including excerpts, stays on GitHub. A cancelled run
-is not a failure.
+links. Comment text, including excerpts, stays on GitHub. The one exception
+is read and dropped at once: the text of a comment by a review bot that the
+space names, to store its decision as one word from a fixed list. A cancelled
+run is not a failure. A run that waits for approval is not a pass.
 
 ## Operator inbox
 
@@ -59,8 +61,9 @@ seen never removes an entry. Each task appears once, in the first that fits:
 
 - **Needs you.** The current report has a `needs` line, or is a Review for
   the operator, or a workflow step waits for the operator's decision or
-  approval. Only these count in the number on the button. Failed checks
-  alone never do. Agents often expect them, and only they know.
+  approval, or a [reason](#reasons) holds. Only these count in the number on
+  the button. Failed checks alone never do. Agents often expect them, and only
+  they know.
 - **Ready to start.** The prerequisites cleared and neither the task nor a
   subtask has a newer report. Other planned tasks are not listed.
 - **Stuck.** The current report is Blocked and asks nothing.
@@ -89,6 +92,39 @@ touch later events. The store keeps no undo history.
 that table by position. The inbox reads the latest reports and signals. It
 projects a workflow step only if that step may wait for the operator, and
 it never contacts GitHub.
+
+### Reasons
+
+A reason is a recorded fact that needs the operator although no agent asked.
+Each kind says when it begins, when it ends and what records the operator's
+answer. It begins at a fixed time and is listed while the facts hold. Nothing
+has to be written to start or end it. Its key names one occurrence, so an
+answer never covers a later one. A task with several entries shows the oldest.
+
+Unless a kind says otherwise, the answer is Done, kept in
+`inbox_reasons_done`, and it can be undone.
+
+### Pull requests from outside
+
+These reasons cover open PRs with a tracking link, by an author who is not on
+the space's lists, in a repository with [on-call rounds](0021-on-call-rounds.plan.md).
+Other tracked PRs only report changes. A PR shows its first reason in this order.
+
+| Reason | Begins | Ends |
+|---|---|---|
+| The bot asked for changes | its decision on the current commit | the author replies, a new commit, a colleague reviews this commit |
+| Checks failed | Ledger first sees the commit | other checks result, a new commit |
+| The bot decided, commit unproven | its decision | proof, a new commit, a colleague's review |
+| Ready for the operator | the bot's decision on the current commit | a new commit, a colleague reviews this commit |
+| The author replied | the author's latest comment | a colleague or the bot writes |
+| New commits after a review | Ledger first sees the commit | a review of this commit, a new request to the bot, a new decision in a round |
+| No result from the bot | 2 hours after the request | the bot decides, the request is gone |
+| Agreed, never asked | the decision in the round, shown after 15 minutes | a request, a review of this commit |
+
+Every one also ends when the PR closes and with Done. Failed checks count here
+only after the operator agreed to a review of that commit. After Skip a PR is
+quiet until a later commit, comment or review. A draft shows only what its
+author did.
 
 ## Lifecycle
 

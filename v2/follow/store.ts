@@ -1,6 +1,7 @@
 import { validReviewEvidence, type ReviewEvidence } from './review-gate.js';
 import { validChecksEvidence, type ChecksEvidence } from './checks-gate.js';
 import { newFeedback, validApprovals, validLogins, validCount, validFailed, validLogin, validFeedback, type Approval, type Failed, type FeedbackRead, type Feedback } from './evidence.js';
+import { validTriage, type Triage } from './triage.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { parseReference } from './reference.js';
 
@@ -34,6 +35,11 @@ export type Observation = {
   failed?: Failed;
   // How many checks passed. Never news by itself. Absent in older records.
   passed?: number;
+  // How many workflow runs wait for a maintainer's approval. Absent when unknown.
+  awaiting?: number;
+  triage?: Triage;
+  // When Ledger first read this head, and last read another one.
+  headSeen?: { at: number; after?: number };
   feedback?: FeedbackRead;
   // A longer discussion changed and its separate read is still to come.
   commentsDue?: true;
@@ -78,7 +84,9 @@ function ownActivity(old: Observation, next: Observation, changes: string[]) {
 
 // Earlier versions stored a cancelled run as a failure without naming a job.
 function relabelled(old: Observation, next: Observation) {
-  return old.head === next.head && !old.failed && ['FAILURE', 'ERROR'].includes(old.checks) && next.checks === 'CANCELLED';
+  return old.head === next.head && ((!old.failed && ['FAILURE', 'ERROR'].includes(old.checks) && next.checks === 'CANCELLED') ||
+    // and left out the runs that wait for approval.
+    (old.awaiting === undefined && ['SUCCESS', 'unknown', 'EXPECTED'].includes(old.checks) && next.checks === 'ACTION_REQUIRED'));
 }
 
 // Enrich a pre-upgrade snapshot silently. Only compare draft flags known on both reads.
@@ -214,7 +222,7 @@ export class FollowStore {
           // Name what this event added. The rolling lists stay on the PR itself.
           const added = old && next && changes?.some(key => key === 'comments' || key === 'reviews')
             ? newFeedback(old.feedback, next.feedback, old.at) : [];
-          const observation = next && { ...next, feedback: undefined, commentsDue: undefined, nextCheckAt: undefined };
+          const observation = next && { ...next, feedback: undefined, triage: undefined, headSeen: undefined, commentsDue: undefined, nextCheckAt: undefined };
           this.db.prepare('INSERT INTO github_changes(kind,body) VALUES (?,?)')
             .run(kind, JSON.stringify({ ...record, observation, changes, changedReviews, ...(added.length && { feedback: added }),
               ...(kind === 'observe' && old && next && changes && ownActivity(old, next, changes) && { own: true }),
@@ -297,6 +305,8 @@ export class FollowStore {
       throw Error('Invalid PR metadata');
     if ((input.failed !== undefined && !validFailed(input.failed)) ||
         (input.passed !== undefined && !validCount(input.passed)) ||
+        (input.awaiting !== undefined && !validCount(input.awaiting)) ||
+        (input.triage !== undefined && !validTriage(input.triage)) ||
         (input.feedback !== undefined && !validFeedback(input.feedback)) ||
         (input.nextCheckAt !== undefined && !natural(input.nextCheckAt)))
       throw Error('Invalid PR metadata');
@@ -330,6 +340,10 @@ export class FollowStore {
       if (others) next.others = others;
       if (input.failed) next.failed = input.failed;
       if (input.passed !== undefined) next.passed = input.passed;
+      if (input.awaiting !== undefined) next.awaiting = input.awaiting;
+      const triage = input.triage ?? old?.triage;
+      if (triage) next.triage = triage;
+      if (triage || old?.headSeen) next.headSeen = !old ? { at } : old.head === head ? old.headSeen ?? { at } : { at, after: old.at };
       if (input.feedback) next.feedback = input.feedback;
       if (input.commentsDue) next.commentsDue = true;
       if (input.nextCheckAt !== undefined) next.nextCheckAt = input.nextCheckAt;
