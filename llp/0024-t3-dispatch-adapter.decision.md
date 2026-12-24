@@ -99,8 +99,9 @@ enforcement, which W1a found the thread mode cannot establish.
 
 ### Receipt and availability
 
-The receipt is the thread ID and its link, the reported mode and the
-provider instance label.
+The receipt is the thread ID, the reported mode, and the provider instance
+label as the account label. Its `link` is the thread link. It has no log
+ID.
 
 The adapter is available when all of these hold:
 
@@ -138,6 +139,6 @@ board. Record the T3 version with each result.
 The adapter is offered for a T3 version only after these pass on it:
 
 - the [protocol qualification](0023-dispatched-actions.decision.md#qualification);
-- probes 3 to 7;
+- probes 2 to 7, with probe 1's answer recorded and the lookup set from it;
 - one dispatch to another machine that gives exactly one thread, in the
   right project and worktree, with the requested mode read back.
