@@ -183,3 +183,39 @@ test('a concurrent CLI cannot race the observer and a failed tick retains its re
     assert.equal(limitedRunner(state.budget, persist).available(), false);
   });
 });
+
+test('one tick stores the decision of a trusted bot and none of its text', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'observer-bot-'));
+  const planning = openFixture(dir);
+  planning.apply({ action: 'create-space', spaceId: 'garden', title: 'Garden', operation: 'garden', logins: { reviewBots: ['garden-bot'] } });
+  planning.close();
+  const inbox = join(dir, 'pr-inbox.sqlite');
+  const db = new DatabaseSync(inbox);
+  t.after(() => { db.close(); rmSync(dir, { recursive: true, force: true }); });
+  const store = new FollowStore(db);
+  const ref = { repo: 'team/project', repoId: 'team', number: 1 };
+  store.follow(ref);
+  const oid = 'a'.repeat(40), at = '2026-12-01T00:00:00Z';
+  const bot = { id: 'IC_1', author: { login: 'garden-bot' }, createdAt: at, lastEditedAt: null };
+  const queries: string[] = [];
+  await tick(join(dir, 'planning.sqlite'), inbox, async (args) => {
+    queries.push(args[5]);
+    if (args[5].includes('LedgerDecision')) return reply({ nodes: [{ id: 'IC_1',
+      body: '<!-- garden-reviewer -->\n**Decision:** Request changes\nThe secret paragraph' }] });
+    return reply({ r0: { id: 'team', nameWithOwner: 'team/project', pullRequest: {
+      number: 1, title: 'title', state: 'OPEN', merged: false, isDraft: false, headRefOid: oid, baseRefName: 'main', updatedAt: at,
+      author: { login: 'sprout' }, reviewDecision: null, comments: { totalCount: 1, nodes: [{ ...bot, updatedAt: at }] }, reviewThreads: { totalCount: 0 },
+      gateReviews: { totalCount: 1, pageInfo: { hasNextPage: false }, nodes: [
+        { id: 'PRR_1', author: { login: 'garden-bot' }, state: 'COMMENTED', submittedAt: at, updatedAt: at, commit: { oid } }] },
+      recent: { nodes: [bot] }, asked: { nodes: [] }, reviewRequests: { nodes: [] },
+      commits: { nodes: [{ commit: { oid, committedDate: at, statusCheckRollup: { state: 'SUCCESS' },
+        checkSuites: { totalCount: 1, nodes: [{ conclusion: 'ACTION_REQUIRED', workflowRun: { databaseId: 5 } }] } } }] },
+    } } });
+  });
+  assert.equal(queries.filter((q) => q.includes('body')).length, 1);
+  const { observation } = store.get(ref)!;
+  assert.deepEqual(observation!.triage!.decision, { value: 'changes', at: Date.parse(at), head: oid });
+  assert.deepEqual([observation!.checks, observation!.awaiting], ['ACTION_REQUIRED', 1]);
+  for (const { name } of db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all())
+    assert.doesNotMatch(JSON.stringify(db.prepare('SELECT * FROM ' + name).all()), /secret paragraph|Decision:/);
+});

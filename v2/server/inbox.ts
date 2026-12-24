@@ -5,6 +5,7 @@ import type { Detail } from '../follow/detail.js';
 import { pullFor } from '../follow/reference.js';
 import { changes, clearChanges, restoreChanges, type Receipt, type SeenUndo, type Sources } from './changes.js';
 import { observedPrs } from './pr-inbox.js';
+import { pullReasons } from '../rounds/reasons.js';
 
 export type InboxRow = {
   space: string; task: string; title: string; revision: number; why: string;
@@ -12,8 +13,10 @@ export type InboxRow = {
   by?: string; at?: number;
   // The linked PR that the request is about.
   pull?: { label: string; url: string };
+  // Ledger observed this. Nobody asked.
+  observed?: true;
   // Present when the operator can mark this exact entry as done.
-  done?: Pick<InboxKey, 'kind' | 'key'>;
+  done?: { kind: InboxKey['kind']; key: number | string };
 };
 export type InboxUpdate = { space: string; task: string; title: string; at?: number; lines: { text: string; at?: number; url?: string }[] };
 export type Inbox = {
@@ -26,7 +29,7 @@ export type Inbox = {
 type Group = { at?: number; space?: string; lines: Map<string, InboxUpdate['lines'][number]> };
 
 const checks: Record<string, string> = { SUCCESS: 'Checks passed', FAILURE: 'Checks failed', ERROR: 'Checks failed',
-  CANCELLED: 'Checks cancelled', PENDING: 'Checks running', EXPECTED: 'Checks running' };
+  CANCELLED: 'Checks cancelled', ACTION_REQUIRED: 'Checks wait for approval', PENDING: 'Checks running', EXPECTED: 'Checks running' };
 
 // One short sentence for each thing that changed, keyed so that a later
 // result replaces an earlier one of the same kind.
@@ -75,6 +78,9 @@ function sections(store: PlanningStore, inboxFile?: string) {
     ...reports.filter(r => asksOperator(r.report) && !r.report.operatorDone).map(({ report, ...r }) =>
       row(r, report.needs ?? 'Review: ' + report.review!.check, { by: report.agent,
         at: report.needsSince ?? report.review?.since ?? report.at, done: { kind: 'report', key: report.revision } })),
+    // Each source of reasons adds its own here.
+    ...pullReasons(store, inboxFile).map(({ key, by, at, pull, ...r }) =>
+      row(r, r.why, { ...(by && { by }), at, ...(pull && { pull }), observed: true, done: { kind: 'reason', key } })),
   ]);
   const planned = once(ready.map(r => row(r, r.text.endsWith('skipped') ? 'Everything before it is done or skipped' :
     'Everything before it is done', { at: r.at, done: { kind: 'ready', key: r.id } })));
@@ -86,7 +92,7 @@ function sections(store: PlanningStore, inboxFile?: string) {
 // The same rows for an agent, with links it can give to the operator.
 export function inboxSummary(store: PlanningStore, inboxFile: string | undefined, link: (row: InboxRow) => string) {
   const { needs, ready, stuck } = sections(store, inboxFile);
-  const list = (rows: InboxRow[]) => rows.map(({ done, at, ...row }) => ({ ...row, ...(at && { at: new Date(at).toISOString() }), link: link(row) }));
+  const list = (rows: InboxRow[]) => rows.map(({ done, at, observed, ...row }) => ({ ...row, ...(at && { at: new Date(at).toISOString() }), link: link(row) }));
   return { needs: list(needs), ready: list(ready), stuck: list(stuck) };
 }
 
@@ -146,9 +152,10 @@ export function changeInbox(sources: Sources, input: unknown): { undo?: InboxAct
   const fields = Object.keys(command).length;
   if (command.action === 'done' || command.action === 'undo-done') {
     const { space, task, kind, key } = command;
-    if (![space, task].every(id) || !['report', 'ready'].includes(kind) || !positive(key) ||
+    if (![space, task].every(id) || !(kind === 'reason' ? typeof key === 'string' && /^[\w:-]{1,200}$/.test(key) :
+        ['report', 'ready'].includes(kind) && positive(key)) ||
         fields !== (command.action === 'done' ? 5 : 6)) throw Error('Invalid receipt');
-    const entry = { space, task, kind, key };
+    const entry = { space, task, kind, key } as InboxKey;
     if (command.action === 'done') return { undo: { action: 'undo-done', ...entry, attention: store.markInboxDone(entry) } };
     if (!Array.isArray(command.attention) || !command.attention.every(positive)) throw Error('Invalid receipt');
     store.undoInboxDone(entry, command.attention);

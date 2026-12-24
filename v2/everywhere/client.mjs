@@ -880,7 +880,7 @@ const placement = { itemId: 'ID', revision: 'placement revision' };
 const promotion = { parentId: 'ID', rowId: 'ID', revision: 'row revision' };
 const dependency = { taskId: 'ID', dependsOn: 'ID', revision: 'dependency revision' };
 const space = { spaceId: 'ID', title: 'string', 'repositories?': 'owner/repo[]',
-  'logins?': '{own?: GitHub login[], internal?: GitHub login[]}. own: the operator\'s accounts, whose PR and issue comments and reviews go to history without an unread mark. internal: colleagues. PRs by either are internal to on-call rounds. Omit a list to preserve it, [] to clear.',
+  'logins?': '{own?: GitHub login[], internal?: GitHub login[], reviewBots?: GitHub login[]}. own: the operator\'s accounts, whose PR and issue comments and reviews go to history without an unread mark. internal: colleagues. PRs by either are internal to on-call rounds. reviewBots: bots whose review decisions Ledger reads. The first one is asked for reviews. Omit a list to preserve it, [] to clear.',
   'parentSpaceId?': 'Active space ID or null for top level. Omit on rename to preserve the parent. A space cannot move under itself or a descendant.' };
 const shared = {
   rename: { ...item, title: 'string' },

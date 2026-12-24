@@ -126,11 +126,11 @@ export function Inbox({ feed, failed, returnTo, open, close, changed }: {
           onFocus={event => event.currentTarget.select()} />}
       </div>
       <small className="inbox-meta">{names.get(space) ?? space}{(row.by || row.at) && ' · '}
-        {!phone && (row.by ? row.by + ' ' + verb + ' ' : row.at ? verb + ' ' : '')}{row.at && <Ago at={row.at} />}</small>
+        {!phone && (row.observed ? row.by ? row.by + ' · ' : '' : row.by ? row.by + ' ' + verb + ' ' : row.at ? verb + ' ' : '')}{row.at && <Ago at={row.at} />}</small>
       <div className="inbox-actions">
         {done && <button type="button" className="inbox-done" disabled={!!busy} aria-label={label + ': ' + title}
           title={kind === 'needs' ? 'Mark this request done. Agents can see it.' : 'Remove this from the inbox'}
-          onClick={() => void act(task, { action: 'done', space, task, ...done }, kind === 'needs' ? 'Marked done' : 'Dismissed')}>{label}</button>}
+          onClick={() => void act(task, { action: 'done', space, task, ...done } as InboxAction, kind === 'needs' ? 'Marked done' : 'Dismissed')}>{label}</button>}
         {kind === 'ready' ? <button type="button" className="secondary" aria-label={'Copy for agent: ' + title} onClick={() => void copy(row)}>
           {copied?.task === task && !copied.text ? 'Copied' : phone ? 'Copy' : 'Copy for agent'}</button> :
           row.pull ? <a className={'button ' + (kind === 'needs' ? 'primary' : 'secondary')} href={row.pull.url} target="_blank" rel="noreferrer"

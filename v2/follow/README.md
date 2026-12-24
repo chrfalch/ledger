@@ -29,8 +29,9 @@ review. Reviews are ordered by identifier for stable comparisons. Only their
 states, fingerprints and current-head submission timestamps persist, without raw review IDs or bodies.
 `feedback` keeps the latest ten comments and ten reviews with author, time
 and link, and whether the author is a bot or the operator. A bot is a GitHub
-app, or an account named like `expo-bot`. Text is never requested or stored,
-not even an excerpt. Read it from the link. `feedbackIncomplete` marks a PR
+app, or an account named like `expo-bot`. Text is never stored, not even an
+excerpt. It is requested only for new items by a space's `reviewBots`, to
+find their decision. Read it from the link. `feedbackIncomplete` marks a PR
 whose longer discussion is still waiting for its separate read. A digest of the items by other
 people separates the operator's own activity.
 
@@ -40,13 +41,43 @@ job as a failure. When nothing failed, Ledger reports `CANCELLED`, or
 up to ten names and links, also while other jobs still run. `passed` is the
 number of jobs that succeeded, without skipped or neutral ones. It is absent
 when GitHub gave no complete count, and a new number alone is not a change. A cancelled
-required check still blocks delivery. Relabelling a failure stored before
+required check still blocks delivery.
+A workflow run that waits for a maintainer's approval has not run, and GitHub
+leaves it out of the rollup. `awaiting` counts these runs. `checks` is then
+`ACTION_REQUIRED`, unless something failed or still runs. Relabelling a failure stored before
 this version is not reported as a change.
 Each review change lists the states of added or edited reviews in
 `changedReviews`. An empty list means removals only. Older snapshots lack this
 detail, so the first read after upgrading establishes a baseline without
 reporting every previous review as new. A single approval does not establish
 that the pull request meets its merge requirements.
+
+### The review bot and the author
+
+A space names its review bots in `logins.reviewBots`. The first one is asked
+for reviews. `triage` on an observation holds times, commits and one word:
+
+- `decision` is what the bot decided: `ready`, `comments` (ready, with
+  comments) or `changes`. It comes from a review's state, or from the line
+  `**Decision:** …` in a comment that starts with a hidden marker. Any other
+  text is no decision. `unread` means that the bot wrote something newer.
+- `asked` and `pending` say when the bot was asked, and whether somebody on
+  the operator's `own` or `internal` list did it. GitHub does not show who has
+  write access, so those lists stand in for it.
+- `author`, `team` and `teamReview` say who wrote last and which commit a
+  colleague reviewed.
+
+`coverage()` says whether the decision is about the current commit. A comment
+names none, so it takes the commit of a review sent within ten minutes of it.
+Without one, a decision before the last push is `old`. A decision after a
+request that a listed account made for this commit is `current`, unless an
+earlier review could still have been running. Everything else is `unknown`, and
+`unknown` is never shown as ready. `botDecision` in `reconcile` shows both.
+
+These facts come from the ordinary batch read. New bot items cost one more
+request for the whole batch. They make no change entries of their own.
+[LLP 0014](../../llp/0014-actionable-attention.decision.md#pull-requests-from-outside)
+says when they need the operator.
 
 ## Local PR inbox
 

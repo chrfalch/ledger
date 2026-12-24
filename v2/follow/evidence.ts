@@ -22,7 +22,7 @@ export const reviewerFields = authorFields + ' submittedAt authorAssociation';
 export const checkFields = `statusCheckRollup { state contexts(first:100) {
   checkRunCountsByState { state count } statusContextCountsByState { state count }
   nodes { __typename ... on CheckRun { name conclusion detailsUrl } ... on StatusContext { context state targetUrl } }
-} }`;
+} } checkSuites(first:100) { totalCount nodes { conclusion workflowRun { databaseId } } }`;
 
 const failing = ['FAILURE', 'TIMED_OUT', 'STARTUP_FAILURE', 'ACTION_REQUIRED', 'ERROR'];
 const waiting = ['IN_PROGRESS', 'QUEUED', 'PENDING', 'WAITING', 'EXPECTED'];
@@ -65,14 +65,28 @@ export function readChecks(rollup: unknown): { checks: string; failed?: Failed; 
   return { checks: state, ...known };
 }
 
+// A workflow run that waits for a maintainer's approval has no jobs yet, so the
+// rollup leaves it out and can look green. Those checks have not run.
+export function readCommitChecks(commit: { statusCheckRollup?: unknown; checkSuites?: any }):
+  ReturnType<typeof readChecks> & { awaiting?: number } {
+  const read = commit.statusCheckRollup ? readChecks(commit.statusCheckRollup) : { checks: 'unknown' };
+  const suites = commit.checkSuites;
+  if (!Array.isArray(suites?.nodes)) return read;
+  const awaiting = suites.nodes.filter((suite: any) => suite?.conclusion === 'ACTION_REQUIRED' && suite.workflowRun).length;
+  // An incomplete list proves that some wait, never that none do.
+  if (!awaiting) return { ...read, ...(suites.totalCount === suites.nodes.length && { awaiting }) };
+  return { ...read, ...(['SUCCESS', 'unknown', 'EXPECTED'].includes(read.checks) && { checks: 'ACTION_REQUIRED' }), awaiting };
+}
+
 // Some bots, such as expo-bot, are ordinary user accounts. Recognise those by name.
+export const isBotName = (login: string) => /(^|[-_])bot$|\[bot\]$/i.test(login);
 export function readFeedback(kind: Feedback['kind'], nodes: unknown[], isOwn: (node: unknown) => boolean): Feedback[] {
   return (nodes as { updatedAt?: unknown; state?: unknown; url?: unknown; author?: { __typename?: unknown; login?: unknown } | null }[])
     .flatMap(node => {
       const at = Date.parse(String(node.updatedAt));
       if (!Number.isSafeInteger(at) || at < 0 || (kind === 'review' && node.state === 'PENDING')) return [];
       const author = loginOf(node.author);
-      return [{ kind, at, author, bot: node.author?.__typename === 'Bot' || /(^|[-_])bot$|\[bot\]$/i.test(author ?? ''),
+      return [{ kind, at, author, bot: node.author?.__typename === 'Bot' || isBotName(author ?? ''),
         ...(isOwn(node) && { own: true as const }),
         ...(kind === 'review' && { state: node.state as ReviewState }), ...link(node.url) }];
     });

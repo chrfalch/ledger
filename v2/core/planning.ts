@@ -21,7 +21,7 @@ import * as graph from './graph-attention.js';
 import { automaticReports, prepareCompletions, writeCompletions } from './settlement.js';
 import { needsOperator, parentProgress } from './parent-progress.js';
 import { homes, taskEvents, type Span } from './activity-feed.js';
-import { inboxState, markDone, undoDone, type InboxKey } from './inbox.js';
+import { inboxState, markDone, reasonDone, undoDone, type InboxKey, type Reason } from './inbox.js';
 import { audit, report, recent, type Update } from './progress.js';
 import { requirements } from './requirements.js';
 import { createHash } from 'node:crypto';
@@ -48,7 +48,8 @@ export type InlineRow = {
 export type RowPromotion = { row: InlineRow; child: Item };
 // GitHub accounts. Comments by `own` are history, not news. PRs by either list
 // are internal to this space's rounds. Neither grants access to anything.
-export type SpaceLogins = { own?: string[]; internal?: string[] };
+// The first of `reviewBots` is asked for reviews. A decision counts only from one of them.
+export type SpaceLogins = { own?: string[]; internal?: string[]; reviewBots?: string[] };
 export const isInternal = (space: Pick<Space, 'logins'> | undefined, author: string) =>
   [...(space?.logins?.own ?? []), ...(space?.logins?.internal ?? [])].includes(author.toLowerCase());
 export type Space = { logins?: SpaceLogins; parentSpaceId?: string; repositories?: string[]; id: string; title: string; revision: number };
@@ -253,9 +254,9 @@ function canonical(input: Command): Command {
 
 function parseLogins(input: unknown): SpaceLogins {
   if (!input || typeof input !== 'object' || Array.isArray(input) ||
-      Object.entries(input).some(([key, list]) => !['own', 'internal'].includes(key) || !Array.isArray(list) || list.length > 64 ||
+      Object.entries(input).some(([key, list]) => !['own', 'internal', 'reviewBots'].includes(key) || !Array.isArray(list) || list.length > 64 ||
         list.some(login => typeof login !== 'string' || !/^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,38})$/.test(login))))
-    throw Error('Invalid logins: expected up to 64 GitHub logins in own or internal');
+    throw Error('Invalid logins: expected up to 64 GitHub logins in own, internal or reviewBots');
   return Object.fromEntries(Object.entries(input as Record<string, string[]>)
     .map(([key, list]) => [key, [...new Set(list.map(login => login.toLowerCase()))]]));
 }
@@ -1422,6 +1423,10 @@ export class PlanningStore {
   latestReports(space: string, tasks: string[]) {
     return this.#transaction(() => [...recent(this.#db, space, new Set(tasks), 1)]
       .map(([task, reports]) => ({ task, report: reports[0] })), 'read');
+  }
+
+  reasonDone(reason: Pick<Reason, 'space' | 'task' | 'key'>) {
+    return this.#transaction(() => reasonDone(this.#db, reason), 'read');
   }
 
   markInboxDone(entry: InboxKey) {

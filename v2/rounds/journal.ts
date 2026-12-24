@@ -21,6 +21,8 @@ type Header = {
 export const stableScope = (operator: string, space: string, id: string) =>
   JSON.stringify([operator, space, 'github.com', id]);
 const iso = (at: number) => new Date(at).toISOString();
+/** The operator's latest answer for a PR, and the commit it was about. */
+export type Decision = { kind: string; head: string | null; at: number };
 type Query = { repo: string; pr?: number; issue?: number; roundId?: string; limit?: number; cursor?: string };
 
 // Call mutators from the same planning transaction as the checkpoint and
@@ -99,6 +101,21 @@ export class RoundLog {
         'INSERT INTO round_events(roundId,at,kind,subjectKind,number,taskId,runId,head,outcome) VALUES(?,?,?,?,?,?,?,?,?)',
       )
       .run(...fields);
+  }
+  // Every repository that has had a round, by space.
+  repositories(): { operator: string; space: string; repoId: string; repo: string }[] {
+    if (!this.exists()) return [];
+    return this.db.prepare("SELECT scope, body FROM on_call_rounds WHERE scope LIKE '%:alias'").all().map((row) => {
+      const [operator, space, , repoId] = JSON.parse(String(row.scope).slice(0, -':alias'.length));
+      return { operator, space, repoId, repo: JSON.parse(String(row.body)) };
+    });
+  }
+  decisions(space: string, repoId: string): Map<number, Decision> {
+    if (!this.exists()) return new Map();
+    return new Map(this.db.prepare(`SELECT e.number, e.kind, e.head, e.at FROM round_events e
+      JOIN round_sessions s ON s.roundId=e.roundId WHERE s.repoId=? AND json_extract(s.scope,'$[1]')=? AND e.subjectKind='pr'
+      AND e.kind IN ('workflow','resume','adopt','rereview','skip') ORDER BY e.id`).all(repoId, space)
+      .map(({ number, ...decision }) => [Number(number), decision as Decision]));
   }
   history(scope: string, q: Query) {
     const { limit = 20, pr, issue, roundId, cursor } = q;

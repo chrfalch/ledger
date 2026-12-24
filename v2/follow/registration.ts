@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { noLogins, type Logins } from './triage.js';
 import { readBatch } from './batch.js';
 import { hour, minute } from './budget.js';
 import { readChecksEvidence } from './checks-gate.js';
@@ -49,7 +50,7 @@ export async function acquireBatch(
   store: FollowStore,
   run: (args: string[]) => Promise<string>,
   allowCheck: boolean,
-  own: ReadonlySet<string> = new Set(),
+  logins: Logins = noLogins,
 ) {
   if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='pr_lookups'").get()) return false;
   // Keep a resolved identity for a tracking link that is finished later.
@@ -66,13 +67,13 @@ export async function acquireBatch(
   const refs = rows.map((r) => ({ repo: String(r.repo), number: Number(r.number), repoId: 'unresolved' }));
   const batch = await readBatch(refs, run, (i, id) => {
     refs[i].repoId = id;
-  }, own);
+  }, logins);
   let checked = false;
   for (const [i, ref] of refs.entries()) {
     const hint = batch.items[i];
     let result: Evidence | undefined;
     if (hint) {
-      const { comments, summary, updatedAt, fingerprint, others, feedback, ...fields } = hint;
+      const { comments, summary, updatedAt, fingerprint, others, feedback, unread, ...fields } = hint;
       const old = store.get(ref)?.observation;
       const observation: Observation = {
         ...fields,
@@ -82,6 +83,8 @@ export async function acquireBatch(
         ...((old?.others || others) && { others: mergeOthers(old, others) }),
         feedback: mergeFeedback(old, feedback),
       };
+      // The observer reads the bot's text on its next pass.
+      if (observation.triage && unread) observation.triage.unread = true;
       if (rows[i].checks) {
         if (!allowCheck || checked) continue;
         checked = true;

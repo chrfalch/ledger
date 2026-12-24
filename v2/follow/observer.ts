@@ -11,7 +11,7 @@ import { readChecksEvidence } from './checks-gate.js';
 import { parseReference } from './reference.js';
 import { finishRefresh, pendingRefreshes } from './queue.js';
 import { budgetHour, hour, minute, limitedRunner } from './budget.js';
-import { ownLogins } from '../core/handled.js';
+import { readDecisions, readLogins } from './triage.js';
 import { delay, key, selectDue, targets } from './scope.js';
 
 import { withObserverState } from './observer-state.js';
@@ -28,7 +28,8 @@ export async function tick(planning: string, inbox: string, execute = gh) {
       plan.exec('PRAGMA busy_timeout=2000');
       const runner = limitedRunner(state.budget, persist, execute);
       const store = new FollowStore(db, false);
-      const own = ownLogins(plan);
+      const logins = readLogins(plan);
+      const { own } = logins;
       const all = targets(plan, store.list());
       const manual = new Map(pendingRefreshes(db).map((r) => [key(r), r]));
       const linked = new Set(all.filter((t) => t.linked).map((t) => key(t.record)));
@@ -46,7 +47,7 @@ export async function tick(planning: string, inbox: string, execute = gh) {
       let extra = runner.available() && state.budget.calls.filter((c) => c.detail).length < 30 ? 1 : 0;
       if (runner.available()) {
         try {
-          if (await acquireBatch(db,store,runner.run,!!extra,own)) extra=0;
+          if (await acquireBatch(db,store,runner.run,!!extra,logins)) extra=0;
         } catch { failed=true; }
       }
       for (let start = 0; start < due.length && runner.available(); start += 25) {
@@ -58,7 +59,7 @@ export async function tick(planning: string, inbox: string, execute = gh) {
             group.map((t) => t.record),
             runner.run,
             undefined,
-            own,
+            logins,
           );
         } catch {
           // A global transport failure is not hundreds of independent PR events.
@@ -66,6 +67,9 @@ export async function tick(planning: string, inbox: string, execute = gh) {
           if (state.budget.pause <= Date.now()) state.budget.pause = Date.now() + 10 * minute;
           break;
         }
+        const read = await readDecisions(runner.run, group.map((t, i) => ({
+          old: t.record.observation?.triage, triage: batch.items[i]?.triage, unread: batch.items[i]?.unread })));
+        if (!read) failed = true;
         for (const [i, target] of group.entries()) {
           const r = target.record;
           const id = key(r);
@@ -80,7 +84,7 @@ export async function tick(planning: string, inbox: string, execute = gh) {
             failed = true;
             continue;
           }
-          const { updatedAt, comments, fingerprint, summary, others, feedback, ...fields } = hint;
+          const { updatedAt, comments, fingerprint, summary, others, feedback, unread, ...fields } = hint;
           // Only comments need a full observation. Review and CI metadata come
           // directly from this read. Never re-date prior required-check evidence.
           let next: Observation = {
@@ -122,7 +126,7 @@ export async function tick(planning: string, inbox: string, execute = gh) {
                   (full.ref.repoId !== r.repoId && String(full.databaseId) !== r.repoId)
                 )
                   throw Error();
-                next = full.observation;
+                next = { ...full.observation, triage: full.observation.head === hint.head ? hint.triage : undefined };
                 slot.detailed = next.at;
                 delete slot.detailDue;
               } catch {

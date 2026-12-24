@@ -127,6 +127,7 @@ export function pullSaid(d: Detail, past: CheckPast = {}): Said[] {
     return said;
   }
   const result = d.checks === 'SUCCESS' ? 'Checks passed' : failing(d.checks) ? 'Checks failed' : d.checks === 'CANCELLED' ? 'Checks were cancelled' :
+    d.checks === 'ACTION_REQUIRED' ? 'Checks wait for approval' :
     running(d.checks) ? 'Checks started' : undefined;
   const jobs = d.failed && list(d.failed.jobs.map(job => job.name), d.failed.count - d.failed.jobs.length);
   if (!d.changes) {

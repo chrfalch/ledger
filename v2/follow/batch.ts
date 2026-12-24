@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
-import { authorFields, checkFields, labelFields, labelledMerged, loginOf, readChecks, readDecisions, reviewerFields, type Approval, type Failed, type FeedbackRead } from './evidence.js';
+import { authorFields, checkFields, labelFields, labelledMerged, loginOf, readCommitChecks, readDecisions, reviewerFields, type Approval, type Failed, type FeedbackRead } from './evidence.js';
 import { commentSummary, gh, reviewSummary } from './github.js';
 import { parseReference } from './reference.js';
 import { parseReviewEvidence, reviewFields, type ReviewEvidence } from './review-gate.js';
 import type { Ref, Observation } from './store.js';
+import { noLogins, readTriage, triageFields, type Logins, type Triage, type Unread } from './triage.js';
 
 // A change detector, never a replacement for required-check evidence.
 export type Hint = {
@@ -21,6 +22,9 @@ export type Hint = {
   checks: string;
   failed?: Failed;
   passed?: number;
+  awaiting?: number;
+  triage?: Triage;
+  unread?: Unread;
   comments?: string;
   updatedAt: string;
   fingerprint: string;
@@ -36,7 +40,8 @@ const fields = (i: number) => `
   pullRequest(number: $number${i}) {
     number state isDraft headRefOid baseRefName merged title author { login } updatedAt ${labelFields}
     ${reviewFields.replace('submittedAt', `updatedAt ${reviewerFields}`)}
-    commits(last: 1) { nodes { commit { oid ${checkFields} } } }
+    commits(last: 1) { nodes { commit { oid committedDate ${checkFields} } } }
+    ${triageFields}
     comments(first:10) { totalCount nodes { id updatedAt ${authorFields} } }
     reviewThreads { totalCount }
   }`;
@@ -48,7 +53,8 @@ function time(s: unknown) {
   return typeof s === 'string' && Number.isFinite(Date.parse(s)) ? Date.parse(s) : undefined;
 }
 
-function decode(ref: Ref, data: unknown, at: number, own: ReadonlySet<string>): Hint | null {
+function decode(ref: Ref, data: unknown, at: number, logins: Logins): Hint | null {
+  const { own } = logins;
   const repo = data as {
     id: string;
     databaseId?: number;
@@ -110,7 +116,7 @@ function decode(ref: Ref, data: unknown, at: number, own: ReadonlySet<string>): 
   if (rollup !== null && !['EXPECTED', 'ERROR', 'FAILURE', 'PENDING', 'SUCCESS'].includes(rollup?.state))
     return null;
   const reviewEvidence = parseReviewEvidence(pr, pr.headRefOid);
-  const { checks, failed, passed } = rollup ? readChecks(rollup) : { checks: 'unknown' };
+  const { checks, failed, passed, awaiting } = readCommitChecks(nodes[0].commit);
   const hint = {
     head: pr.headRefOid,
     state: pr.state.toLowerCase() as Hint['state'],
@@ -161,11 +167,12 @@ function decode(ref: Ref, data: unknown, at: number, own: ReadonlySet<string>): 
   // The author and the number of passed checks stay out of the fingerprint.
   // A rename, or one more check that passes, is not a change to the PR.
   return { at, ...hint, author: loginOf(pr.author),
-    ...(pr.gateReviews.totalCount <= 100 && readDecisions(pr.gateReviews.nodes)), ...(failed && { failed }), ...(passed !== undefined && { passed }), comments, fingerprint, summary, others, feedback, ...(reviewEvidence && { reviewEvidence }) };
+    ...(pr.gateReviews.totalCount <= 100 && readDecisions(pr.gateReviews.nodes)), ...(failed && { failed }), ...(passed !== undefined && { passed }),
+    ...(awaiting !== undefined && { awaiting }), ...readTriage(pr, pr.gateReviews, logins), comments, fingerprint, summary, others, feedback, ...(reviewEvidence && { reviewEvidence }) };
 }
 
 export async function readBatch(refs: Ref[], run = gh, discover?: (i:number, repoId:string)=>void,
-  own: ReadonlySet<string> = new Set()): Promise<Batch> {
+  logins: Logins = noLogins): Promise<Batch> {
   if (refs.length > 25) throw Error('At most 25 PRs per GitHub batch');
   const items: Batch['items'] = refs.map(() => null);
   const variables: string[] = [],
@@ -236,7 +243,7 @@ export async function readBatch(refs: Ref[], run = gh, discover?: (i:number, rep
     const repo = result.data[alias];
     if (discover && !(count(repo?.databaseId) && repo.databaseId > 0)) continue;
     const repoId = discover ? String(repo.databaseId) : refs[i].repoId;
-    items[i] = decode({...refs[i],repoId},repo,at,own);
+    items[i] = decode({...refs[i],repoId},repo,at,logins);
     if (items[i]) discover?.(i,repoId);
   }
   const rate = result.data.rateLimit;

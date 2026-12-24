@@ -5,8 +5,14 @@ import { hasTable, recent, type Update } from './progress.js';
 
 export { asksOperator };
 
-// What an operator marks as done: one exact report, or one ready signal.
-export type InboxKey = { space: string; task: string; kind: 'report' | 'ready'; key: number };
+// What an operator marks as done: one exact report, one ready signal or one reason.
+export type InboxKey = { space: string; task: string } & ({ kind: 'report' | 'ready'; key: number } | { kind: 'reason'; key: string });
+// Something Ledger observed that needs the operator, without a report that asks.
+// It begins at `at` and is listed while its source still returns it. "key" names
+// this one occurrence, so Done never covers a later one. The source records the
+// answer itself when Done is not enough.
+// @ref LLP 0014#operator-inbox
+export type Reason = Task & { key: string; why: string; at: number; by?: string; pull?: { label: string; url: string } };
 type Task = { space: string; task: string; title: string };
 export type InboxReport = Task & { report: Update };
 export type InboxReady = Task & { id: number; at: number; text: string };
@@ -54,9 +60,20 @@ export function inboxState(db: DatabaseSync, spaces: string[]) {
   return { reports, ready, signals: own.filter(s => !s.seen).map(({ id, space, task }) => ({ id, space, task })) };
 }
 
+export function reasonDone(db: DatabaseSync, { space, task, key }: Pick<Reason, 'space' | 'task' | 'key'>) {
+  return hasTable(db, 'inbox_reasons_done') &&
+    !!db.prepare('SELECT 1 FROM inbox_reasons_done WHERE space=? AND task=? AND key=?').get(space, task, key);
+}
+
 export function markDone(db: DatabaseSync, { space, task, kind, key }: InboxKey) {
   const placed = db.prepare('SELECT 1 FROM placements WHERE spaceId=? AND itemId=? AND removed=0').get(space, task);
   if (!placed) throw Error('Inbox entry changed');
+  if (kind === 'reason') {
+    db.exec(`CREATE TABLE IF NOT EXISTS inbox_reasons_done (
+      space TEXT NOT NULL, task TEXT NOT NULL, key TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (space,task,key)) STRICT`);
+    db.prepare('INSERT OR IGNORE INTO inbox_reasons_done VALUES (?,?,?,?)').run(space, task, key, Date.now());
+    return [];
+  }
   const { reports, ready, signals } = inboxState(db, [space]);
   const current = kind === 'report'
     ? reports.some(r => r.task === task && r.report.revision === key && asksOperator(r.report))
@@ -74,7 +91,9 @@ export function markDone(db: DatabaseSync, { space, task, kind, key }: InboxKey)
 }
 
 export function undoDone(db: DatabaseSync, { space, task, kind, key }: InboxKey, attention: number[]) {
-  if (hasTable(db, 'inbox_done'))
+  if (kind === 'reason') {
+    if (hasTable(db, 'inbox_reasons_done')) db.prepare('DELETE FROM inbox_reasons_done WHERE space=? AND task=? AND key=?').run(space, task, key);
+  } else if (hasTable(db, 'inbox_done'))
     db.prepare('DELETE FROM inbox_done WHERE space=? AND task=? AND kind=? AND key=?').run(space, task, kind, key);
   graph.restoreAttention(db, space, attention);
 }

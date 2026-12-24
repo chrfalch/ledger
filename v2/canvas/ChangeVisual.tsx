@@ -94,6 +94,7 @@ const checks = new Map<string, Mark>([
   ['FAILURE', ['x-circle', 'Checks failed', 'red']],
   ['ERROR', ['alert', 'Checks error', 'red']],
   ['CANCELLED', ['skip', 'Checks cancelled', 'amber']],
+  ['ACTION_REQUIRED', ['alert', 'Checks need approval', 'amber']],
   ['PENDING', ['clock', 'Checks pending', 'amber']],
   ['EXPECTED', ['issue-draft', 'Checks expected', 'amber']],
 ]);
