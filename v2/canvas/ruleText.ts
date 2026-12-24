@@ -16,7 +16,9 @@ import { nodeId } from './projection.js';
 // A change knows the value it started from, so a newer value is never lost.
 
 type Entry = SpaceView['entries'][number];
-export type RuleContext = { view: SpaceView; entry: Entry; state: (entry: Entry) => string };
+export type RuleContext = { view: SpaceView; entry: Entry; state: (entry: Entry) => string;
+  /** The rules are those of a step in a workflow that is being edited. */
+  plan?: boolean };
 
 type Order = { prerequisites: Target[]; fulfilment?: Fulfilment; missing?: number };
 type Condition = Pick<StepRule, 'when' | 'decider' | 'signal'>;
@@ -204,8 +206,8 @@ export function command({ view, entry }: Pick<RuleContext, 'view' | 'entry'>, ch
 }
 
 // Menus.
-function afterMenu({ view, entry, state }: RuleContext, from?: string): Menu {
-  return { title: 'Start when this is done', empty: 'No other task here can come first.', options: () => {
+function afterMenu({ view, entry, state, plan }: RuleContext, from?: string): Menu {
+  return { title: 'Start when this is done', empty: plan ? 'No other step can come first.' : 'No other task here can come first.', options: () => {
     const visible = visibleTaskIds(view.entries);
     const others = view.entries.filter(({ item }) => item.id !== entry.item.id && visible.has(item.id) && (item.id === from || !entry.dependencyIds?.includes(item.id)));
     const waiting = dependents(view.entries, entry.item.id);
@@ -213,8 +215,8 @@ function afterMenu({ view, entry, state }: RuleContext, from?: string): Menu {
     for (const { item } of others) count.set(item.title, (count.get(item.title) ?? 0) + 1);
     return others.map((other): Option => {
       const { id, title } = other.item;
-      return { key: id, label: title, icon: 'task', hint: (count.get(title)! > 1 ? id + ' · ' : '') + state(other), selected: id === from,
-        change: { type: 'after', from, to: id }, ...(waiting.has(id) && { blocked: 'Not possible. The two tasks would wait for each other.' }) };
+      return { key: id, label: title, icon: 'task', hint: (count.get(title)! > 1 && !plan ? id + ' · ' : '') + state(other), selected: id === from,
+        change: { type: 'after', from, to: id }, ...(waiting.has(id) && { blocked: `Not possible. The two ${plan ? 'steps' : 'tasks'} would wait for each other.` }) };
     });
   } };
 }
@@ -346,7 +348,7 @@ export function rules(context: RuleContext, local: string[] = []): Rule[] {
   const { view, entry } = context;
   const { step, requirements: labels } = entry.item;
   const found: Rule[] = (entry.dependencyIds ?? []).map(id => ({ key: 'after-' + id, remove: { type: 'after', from: id },
-    sentence: ['Start when ', { id: 'after-' + id, text: title(view, id), icon: 'task', label: 'Change the task that comes first', open: afterMenu(context, id) }, ' is done.'] }));
+    sentence: ['Start when ', { id: 'after-' + id, text: title(view, id), icon: 'task', label: `Change the ${context.plan ? 'step' : 'task'} that comes first`, open: afterMenu(context, id) }, ' is done.'] }));
   const hidden = unseen(context);
   if (hidden) found.push({ key: 'after-unseen', sentence: [`Start when ${tasks(hidden)} you cannot see here ${hidden === 1 ? 'is' : 'are'} done.`], note: 'Folded or in another space. Change it there.' });
   for (const known of deliveries(context)) {
@@ -354,7 +356,7 @@ export function rules(context: RuleContext, local: string[] = []): Rule[] {
     if (isRule(delivery)) found.push(orderRule(context, known, delivery!));
   }
   const run = entry.workflowRun;
-  const note = run ? 'The rules of a run come from its workflow.' : 'For new runs, once the workflow is saved. It does not hold this task back.';
+  const note = context.plan ? undefined : run ? 'The rules of a run come from its workflow.' : 'For new runs, once the workflow is saved. It does not hold this task back.';
   if (step?.approvalRequired) found.push({ key: 'approval', sentence: ['Ask me before the work starts.'], note, ...(!run && { remove: { type: 'approval', from: true, to: false } }) });
   const condition = conditionOf(step);
   if (condition) found.push({ key: 'condition', note, ...(!run && { remove: { type: 'condition', from: condition } }), sentence: ['Skip this step unless ',
@@ -404,7 +406,8 @@ export function addMenu(context: RuleContext): Menu {
   const { entry } = context;
   const { step } = entry.item;
   return { title: 'Add a rule', options: () => [
-      { key: 'after', label: 'Start when another task is done…', icon: 'clock', open: afterMenu(context) },
+      // A whole workflow has nothing that comes before it.
+      ...(context.plan && !entry.item.parentId ? [] : [{ key: 'after', label: `Start when another ${context.plan ? 'step' : 'task'} is done…`, icon: 'clock', open: afterMenu(context) } satisfies Option]),
       ...deliveries(context).filter(({ target }) => !isRule(stepOf(entry, target as Source))).flatMap((known): Option[] => {
         const source = known.target as Source;
         const from = orderOf(stepOf(entry, source));
@@ -413,7 +416,7 @@ export function addMenu(context: RuleContext): Menu {
           { key: 'who-' + targetId(source), label: 'Who does this: ' + verb(known) + '…', ...shared, open: ownerMenu(source, from) }];
       }),
       ...(entry.workflowRun ? [] : [
-        ...(step?.approvalRequired ? [] : [{ key: 'approval', label: 'Ask me before the work starts', hint: 'For runs of a workflow made from this task.', icon: 'check', change: { type: 'approval', from: false, to: true } } satisfies Option]),
+        ...(step?.approvalRequired ? [] : [{ key: 'approval', label: 'Ask me before the work starts', hint: context.plan ? undefined : 'For runs of a workflow made from this task.', icon: 'check', change: { type: 'approval', from: false, to: true } } satisfies Option]),
         ...(step?.decider ? [] : [
           { key: 'condition', label: 'Skip this step unless something is true…', hint: 'You or an agent decides in each run.', icon: 'branch', open: whenWrite() },
           { key: 'signal', label: 'Skip this step unless a PR or release is ready…', hint: 'Ledger decides in each run.', icon: 'branch', open: { title: 'Skip this step unless', options: () => signalOptions(undefined, '') } },

@@ -1,13 +1,8 @@
 import { createHash } from 'node:crypto';
 import { createTree, type TreeNodeSpec } from '../client/tree.js';
 import type { PlanningStore } from '../core/planning.js';
+import { reusableLink } from './reusable-link.js';
 import type { Blueprint } from './types.js';
-
-export function reusableLink(link: string) {
-  const url = new URL(link);
-  return url.protocol !== 't3-thread:' &&
-    !(url.hostname.toLowerCase() === 'github.com' && /^\/[^/]+\/[^/]+\/pull\/\d+(?:\/|$)/i.test(url.pathname));
-}
 
 function guard(keys: Set<string>, key: string, depth: number) {
   if (depth > 48 || keys.size >= 500) throw Error('Workflow tree too large');

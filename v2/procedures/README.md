@@ -95,6 +95,14 @@ Dismissal hides the current patterns for the steps changed by that draft.
 New evidence can bring a pattern back. Matching edits are compared exactly.
 The summary shows which runs to inspect without quoting their contents.
 
+In the canvas, **Edit workflow** opens a draft of the next version. All steps
+are on the page. Text is edited where it is read, and the rules of a step are
+the same sentences as in a task. Edits are kept in that browser until you
+choose **Save draft**, which keeps them in Ledger, or **Preview changes** and
+then **Publish version**. Runs use the published version until then. If someone
+else saved a draft or a version meanwhile, both are shown and you choose.
+Steps from an included workflow can be read there, but not changed.
+
 For example, given a one-step machine workflow at version 2 with key
 `measure` and no pending draft, preview a clearer instruction like this.
 

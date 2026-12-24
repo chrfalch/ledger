@@ -12,7 +12,7 @@ export function Learning({ spaceId, repositories, close, source, subject, workfl
   const dialog = useRef<HTMLDialogElement>(null);
   const changed = useRef(false);
   const destination = useRef<string>(undefined);
-  const mayClose = () => !dialog.current?.querySelector('[data-workflow-dirty=true]') || window.confirm('Discard workflow edits?');
+  const mayClose = () => !dialog.current?.querySelector('[data-workflow-dirty=true]') || window.confirm('Leave? This browser cannot keep your workflow edits.');
   useEffect(() => {
     dialog.current?.showModal();
   }, []);

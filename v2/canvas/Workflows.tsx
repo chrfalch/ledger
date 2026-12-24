@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { workflowRequest } from './api';
-import { outline, WorkflowDiff, WorkflowEditor } from './WorkflowEditor';
+import { Rejected, workflowRequest } from './api';
+import { keep, recover } from './drafts';
+import { WorkflowDiff, WorkflowEditor } from './WorkflowEditor';
+import { draftOf, draftStanding, onTop, outline, tidy, unchanged } from './workflowText';
 import type { Revision, Proposal, Binding, Catalog, Change, Definition, Field, Preview, Run, RunSummary } from '../procedures/types.js';
 import type { SubjectRef } from '../search/reference.js';
 import { usePages, type InsightPage, type RunPage, type VersionPage } from './history';
@@ -18,6 +20,14 @@ const hints: Record<Field, string> = {
 };
 const confirmLabel = { revise:'Publish version', save: 'Save workflow', copy: 'Make local copy', start: 'Start run', retire: 'Retire workflow' };
 type Props = { spaceId: string; repositories: string[]; subject?: SubjectRef; workflow?: string; source?: {id:string; title:string}; close: (task: string) => void; changed: () => void };
+// What the server says about a plan, for someone who did not write the server.
+const plain: Record<string, string> = {
+  'Invalid workflow plan': 'Ledger cannot use this plan. Look for steps that wait for each other, or text that is very long.',
+  'No workflow changes': 'Nothing is different from the published version yet.',
+};
+const isStale = (error: unknown) => error instanceof Rejected && /^Workflow (draft )?changed/.test(error.message);
+/** Edits that are not in Ledger yet, by workflow. */
+type Edits = Record<string, Revision>;
 type Page = { type: 'rounds'; repo: string; round?: string } | { type: 'subject'; subject: SubjectRef };
 
 function VersionList({space, id}: {space: string; id: string}) {
@@ -37,6 +47,18 @@ function VersionList({space, id}: {space: string; id: string}) {
     </>}
     <Pager list={list} label="versions" />
   </>;
+}
+
+const nameOf = (d: Definition) => d.reviewer ? [d.reviewer.repo, d.reviewer.role, d.reviewer.context].join(' · ') : d.plan.title;
+/** Enough to know which workflow this is, without opening it. */
+function WorkflowRow({ definition: d, unsaved, disabled, open }: { definition: Definition; unsaved: boolean; disabled: boolean; open: () => void }) {
+  const steps = outline(d.plan).size - 1;
+  const goal = d.plan.description?.goal.split('\n')[0] || (d.reviewer ? d.plan.title : '');
+  return <button className="workflow-row" disabled={disabled} onClick={open}>
+    <b>↻ {nameOf(d)}</b>{goal && <span className="workflow-goal-line">{goal}</span>}
+    <span>{[!steps ? 'one task' : steps === 1 ? '1 step' : steps + ' steps', d.fields.length && 'asks for ' + d.fields.map(f => fields[f]).join(', '), d.spaceTitle, 'v' + d.version].filter(Boolean).join(' · ')}</span>
+    {unsaved && <span className="workflow-unsaved">Edits not saved yet</span>}
+  </button>;
 }
 
 function VersionHistory(props: {space: string; id: string}) {
@@ -150,7 +172,13 @@ export function Workflows({ spaceId, repositories, subject, workflow, source, cl
   const [reviewed, setReviewed] = useState(0);
   const [pending, setPending] = useState<{change: Change; preview: Preview}>();
   const [draft, setDraft] = useState<Revision>();
-  const [dirty, setDirty] = useState(false);
+  const [edits, setEdits] = useState<Edits>({});
+  const latestEdits = useRef<Edits>({});
+  // This browser refused to keep them, so closing this page would lose them.
+  const [atRisk, setAtRisk] = useState(false);
+  // Someone else saved a draft or a version meanwhile.
+  const [clash, setClash] = useState<{ definition: Definition; proposal?: Proposal }>();
+  const [query, setQuery] = useState('');
   const [editing, setEditing] = useState(!!source);
   const [required, setRequired] = useState<Field[]>([]);
   const [includes, setIncludes] = useState<string[]>([]);
@@ -170,14 +198,17 @@ export function Workflows({ spaceId, repositories, subject, workflow, source, cl
   const linked = useRef(workflow);
   const local = selected?.spaceId === spaceId;
 
-  async function perform(fn: (signal: AbortSignal) => Promise<void>) {
+  async function perform(fn: (signal: AbortSignal) => Promise<void>, /** The same request can be sent again. */ repeatable = false) {
     controller.current?.abort();
     const {signal} = controller.current = new AbortController();
     setBusy(true);
     setError('');
     setMessage('');
     try { await fn(signal); }
-    catch (e) { if (!signal.aborted) setError(e instanceof Error ? e.message : 'Could not load workflows.'); }
+    catch (e) {
+      const reason = e instanceof Error ? e.message : 'Could not load workflows.';
+      if (!signal.aborted) setError(plain[reason] ?? (!(e instanceof Rejected) && repeatable ? `Not confirmed. ${reason.replace(/\.?$/, '.')} Try again. It will not be done twice.` : reason));
+    }
     finally {
       if (!signal.aborted) {
         setBusy(false);
@@ -185,33 +216,82 @@ export function Workflows({ spaceId, repositories, subject, workflow, source, cl
       }
     }
   }
-  function discard() {
-    if (dirty && !window.confirm('Discard workflow edits?')) return false;
+  function setKept(next: Edits) {
+    latestEdits.current = next;
+    setEdits(next);
+    setAtRisk(!keep('workflow-edits', Object.keys(next).length ? next : undefined));
+  }
+  const forget = (id: string) => { const { [id]: _, ...rest } = latestEdits.current; setKept(rest); };
+  useEffect(() => {
+    // Also what a closed tab left behind.
+    void recover<Edits>('workflow-edits', found => {
+      const { current } = latestEdits;
+      if (Object.keys(found).some(id => id in current)) return false;
+      setKept({ ...found, ...current });
+      return true;
+    });
+  }, []);
+  function leave() {
+    if (atRisk && !window.confirm('Leave? This browser cannot keep your edits.')) return false;
     setDraft(undefined);
-    setDirty(false);
+    setClash(undefined);
     setPending(undefined);
     setError('');
     return true;
   }
-  function begin(d:Definition, proposal?: Proposal) {
-    setDraft({id:d.id, version:d.version, fields:proposal?.fields ?? d.fields, plan:proposal?.plan ?? d.plan,
-      rationale:proposal?.rationale ?? '', evidence:proposal?.evidence, expected:proposal?.digest});
-    setMessage('');
-    body.current?.scrollTo(0,0);
+  /** Opens the edits of this browser, or the draft or version that Ledger has. */
+  function begin(definition: Definition, proposal?: Proposal) {
+    const mine = latestEdits.current[definition.id];
+    const state = mine && draftStanding(mine, definition, proposal);
+    setMessage(state === 'saved' ? 'Your edits are already in the saved draft.' : state === 'published' ? 'Your edits are already published.' : '');
+    if (state === 'conflict') setClash({ definition, proposal });
+    else if (state && state !== 'ready') forget(definition.id);
+    setDraft(state === 'ready' || state === 'conflict' ? mine : draftOf(definition, proposal));
+    body.current?.scrollTo(0, 0);
+    requestAnimationFrame(() => body.current?.querySelector<HTMLElement>('.workflow-editor h3, .field-conflict')?.focus({ preventScroll: true }));
   }
-  function updateDraft(change: ({action:'propose'} & Revision) | {action:'dismiss';id:string;version:number;expected:string}) {
+  function write(next: Revision) {
+    setDraft(next);
+    // Back at the published version there is nothing to keep.
+    if (selected && !next.expected && !next.rationale && !next.evidence && unchanged(next, selected)) forget(next.id);
+    else setKept({ ...latestEdits.current, [next.id]: next });
+  }
+  async function latest(id: string, signal: AbortSignal) {
+    const { versions, proposals } = await workflowRequest<VersionPage>(spaceId, { action: 'versions', id, limit: 1 }, signal);
+    return { definition: versions[0], proposal: proposals?.[0] };
+  }
+  /** Reads first, so that a repeat never saves twice and newer work is never replaced. */
+  function saveDraft(revision: Revision) {
     void perform(async signal => {
-      const {proposals} = await workflowRequest<{proposals:Proposal[]}>(spaceId, change, signal);
+      for (let left = 2; ; left--) {
+        const { definition, proposal } = await latest(revision.id, signal);
+        if (signal.aborted) return;
+        const state = draftStanding(revision, definition, proposal);
+        if (state === 'conflict') { setSelected(definition); return setClash({ definition, proposal }); }
+        let proposals = proposal ? [proposal] : [];
+        try { if (state === 'ready') ({ proposals } = await workflowRequest<{ proposals: Proposal[] }>(spaceId, { action: 'propose', ...revision }, signal)); }
+        catch (e) { if (isStale(e) && left) continue; throw e; }
+        if (signal.aborted) return;
+        forget(revision.id);
+        setSelected(definition);
+        setDraft(undefined);
+        setDrafts(proposals);
+        setReviewed(n => n + 1);
+        return setMessage(state === 'published' ? 'Already published.' : 'Draft saved. Runs still use the published version.');
+      }
+    }, true);
+  }
+  function dismiss({ id, version }: Definition, { digest }: Proposal) {
+    void perform(async signal => {
+      const { proposals } = await workflowRequest<{ proposals: Proposal[] }>(spaceId, { action: 'dismiss', id, version, expected: digest }, signal);
       if (signal.aborted) return;
-      setDirty(false);
-      setDraft(undefined);
       setDrafts(proposals);
       setReviewed(n => n + 1);
-      setMessage(change.action === 'dismiss' ? 'Draft dismissed.' : 'Draft saved. Published workflow unchanged.');
+      setMessage('Draft dismissed. The published version is the same.');
     });
   }
   function load(fromTask = false) {
-    if (!discard()) return;
+    if (!leave()) return;
     setSelected(undefined);
     setPage(undefined);
     setDrafts(undefined);
@@ -268,32 +348,48 @@ export function Workflows({ spaceId, repositories, subject, workflow, source, cl
   }
   function preview(change: Change) {
     void perform(async signal => {
-      const data = await workflowRequest<Preview>(spaceId, change, signal);
-      if (!signal.aborted) setPending({change, preview:data});
+      try {
+        const data = await workflowRequest<Preview>(spaceId, change, signal);
+        if (!signal.aborted) setPending({change, preview:data});
+      } catch (e) { if (change.action !== 'revise' || !isStale(e)) throw e; await clashed(change, signal); }
     });
+  }
+  /** Back to the edits, next to what someone else did. */
+  async function clashed(revision: Revision, signal: AbortSignal) {
+    const now = await latest(revision.id, signal);
+    if (signal.aborted) return;
+    setPending(undefined);
+    setSelected(now.definition);
+    setDrafts(now.proposal ? [now.proposal] : []);
+    setClash(now);
   }
   function submit() {
     if (!pending) return;
     void perform(async signal => {
-      const { definition, run } = await workflowRequest<{definition: Definition; run?:Run}>(spaceId,
-        {...pending.change, confirm:pending.preview.digest}, signal);
+      const { change, preview: { digest } } = pending;
+      let done: { definition: Definition; run?: Run };
+      // The receipt of this digest makes a second try after a lost reply harmless.
+      try { done = await workflowRequest(spaceId, { ...change, confirm: digest }, signal); }
+      catch (e) { if (change.action !== 'revise' || !isStale(e)) throw e; return clashed(change, signal); }
       if (signal.aborted) return;
+      const { definition, run } = done;
+      if (change.action === 'revise') forget(change.id);
       setPending(undefined);
       if (run) {
         close(run.taskId);
         return;
       }
       setDraft(undefined);
-      setDirty(false);
       changed();
       setEditing(false);
       setSelected(undefined);
       setCatalog(undefined);
-      const data = await workflowRequest<Catalog>(spaceId, {action:'catalog'}, signal);
+      // It is saved by now, whatever happens to the list.
+      const data = await workflowRequest<Catalog>(spaceId, {action:'catalog'}, signal).catch(() => { throw new Rejected(definition.plan.title + ' is saved, but the list could not be read now.'); });
       if (signal.aborted) return;
       setCatalog(data);
       setMessage(definition.plan.title + (definition.retired ? ' retired.' : ' saved · v' + definition.version));
-    });
+    }, true);
   }
   const resume = pending?.preview.resume;
   const confirmText = resume ? (resume.machine ? 'Resume run' : 'Resume review') : pending && confirmLabel[pending.change.action];
@@ -304,23 +400,32 @@ export function Workflows({ spaceId, repositories, subject, workflow, source, cl
   };
   const proposal = drafts?.[0];
   const mayEdit = local && selected && !selected.retired && drafts;
+  const words = query.trim().toLowerCase();
+  const found = catalog?.items.filter(d => (nameOf(d) + ' ' + d.plan.title + ' ' + (d.plan.description?.goal ?? '') + ' ' + d.spaceTitle).toLowerCase().includes(words)) ?? [];
   const groups = [
-    {name:'This space', items:catalog?.items.filter(d => !d.retired && d.spaceId === spaceId)},
-    {name:'Inherited', items:catalog?.items.filter(d => !d.retired && d.spaceId !== spaceId)},
-    {name:'Retired', items:catalog?.items.filter(d => d.retired)},
+    {name:'This space', about:'You can edit these here.', items:found.filter(d => !d.retired && d.spaceId === spaceId)},
+    {name:'From spaces above', about:'You can run these here. To change one, make a local copy or open its space.', items:found.filter(d => !d.retired && d.spaceId !== spaceId)},
+    {name:'Retired', about:'Nobody can start these. Their runs stay.', items:found.filter(d => d.retired)},
   ];
   const others = catalog?.items.filter(d => !d.retired && !d.reviewer && d.id !== selected?.id) ?? [];
-  return <div className="workflows workflow-body repeatable" ref={body} tabIndex={-1} data-workflow-dirty={dirty}>
+  return <div className="workflows workflow-body repeatable" ref={body} tabIndex={-1} data-workflow-dirty={atRisk}>
     {message && <p role="status">{message}</p>}
-    {error && <><p role="alert">{error}</p><button className="secondary" onClick={() => load(!!source)}>Reload</button></>}
+    {error && <><p role="alert">{error}</p>{draft || pending ? <p>Your edits are still here.</p> : <button className="secondary" onClick={() => load(!!source)}>Reload</button>}</>}
     {busy && <p role="status">Loading…</p>}
     {(editing || selected || pending || page) && <nav className="workflow-nav" aria-label="Workflow navigation">
       <button className="secondary" disabled={busy} onClick={() => load()}>← All workflows</button>
       {page && (page.type === 'subject' || page.round) && repositories.length > 0 && <button onClick={() =>
         visit({type:'rounds', repo:page.type === 'subject' ? page.subject.repo : page.repo})}>On-call rounds</button>}
-      {draft && !pending && <button disabled={busy} onClick={discard}>Cancel editing</button>}
+      {draft && !pending && <>
+        <button disabled={busy} onClick={leave}>Stop editing</button>
+        {selected && edits[selected.id] && <button className="danger" disabled={busy} onClick={() => {
+          if (!window.confirm('Discard your edits? The saved draft and the published version stay.')) return;
+          forget(selected.id);
+          leave();
+        }}>Discard edits</button>}
+      </>}
       {!page && !draft && !editing && !pending && selected && <>
-        {mayEdit && <button disabled={busy} onClick={() => begin(selected,proposal)}>{proposal ? 'Review draft' : 'Edit workflow'}</button>}
+        {mayEdit && <button disabled={busy} onClick={() => begin(selected,proposal)}>{edits[selected.id] ? 'Continue editing' : proposal ? 'Review draft' : 'Edit workflow'}</button>}
         {!selected.retired && <button onClick={() => jump(setup.current)}>Run setup</button>}
         <button onClick={() => jump(runs.current)}>History</button>
       </>}
@@ -347,15 +452,16 @@ export function Workflows({ spaceId, repositories, subject, workflow, source, cl
         <button disabled={busy} onClick={() => { setPending(undefined); setError(''); }}>Cancel</button>
         <button className="primary" disabled={busy} onClick={submit}>{confirmText}</button>
       </footer>
-    </> : draft && selected ? <>
-      <WorkflowEditor draft={draft} definition={selected} fields={fields} busy={busy}
-        change={d => {setDirty(true); setDraft(d);}} review={save => {
-          const revision = {...draft, rationale:draft.rationale.trim(), evidence:draft.evidence?.map(e => e.trim()).filter(Boolean)};
-          if (save) updateDraft({...revision,action:'propose'});
-          else preview({...revision,action:'revise'});
-        }}/>
-      <WorkflowDiff before={selected} after={draft} />
-    </> : editing && source && catalog ? <section>
+    </> : draft && selected ? clash ? <div className="field-conflict workflow-clash" role="group" aria-label="This workflow was changed somewhere else" tabIndex={-1}>
+      <strong>This workflow was changed somewhere else</strong>
+      <p>{clash.proposal ? 'Another draft was saved.' : clash.definition.version > draft.version ? `Version ${clash.definition.version} was published.` : 'The saved draft is gone.'} Nothing of yours is lost. Choose which one to go on with.</p>
+      <WorkflowDiff title="Theirs (−) and yours (+)" before={{ ...clash.definition, ...draftOf(clash.definition, clash.proposal), fields: clash.proposal?.fields ?? clash.definition.fields }} after={draft} />
+      <div><button className="secondary" disabled={busy} onClick={() => { forget(draft.id); setClash(undefined); setDrafts(clash.proposal ? [clash.proposal] : []); setDraft(draftOf(clash.definition, clash.proposal)); }}>Use theirs</button>
+        <button className="secondary" disabled={busy} onClick={() => { setClash(undefined); setDrafts(clash.proposal ? [clash.proposal] : []); write(onTop(draft, clash.definition, clash.proposal)); }}>Keep mine</button></div>
+    </div> : <WorkflowEditor key={draft.id} draft={draft} definition={selected} repositories={repositories} fields={fields} busy={busy} change={next => { if (!busy) write(next); }}
+      keeping={atRisk ? <b>This browser cannot keep your edits. Save the draft before you leave.</b> : edits[draft.id] ? 'Your edits are kept in this browser. Save the draft to keep them in Ledger.' : proposal ? 'This is the draft that is saved in Ledger.' : 'Nothing is changed yet.'}
+      review={save => { const revision = tidy(draft); if (save) saveDraft(revision); else preview({ ...revision, action: 'revise' }); }} />
+     : editing && source && catalog ? <section>
       <h3>Make repeatable · {source.title}</h3>
       <p>Save the current task and its subtasks. The original stays on the board.</p>
       <label>Destination
@@ -385,10 +491,9 @@ export function Workflows({ spaceId, repositories, subject, workflow, source, cl
       {mayEdit && proposal && <section>
         <h3>Draft for v{selected.version + 1}</h3>
         <p>{proposal.rationale}</p>
-        <small>Review the draft to compare changes before publishing.</small>
+        <small>Runs still use version {selected.version}. Review the draft to change or publish it.</small>
         <button disabled={busy} onClick={() => {
-          if (window.confirm('Dismiss this draft and keep the published workflow?'))
-            updateDraft({action:'dismiss',id:selected.id,version:selected.version,expected:proposal.digest});
+          if (window.confirm('Dismiss this draft and keep the published workflow?')) dismiss(selected, proposal);
         }}>Dismiss draft</button>
       </section>}
       {local && !selected.retired && <Patterns key={'patterns-' + selected.id + ':' + reviewed} space={spaceId} definition={selected} busy={busy} openRun={openRun} />}
@@ -412,12 +517,12 @@ export function Workflows({ spaceId, repositories, subject, workflow, source, cl
         visit({type:'rounds', repo:repositories.includes('expo/expo') ? 'expo/expo' : repositories[0].toLowerCase()})}>
         <b>On-call rounds</b><span>Past rounds, decisions and reviews by PR or issue</span>
       </button>}
-      <p>Use <b>Make repeatable</b> in a task’s ••• menu to save its tree. Each run creates fresh tasks.</p>
-      {groups.map(({name,items}) => items?.length ? <div key={name} className="repeat-group">
-        <h3>{name}</h3>
-        {items.map(d => <button key={d.id} className="workflow-row" disabled={busy} onClick={() => inspect(d)}>
-          <b>↻ {d.reviewer ? [d.reviewer.repo, d.reviewer.role, d.reviewer.context].join(' · ') : d.plan.title}</b><span>{d.spaceTitle} · v{d.version}</span>
-        </button>)}
+      <p>A workflow is a saved plan with steps. Each run makes fresh tasks from it. To save a plan, use <b>Make repeatable</b> in a task’s ••• menu.</p>
+      {(catalog.items.length > 5 || query) && <input type="search" aria-label="Find a workflow" placeholder="Find a workflow…" value={query} onChange={e => setQuery(e.target.value)} />}
+      {!found.length && <p role="status">{words ? 'No workflow matches.' : 'There are no workflows here yet.'}</p>}
+      {groups.map(({name,about,items}) => items.length ? <div key={name} className="repeat-group">
+        <h3>{name}</h3><small>{about}</small>
+        {items.map(d => <WorkflowRow key={d.id} definition={d} unsaved={d.id in edits} disabled={busy} open={() => inspect(d)} />)}
       </div> : null)}
     </>}
   </div>;

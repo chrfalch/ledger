@@ -3,7 +3,8 @@ import { randomUUID } from 'node:crypto';
 import type { PlanningStore } from '../core/planning.js';
 import { validateStep } from '../core/step.js';
 import { fields, validateTemplate } from './bind.js';
-import { instantiate, reusableLink } from './tree.js';
+import { reusableLink } from './reusable-link.js';
+import { instantiate } from './tree.js';
 import type { Blueprint, Definition, Proposal, Revision } from './types.js';
 
 function valid(ok: unknown): asserts ok {
