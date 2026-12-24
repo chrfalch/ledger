@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { SpaceView } from '../core/planning.js';
-import { choices, circular, recognise } from './addInput.js';
+import { validateGraph } from '../graph/validate.js';
+import { choices, dependents, recognise } from './addInput.js';
 
 type Entry = SpaceView['entries'][number];
 const task = (id: string, title: string, more: Partial<Entry> & { parentId?: string } = {}) => {
@@ -103,10 +104,10 @@ test('an order that would never start cannot be chosen', () => {
   assert.deepEqual(keys(find('Dig')), ['!after-b', '!before-b', 'subtask']);
   assert.equal(find('Dig')[1].blocked, 'It already does.');
   const family = [task('a', 'A', { parentId: 'p' }), task('p', 'Parent')];
-  assert.equal(circular(family, 'a', 'p'), true);
-  assert.equal(circular(entries, 'a', 'a'), true);
+  assert.equal(dependents(family, 'a').has('p'), true);
+  assert.equal(dependents(entries, 'a').has('a'), true);
   // A parent outside the space is no reason to refuse anything.
-  assert.equal(circular([task('a', 'A', { parentId: 'gone' }), task('b', 'B')], 'a', 'b'), false);
+  assert.equal(dependents([task('a', 'A', { parentId: 'gone' }), task('b', 'B')], 'a').has('b'), false);
 });
 
 test('an idea only takes links and images', () => {
@@ -116,4 +117,20 @@ test('an idea only takes links and images', () => {
   assert.deepEqual(keys(find('Buy seeds')), ['!idea']);
   assert.deepEqual(keys(find('https://github.com/team/garden/pull/12')), ['link']);
   assert.deepEqual(keys(find('a.png')), ['image']);
+});
+
+test('a task that already waits is found as the server finds it', () => {
+  let seed = 7;
+  const random = (below: number) => (seed = seed * 48271 % 2147483647) % below;
+  for (let round = 0; round < 60; round++) {
+    const tasks = Array.from({ length: 9 }, (_, i) => ({ id: 't' + i, parentId: i && random(3) ? 't' + random(i) : null }));
+    const dependencies: { taskId: string; dependsOn: string }[] = [];
+    const refused = (taskId: string, dependsOn: string) => taskId === dependsOn || validateGraph({ tasks, dependencies: [...dependencies, { taskId, dependsOn }] }).cycles.length > 0;
+    for (let i = 0; i < 8; i++) {
+      const edge = ['t' + random(9), 't' + random(9)] as const;
+      if (!refused(...edge)) dependencies.push({ taskId: edge[0], dependsOn: edge[1] });
+    }
+    const entries = tasks.map(({ id, parentId }) => ({ item: { id, kind: 'task', ...(parentId && { parentId }) }, dependencyIds: dependencies.filter(edge => edge.taskId === id).map(edge => edge.dependsOn) })) as never;
+    for (const { id } of tasks) assert.deepEqual([...dependents(entries, id)], tasks.map(task => task.id).filter(other => refused(id, other)), JSON.stringify({ round, id, tasks, dependencies }));
+  }
 });

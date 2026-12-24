@@ -5,7 +5,6 @@ import type { PrNode } from '../core/pr-graph.js';
 import type { PrCondition } from '../core/pr-requirements.js';
 import { visibleTaskIds } from '../core/visibility.js';
 import { parseReference } from '../follow/reference.js';
-import { validateGraph } from '../graph/validate.js';
 
 type Entry = SpaceView['entries'][number];
 export type Add =
@@ -52,14 +51,22 @@ export function recognise(text: string): Recognised {
   return /^[^/]+\.(?:png|jpe?g|webp|gif|avif|hei[cf]|svg)$/i.test(text) ? { type: 'image' } : { type: 'words' };
 }
 
-/** True when both tasks would wait for each other. The server also sees tasks outside this space. */
-export function circular(entries: Entry[], task: string, after: string) {
-  const ids = new Set(entries.map(entry => entry.item.id));
-  const tasks = entries.filter(({ item }) => item.kind === 'task')
-    .map(({ item }) => ({ id: item.id, parentId: item.parentId && ids.has(item.parentId) ? item.parentId : null }));
-  const dependencies = entries.flatMap(entry => (entry.dependencyIds ?? []).map(dependsOn => ({ taskId: entry.item.id, dependsOn })));
-  return task === after || validateGraph({ tasks, dependencies: [...dependencies, { taskId: task, dependsOn: after }] })
-    .cycles.some(cycle => cycle.taskIds.includes(task));
+/** The tasks that cannot come before this one, because they already wait for it. The server also sees other spaces. */
+export function dependents(entries: Entry[], task: string) {
+  const waits = new Map<string, string[]>();
+  const add = (waiter: string, on: string) => { waits.get(on)?.push(waiter) ?? waits.set(on, [waiter]); };
+  for (const { item: { id, parentId }, dependencyIds } of entries) {
+    add('done ' + id, 'start ' + id);
+    for (const other of dependencyIds ?? []) add('start ' + id, 'done ' + other);
+    // A subtask starts after its parent can start, and the parent is done after it.
+    if (parentId) {
+      add('start ' + id, 'start ' + parentId);
+      add('done ' + parentId, 'done ' + id);
+    }
+  }
+  const found = new Set(['start ' + task]);
+  for (const on of found) waits.get(on)?.forEach(waiter => found.add(waiter));
+  return new Set(entries.map(entry => entry.item.id).filter(id => found.has('done ' + id)));
 }
 
 export type AddContext = {
@@ -146,7 +153,7 @@ export function choices(input: string, context: AddContext): Choice[] {
     const state = (twice(title) ? id + ' · ' : '') + context.state(other);
     const order = (task: Entry, after: Entry): Pick<Choice, 'add' | 'blocked'> => ({ add: { type: 'order', task: task.item.id, after: after.item.id, title },
       ...(task.dependencyIds?.includes(after.item.id) ? { blocked: 'It already does.' } :
-        circular(view.entries, task.item.id, after.item.id) && { blocked: 'Not possible. The two tasks would wait for each other.' }) });
+        dependents(view.entries, task.item.id).has(after.item.id) && { blocked: 'Not possible. The two tasks would wait for each other.' }) });
     return [
       { key: 'after-' + id, icon: 'clock', label: `Start after “${title}”`, hint: state, ...order(entry, other) },
       { key: 'before-' + id, icon: 'unfold', label: listed.length > 1 ? `Start before “${title}”` : 'Start before it', hint: 'That task then waits for this one.', ...order(other, entry) },
