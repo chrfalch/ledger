@@ -6,7 +6,7 @@ import type { FixtureCommand } from '../server/commands.js';
 import { loadPrLinks, requestPrRefresh, Rejected, resolvePr, sendPr, uuid, type PrEdit, type TaskPrLink, type TaskPrLinks } from './api';
 import type { Failed } from '../follow/evidence.js';
 import { CiStatus, Icon as Mark, PrReference } from './ChangeVisual';
-import { Ago } from './LeadBox';
+import { Ago } from './Ago';
 import { PullLink } from './Changes';
 import { ReviewStatus } from './PullRequests';
 import { DescriptionEditor } from './Description';

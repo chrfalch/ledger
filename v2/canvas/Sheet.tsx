@@ -1,6 +1,7 @@
 import { Learning } from './Learning';
 import { TaskNpm } from './TaskNpm';
 import { reviewerNames } from './progress';
+import { Ago } from './Ago';
 import { LeadBox } from './LeadBox';
 import { Order, Subtasks } from './Relations';
 import { Rules, RulesSummary } from './Rules';
@@ -38,12 +39,11 @@ function ReviewHandoff({ entry }: { entry: Entry }) {
   const latest = entry.updates?.[0];
   if (latest?.stage !== 'Review') return null;
   const { review } = latest;
-  const date = new Date(review?.since ?? latest.at);
   return <section className="review-handoff" aria-label="Review details">
     <dl>
       <dt>Reviewer</dt><dd>{review ? reviewerNames[review.reviewer] : 'Not recorded'}</dd>
       <dt>{review ? 'In review since' : 'Last report'}</dt>
-      <dd><time dateTime={date.toISOString()}>{date.toLocaleString()}</time></dd>
+      <dd><Ago at={review?.since ?? latest.at} /></dd>
       {review ? <>
         <dt>Check</dt><dd>{review.check}</dd>
         <dt>Evidence</dt><dd>{review.evidence}</dd>

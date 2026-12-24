@@ -94,8 +94,8 @@ try {
   await needs.getByText('Mark #412 ready and pick a reviewer').waitFor();
   assert.deepEqual(await panel.locator('.inbox-title').allTextContents(), ['Add a rain widget to the Home Screen',
     'Install a signed build on a real phone', 'Choose the new app icon', 'Add dark mode to every page', 'Update the map library']);
-  assert.match(await needs.locator('li').first().innerText(), /Weather app · Claude asked 11 hours ago/);
-  assert.ok(await needs.locator('time').first().getAttribute('title'));
+  assert.match(await needs.locator('li').first().innerText(), /Weather app · Claude asked 11 h ago/);
+  assert.ok(await needs.locator('.ago').first().getAttribute('title'));
   assert.equal(await needs.getByRole('link', { name: /^Open PR/ }).getAttribute('href'), 'https://github.com/demo/weather/pull/412');
   assert.equal(await needs.getByRole('button', { name: /^Open task/ }).count(), 2);
   assert.ok(await section(/^Ready to start/).getByRole('button', { name: /^Copy for agent/ }).isVisible());

@@ -16,12 +16,12 @@ const pr = (number: number) => 'https://github.com/team/garden/pull/' + number;
 
 /** The state, the bold line, the sentence and the one button of each task. */
 const states: Record<string, [string, string, RegExp, string?]> = {
-  needs: ['needs', 'Needs you', /^Choose one of the three sets of colours in PR #11\. Claude asked .+ ago\.$/, 'Open PR'],
+  needs: ['needs', 'Needs you', /^Choose one of the three sets of colours in PR #11\. Claude asked (just now|.+ ago)\.$/, 'Open PR'],
   review: ['pr-review', 'Waiting for a review on GitHub', /^A check failed\. Merging #12 finishes this task\.$/, 'Open PR'],
-  blocked: ['blocked', 'Blocked', /^The sensor maker has not sent the protocol description yet\. Claude reported it .+ ago\.$/],
+  blocked: ['blocked', 'Blocked', /^The sensor maker has not sent the protocol description yet\. Claude reported it (just now|.+ ago)\.$/],
   waits: ['task', 'Waiting for another task', /^This task can start when “Draw the watering plan” is done\. That task is being worked on\.$/, 'Open task'],
-  design: ['working', 'Claude is working on it', /^Nothing for you to do\. Started .+ ago\.$/],
-  done: ['done', 'Done', /Claude reported it .+ ago\.$/],
+  design: ['working', 'Claude is working on it', /^Nothing for you to do\. Started (just now|.+ ago)\.$/],
+  done: ['done', 'Done', /Claude reported it (just now|.+ ago)\.$/],
   stale: ['pr-unknown', 'Not known how #13 stands now', /^Ledger last checked it 3 h ago, when it was open\. This task waits until it is merged\.$/, 'Open PR'],
   notes: ['folded', 'Being worked on', /^This task is inside “Prepare the spring release”, which is folded\. Unfold that one to see what is next here\.$/],
 };
@@ -75,7 +75,7 @@ try {
   await card.waitFor();
   assert.equal(await card.count(), 1);
   assert.equal(await action.getAttribute('href'), pr(12));
-  for (const text of [/2 checks failed/, /^14 checks passed$/, /^Waiting for review$/, /^Checked .+ ago$/, /^Ready for review$/]) assert.equal(await sheet.getByText(text).count(), 1, String(text));
+  for (const text of [/2 checks failed/, /^14 checks passed$/, /^Waiting for review$/, /^Checked (just now|.+ ago)$/, /^Ready for review$/]) assert.equal(await sheet.getByText(text).count(), 1, String(text));
   const failed = card.getByRole('list', { name: 'Failed checks' }).getByRole('listitem');
   assert.deepEqual(await failed.allInnerTexts(), ['phone screenshots', 'lint']);
   assert.deepEqual(await failed.getByRole('link').evaluateAll(all => all.map(el => [el.getAttribute('href'), el.getAttribute('rel')])),
@@ -109,7 +109,7 @@ try {
   const order = await sheet.evaluate(el => ['.lead-box', '.definition', '#task-pulls', '#task-dependencies', '#open-rules', '#add-anything', '[data-details=activity]', '[data-details=run]', '.task-updated']
     .map(selector => el.querySelector(selector)?.getBoundingClientRect().top ?? selector));
   assert.ok(order.every((top, i) => typeof top === 'number' && (!i || top > (order[i - 1] as number))), order.join());
-  assert.match(await sheet.locator('.task-updated').innerText(), /^Updated .+ ago by Claude$/);
+  assert.match(await sheet.locator('.task-updated').innerText(), /^Updated (just now|.+ ago) by Claude$/);
 
   // The task that comes next is a chip that opens it, and the lead there opens this one again.
   await sheet.getByRole('button', { name: /^Send frost warnings as a notification/ }).click();

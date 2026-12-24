@@ -1,0 +1,34 @@
+button.ago {
+  position: relative;
+  display: inline;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  border-radius: 3px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-align: inherit;
+}
+button.ago:hover:enabled, button.ago[aria-expanded=true] { background: none; color: inherit; text-decoration: underline dotted; text-underline-offset: 3px; }
+/* Easy to touch. In a dense list it stays inside its own line. */
+@media (pointer: coarse) {
+  button.ago::after { content: ''; position: absolute; inset: -13px -8px; }
+  :is(.activity, .round-events, .update-entry, .execution) button.ago::after { inset: -2px -8px; }
+}
+/* A button centres its text, so in a grid it stays on the first line. */
+.activity button.ago { align-self: start; line-height: 20px; }
+.ago-exact {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 8px 28px rgb(0 0 0 / 28%);
+  font: 600 12.5px/1.45 system-ui;
+  white-space: nowrap;
+}

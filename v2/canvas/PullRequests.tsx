@@ -1,6 +1,8 @@
 import { Handle, Position, type Node, type NodeProps } from '@xyflow/react';
 import { createPortal } from 'react-dom';
 import { useLayoutEffect, useState, useRef, useId } from 'react';
+import { exactTime } from '../core/evidence-age.js';
+import { AgoText } from './Ago';
 import { IssueReference, issueState } from './IssueReference';
 import { CiStatus, Icon, PrReference } from './ChangeVisual';
 import './pull-requests.css';
@@ -113,7 +115,7 @@ export function PullRequest({ data: { pr, role, measure, compact }, id }: NodePr
   }, [tip]);
   const date = observedAt == null ? undefined : new Date(observedAt);
   const freshness = date ? (fresh ? 'Checked' : cachedMerge || kind === 'npm' ? 'Last check' : 'Stale') : 'Not checked';
-  const checked = date ? freshness + ' · ' + date.toLocaleString() : freshness;
+  const checked = date ? freshness + ' · ' + exactTime(+date) : freshness;
   return <article data-compact={compact || undefined} data-stale={(!fresh && !cachedMerge) || undefined} ref={card} className={`pull-node nodrag nopan ${kind}-node`} aria-label={label}>
     {header}
     {author && !compact && <span className="pull-author" aria-label={'Author ' + author}>@{author}</span>}
@@ -129,7 +131,7 @@ export function PullRequest({ data: { pr, role, measure, compact }, id }: NodePr
       {compact && 'issue' in pr && pr.issue && <span>{issueState(pr.issue)}</span>}
       {!compact && <span className="pull-signals">
         {signals}
-        <span>{date ? freshness + ' · ' + date.toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' }) : freshness}</span>
+        <span>{freshness}{date && <> · <AgoText at={+date} /></>}</span>
       </span>}
     </button>
     {tip && createPortal(<div role="tooltip" className="edge-tip pull-tip" id={tipId} style={{

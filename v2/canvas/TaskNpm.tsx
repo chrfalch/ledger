@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import type { SpaceView } from '../core/planning.js';
+import { Ago } from './Ago';
 import { sendNpm, Rejected, uuid, type NpmEdit } from './api';
 import { Icon } from './icons';
 
@@ -57,7 +58,7 @@ export function TaskNpm({ entry, space, disabled, refresh }: {
           <a href={'https://www.npmjs.com/package/' + name + '/v/' + version} style={{overflowWrap:'anywhere'}}
             target="_blank" rel="noreferrer">{label}</a>
           <small>{kind === 'delivery' ? 'Requires publication' : 'Tracking only'} · {status === 'missing' ? 'Not published' : status}</small>
-          <small>{checkedAt ? 'Checked ' + new Date(checkedAt).toLocaleString() : 'Awaiting registry check'}</small>
+          <small>{checkedAt ? <>Checked <Ago at={checkedAt} /></> : 'Awaiting registry check'}</small>
         </div>
         <button type="button" aria-label={'Refresh '+label} disabled={!!draft || !!retry}
           onClick={()=>void submit({...base,action:'refresh-npm',operation:uuid()})}><Icon name="refresh" /></button>

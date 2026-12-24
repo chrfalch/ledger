@@ -303,7 +303,7 @@ test('refresh-pr queues one bounded read for an active link and reports the last
     /all-spaces planning/);
   const recent = await refresh();
   assert.equal(recent.status, 'cooling-down');
-  assert.equal(recent.lastRead, 'less than a minute ago');
+  assert.equal(recent.lastRead, 'just now');
   assert.ok(Date.parse(recent.retryAt) > Date.now());
   assert.deepEqual(pendingRefreshes(db), []);
 

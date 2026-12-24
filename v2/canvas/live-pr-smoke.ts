@@ -70,7 +70,7 @@ try {
     head:snapshot.head, base:'main', decision:'APPROVED', submittedAt:snapshot.at, approvedAt:snapshot.at } };
   await pulls.getByText('Waiting for merge into main', { exact:true }).waitFor();
   await says('Waiting for #42 to be merged');
-  await pulls.getByText('Checked less than a minute ago', { exact:true }).waitFor();
+  await pulls.getByText('Checked just now', { exact:true }).waitFor();
   snapshot = { ...snapshot, at:Date.now() - 6 * 60_000, reviewEvidence:{ ...snapshot.reviewEvidence!, submittedAt:1, approvedAt:1 } };
   await pulls.getByText('Checked 6 min ago', { exact:true }).waitFor();
   // Its state is on the card and nowhere else.

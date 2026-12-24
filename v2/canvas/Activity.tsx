@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
-import { ago } from '../core/evidence-age.js';
 import type { Space } from '../core/planning.js';
 import type { FeedEvent, FeedPage } from '../server/activity.js';
+import { Ago } from './Ago';
 import { groupActivity, type Entry } from './activityGroups';
 import { loadFeed } from './api';
 import { PrIcon } from './ChangeVisual';
@@ -167,7 +167,7 @@ function Summary({ only, names, returning, open }: Part) {
             }}>{group.title}</button></h4>
             <small>{names.get(group.space) ?? group.space}</small>
           </div>
-          <ul>{group.entries.map(entry => <Line key={entry.key} entry={entry} now={now} />)}</ul>
+          <ul>{group.entries.map(entry => <Line key={entry.key} entry={entry} />)}</ul>
         </article>)}
       </section>)}
       {feed && <div className="activity-older">
@@ -186,14 +186,10 @@ function Linked({ text, links = {} }: { text: string; links?: Record<string, str
     ? <a key={i} href={links[part]} target="_blank" rel="noopener noreferrer">{part}</a> : part)}</>;
 }
 
-function When({ event, now }: { event: FeedEvent; now: number }) {
-  const date = new Date(event.at);
-  // GitHub is read now and then, so this is when Ledger saw it.
-  const exact = (event.pull ? 'Seen ' : '') + date.toLocaleString(undefined, { dateStyle: 'long', timeStyle: 'short' });
-  return <time dateTime={date.toISOString()} title={exact}><span aria-hidden="true">{now - event.at < 60_000 ? 'just now' : ago(event.at, now)}</span><span className="sr-only">{exact}</span></time>;
-}
+// GitHub is read now and then, so this is when Ledger saw it.
+const When = ({ event }: { event: FeedEvent }) => <Ago at={event.at} prefix={event.pull && 'Seen '} />;
 
-function Line({ entry, now }: { entry: Entry; now: number }) {
+function Line({ entry }: { entry: Entry }) {
   const { mark, pull, by, text, detail, links, earlier } = entry;
   return <li data-mark={mark}>
     <span className="activity-mark" aria-hidden="true">{pull && !pull.issue ? <PrIcon {...pull} /> : <Icon name={pull ? 'issue' : 'task'} />}</span>
@@ -202,9 +198,9 @@ function Line({ entry, now }: { entry: Entry; now: number }) {
       {detail && <p className="activity-more"><Linked text={detail} links={links} /></p>}
       {!!earlier.length && <details>
         <summary>{earlier.length} earlier</summary>
-        <ul>{earlier.map(event => <li key={event.key}><span><Linked text={event.detail ?? event.text} links={event.links} /></span><When event={event} now={now} /></li>)}</ul>
+        <ul>{earlier.map(event => <li key={event.key}><span><Linked text={event.detail ?? event.text} links={event.links} /></span><When event={event} /></li>)}</ul>
       </details>}
     </div>
-    <When event={entry} now={now} />
+    <When event={entry} />
   </li>;
 }

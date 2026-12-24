@@ -1,4 +1,6 @@
+import { exactTime } from '../core/evidence-age.js';
 import { useEffect, useState } from 'react';
+import { Ago } from './Ago';
 import type { CoordinatorSnapshot } from '../core/report-owner.js';
 
 export function Coordinator({ space, root }: { space: string; root: string }) {
@@ -15,9 +17,9 @@ export function Coordinator({ space, root }: { space: string; root: string }) {
   if (!state) return null;
   const { owner, generation, observedAt, mandate, workers, deadline, hold, lastStop } = state;
   return <section aria-label="Coordinator snapshot">
-    <p>Coordinator · <b>{owner}</b> · generation {generation} · as of {new Date(observedAt).toLocaleString()}</p>
+    <p>Coordinator · <b>{owner}</b> · generation {generation} · as of <Ago at={observedAt} /></p>
     {mandate && <p>{mandate.used}{mandate.limit !== null && ' of ' + mandate.limit} starts used
-      {deadline !== null && ' · deadline ' + new Date(deadline).toLocaleString()}</p>}
+      {deadline !== null && ' · deadline ' + exactTime(deadline)}</p>}
     <p>Last assessed running · {workers.running} · uncertain · {workers.uncertain} · awaiting verification · {workers.reported}</p>
     {hold && <p>On hold · {hold}</p>}
     {lastStop && <p>Last stop · {lastStop}</p>}

@@ -62,7 +62,7 @@ test('what only the operator can do comes before a block and before what is wait
   report('a', 'Blocked', { needs: 'Say if PR #7 can be dropped' });
   const asked = say('a');
   assert.deepEqual([asked.state, asked.tone, asked.title], ['needs', 'needs', 'Needs you']);
-  assert.match(asked.text, /^Say if PR #7 can be dropped\. Claude asked less than a minute ago\.$/);
+  assert.match(asked.text, /^Say if PR #7 can be dropped\. Claude asked just now\.$/);
   // The one PR that the request names. Opening it is all that the button does.
   assert.deepEqual(asked.action, { label: 'Open PR', url: 'https://github.com/team/garden/pull/7' });
   const answered = say('a', at, entry => { entry.updates![0].operatorDone = at; });

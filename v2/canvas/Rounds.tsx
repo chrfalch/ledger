@@ -1,8 +1,9 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { findSubjects, subjectName, subjectUrl, type SubjectRef } from '../search/reference.js';
 import type { Run, RunSummary } from '../procedures/types.js';
+import { Ago, AgoText } from './Ago';
 import { workflowRequest } from './api';
-import { usePages, when, type Round, type RoundEvent, type RoundPage, type RunPage } from './history';
+import { usePages, type Round, type RoundEvent, type RoundPage, type RunPage } from './history';
 import './rounds.css';
 
 type Open = { task: (id: string) => void; subject: (subject: SubjectRef) => void; round: (repo: string, id: string) => void };
@@ -35,7 +36,7 @@ function RunDetails({ space, run }: { space: string; run: RunSummary }) {
     {run.head && <p>Head <code>{run.head}</code></p>}
     {error ? <p role="alert">{error}</p> : !inputs ? <p role="status">Loading run…</p> :
       Object.entries(inputs).filter(([key]) => key !== 'head' || !run.head).map(([key, value]) => <p key={key}>{key} · {value}</p>)}
-    <p>Started {when(run.startedAt)}</p>
+    <p>Started <Ago at={run.startedAt} /> · last activity <Ago at={run.updatedAt} /></p>
     {report && <p>Latest report · {report}</p>}
     <p>Run <code>{run.runId}</code></p>
   </>;
@@ -51,8 +52,8 @@ export function RunRow({ space, run, openTask, openRound, disabled, children }: 
   return <section className="run-row" data-run={run.runId} data-terminal={run.terminal}>
     <button className="workflow-row" disabled={disabled || removed} onClick={() => openTask(run.taskId)}>
       <b>{run.title}</b>
-      <span>{[run.machine, run.stage + (run.superseded ? ' · Superseded' : ''), run.head?.slice(0, 8), 'v' + run.version, 'last activity ' + when(run.updatedAt)]
-        .filter(Boolean).join(' · ')}</span>
+      <span>{[run.machine, run.stage + (run.superseded ? ' · Superseded' : ''), run.head?.slice(0, 8), 'v' + run.version]
+        .filter(Boolean).join(' · ')} · last activity <AgoText at={Date.parse(run.updatedAt)} /></span>
     </button>
     {run.unverified && <p>Older run. Its repository identity is not verified.</p>}
     {removed && <p>The task is no longer in this space.</p>}
@@ -92,7 +93,7 @@ function Decisions({ space, repo, round, subject, open }: {
     <ol className="round-events">{events.map((event, i) => {
       const { number, taskId, head } = event;
       return <li key={i}>
-        <span><b>{eventName(event)}</b><small>{when(event.at)}{head && <> · <code title={head}>{head.slice(0, 8)}</code></>}</small></span>
+        <span><b>{eventName(event)}</b><small><Ago at={event.at} />{head && <> · <code title={head}>{head.slice(0, 8)}</code></>}</small></span>
         {!!number && !subject && <button aria-label={'History of ' + repo + '#' + number}
           onClick={() => open.subject({ repo, number, ...((event.subjectKind === 'pr' || event.subjectKind === 'issue') && { kind: event.subjectKind }) })}>#{number}</button>}
         {taskId && <button onClick={() => open.task(taskId)}>Open task</button>}
@@ -108,8 +109,8 @@ function RoundRow({ round, expanded = false, ...props }: {
 }) {
   const [open, setOpen] = useState(expanded);
   return <details className="round-row" data-round={round.id} open={open} onToggle={e => setOpen(e.currentTarget.open)}>
-    <summary><b>{round.importedAt && 'Window ended '}{when(round.startedAt ?? round.until)}</b>
-      {round.importedAt && <span>Imported {when(round.importedAt)}</span>}
+    <summary><b>{round.importedAt && 'Window ended '}<Ago at={round.startedAt ?? round.until} /></b>
+      {round.importedAt && <span>Imported <Ago at={round.importedAt} /></span>}
       <span>{statuses[round.status] ?? round.status} · {plural(round.prs, 'PR')} · {plural(round.issues, 'issue')}
         {!!round.handoffs && <strong> · {plural(round.handoffs, 'review handoff')}</strong>}
         {!!round.issueHandoffs && <strong> · {plural(round.issueHandoffs, 'issue handoff')}</strong>}

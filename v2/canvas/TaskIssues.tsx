@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { SpaceView } from '../core/planning.js';
 import type { IssueLink } from '../follow/issues.js';
+import { Ago } from './Ago';
 import { editGithub, loadIssues, Rejected, uuid, type GithubEdit } from './api';
 import { Icon } from './icons';
 import { IssueReference, issueState } from './IssueReference';
@@ -112,7 +113,7 @@ export function TaskIssues({ view, task, disabled, refresh }: Props) {
               <small>
                 {link.observedAt == null
                   ? 'Not checked'
-                  : (link.fresh ? 'Checked ' : 'Stale · ') + new Date(link.observedAt).toLocaleString()}
+                  : <>{link.fresh ? 'Checked ' : 'Stale · '}<Ago at={link.observedAt} /></>}
               </small>
             </div>
             <button
