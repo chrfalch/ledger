@@ -542,7 +542,6 @@ dialog.details-sheet::backdrop { background: transparent; }
 .activity-footer { display: grid; gap: 10px; text-align: center; margin: 8px 10px; }
 @media (max-width: 680px) {
   .drawer { width: 100%; border: 0; box-shadow: none; }
-  .drawer-body { padding-bottom: max(18px, env(safe-area-inset-bottom)); }
 }
 /* React Flow disables pointer events on non-draggable, non-connectable nodes. */
 .react-flow__node .card { pointer-events: auto; }

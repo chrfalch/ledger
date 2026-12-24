@@ -100,9 +100,7 @@ async function start(options: Parameters<typeof browser.newContext>[0], open = t
   return page;
 }
 async function openActivity(page: Page) {
-  const toggle = page.getByRole('button', { name: 'Activity', exact: true });
-  if (!await toggle.isVisible()) await page.getByRole('button', { name: 'More options' }).click();
-  await toggle.click();
+  await page.getByRole('button', { name: 'Activity', exact: true }).click();
   await parts(page).panel.waitFor();
 }
 try {

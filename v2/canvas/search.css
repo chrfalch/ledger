@@ -29,7 +29,7 @@ dialog.task-search {
 .search-text mark { border-radius: 3px; background: light-dark(#d5dafc, #3a4270); color: inherit; }
 .search-meta { flex: 0 1 auto; max-width: 45%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 12.5px; }
 .search-more strong { color: var(--accent); }
-.search-list kbd, .task-search footer kbd { flex: none; padding: 1px 6px; border: 1px solid var(--border-strong); border-radius: 5px; color: var(--muted); font: 11px/1.5 system-ui, sans-serif; }
+.search-list kbd, .task-search footer kbd, .topbar-search kbd { flex: none; padding: 1px 6px; border: 1px solid var(--border-strong); border-radius: 5px; color: var(--muted); font: 11px/1.5 system-ui, sans-serif; }
 .search-copy { flex: none; margin: 0 18px 10px; font-size: 13px; }
 .task-search footer { flex: none; display: flex; align-items: center; gap: 16px; min-height: 44px; padding: 4px 18px; border-top: 1px solid var(--border); color: var(--muted); font-size: 12.5px; }
 .task-search footer button:not(.secondary) { padding: 0; }

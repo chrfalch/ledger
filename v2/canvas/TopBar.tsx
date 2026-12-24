@@ -1,5 +1,5 @@
 import { CanvasNumber } from './AgentSelection';
-import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ComponentProps, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { nextChoice, type ThemeChoice } from '../../web/src/theme.ts';
 import { useTheme } from '../../web/src/theme.tsx';
 import type { Item, Space, SpaceView } from '../core/planning.js';
@@ -10,7 +10,7 @@ import { spaceChoices } from './spaceTree';
 import { flushSync } from 'react-dom';
 import { AgentPreferences } from './AgentPreferences';
 import { Learning } from './Learning';
-import { Search, type SearchAction } from './Search';
+import { Search, SearchButton, type SearchAction } from './Search';
 import type { SubjectRef } from '../search/reference.js';
 import { InboxButton } from './Inbox';
 import { SpaceUpdates, useChanges } from './Changes';
@@ -29,7 +29,8 @@ type TopBarProps = {
   busy: boolean;
   disabled: boolean;
   gesturing: boolean;
-  panelOpen: boolean;
+  /** The narrow layout, with a bar at the bottom. */
+  phone: boolean;
   modalOpen: boolean;
   drawerOpen: boolean;
   machinesOpen: boolean;
@@ -53,6 +54,9 @@ type TopBarProps = {
   onToggleMachines: () => void;
   onToggleActivity: () => void;
   onAddItem: (kind: Item['kind'], start?: string) => void;
+  onBoard: () => void;
+  /** The page between the two bars. */
+  children: ReactNode;
 };
 
 const stateTitle = (state: string) => state[0].toUpperCase() + state.slice(1);
@@ -121,27 +125,20 @@ function ThemeIcon({ choice }: { choice: ThemeChoice }) {
   );
 }
 
-function ThemeButton({ choice, onCycle, menuItem }: {
-  choice: ThemeChoice;
-  onCycle: () => void;
-  menuItem?: boolean;
-}) {
+function ThemeButton({ choice, onCycle }: { choice: ThemeChoice; onCycle: () => void }) {
   const label = `Theme: ${THEME_NAMES[choice]} (click for ${THEME_NAMES[nextChoice(choice)]})`;
-  const icon = <ThemeIcon choice={choice} />;
-  if (menuItem) {
-    return (
-      <button type="button" className="overlay-item theme-switch" aria-label={label} title={label} onClick={onCycle}>
-        {icon}
-        <span className="overlay-item-label">Theme</span>
-        <span className="overlay-item-meta">{THEME_NAMES[choice]}</span>
-      </button>
-    );
-  }
-  return (
-    <button type="button" className="topbar-btn theme-switch" aria-label={label} title={label} onClick={onCycle}>
-      {icon}
-    </button>
-  );
+  return <MenuItem className="theme-switch" aria-label={label} title={label} onClick={onCycle}
+    icon={<ThemeIcon choice={choice} />} label="Theme" meta={THEME_NAMES[choice]} />;
+}
+
+function MenuItem({ icon, label, meta, className = '', children, ...rest }: Omit<ComponentProps<'button'>, 'type'> & {
+  icon: ReactNode; label: string; meta?: ReactNode;
+}) {
+  return <button type="button" className={'overlay-item ' + className} {...rest}>
+    {icon}<span className="overlay-item-label">{label}</span>
+    {meta !== undefined && <span className="overlay-item-meta">{meta}</span>}
+    {children}
+  </button>;
 }
 
 export function useMediaQuery(query: string) {
@@ -428,7 +425,7 @@ export function TopBar({
   busy,
   disabled,
   gesturing,
-  panelOpen,
+  phone,
   modalOpen,
   drawerOpen,
   machinesOpen,
@@ -452,19 +449,19 @@ export function TopBar({
   onToggleMachines,
   onToggleActivity,
   onAddItem,
+  onBoard,
+  children,
 }: TopBarProps) {
   const theme = useTheme();
   const activePath = space?.parentSpaceId ? spaceChoices(spaces).find(row => row.space.id === space.id)?.label : undefined;
   const [learning, setLearning] = useState<{ space: string; subject?: SubjectRef; workflow?: string }>();
   const [agents, setAgents] = useState(false);
-  const phone = useMediaQuery('(max-width: 680px)');
-  const compact = useMediaQuery('(max-width: 820px)');
+  const [searching, setSearching] = useState(false);
   const [openMenu, setOpenMenu] = useState<Menu | null>(null);
   const changes = useChanges();
   const changedSpaces = new Map(changes.spaces.filter(g => g.items.length).map(g => [g.space, g.items.length]));
   const addTrigger = useRef<HTMLButtonElement>(null);
   const spaceTrigger = useRef<HTMLButtonElement>(null);
-  const bookmarksTrigger = useRef<HTMLButtonElement>(null);
   const stateTrigger = useRef<HTMLButtonElement>(null);
 
   const present = new Set(entries.map(cardState));
@@ -486,6 +483,7 @@ export function TopBar({
     setOpenMenu(null);
     setLearning(undefined);
     setAgents(false);
+    setSearching(false);
   }, [space?.id]);
 
   // Follow the address in both directions, so Back closes a linked workflow.
@@ -511,9 +509,9 @@ export function TopBar({
     switch (menu) {
       case 'add': return addTrigger;
       case 'spaces': return spaceTrigger;
-      case 'bookmarks': return bookmarksTrigger;
-      case 'state': return stateTrigger;
-      case 'overflow': return overflowButton;
+      // A phone shows this button only while a filter is on.
+      case 'state': return stateTrigger.current ? stateTrigger : overflowButton;
+      case 'bookmarks': case 'overflow': return overflowButton;
     }
   }
 
@@ -528,6 +526,24 @@ export function TopBar({
     setOpenMenu(current => (current === menu ? null : menu));
   }
 
+  // A tab shows its view and stays there. A button in the top bar also closes it.
+  const viewButton = (open: boolean, toggle: () => void) => phone
+    ? { 'aria-current': open ? 'page' as const : undefined, onClick: () => { if (!open) toggle(); } }
+    : { 'aria-expanded': open, onClick: toggle };
+  const inboxTab = <InboxButton count={inbox.count} trigger={inbox.trigger} phone={phone} disabled={disabled} {...viewButton(inbox.open, inbox.toggle)} />;
+  const activityTab = (space || phone) && <button ref={activityButton} type="button" className={phone ? undefined : 'topbar-btn drawer-toggle'}
+    title="Activity" aria-label="Activity" disabled={disabled || !viewTag} {...viewButton(activityOpen, onToggleActivity)}>
+    <Icon name="activity" /><span>Activity</span>
+  </button>;
+  const searchDisabled = disabled || gesturing || modalOpen || !view;
+  const searchButton = (space || phone) && <SearchButton phone={phone} disabled={searchDisabled} onClick={() => setSearching(true)} />;
+  const addButton = (space || phone) && <button type="button" ref={addTrigger} className="primary topbar-add" aria-label="Add item" title="Add item"
+    disabled={disabled || !space} aria-haspopup="dialog" aria-expanded={openMenu === 'add'} onClick={() => toggle('add')}>
+    <Icon name="add" />{!phone && <span>Add</span>}
+  </button>;
+  // What is out of sight and needs a look.
+  const hint = changes.failed ? 'Changes temporarily unavailable' : phone && machinesOpen ? 'Machines is open' : undefined;
+
   const nextTheme = nextChoice(theme.choice);
   const searchActions: SearchAction[] = [
     ...inbox.open ? [] : [{ key: 'inbox', label: 'Open Inbox', icon: <Icon name="inbox" />, run: inbox.toggle }],
@@ -541,7 +557,7 @@ export function TopBar({
     { key: 'theme', label: 'Switch theme to ' + THEME_NAMES[nextTheme], icon: <ThemeIcon choice={nextTheme} />, run: theme.cycle },
   ];
 
-  return (
+  return <>
     <header className="topbar">
       <div className="topbar-start">
         <h1 className="space-heading">
@@ -562,27 +578,9 @@ export function TopBar({
             <CaretIcon className="space-caret" />
           </button>
         </h1>
-        <CanvasNumber />
+        {!phone && <CanvasNumber />}
 
-        {space && (
-          <button
-            ref={bookmarksTrigger}
-            type="button"
-            className="topbar-btn bookmarks-trigger"
-            disabled={disabled}
-            aria-haspopup="dialog"
-            aria-expanded={openMenu === 'bookmarks'}
-            aria-label={`Bookmarks (${bookmarks.length})`}
-            title={`Bookmarks (${bookmarks.length})`}
-            data-empty={bookmarks.length === 0 ? 'true' : undefined}
-            onClick={() => toggle('bookmarks')}
-          >
-            <Icon name="bookmark" />
-            <span className="topbar-count">{bookmarks.length}</span>
-          </button>
-        )}
-
-        {entries.length > 0 && (
+        {entries.length > 0 && (!phone || filtered) && (
           <button
             ref={stateTrigger}
             type="button"
@@ -598,106 +596,35 @@ export function TopBar({
             <FilterIcon />
             <span className="state-summary">{summary}</span>
             {filtered && <span className="filter-dot" aria-hidden="true" />}
-            <CaretIcon className="state-caret" />
           </button>
         )}
       </div>
 
+      {!phone && searchButton}
+
       <div className="topbar-end">
-        {!compact && space && <SpaceUpdates key={space.id} space={space} />}
-        {space && view && (
-          <div className="topbar-search">
-            <Search
-              key={space.id}
-              view={view}
-              spaces={spaces}
-              actions={searchActions}
-              onTask={onVisitAnywhere}
-              onSpace={id => { if (id !== space.id) onSelectSpace(id); }}
-              onAdd={text => onAddItem('task', text)}
-              onSubject={subject => setLearning({ space: space.id, subject })}
-              disabled={disabled || gesturing || panelOpen}
-            />
-          </div>
-        )}
-
-        <InboxButton {...inbox} disabled={disabled} />
-
-        {!compact && (
-          <>
-            <button
-              type="button"
-              className="topbar-btn refresh"
-              aria-label="Refresh"
-              title="Refresh"
-              disabled={busy}
-              onClick={onRefresh}
-            >
-              <Icon name="refresh" />
-            </button>
-            <button
-              ref={machinesButton}
-              type="button"
-              className="topbar-btn drawer-toggle"
-              title="Machines"
-              aria-label="Machines"
-              aria-expanded={machinesOpen}
-              disabled={disabled}
-              onClick={onToggleMachines}
-            >
-              <Icon name="machines" />
-              <span>Machines</span>
-            </button>
-            {space && (
-              <button
-                ref={activityButton}
-                type="button"
-                className="topbar-btn drawer-toggle"
-                title="Activity"
-                aria-label="Activity"
-                aria-expanded={activityOpen}
-                disabled={disabled || !viewTag}
-                onClick={onToggleActivity}
-              >
-                <Icon name="activity" />
-                <span>Activity</span>
-              </button>
-            )}
-            <ThemeButton choice={theme.choice} onCycle={theme.cycle} />
-          </>
-        )}
-
-        {space && (
-          <button
-            type="button"
-            ref={addTrigger}
-            className="primary topbar-add"
-            aria-label="Add item"
-            title="Add item"
-            disabled={disabled}
-            aria-haspopup="dialog"
-            aria-expanded={openMenu === 'add'}
-            onClick={() => toggle('add')}
-          >
-            <Icon name="add" />
-            <span className="topbar-add-label">Add item</span>
-            <CaretIcon className="add-caret" />
+        {!phone && <>
+          {inboxTab}
+          {activityTab}
+          <button ref={machinesButton} type="button" className="topbar-btn drawer-toggle" title="Machines" aria-label="Machines"
+            aria-expanded={machinesOpen} disabled={disabled} onClick={onToggleMachines}>
+            <Icon name="machines" /><span>Machines</span>
           </button>
-        )}
-
+          {addButton}
+        </>}
         <button
           ref={overflowButton}
           type="button"
           className="topbar-btn overflow-trigger"
           aria-haspopup="dialog"
-          aria-expanded={openMenu === 'overflow'}
+          aria-expanded={openMenu === 'overflow' || openMenu === 'bookmarks'}
           aria-label="More options"
-          title="More options"
-          data-active={compact && ((drawerOpen && !inbox.open) || activityOpen) ? 'true' : undefined}
+          aria-description={hint}
+          title={hint ? 'More options · ' + hint : 'More options'}
           onClick={() => toggle('overflow')}
         >
           <MoreIcon />
-          {compact && ((drawerOpen && !inbox.open) || activityOpen) && <span className="filter-dot" aria-hidden="true" />}
+          {hint && <span className="filter-dot" data-problem={changes.failed || undefined} aria-hidden="true" />}
         </button>
       </div>
 
@@ -762,9 +689,9 @@ export function TopBar({
         <TopBarOverlay
           title="Bookmarks"
           className="bookmarks-overlay"
-          align="start"
+          align="end"
           phone={phone}
-          triggerRef={bookmarksTrigger}
+          triggerRef={overflowButton}
           onClose={restore => closeMenu('bookmarks', restore)}
         >
           {bookmarks.length > 0 ? (
@@ -860,75 +787,47 @@ export function TopBar({
           triggerRef={overflowButton}
           onClose={restore => closeMenu('overflow', restore)}
         >
-          {compact && (
-            <>
-              <div className="overlay-list">
-                {space && <SpaceUpdates key={space.id} space={space} compact />}
-                <button
-                  type="button"
-                  className="overlay-item"
-                  disabled={busy}
-                  onClick={() => {
-                    closeMenu('overflow', true);
-                    onRefresh();
-                  }}
-                >
-                  <Icon name="refresh" />
-                  <span className="overlay-item-label">Refresh</span>
-                </button>
-                <button
-                  type="button"
-                  className="overlay-item"
-                  disabled={disabled}
-                  aria-expanded={machinesOpen}
-                  aria-current={machinesOpen ? 'true' : undefined}
-                  onClick={() => {
-                    closeMenu('overflow', machinesOpen);
-                    onToggleMachines();
-                  }}
-                >
-                  <Icon name="machines" />
-                  <span className="overlay-item-label">Machines</span>
-                  {machinesOpen && <CheckIcon className="overlay-check" />}
-                </button>
-                {space && (
-                  <button
-                    type="button"
-                    className="overlay-item"
-                    disabled={disabled || !viewTag}
-                    aria-expanded={activityOpen}
-                    aria-current={activityOpen ? 'true' : undefined}
-                    onClick={() => {
-                      closeMenu('overflow', activityOpen);
-                      onToggleActivity();
-                    }}
-                  >
-                    <Icon name="activity" />
-                    <span className="overlay-item-label">Activity</span>
-                    {activityOpen && <CheckIcon className="overlay-check" />}
-                  </button>
-                )}
-              </div>
-            </>
-          )}
-          {space && <button type="button" className="overlay-item" aria-haspopup="dialog" disabled={disabled}
-            onClick={() => { closeMenu('overflow', false); setLearning({ space: space.id }); }}>
-            <Icon name="workflow" /><span className="overlay-item-label">Workflows</span>
-          </button>}
-          {compact && <>
-            <div className="overlay-divider" role="separator" />
-            <ThemeButton choice={theme.choice} onCycle={theme.cycle} menuItem />
-          </>}
-          {space && <button type="button" className="overlay-item" aria-haspopup="dialog" disabled={disabled}
-            onClick={() => { closeMenu('overflow', false); setAgents(true); }}>
-            <Icon name="agent" /><span className="overlay-item-label">How agents work with me</span>
-          </button>}
+          <div className="overlay-list">
+            {phone && <>
+              <div className="canvas-row"><span>Canvas number</span><CanvasNumber /></div>
+              {entries.length > 0 && <MenuItem icon={<FilterIcon />} label="Task state" meta={summary} aria-label={'Task state: ' + summary}
+                className="state-item" data-filtered={filtered || undefined} aria-haspopup="dialog" disabled={stateDisabled} onClick={() => setOpenMenu('state')} />}
+              <MenuItem icon={<Icon name="machines" />} label="Machines" disabled={disabled} aria-current={machinesOpen || undefined}
+                onClick={() => { closeMenu('overflow', machinesOpen); onToggleMachines(); }}>
+                {machinesOpen && <CheckIcon className="overlay-check" />}
+              </MenuItem>
+            </>}
+            {space && <>
+              <MenuItem icon={<Icon name="workflow" />} label="Workflows" aria-haspopup="dialog" disabled={disabled}
+                onClick={() => { closeMenu('overflow', false); setLearning({ space: space.id }); }} />
+              <MenuItem icon={<Icon name="bookmark" />} label="Bookmarks" meta={bookmarks.length} aria-label={`Bookmarks (${bookmarks.length})`}
+                className="bookmarks-item" data-empty={!bookmarks.length || undefined} aria-haspopup="dialog" disabled={disabled} onClick={() => setOpenMenu('bookmarks')} />
+              <SpaceUpdates key={space.id} space={space} done={() => closeMenu('overflow', true)} />
+              <div className="overlay-divider" role="separator" />
+              <MenuItem icon={<Icon name="agent" />} label="How agents work with me" aria-haspopup="dialog" disabled={disabled}
+                onClick={() => { closeMenu('overflow', false); setAgents(true); }} />
+            </>}
+            <MenuItem icon={<Icon name="refresh" />} label="Refresh" disabled={busy}
+              onClick={() => { closeMenu('overflow', true); onRefresh(); }} />
+            <ThemeButton choice={theme.choice} onCycle={theme.cycle} />
+          </div>
           <div className="fixture-notice" role="note">
             <span className="fixture-badge">v2</span>
             <span>Synthetic fixture</span>
           </div>
         </TopBarOverlay>
       )}
+      {space && view && <Search
+        key={space.id}
+        view={view}
+        spaces={spaces}
+        actions={searchActions}
+        onTask={onVisitAnywhere}
+        onSpace={id => { if (id !== space.id) onSelectSpace(id); }}
+        onAdd={text => onAddItem('task', text)}
+        onSubject={subject => setLearning({ space: space.id, subject })}
+        disabled={searchDisabled} open={searching} show={setSearching}
+      />}
       {space && learning?.space === space.id && <Learning key={learning.workflow ?? ''} workflow={learning.workflow} subject={learning.subject} spaceId={space.id} repositories={space.repositories ?? []} close={(id, changed) => {
         setLearning(undefined);
         onWorkflowClose();
@@ -937,5 +836,15 @@ export function TopBar({
       }} />}
       {space && agents && <AgentPreferences spaceId={space.id} repositories={space.repositories ?? []} close={() => { flushSync(() => setAgents(false)); overflowButton.current?.focus({ preventScroll: true }); }} />}
     </header>
-  );
+    {children}
+    {phone && <nav className="phone-bar" aria-label="Views" data-empty={!space || undefined}>
+      <button type="button" aria-current={drawerOpen ? undefined : 'page'} onClick={() => { if (drawerOpen) onBoard(); }}>
+        <Icon name="board" /><span>Board</span>
+      </button>
+      {inboxTab}
+      {addButton}
+      {searchButton}
+      {activityTab}
+    </nav>}
+  </>;
 }

@@ -23,7 +23,7 @@ type SearchProps = {
   onSpace: (id: string) => void;
   onSubject: (subject: SubjectRef) => void;
   onAdd: (text: string) => void;
-  disabled: boolean;
+  disabled: boolean; open: boolean; show: (open: boolean) => void;
 };
 type Option = { key: string; label: string; icon: ReactNode; className?: string; sub?: ReactNode; meta?: string; keys?: string;
   /** A task that can be copied for an agent. */
@@ -37,12 +37,10 @@ const command = mac ? '⌘' : 'Ctrl ';
 const states: Record<string, string> = { open: 'Open', draft: 'Draft', closed: 'Closed', merged: 'Merged' };
 const seen = ({ state, stale }: IndexedReference) => !state ? undefined : stale && state !== 'merged' ? 'Last seen ' + state : states[state];
 
-export function Search({ disabled, ...rest }: SearchProps) {
-  const [open, setOpen] = useState(false);
-
+export function Search({ disabled, open, show, ...rest }: SearchProps) {
   useEffect(() => {
     if (disabled) {
-      setOpen(false);
+      show(false);
       return;
     }
     function shortcut(event: globalThis.KeyboardEvent) {
@@ -51,17 +49,21 @@ export function Search({ disabled, ...rest }: SearchProps) {
       const target = event.target;
       if (target instanceof HTMLElement && (target.isContentEditable || target.matches('input, textarea, select'))) return;
       event.preventDefault();
-      setOpen(true);
+      show(true);
     }
     document.addEventListener('keydown', shortcut);
     return () => document.removeEventListener('keydown', shortcut);
-  }, [disabled]);
+  }, [disabled, show]);
 
-  return <>
-    <button aria-label="Search or do anything" title={`Search or do anything (${command}K)`} aria-haspopup="dialog"
-      disabled={disabled} onClick={() => setOpen(true)}><Magnifier /></button>
-    {open && !disabled && <SearchDialog {...rest} close={() => setOpen(false)} />}
-  </>;
+  return open && !disabled && <SearchDialog {...rest} close={() => show(false)} />;
+}
+
+export function SearchButton({ phone, disabled, onClick }: { phone: boolean; disabled: boolean; onClick: () => void }) {
+  return <button type="button" className={phone ? undefined : 'topbar-search'} aria-label="Search or do anything"
+    title={`Search or do anything (${command}K)`} aria-haspopup="dialog" disabled={disabled} onClick={onClick}>
+    <Magnifier /><span>{phone ? 'Search' : 'Search or do anything'}</span>
+    {!phone && <kbd aria-hidden="true">{command}K</kbd>}
+  </button>;
 }
 
 const Magnifier = () => <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24"
@@ -70,7 +72,7 @@ const Magnifier = () => <svg aria-hidden="true" width="16" height="16" viewBox="
 const Marked = ({ text, terms }: { text: string; terms: string[] }) =>
   split(text, terms).map((part, index) => index % 2 ? <mark key={index}>{part}</mark> : part);
 
-function SearchDialog({ view, spaces, actions, close, onTask, onSpace, onSubject, onAdd }: Omit<SearchProps, 'disabled'> & { close: () => void }) {
+function SearchDialog({ view, spaces, actions, close, onTask, onSpace, onSubject, onAdd }: Omit<SearchProps, 'disabled' | 'open' | 'show'> & { close: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLInputElement>(null);
   // Selecting text can end outside. That is not a click there.

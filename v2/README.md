@@ -56,8 +56,7 @@ the selected item's recorded revisions (`revision`, `kind`, `title`) from
 promotion changes without timestamps, unsupported events or linked
 origin/attachment fields.
 
-Open **Activity** in the toolbar to follow what happened. On narrow screens,
-use **More options**. Two switches, kept per browser, choose **All spaces** or
+Open **Activity** to follow what happened. Two switches, kept per browser, choose **All spaces** or
 **This space** and **Summary** or **Raw log**. Reading either one marks nothing
 as seen and never starts a remote check. Opening a task goes to its space.
 Closing it, or Back, returns to the same place in the list.
@@ -277,9 +276,15 @@ inherits its children's display state. All children must be placed in the
 space and verified for it to turn green. Reopening a child updates the
 parent. This display rule never records a report or releases dependencies.
 Use the space title in the top bar to switch, create or rename spaces. The
-bookmark button lists saved cards in the current space. Opening either list
-leaves the graph in place. On narrow screens, More options holds the theme switch,
-Refresh, Machines and Activity.
+top bar also has the canvas number, the state filter, search, Inbox, Activity,
+Machines and **Add**. **More options** (•••) holds Workflows, Bookmarks, Mark all as
+seen, How agents work with me, Refresh and Theme. Opening a list leaves the
+graph in place.
+
+On a phone, up to 680 px wide, a bar at the bottom has Board, Inbox, Add,
+Search and Activity. The canvas number, the state filter and Machines are then
+in More options. A filter that hides tasks also shows in the top bar. A dot on
+More options means that unread changes could not be read, or that Machines is open.
 
 Share a space with `#SPACE` or a task with `#SPACE?task=ITEM`. Back and
 Forward navigate spaces and task sheets. Returning to a space restores its
@@ -352,7 +357,8 @@ The canvas shows the selected count and marks each selected card. Remove one
 task in its sheet or clear the whole selection from the canvas badge. Up to
 50 tasks can be selected in this tab. Changing spaces clears its selection.
 
-Give the agent the toolbar number, for example “Use canvas 042”. The
+Give the agent the number in the top bar, for example “Use canvas 042”. On a
+phone it is in **More options**. The
 [CLI](everywhere/README.md#address-one-tab) remembers a conversation target
 where available. Opening another tab creates an independent address. Reload
 retains it with session storage and Web Locks. The server considers a tab
@@ -378,7 +384,7 @@ Each space in the list shows the number of distinct tasks with unread changes.
 Task cards retain numbered badges.
 Unread badges override the state filter until acknowledged. A folded parent
 shows its children’s badge without unfolding. The saved filter stays intact. To acknowledge all changes in the current space,
-use the double check in the toolbar or **More options** on narrow screens.
+use **Mark all as seen** in **More options**.
 **Past updates** in task details includes earlier PR and work notices,
 unanswered questions and conversations, even after acknowledgement. Folded
 parents signal updates inside. Opening a task displays **What’s new** and
