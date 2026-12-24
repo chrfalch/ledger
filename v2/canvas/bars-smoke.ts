@@ -213,9 +213,32 @@ async function desktop() {
   await dot.waitFor();
   await choose('Mark all as seen in Garden app');
   await focused(options);
-  await page.locator('.undo-notice').getByText('Marked all as seen').waitFor();
-  await page.locator('.undo-notice').getByRole('button', { name: 'Undo' }).click();
-  await page.locator('.undo-notice').waitFor({ state: 'detached' });
+  const notice = page.locator('.undo-notice');
+  await notice.getByText(/^\d+ updates in Garden app marked as seen$/).waitFor();
+  await shot(page, 'undo-desktop');
+  await notice.getByRole('button', { name: 'Undo' }).press('Enter');
+  await notice.waitFor({ state: 'detached' });
+  await focused(options);
+  await dot.waitFor();
+
+  // Only a server that says so gets the label.
+  const label = menu.getByRole('note').getByText('Test board, not the live one');
+  await options.click();
+  await label.waitFor();
+  await page.keyboard.press('Escape');
+  await focused(options);
+  await page.route('**/api/spaces', async route => {
+    const response = await route.fetch();
+    const { 'x-ledger-trial': _, ...headers } = response.headers();
+    await route.fulfill({ response, headers });
+  });
+  await choose('Refresh');
+  await page.locator('.app[aria-busy=false]').waitFor();
+  await options.click();
+  await menu.getByRole('button', { name: 'Refresh' }).waitFor();
+  await label.waitFor({ state: 'detached' });
+  await page.keyboard.press('Escape');
+  await focused(options);
 
   // A failure to read or to mark changes shows, also with the menu closed.
   await page.route('**/api/changes/seen', route => route.fulfill({ status: 500 }));
@@ -366,9 +389,18 @@ async function phone(width: number, colorScheme: 'light' | 'dark') {
 
   await choose('Mark all as seen in Garden app');
   const undo = page.locator('.undo-notice');
-  await undo.waitFor();
-  const notice = (await undo.boundingBox())!;
-  assert.ok(notice.y + notice.height <= top, 'The undo lies above the bar');
+  await undo.getByText(/^\d+ updates in Garden app marked as seen$/).waitFor();
+  const inside = async () => {
+    const notice = (await undo.boundingBox())!;
+    assert.ok(notice.y + notice.height <= top, 'The undo lies above the bar');
+    assert.ok(notice.x >= 0 && notice.x + notice.width <= width && await undo.evaluate(el => el.scrollWidth <= el.clientWidth));
+    for (const target of await undo.getByRole('button').all()) {
+      const box = (await target.boundingBox())!;
+      assert.ok(box.width >= 44 && box.height >= 44 && box.x + box.width <= width);
+    }
+  };
+  await inside();
+  await shot(page, `phone-${width}-${colorScheme}-undo`);
   await undo.getByRole('button', { name: 'Undo' }).tap();
   await undo.waitFor({ state: 'detached' });
   await choose(/^Theme: System/);

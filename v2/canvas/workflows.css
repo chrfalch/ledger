@@ -69,6 +69,9 @@
   color: var(--muted);
   font-size: 13px;
 }
+.repeatable .rounds-entry { display: flex; gap: 12px; }
+.rounds-entry > span { flex: 1; min-width: 0; }
+.rounds-entry b { display: block; font-size: 14px; }
 .repeatable input:not([type=checkbox]), .repeatable select {
   width: 100%;
 }

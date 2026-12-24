@@ -385,13 +385,14 @@ test('Serve mode requires the configured host and login, and same-origin browser
   const host = 'lab.example.ts.net:8444';
   const { server, url } = await startFixtureServer(store, directory, 0, { host, login: 'owner' });
   t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+  let trial: unknown;
   function call(login?: string, origin?: string, post = false, domain = host) {
     return new Promise<number | undefined>((resolve, reject) => {
       const req = request(url + (post ? '/api/commands' : '/api/spaces'), {
         method: post ? 'POST' : 'GET',
         headers: { Host: domain, ...(login && { 'Tailscale-User-Login': login }), ...(origin && { Origin: origin }),
           'X-Ledger-Fixture': '1', 'Content-Type': 'application/json' },
-      }, res => { res.resume(); resolve(res.statusCode); });
+      }, res => { res.resume(); trial = res.headers['x-ledger-trial']; resolve(res.statusCode); });
       req.on('error', reject);
       req.end(post ? JSON.stringify({ action: 'create-space', operation: 'create', spaceId: 'demo', title: 'Demo' }) : undefined);
     });
@@ -400,9 +401,26 @@ test('Serve mode requires the configured host and login, and same-origin browser
   assert.equal(await call('other'), 403);
   assert.equal(await call('owner', undefined, false, 'other.example.ts.net:8444'), 403);
   assert.equal(await call('owner'), 200);
+  assert.equal(trial, undefined, 'The live board has no trial label');
   assert.equal(await call('owner', undefined, true), 403);
   assert.equal(await call('owner', 'https://other.example.ts.net', true), 403);
   assert.equal(await call('owner', 'https://' + host, true), 200);
+});
+
+test('a server without a login, or on a temporary fixture, says that it is a trial', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'ledger-trial-test-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const store = openFixture(directory);
+  t.after(() => store.close());
+  const host = 'lab.example.ts.net:8444';
+  for (const serve of [undefined, { host, login: 'owner', trial: true }]) {
+    const { server, url } = await startFixtureServer(store, directory, 0, serve);
+    t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+    const trial = await new Promise((resolve, reject) => request(url + '/api/spaces', {
+      headers: serve && { Host: host, 'Tailscale-User-Login': 'owner' },
+    }, res => { res.resume(); resolve(res.headers['x-ledger-trial']); }).on('error', reject).end());
+    assert.equal(trial, '1');
+  }
 });
 
 test('fleet GET rereads a fixed file and exposes only validated machine and delivery fields', async t => {

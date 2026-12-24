@@ -47,15 +47,15 @@ async function request<T>(path: string, options: {
   if (response.status >= 500) throw new Error(data.error || 'Fixture unavailable');
   if (!response.ok) throw new Rejected(response.status === 413 || data.error === 'Description exceeds 15 KiB'
     ? 'The text is too long. All text and links of a task can be 15 KB together.' : data.error || `Request failed (${response.status})`);
-  return { data: data as T, viewTag: response.headers.get('X-Ledger-View') };
+  return { data: data as T, viewTag: response.headers.get('X-Ledger-View'), trial: response.headers.has('X-Ledger-Trial') };
 }
 
 export async function load(spaceId?: string, signal?: AbortSignal) {
-  const { data: spaces } = await request<Space[]>('/api/spaces', { signal });
+  const { data: spaces, trial } = await request<Space[]>('/api/spaces', { signal });
   const remembered = spaces.find(space => space.id === location.hash.slice(1).split('?')[0]);
   const id = spaces.find(s => s.id === spaceId)?.id ?? remembered?.id ?? spaces.find(s => !s.parentSpaceId)?.id;
   const result = id ? await request<SpaceView>(`/api/spaces/${encodeURIComponent(id)}`, { signal }) : undefined;
-  return { spaces, view: result?.data, viewTag: result?.viewTag };
+  return { spaces, trial, view: result?.data, viewTag: result?.viewTag };
 }
 
 export const loadSpaces = async () => (await request<Space[]>('/api/spaces')).data;

@@ -99,9 +99,11 @@
   border-radius: 10px;
   background: var(--surface);
   box-shadow: 0 8px 28px rgb(0 0 0 / 28%);
-  white-space: nowrap;
+  width: max-content;
+  max-width: calc(100vw - 24px);
 }
-.undo-notice > span { margin-right: 6px; }
+.undo-notice > span { min-width: 0; margin-right: 6px; overflow-wrap: anywhere; }
+.undo-notice > button { flex: none; }
 
 @media (min-width: 681px) {
   .undo-notice[data-in-panel] { right: 280px; bottom: 64px; left: auto; transform: translateX(50%); }
@@ -128,5 +130,6 @@
   .inbox [data-kind="needs"] .inbox-meta { grid-area: 2 / 3; margin-top: 8px; }
   .drawer.inbox footer { padding: 6px 16px; }
   .undo-notice { bottom: calc(var(--phone-bar, 0px) + 12px); }
+  .undo-notice > button { min-width: 44px; min-height: 44px; }
   .undo-notice[data-in-panel] { bottom: calc(var(--phone-bar, 0px) + 68px); }
 }

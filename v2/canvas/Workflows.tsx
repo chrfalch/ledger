@@ -5,6 +5,7 @@ import { WorkflowDiff, WorkflowEditor } from './WorkflowEditor';
 import { draftOf, draftStanding, onTop, outline, tidy, unchanged } from './workflowText';
 import type { Revision, Proposal, Binding, Catalog, Change, Definition, Field, Preview, Run, RunSummary } from '../procedures/types.js';
 import type { SubjectRef } from '../search/reference.js';
+import { Icon } from './icons';
 import { usePages, type InsightPage, type RunPage, type VersionPage } from './history';
 import { Pager, Rounds, RunRow, SubjectHistory } from './Rounds';
 import { WorkflowGraph } from './WorkflowGraph';
@@ -515,7 +516,7 @@ export function Workflows({ spaceId, repositories, subject, workflow, source, cl
     </> : catalog && <>
       {!!repositories.length && <button className="workflow-row rounds-entry" disabled={busy} onClick={() =>
         visit({type:'rounds', repo:repositories.includes('expo/expo') ? 'expo/expo' : repositories[0].toLowerCase()})}>
-        <b>On-call rounds</b><span>Past rounds, decisions and reviews by PR or issue</span>
+        <Icon name="clock" /><span><b>On-call rounds</b>Past rounds, decisions and reviews by PR or issue</span><Icon name="unfold" />
       </button>}
       <p>A workflow is a saved plan with steps. Each run makes fresh tasks from it. To save a plan, use <b>Make repeatable</b> in a task’s ••• menu.</p>
       {(catalog.items.length > 5 || query) && <input type="search" aria-label="Find a workflow" placeholder="Find a workflow…" value={query} onChange={e => setQuery(e.target.value)} />}

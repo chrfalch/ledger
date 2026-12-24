@@ -148,7 +148,7 @@ function taskUsage(file: string | undefined, taskId: string) {
 }
 
 export async function startFixtureServer(store: PlanningStore, staticRoot: string, port = 0,
-  serve?: { host: string; login: string }, fleetFile?: string, timelines?: string, _attentionFile?: string, worktrees?: string,
+  serve?: { host: string; login: string; trial?: boolean }, fleetFile?: string, timelines?: string, _attentionFile?: string, worktrees?: string,
   meterFile?: string, inboxFile?: string, workFile?: string, handledFile?: string, grantFile?: string,
   roundDiscovery?: ReturnType<typeof hostDiscovery>) {
   const discover = roundDiscovery ?? (serve && inboxFile ? hostDiscovery(inboxFile) : undefined);
@@ -340,7 +340,11 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
         return json(response, 200, fleet);
       }
       if (path === '/api/removed-spaces') return json(response, 200, store.removedSpaces());
-      if (path === '/api/spaces') return json(response, 200, store.listSpaces());
+      if (path === '/api/spaces') {
+        // Only the live board is served to a login from a directory that was named.
+        if (!serve || serve.trial) response.setHeader('X-Ledger-Trial', '1');
+        return json(response, 200, store.listSpaces());
+      }
       const space = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})$/.exec(path);
       if (space) {
         const view = canvasView(space[1]);
