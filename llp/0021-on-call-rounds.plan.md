@@ -114,6 +114,9 @@ next, with the exact command, so an agent needs no other instructions.
    [reasons](0014-actionable-attention.decision.md#pull-requests-from-outside)
    are the ones in Needs you. A reason that was shown before is marked as not
    new, and stays listed for as long as it holds. What ended gets one line.
+   The agent sends steps 1 to 3 as one message that ends its turn. In a blind
+   trial an agent went on working and its operator never saw what moved, since
+   text between commands is easily lost. It counts as told once the operator answers.
 2. **New work.** Every new pull request from outside and every new issue gets a
    tracking task at once, without a question. They are children of one folded
    card for each repository and month. A task that already tracks the subject is
@@ -121,6 +124,7 @@ next, with the exact command, so an agent needs no other instructions.
 3. **Close candidates.** The new arrivals and five older open pull requests from
    outside, oldest first and going on where the last round stopped. The agent
    reads the whole discussion before it proposes one. Closing needs a yes.
+   The questions start when the operator has answered this message.
 4. **One question for each pull request.** `Set up review` or `Skip`, with the
    facts of the current commit: size, areas, honest CI state, who else is on it
    and [what a yes starts](#what-one-yes-allows). Issues get no question. Closed ones and drafts drop out.
@@ -136,7 +140,8 @@ answers so far stay. An interrupted scan goes on where it stopped.
 **An answer covers one commit.** Facts older than 15 minutes are read again
 before a yes counts. If the head moved, nothing starts and the question comes
 back. A skipped pull request is quiet until a new commit, or until its author
-or the review bot writes. New commits after a yes ask again.
+or the review bot writes. New commits after a yes ask again. So does a yes from
+before Ledger kept [what it allowed](#what-one-yes-allows), when no review ever started.
 
 ### What one yes allows
 

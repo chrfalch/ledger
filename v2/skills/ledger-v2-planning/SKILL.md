@@ -49,7 +49,8 @@ Every answer has a `next` list. Do what it says, in that order, until the phase
 is `finished`. Its commands start with `ledger-v2`. Run them as `"$plan"`,
 with `tree` in place of `plan-tree`.
 A round is always: what moved, new work, close candidates, one question for each
-pull request, summary. Tell the operator each part as soon as you have it.
+pull request, summary. Text that you write between commands may never reach the
+operator. What they must read goes in the message that ends your turn.
 
 - The operator is often on a phone. Keep messages short and give full URLs.
 - Use the native question widget when there is one. Ask about one pull request
