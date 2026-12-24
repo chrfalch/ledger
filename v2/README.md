@@ -126,7 +126,9 @@ comes next. Parallel branches can sit side by side. PRs appear beside
 their tasks, with dashed arrows pointing to required PRs.
 Hover over or tap the arrow to see the condition. Dotted lines show tracking only.
 Hover over or tap a PR title for details and the last check time. Open the
-PR number to visit GitHub. Frames group tasks under their parents. Type the name of a visible task in the box of a task to add a prerequisite. **Waits for** lists them, each with a button to remove it.
+PR number to visit GitHub. Frames group tasks under their parents.
+Type the name of a visible task in the box of a task to add a prerequisite.
+**Waits for** lists them, each with a button to remove it.
 Hover to inspect a line, or tap to pin its tooltip. Tap again or outside to dismiss. Changes apply across spaces.
 Folding hides links to descendants until you unfold the branch.
 
