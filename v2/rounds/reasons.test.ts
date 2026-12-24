@@ -9,6 +9,7 @@ import { FollowStore, type Observation } from '../follow/store.js';
 import { changeInbox, inbox } from '../server/inbox.js';
 import { stableScope } from './journal.js';
 import { ciState, pullFacts } from './reasons.js';
+import type { PartState, SetUp } from './setup.js';
 
 const head = 'a'.repeat(40), older = 'b'.repeat(40), hour = 3600_000;
 const now = Date.UTC(2026, 11, 1, 12);
@@ -96,4 +97,21 @@ test('reasons join the inbox for rounds only, and Done covers one occurrence', t
   changeInbox(sources, { action: 'done', space: 's', task: 't1', ...row.done });
   follow.observe({ repoId: 'R', number: 1 }, open({ decision: { value: 'ready', at: Date.now(), head } }, { at: Date.now() + 1, base: 'main', merged: false }));
   assert.equal(inbox(sources).needs.length, 1, 'a later decision asks again');
+});
+
+test('a set-up part that did not happen shows until it is done, GitHub shows it or the commit changes', () => {
+  const setUp = (part: 'bot' | 'ci' | 'draft', state: PartState, at: number, allowed = true): SetUp =>
+    ({ space: 's', repoId: '1', repo: 'a/b', number: 1, head, agreedAt: agreed.at, roundId: 'r', parts: [{ part, state, at, allowed }] });
+  const shown = (o: Observation, s: SetUp) => pullFacts(o, agreed, false, now, s).map(f => f.id);
+  assert.deepEqual(shown(open({}), setUp('bot', 'not started', before(20))), ['setup']);
+  assert.deepEqual(shown(open({}), setUp('bot', 'not started', before(5))), []);
+  assert.deepEqual(shown(open({}), setUp('bot', 'failed', before(1))), ['setup']);
+  assert.deepEqual(shown(open({}), setUp('bot', 'done', before(20))), []);
+  assert.deepEqual(shown(open({ pending: true, asked: [{ at: before(10), trusted: true }] }), setUp('bot', 'not started', before(20))), []);
+  assert.deepEqual(shown(open({}), setUp('draft', 'started', before(60))), []);
+  assert.deepEqual(shown(open({}), setUp('draft', 'started', before(130))), ['setup']);
+  assert.deepEqual(shown(open({ teamReview: { at: before(1), head } }), setUp('draft', 'failed', before(20))), []);
+  assert.deepEqual(shown(open({}, { awaiting: 2, checks: 'ACTION_REQUIRED' }), setUp('ci', 'not started', before(20), false)), ['setup']);
+  assert.deepEqual(shown(open({}, { awaiting: 0 }), setUp('ci', 'not started', before(20), false)), []);
+  assert.deepEqual(shown(open({}, { head: older }), setUp('bot', 'failed', before(20))), []);
 });

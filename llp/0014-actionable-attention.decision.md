@@ -119,6 +119,7 @@ Other tracked PRs only report changes. A PR shows its first reason in this order
 | The author replied | the author's latest comment | a colleague or the bot writes |
 | New commits after a review | Ledger first sees the commit | a review of this commit, a new request to the bot, a new decision in a round |
 | No result from the bot | 2 hours after the request | the bot decides, the request is gone |
+| Agreed, but a part failed or did not happen | its failure, or the decision, shown after 15 minutes. A started draft counts after 2 hours | it is recorded as done, GitHub shows it, a new commit |
 | Agreed, never asked | the decision in the round, shown after 15 minutes | a request, a review of this commit |
 
 Every one also ends when the PR closes and with Done. Failed checks count here

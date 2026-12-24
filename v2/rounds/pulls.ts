@@ -1,4 +1,5 @@
 import { checkFields, isBotName, loginOf, readCommitChecks } from '../follow/evidence.js';
+import { ciSafety, type CiSafety } from './ci.js';
 import { ciState } from './reasons.js';
 
 // What a question about one pull request needs. No description, comment or diff
@@ -11,6 +12,12 @@ export type PullFacts = {
   // Where the changes are, largest first.
   areas: string[];
   ci: string; checks: string; awaiting?: number;
+  // Whether one yes to a review also covers starting CI.
+  ciSafety: CiSafety;
+  // Open requests for a review by one account: whom, by whom and when.
+  asked: { who: string; by: string; at: number }[];
+  // Accounts with a review of this very commit.
+  reviewed: string[];
   // Everyone else who is already on it.
   others: string[];
 };
@@ -18,10 +25,12 @@ export type OlderPulls = { numbers: number[]; next: string | null };
 
 const person = '__typename ... on User { login } ... on Bot { login } ... on Team { name }';
 const fields = `number title state isDraft headRefOid baseRefName createdAt author { __typename login } authorAssociation
-  additions deletions changedFiles files(first:100) { nodes { path additions deletions } }
+  additions deletions changedFiles files(first:100) { nodes { path changeType additions deletions } }
   assignees(first:10) { nodes { login } }
   reviewRequests(first:20) { nodes { requestedReviewer { ${person} } } }
-  latestReviews(first:20) { nodes { state authorAssociation author { __typename login } } }
+  asked: timelineItems(last:20,itemTypes:[REVIEW_REQUESTED_EVENT]) { nodes { ... on ReviewRequestedEvent {
+    createdAt actor { login } requestedReviewer { ${person} } } } }
+  latestReviews(first:20) { nodes { state authorAssociation author { __typename login } commit { oid } } }
   commits(last:1) { nodes { commit { oid ${checkFields} } } }`;
 
 /** One request for up to 15 pull requests, and a page of the oldest open ones. */
@@ -54,10 +63,14 @@ export function readPull(row: any, now: number): PullFacts | undefined {
   if (!Number.isSafeInteger(row?.number) || !['OPEN', 'CLOSED', 'MERGED'].includes(row.state) || typeof row.isDraft !== 'boolean' ||
       !/^[a-f0-9]{40}$/.test(row.headRefOid) || !Number.isSafeInteger(createdAt) ||
       [row.additions, row.deletions, row.changedFiles].some(n => !Number.isSafeInteger(n) || n < 0)) return;
+  const files = nodes(row.files).map(f => ({ path: String(f.path), change: f.changeType, lines: f.additions + f.deletions }));
+  const requests = nodes(row.asked).map(r => ({ who: r.requestedReviewer?.login, by: r.actor?.login, at: Date.parse(r.createdAt) }))
+    .filter(r => r.who && r.by && Number.isSafeInteger(r.at)).sort((a, b) => b.at - a.at);
+  const asked = nodes(row.reviewRequests).flatMap(({ requestedReviewer: r }) => requests.find(one => one.who === r?.login) ?? []).slice(0, 5);
   const areas = new Map<string, number>();
-  for (const file of nodes(row.files)) {
-    const area = String(file.path).split('/').slice(0, -1).slice(0, 2).join('/') || String(file.path);
-    areas.set(area, (areas.get(area) ?? 0) + file.additions + file.deletions);
+  for (const { path, lines } of files) {
+    const area = path.split('/').slice(0, -1).slice(0, 2).join('/') || path;
+    areas.set(area, (areas.get(area) ?? 0) + lines);
   }
   const author = loginOf(row.author) ?? 'unknown';
   const others = [
@@ -75,6 +88,8 @@ export function readPull(row: any, now: number): PullFacts | undefined {
     additions: row.additions, deletions: row.deletions, files: row.changedFiles,
     areas: [...areas].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([area]) => clean(area, 120)),
     ci: ciState(checks), checks: checks.checks, ...('awaiting' in checks && checks.awaiting !== undefined && { awaiting: checks.awaiting }),
+    ciSafety: ciSafety(files, row.changedFiles), asked,
+    reviewed: nodes(row.latestReviews).filter(r => r.commit?.oid === row.headRefOid && !['PENDING', 'DISMISSED'].includes(r.state)).flatMap(r => loginOf(r.author) ?? []),
     others: [...new Set(others)].slice(0, 10),
   };
 }

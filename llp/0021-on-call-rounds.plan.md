@@ -122,8 +122,8 @@ next, with the exact command, so an agent needs no other instructions.
    outside, oldest first and going on where the last round stopped. The agent
    reads the whole discussion before it proposes one. Closing needs a yes.
 4. **One question for each pull request.** `Set up review` or `Skip`, with the
-   facts of the current commit: size, areas, honest CI state and who else is on
-   it. Issues get no question. Closed ones and drafts drop out.
+   facts of the current commit: size, areas, honest CI state, who else is on it
+   and [what a yes starts](#what-one-yes-allows). Issues get no question. Closed ones and drafts drop out.
 5. **Summary.** What started and who is waited for.
 
 **Nothing is lost or asked twice.** Pull requests without an answer belong to
@@ -137,6 +137,40 @@ answers so far stay. An interrupted scan goes on where it stopped.
 before a yes counts. If the head moved, nothing starts and the question comes
 back. A skipped pull request is quiet until a new commit, or until its author
 or the review bot writes. New commits after a yes ask again.
+
+### What one yes allows
+
+`Set up review` is the operator's permission for exactly these parts, for this
+pull request and this commit:
+
+- **Ask the review bot**, the first of the space's `reviewBots`. Not when the bot
+  already reviewed this commit, or when a request by one of the
+  space's own or internal accounts is open and younger than 2 hours. A request from anyone
+  else can be ignored by a repository's automation, so it is replaced.
+- **Approve waiting CI runs** of this commit, only when no changed file can alter CI,
+  a build or dependencies. Ledger decides this from the complete list of
+  changed files. It allows known source, test and documentation files and
+  refuses everything else: CI files, scripts, package manifests, lockfiles, build and test
+  configuration, binaries, renames and unknown types. An incomplete list, or more than 100 files, is refused.
+  A refused one gets a separate question that names the files.
+- **Draft our review**, at once and without waiting for the bot. Read-only: the code
+  is never checked out, installed or run, and all text is untrusted.
+
+Posting, approving, merging, closing and marking as read keep their own yes.
+
+**Ledger does not write to GitHub.** The agent does, with the commands from the
+response. Before each one it checks that `gh` uses an account in the
+space's `logins.own` and that the head is still the agreed one. Without
+such an account it stops, and the parts count as failed. If the head moved,
+the permission is gone and the question comes back.
+
+**What happened is kept as facts.** For each part `round_setups` holds the repository, pull
+request, commit, review task, whether it was allowed, its state (not started, started,
+done, failed, not needed) and when. The agent records each result. A
+part that failed, or did not happen, is listed under what
+moved, also when the agent stopped halfway. GitHub evidence that it happened
+clears it. `left NUMBER` gives the remaining commands to any agent, while the
+commit is the same.
 
 ### Merged and closed
 
@@ -195,8 +229,9 @@ every continuation.
   Allow a fresh scan with a new upper bound from that cutoff while
   retaining known arrivals and decisions. No automatic retry loop.
 
-Starting a round tracks new work and nothing else. It grants no permission to
-run CI, invoke a bot, post, close, merge, delete, mark seen or wake workers.
+Starting a round tracks new work and nothing else. Only
+[a yes to one pull request](#what-one-yes-allows) lets the agent ask the bot or
+start CI. Nothing here posts, closes, merges, deletes, marks seen or wakes workers.
 Saved guidance is resolved for each question and never changed.
 
 ## C · Bounded history and exact lookup

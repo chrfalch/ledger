@@ -141,6 +141,13 @@ test('round steps carry the latest token and the order this client knows', () =>
     assert.deepEqual(roundArgs([...base, action, token]), { repo: 'example/app', action, token, order: 2 });
     assert.throws(() => roundArgs([...base, action]));
   }
+  const head = 'a'.repeat(40), record = [...base, 'record', '7', head];
+  assert.deepEqual(roundArgs([...base, 'left', '7']), { repo: 'example/app', action: 'left', number: 7, order: 2 });
+  assert.deepEqual(roundArgs([...record, 'bot', 'done']), { repo: 'example/app', action: 'record', number: 7, head, part: 'bot', result: 'done', order: 2 });
+  assert.equal(roundArgs([...record, 'ci', 'failed', 'HTTP 403']).note, 'HTTP 403');
+  for (const bad of [['ci', 'failed'], ['ci', 'done', 'extra'], ['merge', 'done'], ['bot', 'approved'], ['bot']])
+    assert.throws(() => roundArgs([...record, ...bad]), /schema on-call-round/);
+  assert.throws(() => roundArgs([...base, 'record', '7', 'abc', 'bot', 'done']), /schema on-call-round/);
   // Steps of the previous order.
   for (const action of ['add', 'link', 'offer', 'workflow', 'resume', 'refresh', 'park', 'cancel'])
     assert.throws(() => roundArgs([...base, action, token]), /schema on-call-round/);

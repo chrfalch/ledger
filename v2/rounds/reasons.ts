@@ -4,6 +4,7 @@ import type { Observation } from '../follow/store.js';
 import { coverage, reviewPatience } from '../follow/triage.js';
 import { observedPrs } from '../server/pr-inbox.js';
 import type { Decision } from './journal.js';
+import { describeUnfinished, unfinished, type SetUp } from './setup.js';
 
 export type Group = 'ready' | 'author' | 'wrong';
 export type Fact = { id: string; group: Group; why: string; at: number };
@@ -23,7 +24,7 @@ const askGrace = 15 * 60_000;
 // Every reason that this PR needs the operator now, most pressing first. Each
 // begins at `at` and ends when the facts below no longer hold.
 // @ref LLP 0014#pull-requests-from-outside
-export function pullFacts(o: Observation, decision: Decision | undefined, asks: boolean, now: number): Fact[] {
+export function pullFacts(o: Observation, decision: Decision | undefined, asks: boolean, now: number, setUp?: SetUp): Fact[] {
   const t = o.triage;
   if (o.state !== 'open' || !t) return [];
   const bot = t.decision, covers = coverage(o), seen = o.headSeen?.at ?? 0;
@@ -35,6 +36,8 @@ export function pullFacts(o: Observation, decision: Decision | undefined, asks: 
   const replied = t.author !== undefined && t.author > Math.max(t.team ?? 0, bot?.at ?? 0) ? t.author : undefined;
   const ci = ciState(o);
   const asked = t.asked?.some(r => r.at >= (o.headSeen?.after ?? t.committed ?? 0));
+  // A failed part shows at once. One that never started gets some time.
+  const left = agreed && setUp?.head === o.head ? unfinished(setUp, o, now).filter(p => p.state === 'failed' || now - p.at > askGrace) : [];
   const facts: (Fact | false | undefined)[] = [
     bot?.value === 'changes' && covers === 'current' && !settled && !replied &&
       { id: 'changes', group: 'wrong', why: 'The review bot asked for changes', at: bot.at },
@@ -44,6 +47,7 @@ export function pullFacts(o: Observation, decision: Decision | undefined, asks: 
       { id: 'unproven', group: 'wrong', why: 'The review bot decided, but not provably on the latest commit. Check it on the PR', at: bot.at },
     bot && bot.value !== 'changes' && covers === 'current' && !settled && !t.unread &&
       { id: 'ready', group: 'ready', why: 'The review bot says it is ready for your review' + (bot.value === 'comments' ? ', with comments' : '') + '. ' + ci, at: bot.at },
+    left.length > 0 && { id: 'setup', group: 'wrong', why: describeUnfinished(left), at: Math.max(...left.map(p => p.at)) },
     replied !== undefined && (t.team !== undefined || bot) &&
       { id: 'reply', group: 'author', why: 'The author replied and nobody has answered', at: replied },
     skipped && t.author !== undefined && t.author > skipped.at &&
@@ -55,7 +59,7 @@ export function pullFacts(o: Observation, decision: Decision | undefined, asks: 
     t.pending && t.asked && now - t.asked[0].at > reviewPatience && !((bot?.at ?? 0) > t.asked[0].at) &&
       { id: 'lost', group: 'wrong', why: 'No result 2 hours after the bot was asked for a review' +
         (t.asked[0].trusted ? '' : '. The request came from outside your team and may be ignored'), at: t.asked[0].at + reviewPatience },
-    agreed && asks && !t.pending && covers !== 'current' && !reviewed && now - decision.at > askGrace && !asked &&
+    agreed && asks && !t.pending && covers !== 'current' && !reviewed && now - decision.at > askGrace && !asked && !left.some(p => p.part === 'bot') &&
       { id: 'unasked', group: 'wrong', why: 'You agreed to a review, but the bot was never asked', at: decision.at },
   ];
   return facts.filter((fact): fact is Fact => !!fact)
@@ -93,14 +97,14 @@ export function pullReasons(store: PlanningStore, inboxFile: string | undefined,
     if (!settings || (only && only !== space) || read.has(space + ':' + repoId)) continue;
     read.add(space + ':' + repoId);
     const links = store.readPrRequirements(space).links.filter(l => !l.removed && l.kind === 'tracking' && l.pr.repoId === repoId);
-    const decisions = store.roundLog().decisions(space, repoId);
+    const decisions = store.roundLog().decisions(space, repoId), setUps = store.roundLog().setUps.latest(space, repoId);
     const tasks = new Map(links.map(link => [link.pr.number, link.taskId]));
     for (const { repo, number, observation: o } of observedPrs(inboxFile, links)) {
       const task = tasks.get(number)!;
       const item = store.get(task);
       if (!o || !item || (o.author && isInternal(settings, o.author))) continue;
       const url = 'https://github.com/' + repo + '/pull/' + number;
-      const reasons = pullFacts(o, decisions.get(number), !!settings.logins?.reviewBots?.length, now)
+      const reasons = pullFacts(o, decisions.get(number), !!settings.logins?.reviewBots?.length, now, setUps.get(number))
         .map(({ id, ...fact }) => ({ ...fact, space, task, title: item.title, number, url, key: ['pr', repoId, number, id, fact.at].join(':'),
           pull: { label: repo + '#' + number, url } }));
       const open = reasons.find(reason => !store.reasonDone(reason));

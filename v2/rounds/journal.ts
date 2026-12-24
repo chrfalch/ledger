@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { PlanningStore } from '../core/planning.js';
 import { digest } from './preview.js';
+import { SetUps } from './setup.js';
 
 type Subject = {
   kind: 'pr' | 'issue';
@@ -28,12 +29,14 @@ type Query = { repo: string; pr?: number; issue?: number; roundId?: string; limi
 // Call mutators from the same planning transaction as the checkpoint and
 // any task writes. Reads also work on unmigrated, read-only stores.
 export class RoundLog {
-  constructor(private db: DatabaseSync) {}
+  readonly setUps: SetUps;
+  constructor(private db: DatabaseSync) { this.setUps = new SetUps(db); }
   private exists() {
     return !!this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='round_sessions'").get();
   }
   /** Tables and writer guards. Call after a checkpoint was saved. */
   provision() {
+    this.setUps.provision();
     this.db.exec(`
  CREATE TRIGGER IF NOT EXISTS guard_round_writer BEFORE INSERT ON on_call_rounds
  BEGIN SELECT ledger_review_writer(); END;

@@ -17,7 +17,7 @@ import type { DiscoveryItem, ReadOptions } from './discovery.js';
 import { roundHistory, stableScope } from './journal.js';
 import { previewService } from './live.js';
 import type { PullFacts } from './pulls.js';
-import { session, settleRounds } from './session.js';
+import { session, settleRounds, type RoundInput } from './session.js';
 const { dispatch } = await import(new URL('../everywhere/client.mjs', import.meta.url).href);
 
 const space = 'garden', repo = 'team/garden', operator = 'operator', repoId = '123';
@@ -71,15 +71,16 @@ function setup(t: TestContext, reviewer = true) {
     sources, db, dir, follow, items, pulls, reads, discover, later, id,
     setGaps: (value: string[]) => { gaps = value; }, fail: (value: boolean) => { failing = value; },
     reopen() { sources.store.close(); sources.store = PlanningStore.open(file); },
-    async run(action = 'open', token?: string, authorize = () => {}): Promise<any> {
+    async run(action = 'open', token?: string, authorize = () => {}): Promise<any> { return f.send({ action, ...(token && { token }) }, authorize); },
+    async send(input: object, authorize = () => {}): Promise<any> {
       const preview = previewService(sources, discover, Date.now);
-      return JSON.parse(JSON.stringify(await session(sources, preview, operator, dir, space, { repo, action, order: 2, ...(token && { token }) }, authorize)));
+      return JSON.parse(JSON.stringify(await session(sources, preview, operator, dir, space, { repo, order: 2, ...input } as RoundInput, authorize)));
     },
     /** A new pull request from outside, as discovery and the question read see it. */
     pull(number: number, extra: Partial<PullFacts> = {}) {
       const created = Date.now() - 60_000;
       pulls.set(number, { number, title: 'Water plant ' + number, author: 'sprout', external: true, state: 'open', draft: false, head: A, base: 'main',
-        createdAt: created, at: Date.now(), additions: 10, deletions: 2, files: 1, areas: ['src/water'], ci: 'CI passed', checks: 'SUCCESS', others: [], ...extra });
+        createdAt: created, at: Date.now(), additions: 10, deletions: 2, files: 1, areas: ['src/water'], ci: 'CI passed', checks: 'SUCCESS', awaiting: 0, ciSafety: { safe: true }, asked: [], reviewed: [], others: [], ...extra });
       items.push({ kind: 'pr', number, title: 'Water plant ' + number, author: 'sprout', at: created, arrivalAt: created, event: 'created-' + created, open: true,
         external: true, draft: false, head: extra.head ?? A });
     },
@@ -134,7 +135,8 @@ test('a full round: what moved, new work, close candidates, one question each, s
   const end = await f.run('skip', second.token);
   assert.equal(end.phase, 'done');
   const summary = await f.run('finish', end.token);
-  assert.deepEqual([summary.started, summary.skipped, summary.carriedOver], [[{ url, task: done.reviewTask }], 1, 0]);
+  assert.deepEqual([summary.started, summary.skipped, summary.carriedOver],
+    [[{ url, task: done.reviewTask, parts: { bot: 'not started', ci: 'not needed', draft: 'not started' } }], 1, 0]);
 
   // Nothing decided is asked again.
   f.items.length = 0;
@@ -248,6 +250,110 @@ test('a yes is for one commit', async t => {
   assert.equal((await f.run('setup', third.token)).phase, 'set-up');
   await assert.rejects(f.run('setup', third.token), /Stale round/);
   assert.equal(f.entries().filter(e => e.item.title.startsWith('Review ')).length, 1);
+});
+
+const ownCheck = /gh api user --jq \.login` must print robin/;
+test('one yes asks the bot, starts safe CI and drafts, for one commit', async t => {
+  const f = setup(t);
+  f.pull(1, { awaiting: 3, checks: 'ACTION_REQUIRED', ci: 'CI has not run, 3 CI runs wait for approval' });
+  const question = await f.first();
+  assert.deepEqual(question.setUp, ['Ask garden-bot for a review.', 'Approve 3 waiting CI runs for this commit.',
+    'Draft our review now, read-only. The code of the pull request is not run or installed.']);
+  const done = await f.run('setup', question.token);
+  assert.deepEqual(done.parts, { bot: 'not started', ci: 'not started', draft: 'not started' });
+  const [check, bot, ci, draft, failed, go] = done.next;
+  assert.match(check, ownCheck);
+  assert.match(check, new RegExp('OPEN ' + A));
+  assert.match(bot, /gh api -X POST repos\/team\/garden\/pulls\/1\/requested_reviewers -f 'reviewers\[\]=garden-bot'/);
+  assert.match(ci, new RegExp('head_sha=' + A + '&status=action_required'));
+  assert.match(draft, /do not wait for the bot.*Never check out, install, build or run/);
+  assert.match(failed, /record 1 a{40} PART failed "REASON"/);
+  assert.match(go, /next [a-f0-9-]{36}$/);
+  const record = (part: string, result: string, note?: string, head = A) => f.send({ action: 'record', number: 1, head, part, result, ...(note && { note }) });
+  assert.deepEqual((await record('bot', 'done')).parts, { bot: 'done', ci: 'not started', draft: 'not started' });
+  await record('draft', 'started');
+  await assert.rejects(record('ci', 'failed'), /why it failed/);
+  await assert.rejects(record('ci', 'yes'), /does not wait for a yes/);
+  await assert.rejects(record('ci', 'done', undefined, B), /Nothing is set up for this commit/);
+  await assert.rejects(record('merge', 'done'), /Invalid round command/);
+  await record('ci', 'failed', 'HTTP 403');
+  // Also before the observer has read the pull request.
+  assert.match((await f.run()).wrong.items[0].why, /approving CI failed/);
+  // Another chat sees at once what is left and how to do it.
+  f.later(60_000);
+  f.observe(1, { awaiting: 3, checks: 'ACTION_REQUIRED', triage: { pending: true, asked: [{ at: Date.now(), trusted: true }] } });
+  const [item] = (await f.run()).wrong.items;
+  assert.equal(item.why, 'You agreed to a review, but approving CI failed (HTTP 403)');
+  assert.equal(item.todo, 'ledger-v2 --space garden on-call-round team/garden left 1');
+  const left = await f.send({ action: 'left', number: 1 });
+  assert.deepEqual(left.parts, { bot: 'done', ci: 'failed', draft: 'started' });
+  assert.ok(left.next.some((line: string) => line.includes('actions/runs')) && !left.next.some((line: string) => /requested_reviewers|Draft our review/.test(line)));
+  // New commits take the permission away.
+  f.later(60_000);
+  f.observe(1, { head: B });
+  assert.equal((await f.send({ action: 'left', number: 1 })).phase, 'gone');
+});
+
+test('CI that could run changed scripts gets its own question', async t => {
+  const f = setup(t);
+  f.pull(1, { awaiting: 2, checks: 'ACTION_REQUIRED', ciSafety: { safe: false, why: 'It changes build files', files: ['package.json'], more: 2 } });
+  const question = await f.first();
+  assert.equal(question.setUp[1], 'CI is not included. It gets its own question. It changes build files: package.json, and 2 more.');
+  const done = await f.run('setup', question.token);
+  assert.equal(done.parts.ci, 'needs its own yes');
+  assert.ok(!done.next.some((line: string) => line.includes('actions/runs')));
+  assert.ok(done.next.some((line: string) => /one more question.*package\.json/.test(line)));
+  const record = (result: string) => f.send({ action: 'record', number: 1, head: A, part: 'ci', result });
+  await assert.rejects(record('done'), /needs its own yes first/);
+  f.later(60_000);
+  f.observe(1, { awaiting: 2, checks: 'ACTION_REQUIRED' });
+  f.later(20 * 60_000);
+  for (const part of ['bot', 'draft']) await f.send({ action: 'record', number: 1, head: A, part, result: 'done' });
+  f.observe(1, { awaiting: 2, checks: 'ACTION_REQUIRED', triage: { asked: [{ at: Date.now(), trusted: true }], pending: true } });
+  assert.match((await f.run()).wrong.items[0].why, /CI has not run. Starting it needs your own yes/);
+  const yes = await record('yes');
+  assert.equal(yes.parts.ci, 'not started');
+  assert.match(yes.next[0], ownCheck);
+  assert.ok(yes.next[1].includes('actions/runs'));
+  await assert.rejects(record('no'), /does not wait/);
+  // A yes after a push would start other code.
+  t.mock.timers.reset();
+  const g = setup(t);
+  g.pull(1, { awaiting: 2, checks: 'ACTION_REQUIRED', ciSafety: { safe: false, why: 'It changes build files', files: ['package.json'] } });
+  await g.run('setup', (await g.first()).token);
+  g.later(60_000);
+  g.observe(1, { head: B });
+  await assert.rejects(g.send({ action: 'record', number: 1, head: A, part: 'ci', result: 'yes' }), /The yes is gone/);
+});
+
+test('the bot is not asked twice, and an outside or old request does not count', async t => {
+  const f = setup(t);
+  const asked = (by: string, ago: number) => [{ who: 'garden-bot', by, at: Date.now() - ago }];
+  f.pull(1, { asked: asked('kim-soil', 60_000) });
+  f.pull(2, { asked: asked('sprout', 60_000) });
+  f.pull(3, { asked: asked('robin', 3 * 3600_000) });
+  f.pull(4); f.pull(5, { reviewed: ['Garden-Bot'] });
+  let step = await f.first();
+  const bots: string[] = [];
+  while (step.phase === 'question') {
+    if (step.pullRequest.url.endsWith('/3')) f.observe(4, { triage: { decision: { value: 'ready', at: Date.now(), head: A } } });
+    const done = await f.run('setup', step.token);
+    bots.push(done.parts.bot);
+    step = await f.run('next', done.token);
+  }
+  assert.deepEqual(bots, ['not needed', 'not started', 'not started', 'not needed', 'not needed']);
+});
+
+test('without an account of the operator nothing is written to GitHub and the round says so', async t => {
+  const f = setup(t);
+  const { store } = f.sources;
+  const { title, revision } = store.listSpaces().find(s => s.id === space)!;
+  store.apply({ action: 'rename-space', operation: 'none', spaceId: space, title, revision, logins: { own: [] } });
+  f.pull(1);
+  const done = await f.run('setup', (await f.first()).token);
+  assert.deepEqual(done.parts, { bot: 'failed', ci: 'not needed', draft: 'not started' });
+  assert.match(done.next[0], /Do not write to GitHub/);
+  assert.ok(!done.next.some((line: string) => line.includes('-X POST')));
 });
 
 test('closed pull requests and drafts leave the queue without a question', async t => {

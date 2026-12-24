@@ -129,6 +129,8 @@ async function refusal(response, fallback, planning) {
         return Error(fallback + ' The canvas host refuses this round command. If the command is right, the host is older than this client. Update the host first. Nothing was changed.');
       const safe = ['Stale round. Start it again without a token.', 'Expected a registered repository', 'Round scope changed',
         'Unexpected round step. Start it again without a token.', 'Look for new work first',
+        'Nothing is set up for this commit of the pull request', 'This part does not wait for a yes', 'This part needs its own yes first',
+        'The pull request was closed or has new commits. The yes is gone.', 'Say in a few words why it failed',
         'GitHub could not be read. Nothing was set up. Try again in a few minutes.',
         'Repository identity changed. Reconcile registration.', 'Round event limit reached. Start it again without a token.'];
       return Error(fallback + ' ' + (safe.includes(data?.error) ? data.error : 'Start the round again without a token. Nothing decided is lost. See schema on-call-round.'));
@@ -176,6 +178,8 @@ async function refusal(response, fallback, planning) {
     }
     if (detail) return Error(fallback + ' ' + detail);
   }
+  if (planning?.verb === 'round' && [429, 503].includes(response.status))
+    return Error(fallback + ' GitHub cannot be read right now or another read is running. Nothing was changed. Repeat the same command in a minute, at most three times. Then tell the operator.');
   if (planning && response.status === 400) return Error(fallback + ' Check JSON input with schema ' + planningLabel(planning, '') + '.');
   return Error(fallback);
 }
@@ -280,11 +284,13 @@ function parseSubjectRef(value, kind) {
 }
 
 const roundSteps = ['continue', 'next', 'setup', 'skip', 'finish'];
+const roundParts = ['bot', 'ci', 'draft'], roundResults = ['started', 'done', 'failed', 'yes', 'no'];
 const roundSchema = {
-  usage: '--space SPACE on-call-round OWNER/REPO [' + roundSteps.join(' TOKEN | ') + ' TOKEN | --since ISO_UTC | history [--pr REF | --issue REF] [--round ID] [--cursor CURSOR] [--limit N]]',
+  usage: '--space SPACE on-call-round OWNER/REPO [' + roundSteps.join(' TOKEN | ') + ' TOKEN | left NUMBER | record NUMBER HEAD ' + roundParts.join('|') + ' ' + roundResults.join('|') + ' [REASON] | --since ISO_UTC | history [--pr REF | --issue REF] [--round ID] [--cursor CURSOR] [--limit N]]',
   round: 'Without more arguments, start a round. Every answer has a `next` with the exact command that follows. Do what it says, in that order. All-spaces planning required.',
   order: 'What moved, then new work (continue), close candidates, one question for each pull request (next, setup or skip), and a summary (finish).',
   token: 'Each answer gives a new token. A lost answer, a stale token or a new chat: start again without a token. Unanswered pull requests are kept and nothing decided is asked again.',
+  record: 'What became of a part of an agreed set-up: the review bot, CI, our draft. failed needs a short REASON. yes and no answer the separate CI question. left NUMBER lists what is still to do. Both work without a token, also after the round.',
   history: 'Read indexed round history for this registered repository without GitHub requests or changes to the round. Filter by --pr or --issue (number, #number, owner/repo#number or exact GitHub URL) or --round ID for round events. Default 20 rows, cap 100. Pass --cursor to continue. Restart from page one if membership changes. All-spaces planning required.',
   example: '--space trial on-call-round example/app',
   read: 'With --since, read-only preview only. No board edits, acknowledgements or decisions. If complete is false, report gaps. An empty partial queue cannot establish that nothing changed.',
@@ -319,6 +325,13 @@ export function roundArgs(args) {
         }
       }
       return query;
+    }
+    if (args.length === 4 && flag === 'left' && positiveInt(stamp)) return { repo: lower, action: flag, number: positiveInt(stamp), order: 2 };
+    if (flag === 'record') {
+      const [number, head, part, result, note, extra] = args.slice(3);
+      if (!positiveInt(number) || !/^[a-f0-9]{40}$/.test(head) || !roundParts.includes(part) || !roundResults.includes(result) ||
+          (result === 'failed') !== !!note?.trim() || extra !== undefined) throw fail();
+      return { repo: lower, action: flag, number: positiveInt(number), head, part, result, ...(note && { note }), order: 2 };
     }
     if (args.length === 4 && roundSteps.includes(flag) &&
         /^[a-f0-9-]{36}$/.test(stamp)) return {repo:lower,action:flag,token:stamp,order:2};
