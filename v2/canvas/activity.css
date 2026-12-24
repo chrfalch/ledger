@@ -1,111 +1,65 @@
-.activity-controls {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 10px 20px;
-  border-bottom: 1px solid var(--border);
-  background: var(--surface);
-}
+.drawer.activity { width: min(640px, 100%); outline: none; }
+.drawer.activity[data-view="log"] { width: min(960px, 100%); }
+.drawer.activity header { flex-wrap: wrap; justify-content: flex-start; gap: 8px 10px; padding: 10px 12px 10px 24px; }
+.drawer.activity h2 { margin-right: auto; font-size: 19px; }
+.activity-switch { display: inline-flex; padding: 3px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface-muted); }
+.activity-switch button { min-height: 28px; padding: 0 12px; font-weight: 600; white-space: nowrap; }
+.activity-switch button[aria-pressed="true"] { background: light-dark(#fff, #2b3040); color: var(--text); box-shadow: var(--shadow); }
 
-.activity-control-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
+.drawer.activity .drawer-body { position: relative; flex: 1; padding: 0 0 12px; overflow-anchor: none; outline: none; }
+/* It lies over the list, so nothing moves when it shows up. */
+.activity-news { position: relative; z-index: 1; height: 0; display: flex; justify-content: center; }
+.activity-news button { margin-top: 10px; height: 35px; border-radius: 18px; box-shadow: 0 6px 20px rgb(0 0 0 / 28%); }
+.activity-note { padding: 14px 24px 0; color: var(--muted); }
+.activity-note[role="alert"] { color: var(--danger); }
+.activity section { padding: 0; }
+.activity section h3 { padding: 18px 24px 0; color: var(--muted); font-size: 13px; font-weight: 600; }
+.activity ul { list-style: none; margin: 0; padding: 0; }
 
-.activity-controls button:disabled {
-  opacity: 0.5;
-  color: var(--muted);
+/* The title covers the group, so a click anywhere opens the task. Other
+   controls lie above it. */
+.activity article { position: relative; padding: 15px 24px; border-bottom: 1px solid var(--border); }
+.activity article:hover, .activity article:has(h4 button:focus-visible) { background: light-dark(#eef0fb, #262b3a); }
+.activity article:has(h4 button:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
+.activity-task { display: flex; align-items: baseline; justify-content: space-between; gap: 2px 14px; margin-bottom: 4px; }
+.activity-task h4 { min-width: 0; margin: 0; }
+.activity-task button, .activity-task button:hover:enabled {
+  min-height: 0; padding: 0; background: none; color: var(--text);
+  font-size: 15px; font-weight: 650; text-align: left; white-space: normal; overflow-wrap: anywhere;
 }
+.activity-task button::after { content: ''; position: absolute; inset: 0; }
+.activity-task button:focus-visible { outline: none; }
+.activity-task small { flex: 0 1 auto; max-width: 45%; color: var(--muted); font-size: 12px; text-align: right; overflow-wrap: anywhere; }
 
-.activity-checkpoint-status {
-  font-size: 12px;
-  color: var(--muted);
-  overflow-wrap: anywhere;
-}
-
-.activity-checkpoint-status.error {
-  color: var(--danger);
-}
-
-.activity-heading {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 4px 8px;
-  min-width: 0;
-}
-
-.activity-new-badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 0 7px;
-  border-radius: 999px;
-  background: var(--accent);
-  color: var(--on-area);
-  font-size: 11px;
-  font-weight: 650;
-  line-height: 1.6;
-  letter-spacing: 0.01em;
-}
-
-.activity li.activity-new button {
-  background: color-mix(in srgb, var(--accent) 7%, var(--surface));
-  box-shadow: inset 3px 0 0 var(--accent);
-}
-
-.activity li.activity-new button:hover:enabled {
-  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
-}
-
-.activity li.activity-before-checkpoint::before {
-  display: none;
-}
-
-.activity li.activity-at-checkpoint::before {
-  display: none;
-}
-
-.activity li.activity-at-checkpoint button {
-  position: relative;
-}
-
-.activity li.activity-at-checkpoint:not(:last-child) button::before {
-  content: '';
-  position: absolute;
-  top: 43px;
-  bottom: -13px;
-  left: 25px;
-  border-left: 1px solid var(--border);
-  pointer-events: none;
-}
-
-.activity-boundary {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin: 8px 10px;
-  color: var(--accent);
-  font-size: 11.5px;
-  font-weight: 600;
-  min-width: 0;
-}
-
-.activity-boundary::before,
-.activity-boundary::after {
-  content: '';
-  flex: 1;
-  min-width: 12px;
-  border-top: 1px dashed color-mix(in srgb, var(--accent) 55%, var(--border));
-}
-
-.activity-boundary span {
-  text-align: center;
-  overflow-wrap: anywhere;
-}
+.activity article > ul > li { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; gap: 0 12px; padding: 7px 0; }
+.activity-mark { display: flex; height: 20px; align-items: center; color: var(--violet); }
+.activity-mark svg { width: 16px; height: 16px; }
+[data-mark="needs"] > .activity-mark { color: var(--amber); }
+[data-mark="good"] > .activity-mark { color: var(--green); }
+[data-mark="bad"] > .activity-mark, [data-mark="bad"] > .activity-mark .change-mark { color: var(--red); }
+.activity-text { min-width: 0; line-height: 20px; overflow-wrap: anywhere; }
+.activity-text p:not(.activity-more) { color: var(--text); }
+.activity-text a { position: relative; color: inherit; font-weight: 650; text-underline-offset: 2px; text-decoration-color: var(--border-strong); }
+.activity-text a:hover { text-decoration-color: currentColor; }
+.activity-more { color: var(--muted); font-size: 13px; }
+.activity time { position: relative; color: var(--muted); font-size: 12px; line-height: 20px; white-space: nowrap; }
+.activity details { color: var(--muted); font-size: 13px; }
+.activity summary { position: relative; width: fit-content; padding: 2px 0; cursor: pointer; }
+.activity summary:focus-visible { outline: 2px solid var(--accent); border-radius: 4px; }
+.activity details li { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; }
+.activity-older { display: grid; justify-items: center; gap: 8px; padding: 16px 24px; color: var(--muted); text-align: center; }
+.activity-older p { outline: none; }
 
 @media (max-width: 680px) {
-  .activity-controls {
-    padding: 10px 16px;
-  }
+  .drawer.activity header { gap: 6px 8px; padding: 6px 6px 10px 16px; }
+  .drawer.activity h2 { flex: 1 0 calc(100% - 52px); font-size: 24px; }
+  .activity-close { min-width: 44px; min-height: 44px; }
+  .activity-switch { order: 1; }
+  .activity-switch button { min-height: 38px; padding: 0 9px; font-size: 13px; }
+  .activity section h3, .activity article { padding-inline: 16px; }
+  .activity-note { padding-inline: 16px; }
+  .activity-task { flex-direction: column; }
+  .activity-task small { max-width: 100%; text-align: left; }
+  .activity summary { padding: 12px 12px 12px 0; }
+  .activity-older button, .activity-news button { min-height: 44px; }
 }

@@ -56,12 +56,33 @@ the selected item's recorded revisions (`revision`, `kind`, `title`) from
 promotion changes without timestamps, unsupported events or linked
 origin/attachment fields.
 
-Open **Activity** in the toolbar for the current space’s live log. On narrow
-screens, use **More options**. The bottom panel starts closed. While open
-and visible, it reads local journals every two seconds. Filter by task,
-agent, PR or text, and use **Pause scroll** to read earlier lines. Task
-links open details without acknowledging updates. PR links open GitHub.
-The panel never initiates a remote check.
+Open **Activity** in the toolbar to follow what happened. On narrow screens,
+use **More options**. Two switches, kept per browser, choose **All spaces** or
+**This space** and **Summary** or **Raw log**. Reading either one marks nothing
+as seen and never starts a remote check. Opening a task goes to its space.
+Closing it, or Back, returns to the same place in the list.
+
+**Summary** has plain sentences, newest first, under a heading for each local
+day and grouped by task. It covers agent reports, subtasks that were checked
+off, workflow requests and decisions, what Ledger raised itself, notices and
+changes of pull requests and issues. A second line is the agent's own note or
+a recorded fact. Comment changes, new commits and progress of the same kind on
+one task and day share an entry with a count. Failures, requests to the
+operator and finished work always have their own. “Failed again” needs a
+stored failure before it without a pass in between. The time of a pull request
+change is when Ledger saw it. Edits of the plan, and events without a recorded
+time, are only in the raw log. New activity waits behind **Show new
+activity**, so the list never moves by itself.
+
+`GET /api/activity` and `GET /api/activity/:spaceId` return one page of about
+50 events. Pass `nextBefore` as `?before=` for the next one. Events of the same
+millisecond are never split over two pages. Signed agent requests are refused,
+as for search.
+
+**Raw log** is a terminal view of the same journals, newest last. It reads
+them every two seconds while visible, or every five seconds for all spaces.
+Filter by task, agent, PR or text, and use **Pause scroll** to read earlier
+lines.
 
 `GET /api/spaces/:spaceId/diagnostics` returns a bounded snapshot of visible
 plan edits, placements, PR link edits, progress, notices, recorded PR and
@@ -69,11 +90,12 @@ issue changes, and latest PR and npm release checks. Each line shows its local
 date and time, one icon for its subject, and its text. Plan edits and notices
 made before times were recorded show a placeholder instead. Its tooltip gives
 the journal sequence number. Undated lines come first in journal order, then
-dated lines by time. After the initial snapshot, new lines appear in discovery order. Unchanged checks replace the
+dated lines by time. `GET /api/diagnostics` merges the logs of all spaces, names
+the space of each line and keeps the last 400. After the initial snapshot, new lines appear in discovery order. Unchanged checks replace the
 previous latest result. This log is for inspection and does not guarantee
 a complete audit trail.
 
-Choose **Plan history** for the newest recorded changes to
+Choose **Plan history** in the raw log for the newest recorded changes to
 visible cards. Each entry uses the card's current name. Earlier names
 and subtask details come from the recorded change. Select a change to
 center and focus its card, or press Escape to close the panel. **Load older**

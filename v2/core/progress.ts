@@ -112,7 +112,7 @@ export function report(db: DatabaseSync, input: Report) {
 }
 
 // Few reports have a request, so read those of the space at once.
-function detailReader(db: DatabaseSync, spaceId: string) {
+export function detailReader(db: DatabaseSync, spaceId: string) {
   const reviews = reviewReader(db);
   const extra = new Map<string, Partial<Update>>();
   if (hasTable(db, 'progress_needs'))

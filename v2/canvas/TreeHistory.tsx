@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { ActivityPage, SpaceView } from '../core/planning.js';
-import { describe, relatedId } from './Activity';
+import { describe, relatedId } from './PlanHistory';
 import { readCheckpoint, writeCheckpoint } from './activity-checkpoint';
 
 export type HistoryTarget = {

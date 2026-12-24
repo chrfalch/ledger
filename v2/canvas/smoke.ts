@@ -74,7 +74,7 @@ try {
         json: store.history(itemId).map(({ revision, kind, title }) => ({ revision, kind, title })),
       });
     }
-    if (path.endsWith('/activity')) {
+    if (/^\/api\/spaces\/.*\/activity$/.test(path)) {
       assert.equal(request.headers()['x-ledger-view'], 'test-view');
       if (failActivity) {
         failActivity = false;
@@ -206,6 +206,7 @@ try {
   await button('Confirm removal').click();
   await button('Add an idea or task').waitFor();
   await button('Activity').press('Enter');
+  await button('Raw log').press('Enter');
   await button('Plan history').click();
   await page.getByText('Could not load activity.').waitFor();
   const mark = button('Mark as checked');
@@ -368,6 +369,7 @@ try {
   }));
   await button('More options').click();
   await button('Activity').click();
+  await button('Raw log').click();
   await button('Plan history').click();
   const activity = page.getByRole('complementary', { name: 'Space activity' });
   await activity.getByText('Promoted subtask to child task').waitFor();

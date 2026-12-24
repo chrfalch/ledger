@@ -1,6 +1,8 @@
 import type { OrderCommand, Rule } from '../core/delivery-order.js';
 import type { ActivityPage, Command, InlineRow, Item, Layout, Placement, Space, SpaceView } from '../core/planning.js';
 import type { Fleet } from '../server/fleet.js';
+import type { FeedPage } from '../server/activity.js';
+import type { LogLine } from '../server/changes.js';
 import type { Inbox, InboxAction } from '../server/inbox.js';
 import type { MachinesView } from '../server/machines.js';
 import type { FixtureCommand } from '../server/commands.js';
@@ -68,6 +70,24 @@ export async function loadMachines(signal: AbortSignal) {
 
 export async function loadInbox(signal: AbortSignal) {
   return (await request<Inbox>('/api/inbox', { signal })).data;
+}
+
+/** What happened, in one space or in all of them. */
+export async function loadFeed(space: string | undefined, signal: AbortSignal, before?: number) {
+  const { data } = await request<FeedPage>('/api/activity' + (space ? '/' + encodeURIComponent(space) : '') +
+    (before === undefined ? '' : '?before=' + before), { signal });
+  if (!Array.isArray(data?.events) || !Array.isArray(data.unavailable)) throw Error('Unexpected canvas response.');
+  return data;
+}
+
+export type ObserverHealth = { status: 'healthy' | 'limited' | 'error' | 'stale'; at: number;
+  nextAt: number; requestsHour: number; budgetHour: number };
+export type Log = { lines: LogLine[]; unavailable: string[]; observer?: ObserverHealth | null };
+
+export async function loadLog(space: string | undefined, signal: AbortSignal) {
+  const { data } = await request<Log>(space ? '/api/spaces/' + encodeURIComponent(space) + '/diagnostics' : '/api/diagnostics', { signal });
+  if (!Array.isArray(data?.lines) || !Array.isArray(data.unavailable)) throw Error('Unexpected canvas response.');
+  return data;
 }
 
 export async function loadSearchIndex(signal: AbortSignal) {

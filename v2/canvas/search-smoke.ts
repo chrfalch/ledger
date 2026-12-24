@@ -300,7 +300,7 @@ async function actions() {
   await start();
   await query.fill('activity');
   await group('Do').getByRole('option', { name: 'Open Activity' }).click();
-  await page.locator('.diagnostics, .activity').first().waitFor();
+  await page.locator('.drawer.activity').first().waitFor();
   await start();
   await query.fill('activity');
   assert.deepEqual(await names(group('Do')), ['Add a task called “activity”'], 'It is open already');

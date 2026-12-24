@@ -172,7 +172,7 @@ export function applyPrRequirement(db: DatabaseSync, input: PrCommand, verify?: 
   return result;
 }
 
-// Link edits with a recorded time, for the live log. Older edits were never
+// Link edits with a recorded time, for the raw log. Older edits were never
 // listed there and have no time to place them by, so leave them out.
 export function readPrEvents(db: DatabaseSync, tasks: string) {
   if (!hasEventTimes(db, 'pr_events')) return [];
