@@ -6,6 +6,7 @@ import { limitedRunner, type Budget } from '../follow/budget.js';
 import { gh } from '../follow/github.js';
 import { parseReference } from '../follow/reference.js';
 import type { Observation } from './engine.js';
+import { externalAuthor, pullsQuery, readPull, type OlderPulls, type PullFacts } from './pulls.js';
 
 export type DiscoveryItem = Observation & { title: string; fetchedAt?: number; arrivalAt?: number };
 export type Discovery = {
@@ -14,6 +15,8 @@ export type Discovery = {
   issues: DiscoveryItem[];
   updated?: DiscoveryItem[];
   scan?: Scan;
+  pulls?: PullFacts[];
+  older?: OlderPulls;
   requests: number;
   gaps: string[];
 };
@@ -25,7 +28,6 @@ type Position = {
   cursors: string[];
   restarted: boolean;
 };
-export type Subject = Pick<Observation, 'kind' | 'number'>;
 export type Scan = {
   repo: string;
   repoId: string;
@@ -36,7 +38,7 @@ export type Scan = {
   gaps: string[];
   stopped: boolean;
 };
-export type ReadOptions = { scan?: Scan; refresh?: Subject[] };
+export type ReadOptions = { scan?: Scan; pulls?: { numbers: number[]; older?: { after?: string; skip: (pull: PullFacts) => boolean; count: number } } };
 const feeds: Feed[] = ['prs', 'issues'];
 const position = (restarted = false): Position => ({
   oldest: Number.MAX_SAFE_INTEGER,
@@ -45,11 +47,10 @@ const position = (restarted = false): Position => ({
   restarted,
 });
 
-function fields(feed: Feed, refresh = false) {
+function fields(feed: Feed) {
   const base = 'number title createdAt updatedAt author { __typename login } authorAssociation';
   if (feed === 'issues') return base;
   const pr = base + ' headRefOid isDraft';
-  if (refresh) return pr;
   return (
     pr +
     `
@@ -58,30 +59,6 @@ function fields(feed: Feed, refresh = false) {
       nodes { ... on ReadyForReviewEvent { createdAt } }
     }`
   );
-}
-
-function targeted(repo: string, subjects: Subject[]) {
-  const [owner, name] = repo.split('/');
-  const selections = subjects.map(({ kind, number }, index) => {
-    requireValue((kind === 'pr' || kind === 'issue') && Number.isSafeInteger(number) && number > 0);
-    return `item${index}: ${kind === 'pr' ? 'pullRequest' : 'issue'}(number:${number}) {
-      state ${fields(kind === 'pr' ? 'prs' : 'issues', true)}
-    }`;
-  });
-  return [
-    'api',
-    'graphql',
-    '--hostname',
-    'github.com',
-    '-f',
-    'owner=' + owner,
-    '-f',
-    'name=' + name,
-    '-f',
-    `query=query LedgerRoundRefresh($owner:String!, $name:String!) {
-      repository(owner:$owner,name:$name) { databaseId nameWithOwner ${selections.join(' ')} }
-    }`,
-  ];
 }
 
 function query(repo: string, active: Feed[], positions: Record<Feed, Position>) {
@@ -126,7 +103,6 @@ function page(
   since: number,
   until: number,
   fetchedAt: number,
-  refresh = false,
 ) {
   requireValue(
     Array.isArray(data?.nodes) && data.nodes.length <= 50 && typeof data.pageInfo?.hasNextPage === 'boolean',
@@ -138,7 +114,7 @@ function page(
     requireValue(created <= at && at <= pos.oldest);
     pos.oldest = at;
     if (at < since) continue;
-    if (!refresh && created > until) continue;
+    if (created > until) continue;
     requireValue(
       Number.isSafeInteger(row.number) &&
         row.number > 0 &&
@@ -147,14 +123,7 @@ function page(
     );
     const author = row.author?.login;
     const identified = typeof author === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(author);
-    const external =
-      !identified || row.author.__typename !== 'User'
-        ? null
-        : ['OWNER', 'MEMBER', 'COLLABORATOR'].includes(row.authorAssociation)
-          ? false
-          : ['NONE', 'CONTRIBUTOR', 'FIRST_TIMER', 'FIRST_TIME_CONTRIBUTOR'].includes(row.authorAssociation)
-            ? true
-            : null;
+    const external = identified ? externalAuthor(row.author, row.authorAssociation) : null;
     const item: DiscoveryItem = {
       kind: feed === 'prs' ? 'pr' : 'issue',
       number: row.number,
@@ -165,7 +134,7 @@ function page(
       at,
       author: identified ? author : 'unknown',
       external,
-      open: !refresh || row.state === 'OPEN',
+      open: true,
       arrivalAt: created,
       fetchedAt,
     };
@@ -177,7 +146,7 @@ function page(
       );
       item.draft = row.isDraft;
       item.head = row.headRefOid;
-      if (!refresh && created < since) {
+      if (created < since) {
         const events = row.timelineItems?.nodes;
         requireValue(Array.isArray(events) && events.length <= 5);
         let ready: number | undefined;
@@ -219,6 +188,39 @@ function page(
   return found;
 }
 
+// One request for the facts of named pull requests, and for the next few of the
+// oldest open ones. `next` is where the following round goes on. Null starts over.
+async function readPulls(repo: string, { numbers, older }: NonNullable<ReadOptions['pulls']>,
+  reader: ReturnType<typeof limitedRunner>, result: Discovery, clock: () => number): Promise<Discovery> {
+  const now = clock();
+  let target;
+  try {
+    target = JSON.parse(await reader.run(pullsQuery(repo, numbers, older)))?.data?.repository;
+    requireValue(target?.nameWithOwner?.toLowerCase() === repo && Number.isSafeInteger(target.databaseId));
+  } catch {
+    return { ...result, gaps: ['pulls'] };
+  }
+  const pulls = numbers.flatMap((number, i) => {
+    const pull = readPull(target['pull' + i], now);
+    return pull?.number === number ? [pull] : [];
+  });
+  if (pulls.length < numbers.length) result.gaps.push('pulls');
+  const page: OlderPulls = { numbers: [], next: null };
+  if (older && Array.isArray(target.older?.edges)) {
+    for (const { cursor, node } of target.older.edges) {
+      if (page.numbers.length === older.count) break;
+      if (typeof cursor === 'string' && /^[!-~]{1,512}$/.test(cursor)) page.next = cursor;
+      const pull = readPull(node, now);
+      if (!pull || pull.draft || pull.external !== true || older.skip(pull)) continue;
+      page.numbers.push(pull.number);
+      pulls.push(pull);
+    }
+    const last = target.older.edges.at(-1)?.cursor;
+    if (page.next === last && !target.older.pageInfo?.hasNextPage) page.next = null;
+  }
+  return { ...result, repoId: String(target.databaseId), pulls, ...(older && { older: page }) };
+}
+
 // The host calls this inside withObserverState so previews share rate pauses,
 // reservations and the rolling request and points limits with regular polling.
 export async function discoverWithBudget(
@@ -252,9 +254,8 @@ export async function discoverWithBudget(
     result.requests++;
     return run(args);
   });
-  const refresh = options?.refresh;
+  if (options?.pulls) return readPulls(repo, options.pulls, reader, result, clock);
   const prior = options?.scan;
-  if (refresh) requireValue(!prior && refresh.length > 0 && refresh.length <= 50);
   if (prior)
     requireValue(!prior.stopped && prior.repo === repo && prior.since === since && prior.until === until);
   const positions = prior ? structuredClone(prior.positions) : { prs: position(), issues: position() };
@@ -288,7 +289,7 @@ export async function discoverWithBudget(
     const fetchedAt = clock();
     try {
       response = JSON.parse(
-        await reader.run(refresh ? targeted(repo, refresh) : query(repo, active, positions)),
+        await reader.run(query(repo, active, positions)),
       );
     } catch {
       gap(state.pause > Date.now() ? 'unavailable-or-rate-limit' : 'budget');
@@ -307,20 +308,6 @@ export async function discoverWithBudget(
       break;
     }
     result.repoId = String(target.databaseId);
-    if (refresh) {
-      refresh.forEach(({ kind, number }, i) => {
-        const feed = kind === 'pr' ? 'prs' : 'issues';
-        const row = target['item' + i];
-        try {
-          requireValue(row?.number === number && ['OPEN', 'CLOSED', 'MERGED'].includes(row.state));
-          const data = { nodes: [row], pageInfo: { hasNextPage: false } };
-          result[feed].push(...page(feed, data, position(), 0, until, fetchedAt, true));
-        } catch {
-          result.gaps.push(feed + ':' + number + ':incomplete');
-        }
-      });
-      return result;
-    }
     for (const feed of active) {
       const pos = positions[feed];
       const overlap = pos.phase === 'overlap';
@@ -360,7 +347,7 @@ export async function discoverWithBudget(
     if (item.event.startsWith('updated-')) (result.updated ??= []).push(item);
     else result[item.kind === 'pr' ? 'prs' : 'issues'].push(item);
   }
-  if (options && !refresh && result.gaps.length)
+  if (options && result.gaps.length)
     result.scan = {
       repo,
       since,

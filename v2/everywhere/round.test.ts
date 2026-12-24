@@ -13,7 +13,7 @@ const args = ['on-call-round', 'Owner/Repo', '--since', cutoff];
 test('on-call intent needs explicit routing and precise UTC input before any network read', async () => {
   const run = (...argv: string[]) => dispatch('offline', 'default', argv, '.', 'read-only', {});
   assert.ok((await run('schema')).commands.includes('on-call-round'));
-  assert.match((await run('schema', 'on-call-round')).coverage, /partial/);
+  assert.match((await run('schema', 'on-call-round')).read, /partial/);
   await assert.rejects(run(...args), /explicitly/);
   await assert.rejects(run('--canvas', '042', ...args), /explicitly/);
   for (const invalid of [
@@ -134,14 +134,15 @@ test('on-call-round history parses exact filters and routes through the signed w
   }]);
 });
 
-test('recovery uses the current token and queue pages do not accept mutation flags', async ()=>{
-  const {roundArgs}=await import('./client.mjs');
-  const token='12345678-1234-4321-8123-123456789abc';
-  const base=['on-call-round','expo/expo'];
-  for(const action of ['continue','refresh','park','resume','adopt','reoffer','rereview','repin','carry','reconcile']){
-    assert.deepEqual(roundArgs([...base,action,token]),{repo:'expo/expo',action,token});
-    assert.throws(()=>roundArgs([...base,action]));
+test('round steps carry the latest token and the order this client knows', () => {
+  const token = '12345678-1234-4321-8123-123456789abc', base = ['on-call-round', 'Example/App'];
+  assert.deepEqual(roundArgs(base), { repo: 'example/app', action: 'open', order: 2 });
+  for (const action of ['continue', 'next', 'setup', 'skip', 'finish']) {
+    assert.deepEqual(roundArgs([...base, action, token]), { repo: 'example/app', action, token, order: 2 });
+    assert.throws(() => roundArgs([...base, action]));
   }
-  assert.deepEqual(roundArgs([...base,'--offset','20']),{repo:'expo/expo',action:'open',offset:20});
-  assert.throws(()=>roundArgs([...base,'--offset','20','add',token]));
+  // Steps of the previous order.
+  for (const action of ['add', 'link', 'offer', 'workflow', 'resume', 'refresh', 'park', 'cancel'])
+    assert.throws(() => roundArgs([...base, action, token]), /schema on-call-round/);
+  assert.throws(() => roundArgs([...base, '--offset', '20']));
 });

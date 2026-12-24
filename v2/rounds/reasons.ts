@@ -63,6 +63,25 @@ export function pullFacts(o: Observation, decision: Decision | undefined, asks: 
     .filter(fact => !skipped || fact.at > skipped.at);
 }
 
+/** Why a pull request that was already answered needs a new answer. */
+export function askAgain(o: Observation, decision: Decision): string | undefined {
+  const t = o.triage;
+  if (o.state !== 'open' || o.draft || t?.teamReview?.head === o.head) return;
+  if (o.head !== decision.head) return decision.kind === 'skip' ? 'New commits after you skipped it' : 'New commits after you agreed to a review';
+  if (decision.kind !== 'skip' || !t) return;
+  if ((t.author ?? 0) > decision.at) return 'The author commented after you skipped it';
+  if ((t.decision?.at ?? 0) > decision.at) return 'The review bot decided after you skipped it';
+}
+
+/** Who acts next on a pull request under review, when it is not the operator. */
+export function waitingFor(o: Observation): 'the review bot' | 'the author' | 'CI' | undefined {
+  const t = o.triage;
+  if (t?.pending) return 'the review bot';
+  if (coverage(o) === 'current' && t!.decision!.value === 'changes') return 'the author';
+  if (t?.team !== undefined && t.team > (t.author ?? 0)) return 'the author';
+  if (['PENDING', 'EXPECTED'].includes(o.checks)) return 'CI';
+}
+
 // Pull requests from outside in repositories with on-call rounds. Other tracked
 // PRs only report changes. One reason for each PR, the first not marked done.
 export function pullReasons(store: PlanningStore, inboxFile: string | undefined, now = Date.now(), only?: string): PullReason[] {

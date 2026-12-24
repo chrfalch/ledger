@@ -124,19 +124,14 @@ async function refusal(response, fallback, planning) {
     const data = await response.json().catch(() => null);
     const detail = diagnostic(data?.error);
     if (planning?.verb === 'round') {
-      const safe = ['Stale round. Resume the round.', 'Expected a registered repository', 'Round scope changed',
-        'Unexpected round step. Resume the round.', 'Round preview expired. Cancel and reopen.', 'Resolve pending links first',
-        'Board links changed. Cancel and reopen.', 'PR changed. Cancel and reopen.', 'Finish decisions and links first',
-        'PR changed. Refresh and offer again.', 'Attempt changed. Refresh and offer again.',
-        'Refresh limit reached. Park or carry blocked items.', 'Incomplete refresh. Retry or park.',
-        'Resolve tracking links on the board first', 'Reconcile tracking links before starting.',
-        'Tracking links changed. Reconcile before starting.', 'Round event limit reached. Cancel and reopen.',
-        'Request re-review explicitly', 'Reconcile conflicting or missing review tasks',
-        'Reconcile previous repository identity before starting this review', 'Confirm adoption of the legacy review first',
-        'Round preview expired or changed. Refresh and reconfirm.', 'Revisit parked items first', 'No subjects to refresh',
-        'Reconcile missing registration or placement', 'Reconcile superseded review before resuming',
-        'No saved SDK reviewer workflow', 'Round evidence incomplete', 'Workflow changed. Cancel and reopen.'];
-      return Error(fallback + ' ' + (safe.includes(data?.error) ? data.error : 'Read the current round before retrying. See schema on-call-round.'));
+      // A host from before the present order refuses the `order` field.
+      if (data?.error === 'Invalid round command')
+        return Error(fallback + ' The canvas host refuses this round command. If the command is right, the host is older than this client. Update the host first. Nothing was changed.');
+      const safe = ['Stale round. Start it again without a token.', 'Expected a registered repository', 'Round scope changed',
+        'Unexpected round step. Start it again without a token.', 'Look for new work first',
+        'GitHub could not be read. Nothing was set up. Try again in a few minutes.',
+        'Repository identity changed. Reconcile registration.', 'Round event limit reached. Start it again without a token.'];
+      return Error(fallback + ' ' + (safe.includes(data?.error) ? data.error : 'Start the round again without a token. Nothing decided is lost. See schema on-call-round.'));
     }
     if (planning?.verb === 'prefs') {
       const safe = ['Preferences changed. Request a fresh preview.', 'Decision already recorded',
@@ -284,15 +279,15 @@ function parseSubjectRef(value, kind) {
   return { repo: (owner + '/' + name).toLowerCase(), number };
 }
 
+const roundSteps = ['continue', 'next', 'setup', 'skip', 'finish'];
 const roundSchema = {
-  usage: '--space SPACE on-call-round OWNER/REPO [--offset N | --since ISO_UTC | history [--pr REF | --issue REF] [--round ID] [--cursor CURSOR] [--limit N] | ACTION TOKEN]',
-  round: 'Without a cutoff, open or resume the shared round. First window 24 hours, then since the last completed round started. All-spaces planning required.',
-  history: 'Read indexed round history for this registered repository without GitHub requests, discovery, token rotation or active-round changes. Filter by --pr or --issue (number, #number, owner/repo#number or exact GitHub URL) or --round ID for round events. Default 20 rows, cap 100. Pass --cursor to continue; restart from page one if membership changes. All-spaces planning required.',
-  actions: 'Pass the latest token with each action. Use continue for an incomplete scan, cancel to restart a stopped scan and --offset N for queue pages. Confirm add or decline per proposed batch, link pending references, reconcile corrected board links. Use offer only at next. At offered read priorWork.reports and choices before asking, including on resume. Follow approvalPolicy over guidance. Report issueHandoffs before finish. Use reoffer after resolving conflicts. Only adopt a matching legacy review after explicit confirmation of task, repository ID, PR and head. Use rereview only on explicit request after a terminal attempt. Refresh stale evidence with refresh, park for later, carry to the next window or repin a changed definition with consent. Use done to hand off current.runTaskId. Only finish advances the cutoff.',
-  consent: 'Confirm the exact additions before add. Offer Workflow or Resume as returned, with Skip. Re-review requires an explicit request. No CI, GitHub actions or mark-seen permission.',
-  example: '--space trial on-call-round example/app --since 2026-12-20T08:00:00Z',
-  read: 'With --since, read-only preview only. No board edits, acknowledgements, workflow decisions or GitHub writes.',
-  coverage: 'If complete is false, report gaps. An empty partial queue cannot establish that nothing changed.',
+  usage: '--space SPACE on-call-round OWNER/REPO [' + roundSteps.join(' TOKEN | ') + ' TOKEN | --since ISO_UTC | history [--pr REF | --issue REF] [--round ID] [--cursor CURSOR] [--limit N]]',
+  round: 'Without more arguments, start a round. Every answer has a `next` with the exact command that follows. Do what it says, in that order. All-spaces planning required.',
+  order: 'What moved, then new work (continue), close candidates, one question for each pull request (next, setup or skip), and a summary (finish).',
+  token: 'Each answer gives a new token. A lost answer, a stale token or a new chat: start again without a token. Unanswered pull requests are kept and nothing decided is asked again.',
+  history: 'Read indexed round history for this registered repository without GitHub requests or changes to the round. Filter by --pr or --issue (number, #number, owner/repo#number or exact GitHub URL) or --round ID for round events. Default 20 rows, cap 100. Pass --cursor to continue. Restart from page one if membership changes. All-spaces planning required.',
+  example: '--space trial on-call-round example/app',
+  read: 'With --since, read-only preview only. No board edits, acknowledgements or decisions. If complete is false, report gaps. An empty partial queue cannot establish that nothing changed.',
 };
 
 export function roundArgs(args) {
@@ -300,9 +295,7 @@ export function roundArgs(args) {
   const fail = () => Error('Expected ' + roundSchema.usage + '. See schema on-call-round.');
   if (typeof repo === 'string' && repo.length <= 256 && repoPattern.test(repo)) {
     const lower = repo.toLowerCase();
-    if (args.length === 2) return {repo:lower,action:'open'};
-    if (flag === '--offset' && args.length === 4 && positiveInt(stamp))
-      return {repo:lower,action:'open',offset:Number(stamp)};
+    if (args.length === 2) return {repo:lower,action:'open',order:2};
     if (flag === 'history') {
       const query = { action: 'round-history', repo: lower };
       const rest = args.slice(3);
@@ -327,8 +320,8 @@ export function roundArgs(args) {
       }
       return query;
     }
-    if (args.length === 4 && ['add','decline','link','offer','skip','workflow','done','finish','cancel','continue','refresh','park','resume','adopt','reoffer','rereview','repin','carry','reconcile'].includes(flag) &&
-        /^[a-f0-9-]{36}$/.test(stamp)) return {repo:lower,action:flag,token:stamp};
+    if (args.length === 4 && roundSteps.includes(flag) &&
+        /^[a-f0-9-]{36}$/.test(stamp)) return {repo:lower,action:flag,token:stamp,order:2};
   }
   const since = Date.parse(stamp);
   if (args.length !== 4 || flag !== '--since' || repo.length > 256 ||
@@ -1086,9 +1079,10 @@ function workflowLink(space, id, base = '') {
   return base + '#' + encodeURIComponent(space) + '?workflow=' + encodeURIComponent(id);
 }
 
+// Task IDs become links that open on a phone.
 export function roundResult(result, space, base = '') {
-  const id = result?.plan?.definitionId;
-  return id ? { ...result, plan: { ...result.plan, url: workflowLink(space, id, base) } } : result;
+  const url = id => base + '#' + encodeURIComponent(space) + '?task=' + encodeURIComponent(id);
+  return { ...result, ...(typeof result?.reviewTask === 'string' && { reviewUrl: url(result.reviewTask) }) };
 }
 
 // Only the authenticated canvas can record an operator decision. A link

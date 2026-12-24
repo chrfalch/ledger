@@ -1,40 +1,40 @@
 # On-call rounds
 
-## Repeatable PR reviews
+## A round
 
-When the space has an SDK reviewer tree, the round pins
-its definition ID and version. Explain that choosing Workflow will create
-a task tree in the current space for this PR and head. Skip creates no
-run. `plan.url` opens that workflow on the canvas. Resume with the same round and inspect `current.runTaskId` for task
-progress. The tracking card and the run have separate identities. A
-changed definition or stale PR invalidates the offer. Finishing a decision
-does not mark the task tree verified or grant permission for GitHub actions.
+Ask any agent for an “on-call round”, or run it from any project. It needs
+all-spaces planning or the trusted host planner.
 
-An offer from before the migration requires a fresh decision on resume.
-The queue, discovery window and previous decisions are preserved. Retiring
-the reviewer disables new starts. On upgrade, Ledger matches typed tracking
-links once and labels imported decisions `legacy`. It does not infer a run
-from old notes. After upgrade, reopening an outstanding offer returns its
-choices. Use the same offer after reconciliation.
+```sh
+ledger-v2 --space garden on-call-round team/garden
+```
 
-Read `priorWork.reports` and `evidence` before asking. Reports are the
-latest five visible notes on the current card. Evidence is a fresh local
-observation for that head. A newer observation may validate an older
-discovery row. Follow `approvalPolicy` even when an old prompt implies that
-accepting requests a bot review. The saved preference is unchanged.
+Each response has a `next` with the exact command that follows. A round always
+has [the same order](../../llp/0021-on-call-rounds.plan.md#the-round).
 
-While offering a resumable review and while working, `nextSteps` lists the
-steps of that run that can move now. `waiting` names an outstanding decision
-or approval. `workflow run RUN_ID` returns the same list. These steps raise no
-unread mark until one waits for the operator. Workflow, Skip and Done also
-cover the earlier GitHub events of that PR at that head. See
-[what stays quiet](../follow/README.md#what-stays-quiet).
+| Step | Command | What happens |
+|---|---|---|
+| What moved | no arguments | Ready for you, the author replied or pushed, went wrong, and one line for what ended. No GitHub requests. |
+| New work | `continue TOKEN` | Finds and tracks new pull requests and issues. Lists them and five older ones to read for close candidates. |
+| Questions | `next TOKEN` | The next pull request with its facts, and two choices. |
+| Answer | `setup TOKEN` or `skip TOKEN` | Records the answer for this commit. Skip returns the next question. |
+| Summary | `finish TOKEN` | What started, who is waited for, how many are carried over. Works at any time. |
+
+Lost the answer, the chat or the token? Start again without a token. Questions
+without an answer are kept and nothing is asked twice. If GitHub could not be
+read completely, `continue` goes on where the scan stopped.
+
+New tasks sit under one folded card for each month. Ledger makes their tracking
+links when the observer has read the subject, and finishes the tasks when the
+subject closes. An unfinished review tree of a merged or closed pull request
+ends with it. The space needs a
+[registered reviewer](../procedures/README.md) for a tree. Without one, the
+answer is recorded and the response says so.
 
 GitHub reports a colleague with a private membership as an outside contributor.
-List such logins on the space as `logins.internal`. Their PRs, and those of
-`logins.own`, count as internal in that space's rounds. Issues are unaffected.
-Change the list between rounds. In an active round, a refreshed PR by a newly
-listed author can only be skipped, parked or carried. The list grants no access.
+List such logins on the space as `logins.internal`. Their pull requests, and
+those of `logins.own`, are left out of that space's rounds. Issues are
+unaffected. The list grants no access.
 
 PR cards name everyone whose latest decision is an approval. The
 check is green once a team member approved and grey otherwise. A login on any
@@ -43,74 +43,12 @@ unfinished PR also names everyone, bots included, whose latest decision is a
 request for changes. Without a decision an open PR is waiting for review.
 
 ```sh
-ledger-v2 --space canvas schema apply rename-space
+ledger-v2 --space garden schema apply rename-space
 ```
-
-A pending tracking link finishes on any later `link` once the host has looked
-up the PR or issue, even if that evidence has since aged.
 
 A subject-filtered history page includes each round's latest recorded
-decision for that subject when available. `handoffs` counts outstanding
-review handoffs. `issueHandoffs` counts issue referrals separately.
-
-### Recovering a review
-
-When an unfinished pre-upgrade run matches the repository name, number
-and head, inspect the offered run ID and root. Confirm that the original
-repository is the current stable repository ID before using `adopt TOKEN`.
-This binds and resumes the same tree. It grants no GitHub permission.
-Conflicting identities, multiple roots or a missing root allow Park or
-Skip. Restore a removed placement on the board before `reoffer TOKEN`.
-Re-offering rechecks local state, rotates the token and costs no discovery
-requests. A superseded attempt must be terminal before explicit re-review.
-For a review started without a tracking card, link the PR in this space.
-A signal requires a single matching typed link and fresh evidence on the
-pinned head. An existing tracking binding stays pinned to its card.
-
-## Shared rounds
-
-Ask for “on-call round” or use the all-spaces planner from any project.
-
-```sh
-ledger-v2 --space sdk-on-call on-call-round expo/expo
-```
-
-The host remembers one window per operator, space and repository. A first
-run at 09:00 covers the preceding 24 hours. If you finish at 09:30, the
-next run starts at 09:00 so arrivals during triage remain eligible. An
-interrupted round resumes its original queue with no new discovery calls.
-A preview from 0.18.0 has no saved window.
-
-Append an action and the latest token to the command. Confirm the proposed
-URLs before `add`, or use `decline`. Each `link` attempts one approved task,
-giving untried links priority. The observer may need time to resolve a new
-reference. Return later for pending links. For each PR, `offer` yields a
-single decision. Choose `workflow` for a new attempt, `resume` for an open
-attempt on that head or `skip` for this observation. Re-review after a
-terminal outcome requires an explicit request. Confirm the choice,
-then `done` after handling the saved workflow. Existing tracked external
-PRs updated during the window join new arrivals. Issues have no PR prompts.
-
-For a [registered reviewer](../procedures/README.md), `plan.definitionId`
-identifies the pinned workflow. In the Workflow / Skip question, show the PR
-and explain that Workflow creates a fresh task tree in this space for this
-head. It does not start CI, request a bot or post a review. Skip creates no
-run. Follow the returned guidance and inspect `current.runTaskId` with
-`ledger-v2 --space sdk-on-call plan-tree TASK_ID`. Resume that same run after
-interruption. Verify the current PR head before acting. Report actual step
-outcomes on the tasks. The round's `done` only advances the queue.
-Never create a second tree to resume an existing run.
-
-Only `finish` advances coverage after decisions and links are complete.
-An incomplete scan preserves the lower bound. Use `cancel` to abandon a
-queue. It reports unresolved links and retains created tasks and the previous
-cutoff. Reopen after a stale answer or missing reply. Use `continue TOKEN` on a resumable scan and `--offset N` to read the
-next queue page. A stopped scan needs a fresh window. Refresh stale
-evidence with `refresh TOKEN` and review any changed batch again. The
-host caps refreshes at six calls across the round. Use `park` to revisit
-an item or `carry` to defer it. Use `reconcile` after correcting tracking
-links and `repin` after approving a new version for future attempts. No action
-marks notifications seen, triggers CI or writes to GitHub.
+decision for that subject when available. `handoffs` counts reviews that were
+set up and are not finished.
 
 ## Round history
 

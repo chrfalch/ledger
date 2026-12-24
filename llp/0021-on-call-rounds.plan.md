@@ -1,8 +1,15 @@
 # LLP 0021: On-call rounds and review history
 
 **Type:** Plan
-**Status:** B.21 A–D implemented on branch, E–F proposed
+**Status:** B.21 A–D implemented, E–F proposed
 **Date:** 2026-12-21
+**Revised:** 2026-12-24
+
+> **2026-12-24, one order and one answer.** Decisions in a round were quick and
+> then nothing happened. A round now has [one fixed order](#the-round), starts
+> with what moved, tracks new work without asking and asks once for each pull
+> request. An unfinished round no longer hides new work. This replaces the
+> offers in A2, the additions batch, park, carry, refresh, repin and adopt.
 
 ## One start, two ways to look back
 
@@ -39,9 +46,8 @@ only PRs get review offers. The commands and views below describe the A–D impl
   separate scope. Never merge by name. Refuse ambiguous number lookup.
 - Associate the subject with its tracking task, independently of review
   attempts. Reuse one unambiguous typed link. For multiple matches, passive
-  references, a removed placement or missing evidence, show a reconciliation
-  choice before attaching or restoring anything. Retain the existing batch
-  preview and explicit consent for new cards. Never infer from title text.
+  references or a removed placement, attach and restore nothing. A new subject
+  gets [its own card](#the-round) without a question. Never infer from title text.
 - A review attempt records subject, full head SHA, role/context, definition
   ID and pinned version, run ID, root task and start time. Index both subject
   history and open attempts. For SDK review, allow one unfinished attempt
@@ -68,36 +74,24 @@ only PRs get review offers. The commands and views below describe the A–D impl
   for supersession. A force-push back to an old SHA or reopening a terminal
   root must resolve conflicts before resuming. Never silently discard work.
 
-A unique unverified legacy review on the same name, PR and head needs
-explicit operator confirmation of its run, task and repository identity.
-Adoption records a separate binding and preserves the immutable run.
-Never adopt from notes or ambiguous evidence. Mixed history keeps old
-rows marked unverified. An untracked signal may use one later typed
+A review from before stable identities is never taken over. End it to set up
+a new one. Mixed history keeps old rows marked unverified. An untracked signal may use one later typed
 link in the same space with matching stable ID, number and fresh head.
 
-### A2 · Offers
+### A2 · One open review for each pull request
 
-| Observation | Decision |
-| --- | --- |
-| Same head, open attempt | Resume or Skip. Resume retains the original version and task IDs. |
-| Same head, terminal attempt | Show outcome and new activity. A comment never reopens work. Offer an explicit re-review only on request. |
-| Changed head | Offer Workflow or Skip after rechecking eligibility. Keep earlier findings available. Never transfer approvals. |
-| Existing attempts conflict | Pause the item for reconciliation. Never guess which attempt to continue. |
+- An open review of the current head goes on. A new answer never makes a second tree.
+- New commits make the old answer void. The pull request is asked about again.
+  A new "Set up review" ends the unfinished review of the old commit.
+- A finished review stays as it is. A later answer starts a new one.
+- When an older review cannot be matched, for example after a rename or
+  because its root was removed, the answer is recorded without a tree and the
+  response says why. Ending that older review clears it.
 
-Missing roots allow Park or Skip. Restore the original placement and
-re-offer locally with a new token. A terminal superseded review permits
-explicit re-review. Repeated cancellation retains unfinished recoveries,
-including active reviews and subjects absent from the current feed.
-Inventory gaps must
-leave cancellation available without authorizing a new review.
-
-Mark a previous head superseded separately from completion. Keep its
-unfinished work inspectable. A skip changes only the round disposition.
-
-- Example: Monday accepts #55849 at head A. Tuesday's comment points to the
-  same review if requested. Wednesday's head B gets a new offer. Searching
-  the PR returns one subject with both attempts. Searching Monday returns
-  its original decision, even if the review finished Wednesday.
+Example: Monday sets up #55849 at head A. On Tuesday the author comments, which
+shows up under what moved. On Wednesday head B is asked about again. Searching
+the PR returns one subject with both attempts. Searching Monday returns its
+original decision, even if the review finished on Wednesday.
 
 ## B · Durable rounds
 
@@ -110,59 +104,69 @@ outcomes, never credentials, raw tokens, private guidance or forge bodies.
 Commit each transition and its log together. Stale writers fail. Resume a
 frozen queue on another machine without another discovery scan.
 
-### B1 · Journal and recovery
+### The round
 
-Retain compact events for the life of the private history. Restrict reads
-to the owning scope. Retirement preserves this history. Remove it only
-through explicit deletion of that private history. Limit each event to 2 KiB and each round to
-10,000 events as initial limits. Store IDs and outcome codes only. Keep
-titles (200 characters) and handles (128 characters) in the active queue
-only, resolve current labels on read, and discard transient payloads on
-finish or cancel. Reserve a final closure event. At capacity pause safely,
-allow cancellation and preserve progress for a successor round. Never
-truncate silently. Do not duplicate plans in the log.
+"Go on-call round" always runs in this order. Each response says what comes
+next, with the exact command, so an agent needs no other instructions.
 
-1. **Discover.** Keep today's single-scan limit until B2 passes its tests.
-   Preserve the existing SDK author order. Configurable priority is deferred.
-2. **Reconcile.** Persist pending registration by scoped subject and tracking
-   task in the same transaction as card creation. On reopen consult that
-   record before classifying an item as new, even outside the next scan.
-   Recheck access, placement and typed links. Retry the same registration
-   idempotently, or reconcile conflicts explicitly. Cancel never erases
-   this record. Clear it only after verified linking or explicit resolution.
-   Bind additions to a reviewed batch. Refresh stale rows separately and
-   reconfirm changed batches. Never repeat accepted writes.
-3. **Decide.** Show one PR at a time with full URL, triage evidence, current
-   head, prior attempt and pinned steps. Preserve Workflow / Skip or Resume /
-   Skip. Each decision covers the PR's earlier events at that head, so handled
-   news leaves the unread list. While working, return the run's next steps
-   instead of raising unread marks for them. Issues are tracked and handed over separately until an issue
-   workflow is configured. Skip applies to the observed item only. Reuse it
-   on recovery for the same observation, never silently skip a changed item.
-4. **Refresh evidence.** Age each observation from its actual fetch time,
-   never the round cutoff. Require evidence no older than 15 minutes for
-   additions and review starts, respecting stricter existing guards. Prefer
-   current observer evidence. Batch stale subjects within the shared host
-   budget, with at most six additional refresh requests per round, including
-   retries. A continuation never resets this allowance. No per-item polling. Fetch outside the transaction. Inside it
-   recheck the token, grant, identity, freshness, eligibility, head and
-   pinned definition against newer evidence. Invalidate only the affected
-   offer on mismatch. A changed definition needs a new version choice for
-   future starts. Never silently upgrade a run. If the budget is exhausted,
-   park affected items for fresh evidence or explicit carry-forward.
-5. **Finish.** One active offer at a time. `done` may record a handoff to an
-   unfinished task. It advances the queue without verifying the tree. Park
-   a blocked item explicitly to continue with later items, then revisit it
-   before finish or persist a subject-specific carry-forward with reason
-   and next action. Surface carried items next round regardless of timestamps.
-   Require all items accounted for and registrations resolved. Only finish
-   advances the cutoff to the frozen upper bound. Cancel keeps the log,
-   created work and pending links, leaves coverage unchanged and invalidates
-   outstanding tokens. Reopen reconciles against those records.
+1. **What moved.** Read from the board, without waiting for GitHub. Three
+   groups: ready for the operator, the author replied or pushed, went wrong. The
+   [reasons](0014-actionable-attention.decision.md#pull-requests-from-outside)
+   are the ones in Needs you. A reason that was shown before is marked as not
+   new, and stays listed for as long as it holds. What ended gets one line.
+2. **New work.** Every new pull request from outside and every new issue gets a
+   tracking task at once, without a question. They are children of one folded
+   card for each repository and month. A task that already tracks the subject is
+   used as it is. A card that the operator removed does not come back.
+3. **Close candidates.** The new arrivals and five older open pull requests from
+   outside, oldest first and going on where the last round stopped. The agent
+   reads the whole discussion before it proposes one. Closing needs a yes.
+4. **One question for each pull request.** `Set up review` or `Skip`, with the
+   facts of the current commit: size, areas, honest CI state and who else is on
+   it. Issues get no question. Closed ones and drafts drop out.
+5. **Summary.** What started and who is waited for.
+
+**Nothing is lost or asked twice.** Pull requests without an answer belong to
+the repository, not to a round. A new round finds new work from the end of the
+last complete window and keeps the unanswered ones. The window moves once
+discovery is complete, since everything found is then on the board. A lost
+chat, a second machine or a stale token starts again without a token. The
+answers so far stay. An interrupted scan goes on where it stopped.
+
+**An answer covers one commit.** Facts older than 15 minutes are read again
+before a yes counts. If the head moved, nothing starts and the question comes
+back. A skipped pull request is quiet until a new commit, or until its author
+or the review bot writes. New commits after a yes ask again.
+
+### Merged and closed
+
+When a subject closes on GitHub, the host finishes the tracking task that the
+round made. An unfinished review of a merged or closed pull request ends: every
+open step and the root become Abandoned with that reason. A step cannot be
+skipped behind an abandoned one, so ending only the root left trees open. Tasks
+that someone else made keep their state. A reopened subject puts its task back
+to Waiting. The host checks this on its settlement tick, from observations it
+already has.
+
+### B1 · Journal
+
+One checkpoint for each operator, space and repository holds the window, an
+unfinished scan, the unanswered pull requests and the links still to make. A
+token names the latest response. Every write checks the token and the grant
+again under the planning lock, and GitHub is read outside it.
+
+Compact events stay for the life of the private history. Limit each to 2 KiB
+and each round to 10,000. Store IDs and outcome codes only, never bodies,
+tokens or guidance. Reads are limited to the owning scope.
+
+A checkpoint from before this order is converted on first use. Its answers,
+unanswered pull requests and window are kept. A client from before this order
+gets a refusal that names the update, and a database trigger stops an older
+program from writing.
 
 ### B2 · Bounded discovery across requests
 
-Start at the last successful cutoff or 24 hours back. Freeze the upper
+Start at the end of the last complete window or 24 hours back. Freeze the upper
 bound. Persist each feed's cursor, scan phase, deduplicated observations
 and gaps. Preserve whole-second overlaps and tied timestamps. Spend at
 most six discovery requests per explicit continuation within the shared
@@ -191,9 +195,9 @@ every continuation.
   Allow a fresh scan with a new upper bound from that cutoff while
   retaining known arrivals and decisions. No automatic retry loop.
 
-Starting the round grants no permission to add tasks, run CI, invoke a bot,
-post reviews, merge, delete, mark seen or wake workers. Keep separate
-confirmations and digest checks. Resolve current guidance at response time.
+Starting a round tracks new work and nothing else. It grants no permission to
+run CI, invoke a bot, post, close, merge, delete, mark seen or wake workers.
+Saved guidance is resolved for each question and never changed.
 
 ## C · Bounded history and exact lookup
 
@@ -246,14 +250,9 @@ have round history only. Read a run by ID for its full plan. The equivalent
 [client commands](../v2/rounds/README.md#round-history) require planning
 access. Workflow history for an older client retains the full response.
 
-When upgrading an active checkpoint, rejoin typed tracking links for PRs
-and issues before offering work. Record known dispositions as legacy events
-at import time. Never infer a run, approval or completion from a report.
-Show recent visible tracking notes and fresh matching-head evidence before
-asking. Reopening an upgraded offer retains the choices. The approval policy
-takes precedence over earlier wording about bot requests. Return the latest
-decision in filtered history and count issue referrals separately from open
-review handoffs.
+Never infer a run, approval or completion from a report. Return the latest
+decision in filtered history. Count a set-up review as a handoff until its tree
+is finished.
 
 For cutover, stop legacy writers and take a consistent SQLite backup
 before upgrading. The first writable open indexes existing runs. Old
@@ -303,16 +302,16 @@ rollback so older code cannot bypass uniqueness or erase recovery state.
 | Two agents accept the same head, then one loses its reply | One tree, one accepted transition, both can locate it |
 | Same number in two repos, #4123 and #41230, renamed task | Exact scoped matches, no cross-space or cross-operator exposure |
 | Interrupted scan with 301+ items per feed and tied timestamps | Bounded continuation completes without omissions or cutoff drift |
-| Expiry, changed head, cancellation, restart and an unresolved link | No stale action, repeated work or lost decisions |
+| Expiry, changed head, a new round, restart and an unresolved link | No stale action, repeated work or lost decisions |
 | PR plus issue, pending backport and review still waiting | Round can finish with explicit handoff, tasks remain outstanding |
 | 1,000 attempts, multiple versions and concurrent insertions | Stable pages, bounded reads, exactly the rows through the insertion high-water mark for fixed membership |
 | 100 routine skips and one deliberate correction | No repeated prompt or unsupported workflow update |
 | Local and signed clients, old and new, across two machines | Matching scope, receipts and results, zero unauthorised external writes |
-| Accept, cancel, reopen, then start the same reviewer directly | Resume the same tree on both paths, no inherited authorisation |
-| Add a card, cancel before linking, reopen | One card, one recoverable registration, no conflict loop |
+| Set up, start a new round, then start the same reviewer directly | One tree on both paths, no inherited authorisation |
+| Track a subject, lose the chat before its link is made | One card, and the host makes the link without a round |
 | Issue or untracked PR moves above the cursor after the cutoff | Capture the arrival or carry it into the next window exactly once |
 | Continuous updates or repeated invalid cursor | Bounded stop, explicit gap, no cutoff advance |
-| Scan lasts 40 minutes | Fresh observations usable, at most six extra refresh calls, blocked items can be parked |
+| Scan lasts 40 minutes | Scan completes, facts older than 15 minutes are read again before a yes counts |
 | Repository rename, transfer or name reuse | Preserve only verified same-ID history with access, otherwise pause |
 | Read history during an active round | Zero forge requests and no change to the writer token or queue |
 | Page 1,000 runs and read insights | Instrumented reads parse zero plan bodies, counts match a full fixture analysis |

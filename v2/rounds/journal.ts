@@ -32,10 +32,13 @@ export class RoundLog {
   private exists() {
     return !!this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='round_sessions'").get();
   }
-  open(scope: string, r: Header, at: number, origin: 'open' | 'import' = 'open') {
+  /** Tables and writer guards. Call after a checkpoint was saved. */
+  provision() {
     this.db.exec(`
  CREATE TRIGGER IF NOT EXISTS guard_round_writer BEFORE INSERT ON on_call_rounds
  BEGIN SELECT ledger_review_writer(); END;
+ CREATE TRIGGER IF NOT EXISTS guard_round_order BEFORE INSERT ON on_call_rounds
+ BEGIN SELECT ledger_round_order(); END;
  CREATE TABLE IF NOT EXISTS round_sessions (
  seq INTEGER PRIMARY KEY, scope TEXT NOT NULL, roundId TEXT UNIQUE NOT NULL, repoId TEXT NOT NULL,
  since INTEGER NOT NULL, until INTEGER NOT NULL, startedAt INTEGER NOT NULL,
@@ -51,6 +54,9 @@ export class RoundLog {
  CREATE INDEX IF NOT EXISTS round_event_page ON round_events(roundId,id);
  CREATE INDEX IF NOT EXISTS round_subject ON round_events(subjectKind,number,roundId);
  `);
+  }
+  open(scope: string, r: Header, at: number, origin: 'open' | 'import' = 'open') {
+    this.provision();
     const prs = r.queue.filter((i) => i.kind === 'pr').length;
     this.db
       .prepare(
@@ -70,6 +76,11 @@ export class RoundLog {
       );
     this.append(r.roundId, at, origin);
     for (const i of r.queue) this.append(r.roundId, at, 'discover', i);
+  }
+  /** Close whatever round is still open here. Undecided pull requests live on in the checkpoint. */
+  close(scope: string, at: number, outcome?: string) {
+    const row = this.exists() && this.db.prepare("SELECT roundId FROM round_sessions WHERE scope=? AND status='active'").get(scope);
+    if (row) this.append(String(row.roundId), at, 'finish', undefined, outcome);
   }
   append(roundId: string, at: number, kind: string, i?: Subject, outcome?: string) {
     const closure = kind === 'cancel' || kind === 'finish';
@@ -95,7 +106,7 @@ export class RoundLog {
         roundId,
         closure ? 10000 : 9999,
       );
-    if (!result.changes) throw Error('Round event limit reached. Cancel and reopen.');
+    if (!result.changes) throw Error('Round event limit reached. Start it again without a token.');
     this.db
       .prepare(
         'INSERT INTO round_events(roundId,at,kind,subjectKind,number,taskId,runId,head,outcome) VALUES(?,?,?,?,?,?,?,?,?)',
@@ -114,7 +125,7 @@ export class RoundLog {
     if (!this.exists()) return new Map();
     return new Map(this.db.prepare(`SELECT e.number, e.kind, e.head, e.at FROM round_events e
       JOIN round_sessions s ON s.roundId=e.roundId WHERE s.repoId=? AND json_extract(s.scope,'$[1]')=? AND e.subjectKind='pr'
-      AND e.kind IN ('workflow','resume','adopt','rereview','skip') ORDER BY e.id`).all(repoId, space)
+      AND e.kind IN ('setup','workflow','resume','adopt','rereview','skip') ORDER BY e.id`).all(repoId, space)
       .map(({ number, ...decision }) => [Number(number), decision as Decision]));
   }
   history(scope: string, q: Query) {
@@ -156,13 +167,14 @@ export class RoundLog {
     const runs = this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='run_summary'").get();
     const outstanding = runs
       ? `(SELECT count(*) FROM round_events h LEFT JOIN run_summary r ON h.runId=r.run
-      WHERE h.roundId=s.roundId AND h.kind='done' AND h.outcome='handoff' AND coalesce(r.terminal,0)=0)`
+      WHERE h.roundId=s.roundId AND (h.kind='setup' AND h.runId IS NOT NULL OR h.kind='done' AND h.outcome='handoff')
+      AND coalesce(r.terminal,0)=0)`
       : 'handoffs';
     const decision =
       kind && !roundId
         ? `(SELECT json_object('kind',e.kind,'outcome',e.outcome,'head',e.head,'taskId',e.taskId,'runId',e.runId)
           FROM round_events e WHERE e.roundId=s.roundId AND e.subjectKind=? AND e.number=?
-          AND e.kind IN ('workflow','resume','adopt','rereview','skip','done','handoff','decline','carry','park')
+          AND e.kind IN ('setup','workflow','resume','adopt','rereview','skip','done','handoff','decline','carry','park')
           ORDER BY e.id DESC LIMIT 1)`
         : 'NULL';
     const rows = this.db

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { settleRounds } from '../rounds/session.js';
 import { startNpmObserver } from '../follow/npm-tick.js';
 import { openFixture } from './fixture.js';
 import { startFixtureServer } from './server.js';
@@ -31,9 +32,12 @@ try {
     join(directory, 'worktrees'), join(directory, 'meter-hub.sqlite'), join(directory, 'pr-inbox.sqlite'), join(directory, 'work-inbox.sqlite'), join(directory, 'handled.sqlite'),
     join(directory, 'planning-grants.json'));
   console.log(`Fixture server listening at ${url}\nFixture directory: ${directory}`);
+  const inboxFile = join(directory, 'pr-inbox.sqlite');
   const stopNpm = host && login && values['fixture-dir'] !== undefined
-    ? startNpmObserver(join(directory, 'planning.sqlite'), () => store.listSpaces().map(s => s.id), space =>
-      store.settleCompletion(space, links => observedPrs(join(directory, 'pr-inbox.sqlite'), links))) : undefined;
+    ? startNpmObserver(join(directory, 'planning.sqlite'), () => store.listSpaces().map(s => s.id), space => {
+      store.settleCompletion(space, links => observedPrs(inboxFile, links));
+      settleRounds({ store, inboxFile }, space);
+    }) : undefined;
   const stop = () => { stopNpm?.(); server.close(() => store.close()); };
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);
