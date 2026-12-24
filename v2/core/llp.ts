@@ -33,7 +33,11 @@ const catalogue: Record<string, string> = {
   '0019-display-graph.decision.md': 'Separate the display graph from task state',
   '0020-repeatable-tasks.decision.md': 'Repeatable tasks',
   '0021-on-call-rounds.plan.md': 'On-call rounds and review history',
-  '0022-task-images.decision.md': 'Images on tasks'
+  '0022-task-images.decision.md': 'Images on tasks',
+  '0023-dispatched-actions.decision.md': 'Actions that Ledger dispatches to agents',
+  '0024-t3-dispatch-adapter.decision.md': 'The T3 dispatch adapter',
+  '0025-cli-dispatch-adapter.decision.md': 'The CLI dispatch adapter',
+  '0026-dispatch-on-the-canvas.decision.md': 'Dispatched actions on the canvas'
 };
 
 export function parseLlp(url: string, sourceId: string): LlpReference | undefined {
