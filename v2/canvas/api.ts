@@ -70,6 +70,12 @@ export async function loadInbox(signal: AbortSignal) {
   return (await request<Inbox>('/api/inbox', { signal })).data;
 }
 
+export async function loadSearchIndex(signal: AbortSignal) {
+  const { data } = await request<import('../search/index.js').SearchIndex | null>('/api/search', { signal });
+  if (!Array.isArray(data?.tasks)) throw Error('Unexpected canvas response.');
+  return data;
+}
+
 export async function changeInbox(command: InboxAction) {
   return (await request<{ undo?: InboxAction }>('/api/inbox', { command, signal: AbortSignal.timeout(10_000) })).data;
 }

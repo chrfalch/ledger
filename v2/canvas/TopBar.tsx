@@ -10,13 +10,11 @@ import { spaceChoices } from './spaceTree';
 import { flushSync } from 'react-dom';
 import { AgentPreferences } from './AgentPreferences';
 import { Learning } from './Learning';
-import { Search } from './Search';
+import { Search, type SearchAction } from './Search';
 import type { SubjectRef } from '../search/reference.js';
 import { InboxButton } from './Inbox';
 import { SpaceUpdates, useChanges } from './Changes';
 import './topbar.css';
-
-const noRepositories: string[] = [];
 
 type Menu = 'spaces' | 'bookmarks' | 'state' | 'overflow' | 'add';
 
@@ -44,7 +42,9 @@ type TopBarProps = {
   onCreateSpace: (parentSpaceId?: string) => void;
   onRemovedSpaces: () => void;
   onSpaceSettings: () => void;
+  view?: SpaceView;
   onVisit: (id: string) => void;
+  onVisitAnywhere: (space: string, id: string) => void;
   onFilterChange: (next: StateFilter) => void;
   workflow?: string;
   onWorkflowClose: () => void;
@@ -52,7 +52,7 @@ type TopBarProps = {
   onRefresh: () => void;
   onToggleMachines: () => void;
   onToggleActivity: () => void;
-  onAddItem: (kind: Item['kind']) => void;
+  onAddItem: (kind: Item['kind'], start?: string) => void;
 };
 
 const stateTitle = (state: string) => state[0].toUpperCase() + state.slice(1);
@@ -112,18 +112,22 @@ function MoreIcon() {
   );
 }
 
+function ThemeIcon({ choice }: { choice: ThemeChoice }) {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      {THEME_ICONS[choice]}
+    </svg>
+  );
+}
+
 function ThemeButton({ choice, onCycle, menuItem }: {
   choice: ThemeChoice;
   onCycle: () => void;
   menuItem?: boolean;
 }) {
   const label = `Theme: ${THEME_NAMES[choice]} (click for ${THEME_NAMES[nextChoice(choice)]})`;
-  const icon = (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-      strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      {THEME_ICONS[choice]}
-    </svg>
-  );
+  const icon = <ThemeIcon choice={choice} />;
   if (menuItem) {
     return (
       <button type="button" className="overlay-item theme-switch" aria-label={label} title={label} onClick={onCycle}>
@@ -437,7 +441,9 @@ export function TopBar({
   onCreateSpace,
   onRemovedSpaces,
   onSpaceSettings,
+  view,
   onVisit,
+  onVisitAnywhere,
   onFilterChange,
   workflow,
   onWorkflowClose,
@@ -522,6 +528,19 @@ export function TopBar({
     setOpenMenu(current => (current === menu ? null : menu));
   }
 
+  const nextTheme = nextChoice(theme.choice);
+  const searchActions: SearchAction[] = [
+    ...inbox.open ? [] : [{ key: 'inbox', label: 'Open Inbox', icon: <Icon name="inbox" />, run: inbox.toggle }],
+    ...machinesOpen ? [] : [{ key: 'machines', label: 'Open Machines', icon: <Icon name="machines" />, run: onToggleMachines }],
+    ...activityOpen || !viewTag ? [] : [{ key: 'activity', label: 'Open Activity', icon: <Icon name="activity" />, run: onToggleActivity }],
+    ...space ? [
+      { key: 'workflows', label: 'Open Workflows', icon: <Icon name="workflow" />, run: () => setLearning({ space: space.id }) },
+      { key: 'agents', label: 'How agents work with me', icon: <Icon name="agent" />, run: () => setAgents(true) },
+      { key: 'settings', label: 'Space settings', icon: <Icon name="edit" />, run: onSpaceSettings },
+    ] as const : [],
+    { key: 'theme', label: 'Switch theme to ' + THEME_NAMES[nextTheme], icon: <ThemeIcon choice={nextTheme} />, run: theme.cycle },
+  ];
+
   return (
     <header className="topbar">
       <div className="topbar-start">
@@ -586,13 +605,16 @@ export function TopBar({
 
       <div className="topbar-end">
         {!compact && space && <SpaceUpdates key={space.id} space={space} />}
-        {space && (
+        {space && view && (
           <div className="topbar-search">
             <Search
               key={space.id}
-              entries={entries}
-              repositories={space.repositories ?? noRepositories}
-              onPick={onVisit}
+              view={view}
+              spaces={spaces}
+              actions={searchActions}
+              onTask={onVisitAnywhere}
+              onSpace={id => { if (id !== space.id) onSelectSpace(id); }}
+              onAdd={text => onAddItem('task', text)}
               onSubject={subject => setLearning({ space: space.id, subject })}
               disabled={disabled || gesturing || panelOpen}
             />

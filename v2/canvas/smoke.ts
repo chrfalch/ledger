@@ -539,8 +539,8 @@ try {
   assert.equal(await filter.getAttribute('aria-expanded'), 'false');
   await node('st-open').locator('.content').click({timeout: 1800});
   await button('Close').click();
-  await button('Search tasks').click();
-  const query = page.getByRole('combobox', { name: 'Search tasks and ideas' });
+  await button('Search or do anything').click();
+  const query = page.getByRole('combobox', { name: 'Search or do anything' });
   await query.fill('st-verified');
   await page.getByRole('option', { name: /Verified completed task/ }).click();
   await page.getByText('Hidden by the current task state filter.').waitFor();
@@ -769,7 +769,7 @@ try {
     await page.waitForFunction(() => !!document.querySelector(".topbar .refresh") === (innerWidth > 820));
     assert.ok(await header.evaluate(el => el.scrollWidth <= el.clientWidth &&
       el.getBoundingClientRect().height <= 50), `Single row at ${width}px`);
-    for (const trigger of [spaces, bookmarks, button('Search tasks'), button('Add item')]) {
+    for (const trigger of [spaces, bookmarks, button('Search or do anything'), button('Add item')]) {
       const bounds = await trigger.boundingBox();
       assert.ok(bounds && bounds.width > 0 && bounds.x >= 0 && bounds.x + bounds.width <= width,
         `Navigation must fit at ${width}px`);
@@ -792,12 +792,13 @@ try {
   const popup = await picker.boundingBox();
   assert.ok(popup && popup.x >= 0 && popup.x + popup.width <= 390 && popup.y + popup.height <= 844);
   await page.keyboard.press('Escape');
-  await button('Search tasks').click();
+  await button('Search or do anything').click();
   await query.fill('st-');
-  const searchDialog = page.getByRole('dialog', { name: 'Search tasks and ideas' });
+  const searchDialog = page.getByRole('dialog', { name: 'Search', exact: true });
   assert.ok(await searchDialog.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth));
   await query.press('ArrowDown');
-  assert.equal(await query.getAttribute('aria-activedescendant'), 'result-1');
+  assert.equal(await query.getAttribute('aria-activedescendant'), await searchDialog.getByRole('option').nth(1).getAttribute('id'));
+  assert.equal(await searchDialog.getByRole('option').nth(1).getAttribute('aria-selected'), 'true');
   await query.fill('subtask b');
   await searchDialog.getByText('Subtask · Subtask B').waitFor();
   await query.press('Escape');

@@ -55,10 +55,12 @@ function command(draft: Draft, kind: Kind): TreeCommand {
   return kind === 'task' && draft.parent ? { ...base, parentId: draft.parent.id, children: [node] } : { ...base, root: { ...node, kind } };
 }
 
-export function NewTask({ spaces, view, parent, kind, created, close }: {
+export function NewTask({ spaces, view, parent, start = '', kind, created, close }: {
   spaces: Space[]; view: SpaceView; kind: Kind;
   /** The open task, when Add was used from it. */
   parent?: Task;
+  /** A title or a link to begin with. A half-written task is never replaced by it. */
+  start?: string;
   created: (task: Created) => Promise<void>;
   close: () => void;
 }) {
@@ -66,9 +68,17 @@ export function NewTask({ spaces, view, parent, kind, created, close }: {
   const title = useRef<HTMLTextAreaElement>(null);
   const goal = useRef<HTMLTextAreaElement>(null);
   const pickImages = useRef<() => void>(null);
-  const [draft, setDraft] = useState(() => kept<Draft>('new-task') ?? blank(view.space.id, parent));
-  const [restored, setRestored] = useState(() => started(draft));
+  const fresh = (): Draft => {
+    const draft = blank(view.space.id, parent);
+    const [pull] = pulls(start);
+    return !isLink(start) ? { ...draft, title: start } : { ...draft, links: [pull ? { url: pull, pull: true, pasted: true } : { url: start }] };
+  };
+  const [earlier] = useState(() => kept<Draft>('new-task'));
+  const [draft, setDraft] = useState(() => earlier ?? fresh());
+  const [restored, setRestored] = useState(!!earlier);
   const latest = useRef(draft);
+  // Nothing is kept until something is typed here.
+  const [untouched] = useState(earlier ? undefined : draft);
   const finished = useRef(false);
   const [stored, setStored] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -317,7 +327,7 @@ export function NewTask({ spaces, view, parent, kind, created, close }: {
         <div className="new-status" role="status">
           {problem ? <p data-problem="">{problem}</p> : busy ? <p>Adding…</p> :
             draft.sent ? <p>Ledger did not confirm this task last time. Add it again. It will not be added twice.</p> :
-              added ? <p>Added “{added}”. Write the next one.</p> : restored && <p>This is the {noun} you started earlier.</p>}
+              added ? <p>Added “{added}”. Write the next one.</p> : restored && <p>This is the {noun} you started earlier.{start && ` Start over to use “${start}” instead.`}</p>}
           {!stored && <p data-problem="">This browser cannot keep a half-written task. Add it before you leave.</p>}
         </div>
       {asking && <div className="new-ask" role="alertdialog" aria-label="Save as idea">
@@ -333,9 +343,9 @@ export function NewTask({ spaces, view, parent, kind, created, close }: {
         <button type="button" className="secondary" disabled={busy} onClick={() => void submit(kind, true)}>Add and write another</button>
         <button type="button" className="primary" disabled={busy} onClick={() => void submit(kind)}>{kind === 'idea' ? 'Save as idea' : 'Add task'}</button>
       </footer>}
-      <p className="new-hint">{started(draft) && !busy ? <><span>{phone ? 'Kept if you close this.' : `A half-written ${noun} is kept if you close this.`}</span>
-        <button type="button" className="link" onClick={() => { if (window.confirm(`Discard this half-written ${noun}?`)) reset(blank(view.space.id, parent)); }}>Start over</button></> :
-        <span>Only the title is needed.{!phone && ` A half-written ${noun} is kept if you close this.`}</span>}
+      <p className="new-hint">{started(draft) && draft !== untouched && !busy ? <><span>{phone ? 'Kept if you close this.' : `A half-written ${noun} is kept if you close this.`}</span>
+        <button type="button" className="link" onClick={() => { if (window.confirm(`Discard this half-written ${noun}?`)) reset(fresh()); }}>Start over</button></> :
+        <span>Only the title is needed.{!phone && !start && ` A half-written ${noun} is kept if you close this.`}</span>}
         {phone && <button type="button" className="link" disabled={locked} onClick={() => void submit(kind === 'task' ? 'idea' : 'task')}>{kind === 'task' ? 'Save as idea' : 'Add as task'}</button>}</p>
       {phone && <EditBar done={() => (document.activeElement as HTMLElement | null)?.blur()}>
         <button type="button" aria-label="Image" onClick={() => pickImages.current!()}><Icon name="image" /></button>

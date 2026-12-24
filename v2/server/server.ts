@@ -36,6 +36,7 @@ import { readFleet } from './fleet.js';
 import { acceptReport, machinesView, ReportError } from './machines.js';
 import { applyFixtureCommand, type FixtureCommand } from './commands.js';
 import { createTree } from '../client/tree.js';
+import { indexView, mergeIndexes } from '../search/index.js';
 
 export type NewTask = { id: string; title: string; description?: Description; dependsOn?: string[] };
 export type TreeCommand = { action: 'create-tree'; operation: string; spaceId: string } & (
@@ -177,6 +178,17 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
     if(view && grantFile) markTemplates(store, view);
     return view;
   }
+  // Titles, states and keys of every space for one search. Never descriptions,
+  // notes or addresses.
+  function searchIndex() {
+    const views = store.searchSnapshot(links => observedPrs(inboxFile, links),
+      grantFile ? view => markRuns(store, operator, view) : undefined);
+    return mergeIndexes(views.map(view => {
+      addIssueNodes(view, inboxFile, new Set(view.entries.map(entry => entry.item.id)));
+      if (grantFile) markTemplates(store, view);
+      return indexView(view);
+    }));
+  }
   // An image can take longer than any fixed limit, so the body deadline is set
   // per request. Uploads replace it with a limit on silence.
   const server = createServer({ requestTimeout: 0, headersTimeout: 5_000 }, (request, response) => {
@@ -289,6 +301,12 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
         return json(response, 200, snapshot);
       }
       if (path === '/api/inbox') return json(response, 200, readOperatorInbox({ store, inboxFile, workFile, handledFile }));
+      if (path === '/api/search') {
+        // Only the verified operator or the local fixture reads across spaces.
+        if (request.headersDistinct['x-ledger-key'] || request.headersDistinct['x-ledger-signature'])
+          throw new RequestError(403, 'Operator view only');
+        return json(response, 200, searchIndex());
+      }
       const notices = /^\/api\/work-inbox(?:\?after=(0|[1-9][0-9]*))?$/.exec(path);
       if (notices) {
         const after = Number(notices[1] ?? 0);

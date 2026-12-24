@@ -185,19 +185,25 @@ try {
 
     // Exact references lead to history. Ordinary text search is unchanged.
     calls.length = 0;
-    const search = page.getByRole('dialog', { name: 'Search tasks and ideas' });
+    const search = page.getByRole('dialog', { name: 'Search', exact: true });
     const query = search.getByRole('combobox');
     const lookup = async (text: string) => {
-      await page.getByRole('button', { name: 'Search tasks' }).click();
+      await page.getByRole('button', { name: 'Search or do anything' }).click();
       await query.fill(text);
     };
     await lookup('Unrelated');
-    assert.deepEqual(await search.getByRole('option').locator('strong').allInnerTexts(), ['Unrelated task']);
+    assert.deepEqual(await search.getByRole('option').locator('strong').allInnerTexts(), ['Unrelated task', 'Add a task called “Unrelated”']);
     await query.fill('other/repo#1');
     await search.getByText('other/repo is not registered in this space').waitFor();
     await query.fill('#55849');
-    await search.getByRole('option', { name: /expo\/expo#55849/ }).waitFor();
+    // The tasks that have it come first, and its history is a row of its own.
+    await search.getByRole('group', { name: 'Tasks' }).waitFor();
+    assert.deepEqual(await search.getByRole('group').getByRole('option').locator('strong').allInnerTexts().then(all => all.slice(0, 5)),
+      ['Fix prebuild config merge', 'Review #55849', 'Review #55849', 'Review #55849', 'expo/expo#55849']);
+    const history = search.getByRole('group', { name: 'Reviews and on-call rounds' }).getByRole('option', { name: /expo\/expo#55849/ });
+    await history.waitFor();
     assert.equal(calls.length, 0, 'Typing must stay local');
+    while (await history.getAttribute('aria-selected') !== 'true') await query.press('ArrowDown');
     await query.press('Enter');
     const dialog = page.getByRole('dialog', { name: 'Workflows', exact: true });
     const button = (label: string) => dialog.getByRole('button', { name: label, exact: true });

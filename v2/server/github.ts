@@ -27,8 +27,7 @@ function secret(file: string) {
   if (!/^[a-f0-9]{64}$/.test(value)) throw Error('Invalid cursor key');
   return value;
 }
-export function addIssueNodes(view: SpaceView, file?: string) {
-  const visible = visibleTaskIds(view.entries);
+export function addIssueNodes(view: SpaceView, file?: string, visible = visibleTaskIds(view.entries)) {
   const nodes = new Map<string, NonNullable<SpaceView['issueNodes']>[number]>();
   let links: ReturnType<typeof issueLinks>;
   try {
