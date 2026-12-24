@@ -58,7 +58,7 @@ try {
   assert.equal(await panel.locator('.log-line').count(), 1);
   await panel.getByRole('link').click();
   await page.locator('.sheet').waitFor();
-  await page.locator('.task-now time[datetime]').waitFor();
+  await page.locator('.lead-note time[datetime]').waitFor();
   assert.equal(new URL(page.url()).hash, '#canvas?task=keyboard');
   assert.equal(pending(file).unread, 2);
   await page.keyboard.press('Escape');
@@ -82,8 +82,8 @@ try {
   await panel.getByRole('searchbox').fill('Check alignment');
   await panel.getByRole('link').click();
   await page.getByRole('region', { name: 'Review details' }).getByText('Check alignment').waitFor();
-  const progress = page.locator('.task-now');
-  assert.match(await progress.innerText(), /Reported by Tester/);
+  const progress = page.locator('.lead');
+  assert.match(await progress.innerText(), /Waiting for your review\s+Tester asked/);
   assert.doesNotMatch(await progress.innerText(), /Owner|Peer/);
   await page.keyboard.press('Escape');
   await button('Close activity').click();

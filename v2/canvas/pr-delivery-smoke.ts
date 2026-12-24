@@ -62,9 +62,10 @@ try {
   await changes.getByText(reason).waitFor();
   assert.equal(await changes.locator('.pr-reference a').getAttribute('href'), link);
   await badge.waitFor({ state: 'detached' });
-  await page.getByRole('group', { name: 'Task actions' }).getByText('Blocked', { exact: true }).waitFor();
+  const lead = page.locator('.lead-box');
+  await lead.getByRole('heading', { name: 'Blocked', exact: true }).waitFor();
   assert.equal(await page.getByRole('group', { name: 'Pull requests' }).count(), 0);
-  await page.locator('.task-now').getByText(/Unfold the parent/).waitFor();
+  await lead.getByText(/which is folded\. Unfold that one to see/).waitFor();
   await page.keyboard.press('Escape');
   await filter.click();
   await page.getByRole('button', { name: 'Select all' }).click();
@@ -75,9 +76,9 @@ try {
   await page.locator('#card-compile').click();
   const requirements = page.getByRole('group', { name: 'Pull requests' });
   await requirements.getByText(reason).waitFor();
-  await page.locator('.task-reason').getByText(reason).waitFor();
-  await page.getByRole('button', { name: /View PRs/ }).click();
-  assert.ok(await requirements.evaluate(el => document.activeElement === el));
+  await lead.getByRole('heading', { name: /^Blocked by #\d+$/ }).waitFor();
+  await lead.getByText(/was closed without being merged\./).waitFor();
+  assert.equal(await lead.getByRole('link', { name: 'Open PR' }).getAttribute('href'), link);
   assert.equal(await requirements.locator('.pr-reference a').getAttribute('href'), link);
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'Activity', exact: true }).click();

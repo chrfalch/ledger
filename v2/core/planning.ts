@@ -76,7 +76,8 @@ type SpaceEntry = {
   delivery?: Delivery;
   npmLinks?: NpmEvidence[];
   images?: TaskImage[];
-  foldedDelivery?: { stage?: Update['stage'] | 'Skipped'; ready?: boolean };
+  /** All that a task inside a folded one shows of its state. */
+  foldedState?: { stage?: import('./completion.js').Completion['stage']; ready?: boolean };
   childrenProgress?: { templates?: number; ready?: boolean; verified: number; skipped?: number; total: number; incomplete?: boolean; inherited?: Update['stage'] | 'Skipped' };
   item: Item;
   placement: Placement;

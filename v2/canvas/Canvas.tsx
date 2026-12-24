@@ -1,6 +1,7 @@
 import { dependencyCurve } from './dependencyCurve';
 import { roundedPath, routeEdges } from './edgeRoutes';
-import { taskReason } from './TaskReason';
+import { cardReason } from './cardReason';
+import './card-reason.css';
 import { rolledUp } from './rollup';
 import { deliveryNote, stateLabel } from './delivery';
 import { PullRequest, resourceNodes, reference, type PullNode } from './PullRequests';
@@ -33,7 +34,7 @@ type Actions = {
   visit: (id: string) => void;
   save: (commands: FixtureCommand[]) => Promise<boolean>;
 };
-type CardNode = Node<DisplayEntry & Actions & { toggleRuns?: () => void; active?: ReadonlySet<string>; lane?: boolean; stacked?: boolean; resourceSummary?: { text: string; ids: string[] }; reason?: ReturnType<typeof taskReason>; worker?: WorkerActivity; parallel?: string; titles: Map<string, string>; group?: number; hiddenChildren?: { count: number; tooltip: string }; rollup?: string; autoFolded?: boolean; expand?: () => void; focused?: boolean }, 'card'>;
+type CardNode = Node<DisplayEntry & Actions & { toggleRuns?: () => void; active?: ReadonlySet<string>; lane?: boolean; stacked?: boolean; resourceSummary?: { text: string; ids: string[] }; reason?: ReturnType<typeof cardReason>; worker?: WorkerActivity; parallel?: string; titles: Map<string, string>; group?: number; hiddenChildren?: { count: number; tooltip: string }; rollup?: string; autoFolded?: boolean; expand?: () => void; focused?: boolean }, 'card'>;
 
 export { cardStates };
 type CardState = typeof cardStates[number];
@@ -572,7 +573,7 @@ export function Canvas({ dockedTask, workers, prNodes, issueNodes, camera, recor
     for (let at = id; owner.has(at); at = owner.get(at)!) depth++;
     depths.set(id, depth);
     return {
-      id, className: id === related ? 'focus-root' : undefined, type: 'card', data: { ...entry, ...actions, titles, lane: vertical.lanes.has(id), stacked: vertical.geometry.get(id)?.stacked, resourceSummary: vertical.summaries.get(id), reason: taskReason(entry, byId), worker: active.get(id), parallel: summaries.get(id), focused: !!focus, group: frame?.count, hiddenChildren: hidden.parents.get(id)?.badge,
+      id, className: id === related ? 'focus-root' : undefined, type: 'card', data: { ...entry, ...actions, titles, lane: vertical.lanes.has(id), stacked: vertical.geometry.get(id)?.stacked, resourceSummary: vertical.summaries.get(id), reason: cardReason(entry, byId), worker: active.get(id), parallel: summaries.get(id), focused: !!focus, group: frame?.count, hiddenChildren: hidden.parents.get(id)?.badge,
         rollup: frame ? rolledUp(entry, byId, shown) : undefined,
         autoFolded: autoFold(entry), expand: () => setInitiallyFolded(ids => {
           const next = new Set(ids);

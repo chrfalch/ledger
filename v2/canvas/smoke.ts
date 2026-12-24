@@ -351,7 +351,7 @@ try {
   assert.equal(await parent.getByRole('checkbox').count(), 0);
   assert.equal(await parent.getByTitle('Promote to child task').count(), 0);
   await child.locator('.content').click();
-  await dialog.locator('.task-now').getByText('Completed', { exact: true }).waitFor();
+  await dialog.locator('.lead-box').getByRole('heading', { name: 'Checked off', exact: true }).waitFor();
   assert.equal(await dialog.getByRole('link').getAttribute('href'), link);
   await openRevisions();
   await historyRegion.getByText('Created as task').waitFor();

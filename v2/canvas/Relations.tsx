@@ -5,6 +5,7 @@ import type { FixtureCommand } from '../server/commands.js';
 import { prerequisite, promoteRow, uuid } from './api';
 import { PullLink } from './Changes';
 import { stateLabel } from './delivery';
+import { before } from './ruleText';
 import { needsOperator } from './runRows';
 import { Icon } from './icons';
 import './relations.css';
@@ -65,7 +66,8 @@ export function Picker({ choices, disabled, choose, close, label = 'prerequisite
 
 type Draft = { original: InlineRow; title: string; link: string };
 
-function Subtasks({ entry, entries, disabled, save, visit }: Props) {
+/** The subtasks, and what each of them needs now. */
+export function Subtasks({ entry, entries, disabled, save, visit }: Props) {
   const [draft, edit] = useState<Draft>();
   const [confirm, setConfirm] = useState(false);
 
@@ -117,9 +119,9 @@ function Subtasks({ entry, entries, disabled, save, visit }: Props) {
     </div>
   </form>;
   if (!rows.length && !draft) return null;
-  return <div>
+  return <fieldset id="task-subtasks" className="task-relations" aria-label="Subtasks" disabled={disabled}>
     <div className="relation-line">
-      <h4>Subtasks{rows.length ? ' · ' + rows.length : ''}</h4>
+      <h3>Subtasks{rows.length ? ' · ' + rows.length : ''}</h3>
     </div>
     {rows.map(row => {
       const { rowId, title, childId, link, completed, revision, parentId } = row;
@@ -145,59 +147,57 @@ function Subtasks({ entry, entries, disabled, save, visit }: Props) {
       </div>;
     })}
     {!current && editor}
-  </div>;
+  </fieldset>;
 }
 
-function TaskLink({ other, visit }: {other: Entry; visit: Props['visit']}) {
-  return <button className="relation-target" onClick={() => visit(other.item.id)}>
-    <span>{other.item.title}</span><small>{stateLabel(other)}</small><Icon name="unfold" />
-  </button>;
-}
-
-function TaskRelations(props: Props) {
-  const { entry, entries, disabled, save, visit } = props;
+/** What comes before this task, and what can start after it. */
+export function Order({ entry, view, disabled, save, visit }: Omit<Props, 'entries'> & { view: SpaceView }) {
   const [removed, setRemoved] = useState<{id:string; revision:number}>();
+  const { entries } = view;
   const visible = visibleTaskIds(entries);
   const others = entries.filter(e => e.item.id !== entry.item.id && visible.has(e.item.id));
   const active = (e: Entry) => entry.dependencyIds?.includes(e.item.id);
   const waiting = others.filter(active);
-  const blocks = others.filter(e => e.dependencyIds?.includes(entry.item.id));
+  const next = others.filter(e => e.dependencyIds?.includes(entry.item.id));
   // Undo only the exact edge removal, never a subsequent edit by another agent.
   const undo = removed && entry.dependencyRevisions?.[removed.id] === removed.revision &&
     others.find(e => e.item.id === removed.id && !active(e));
   async function link(id: string) {
     if (await save([prerequisite('add-dependency', entry, id)])) setRemoved(undefined);
   }
-  return <fieldset id="task-dependencies" className="task-relations" disabled={disabled}>
-    <Subtasks {...props} />
-    {visible.has(entry.item.id) && <>
-      {!!(waiting.length || undo) && <div>
-        <div className="relation-line">
-          <h4>Waits for</h4>
-        </div>
-        {waiting.map(other => <div className="relation-line" key={other.item.id}>
-          <TaskLink other={other} visit={visit} />
-          <button aria-label={`Remove prerequisite ${other.item.title} (${other.item.id})`} title="Remove prerequisite"
-            onClick={async () => {
-              const id = other.item.id;
-              const revision = entry.dependencyRevisions?.[id];
-              if (revision && await save([prerequisite('remove-dependency', entry, id)])) {
-                setRemoved({ id, revision: revision + 1 });
-              }
-            }}><Icon name="close" /></button>
-        </div>)}
-        {undo && <div className="relation-line" role="status">
-          <span>Removed {undo.item.title}</span><button className="relation-add" onClick={() => void link(undo.item.id)}>Undo</button>
-        </div>}
+  // It cannot start yet when something else comes first too.
+  function hint(other: Entry) {
+    const { open, hidden } = before({ view, entry: other });
+    const more = open.filter(({ item }) => item.id !== entry.item.id).length + hidden;
+    const state = stateLabel(other);
+    return state !== 'Planned' && state !== 'Waiting' ? state : more ? `also waits for ${more} more` : undefined;
+  }
+  if (!waiting.length && !undo && !next.length) return null;
+  return <fieldset id="task-dependencies" className="task-relations" aria-label="Order" disabled={disabled}>
+    {!!(waiting.length || undo) && <div>
+      <h3>Waits for</h3>
+      {waiting.map(other => <div className="relation-line" key={other.item.id}>
+        <button className="relation-target" onClick={() => visit(other.item.id)}>
+          <span>{other.item.title}</span><small>{stateLabel(other)}</small><Icon name="unfold" />
+        </button>
+        <button aria-label={`Remove prerequisite ${other.item.title} (${other.item.id})`} title="Remove prerequisite"
+          onClick={async () => {
+            const id = other.item.id;
+            const revision = entry.dependencyRevisions?.[id];
+            if (revision && await save([prerequisite('remove-dependency', entry, id)])) {
+              setRemoved({ id, revision: revision + 1 });
+            }
+          }}><Icon name="close" /></button>
+      </div>)}
+      {undo && <div className="relation-line" role="status">
+        <span>Removed {undo.item.title}</span><button className="relation-add" onClick={() => void link(undo.item.id)}>Undo</button>
       </div>}
-      {!!blocks.length && <div>
-        <div className="relation-line"><h4>Blocks</h4></div>
-        {blocks.map(other => <TaskLink key={other.item.id} other={other} visit={visit} />)}
-      </div>}
-    </>}
+    </div>}
+    {!!next.length && <div className="then-starts">
+      <h3>Then starts</h3>
+      {next.map(other => <button type="button" className="then-task" key={other.item.id} onClick={() => visit(other.item.id)}>
+        <Icon name="task" /><span>{other.item.title}{hint(other) && <small> · {hint(other)}</small>}</span>
+      </button>)}
+    </div>}
   </fieldset>;
-}
-
-export function Relations(props: Props) {
-  return <TaskRelations key={props.entry.item.id} {...props} />;
 }

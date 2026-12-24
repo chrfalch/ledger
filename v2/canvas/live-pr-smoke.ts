@@ -51,8 +51,9 @@ try {
   const pulls = page.locator('.task-pulls');
   await pulls.getByText('Draft',{exact:true}).waitFor();
   await pulls.getByText('Waiting to be marked ready for review', { exact:true }).waitFor();
-  await page.locator('.task-reason').getByText(/Requires merge · Waiting to be marked ready for review/).waitFor();
-  assert.equal(await page.locator('.completion-reasons').count(), 0);
+  const lead = page.locator('.lead-box');
+  const says = (title: string) => lead.getByRole('heading', { name: title, exact: true }).waitFor();
+  await says('#42 is still a draft');
   await pulls.getByText('CI · pending').waitFor();
   await page.getByRole('button',{name:'Add goal'}).click();
   const goal = page.getByRole('textbox',{name:'Goal'});
@@ -68,24 +69,25 @@ try {
   snapshot = { ...snapshot, at:Date.now(), reviewStates:['APPROVED'], reviewEvidence:{
     head:snapshot.head, base:'main', decision:'APPROVED', submittedAt:snapshot.at, approvedAt:snapshot.at } };
   await pulls.getByText('Waiting for merge into main', { exact:true }).waitFor();
-  const banner = page.locator('.task-reason');
-  await banner.getByText('Waiting for merge into main · Not merged at last check, less than a minute ago').waitFor();
+  await says('Waiting for #42 to be merged');
+  await pulls.getByText('Checked less than a minute ago', { exact:true }).waitFor();
   snapshot = { ...snapshot, at:Date.now() - 6 * 60_000, reviewEvidence:{ ...snapshot.reviewEvidence!, submittedAt:1, approvedAt:1 } };
-  await banner.getByText('Not merged at last check, 6 min ago').waitFor();
-  assert.equal(await pulls.getByText(/Not merged at last check/).count(), 0);
+  await pulls.getByText('Checked 6 min ago', { exact:true }).waitFor();
+  // Its state is on the card and nowhere else.
+  assert.equal(await page.locator('.details-sheet').getByText(/Checked .+ ago/).count(), 1);
   snapshot = { ...snapshot, at:Date.now(), state:'closed', draft:false, title:'Updated', checks:'SUCCESS' };
-  await page.locator('.task-reason').getByText(/closed without merging/).waitFor();
-  assert.equal(await banner.getByText(/Not merged at last check/).count(), 0);
+  await says('Blocked by #42');
+  await lead.getByText('#42 was closed without being merged.', { exact:true }).waitFor();
   await pulls.getByText('Closed',{exact:true}).waitFor();
   await pulls.getByText('CI · passed').waitFor();
   await pulls.getByText('Updated',{exact:true}).waitFor();
   await pulls.getByText('Refresh queued').waitFor({state:'hidden'});
   snapshot = { ...snapshot, at:Date.now()-3600000 };
   await pulls.getByText('Last CI · passed').waitFor();
-  await page.locator('.task-reason').getByText(/stale PR evidence/).waitFor();
+  await says('Not known how #42 stands now');
+  await lead.getByText(/^Ledger last checked it 1 h ago, when it was closed\./).waitFor();
   snapshot = { ...snapshot, at: Date.now(), state: 'merged', merged: true };
-  await page.locator('.sheet-toolbar').getByText('Verified', { exact: true }).waitFor();
-  assert.equal(await page.locator('.task-reason, .completion-reasons').count(), 0);
+  await says('Done');
   assert.equal(await goal.inputValue(), 'Unfinished draft');
   assert.deepEqual(posts, [['/api/spaces/s/items/sample/pr-refresh', {repoId:pr.repoId, number:42}]]);
   // No refresh settled the conflict or wrote over the other text.

@@ -1,15 +1,18 @@
 import type { PrCondition, PrLink } from './pr-requirements.js';
 import type { Followed } from '../follow/store.js';
 import { prSnapshot } from '../follow/merge.js';
-import type { Decisions } from '../follow/evidence.js';
+import type { Decisions, Failed } from '../follow/evidence.js';
+
+/** What a check of a PR found, apart from who decided what. */
+type Results = { checks?: string; failed?: Failed };
 
 export type PrNode = {
   repoId: string; repo: string; number: number; title?: string; author?: string;
   state: 'open' | 'draft' | 'closed' | 'merged' | 'unknown';
-  checks?: string; observedAt?: number; fresh: boolean;
-  lastKnown?: { state: PrNode['state']; checks?: string } & Partial<Decisions>;
+  observedAt?: number; fresh: boolean;
+  lastKnown?: { state: PrNode['state'] } & Results & Partial<Decisions>;
   links: { taskId: string; condition: PrCondition | null }[];
-} & Partial<Decisions>;
+} & Results & Partial<Decisions>;
 
 export function projectPrNodes(links: PrLink[], observations: Followed[], now = Date.now(),
   internal: (login: string) => boolean = () => false): PrNode[] {
@@ -19,6 +22,7 @@ export function projectPrNodes(links: PrLink[], observations: Followed[], now = 
       .sort((a, b) => Number(b.team) - Number(a.team)) }),
     ...(changesRequested && { changesRequested }),
   });
+  const results = ({ checks, failed }: Results) => ({ checks, ...(failed && { failed }) });
   const records = new Map(observations.map(record => [record.repoId + '#' + record.number, record]));
   const nodes = new Map<string, PrNode>();
   for (const { pr, taskId, removed, condition } of links) {
@@ -28,14 +32,14 @@ export function projectPrNodes(links: PrLink[], observations: Followed[], now = 
     if (!node) {
       const record = records.get(key);
       const current = prSnapshot(record, now);
-      const { title, author, state, checks, observedAt, fresh } = current;
+      const { title, author, state, observedAt, fresh } = current;
       node = { repoId: pr.repoId, repo: record?.repo ?? pr.repo, number: pr.number,
-        title, ...(author && { author }), state, checks, observedAt, fresh, ...decisions(current), links: [] };
+        title, ...(author && { author }), state, ...results(current), observedAt, fresh, ...decisions(current), links: [] };
       // Display aged results only if the original observation was complete.
       // Only the pinned merge condition can outlive the freshness window.
       if (!fresh && observedAt !== undefined && observedAt < now) {
         const past = prSnapshot(record, observedAt);
-        if (past.fresh) node.lastKnown = { state: past.state, checks: past.checks, ...decisions(past) };
+        if (past.fresh) node.lastKnown = { state: past.state, ...results(past), ...decisions(past) };
       }
       nodes.set(key, node);
     }

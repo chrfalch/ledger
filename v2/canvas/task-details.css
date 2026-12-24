@@ -37,3 +37,4 @@ button.inline-edit { min-width: 28px; min-height: 28px; padding: 0 6px; }
   button.inline-edit { min-width: 40px; min-height: 40px; }
   .start-preview-toggle > summary { padding: 10px 0; }
 }
+.task-updated { padding-top: 10px; font-size: 12px; }

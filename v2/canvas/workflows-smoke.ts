@@ -396,7 +396,7 @@ try {
   assert.match(await template.locator('.owned-run').innerText(), /mini-m4\s+Skipped\s+\d+ \w+, \d\d:\d\d/);
   assert.equal(await page.locator('.card .card-run').count(), 0);
   await template.locator('.content').click();
-  await page.locator('.item-sheet').getByText(/Nothing here is waiting/).waitFor();
+  await page.locator('.lead-box').getByText('This belongs to a saved workflow. Nothing here waits to be done.', {exact:true}).waitFor();
   await page.getByRole('link', {name:/Workflow and runs/}).click();
   await dialog.getByText('Runs · 1').waitFor();
   await page.keyboard.press('Escape');

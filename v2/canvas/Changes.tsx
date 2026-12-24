@@ -215,8 +215,11 @@ export function ChangeBadge({ space, tasks, titles }: {
   </>;
 }
 
-export function WhatsNew({ space, task, automatic, entries, visit, shownDelivery }: {
-  shownDelivery?: { label: string; reason: string };
+const parts: Record<string, string> = { head: 'commits', state: 'state', checks: 'checks', reviews: 'reviews', comments: 'comments', base: 'base branch' };
+
+export function WhatsNew({ space, task, automatic, entries, visit, cards }: {
+  /** Pull requests that the panel already shows the state of. */
+  cards?: string[];
   space: string; task: string; automatic: boolean;
   entries: SpaceView['entries']; visit: (task: string) => void;
 }) {
@@ -248,8 +251,9 @@ export function WhatsNew({ space, task, automatic, entries, visit, shownDelivery
   return <section className="whats-new">
     <strong>What’s new</strong>
     {page?.details.map((entry,i) => {
-      const repeated = shownDelivery && shownDelivery.label === entry.label && shownDelivery.reason === entry.deliveryReason;
-      return <p key={i}><ChangeVisual detail={repeated ? { ...entry, deliveryReason: undefined } : entry} eventsOnly /></p>;
+      if (!entry.url || entry.issue || !cards?.includes(entry.label)) return <p key={i}><ChangeVisual detail={entry} eventsOnly /></p>;
+      const changed = entry.changes?.flatMap(change => parts[change] ?? []) ?? [];
+      return <p key={i}>{entry.label} {entry.kind === 'gap' ? 'could not be checked' : changed.length ? '· Changed: ' + changed.join(', ') : 'has new activity'}</p>;
     })}
     {children.length > 0 && <div className="changed-children">
       <p>Changes in {children.length} {children.length === 1 ? 'subtask' : 'subtasks'}</p>
