@@ -818,6 +818,11 @@ try {
       await frame.getByRole('checkbox', { name: 'inline' }).waitFor();
       const nestedEdge = page.locator('.react-flow__edge[data-id="dependency:first:second"]');
       await nestedEdge.waitFor({ state: 'attached' });
+      // The graph is drawn at the origin first, and then centred.
+      await page.waitForFunction(() => {
+        const { e, f } = new DOMMatrix(getComputedStyle(document.querySelector('.react-flow__viewport')!).transform);
+        return e !== 0 || f !== 0;
+      });
       const stacking = await nestedEdge.evaluate(g => {
         const path = g.querySelector<SVGPathElement>('.react-flow__edge-path')!;
         const mid = path.getPointAtLength(path.getTotalLength() / 2).matrixTransform(path.getScreenCTM()!);
