@@ -1,6 +1,7 @@
 import { SpaceRemoval } from './SpaceRemoval';
 import { ChangeProvider } from './Changes';
 import { AgentSelection, AgentBadge } from './AgentSelection';
+import { rememberTask } from './recent';
 import { loadPreferences, readRoute, savePreferences } from './navigation';
 
 import type { Viewport } from '@xyflow/react';
@@ -38,8 +39,8 @@ function textOnly(shown: Item, recent?: Item) {
   return rest(shown) === rest(recent);
 }
 // Text in a field that saves itself must not hold back a link, but another
-// agent must not take the page away from under the caret.
-const typing = () => !!document.activeElement?.closest('[data-in-place]');
+// agent must not take the page away from under the caret. The same goes for search.
+const typing = () => !!document.activeElement?.closest('[data-in-place], .task-search');
 const describe = (error: unknown) => error instanceof Error ? error.message : 'Request failed';
 
 function App() {
@@ -48,7 +49,7 @@ function App() {
     spaces: [], view: undefined, viewTag: undefined,
   });
   const [workflow, setWorkflow] = useState<{ space: string; id: string }>();
-  const [panel, setPanel] = useState<Panel | { type: 'create-space'; parentSpaceId?: string } | { type: 'space-settings' } | { type: 'add'; kind: Item['kind']; from?: string } | { type: 'activity' } | { type: 'machines' } | { type: 'inbox' }>();
+  const [panel, setPanel] = useState<Panel | { type: 'create-space'; parentSpaceId?: string } | { type: 'space-settings' } | { type: 'add'; kind: Item['kind']; from?: string; start?: string } | { type: 'activity' } | { type: 'machines' } | { type: 'inbox' }>();
   const activityButton = useRef<HTMLButtonElement>(null);
   const machinesButton = useRef<HTMLButtonElement>(null);
   const overflowButton = useRef<HTMLButtonElement>(null);
@@ -118,6 +119,15 @@ function App() {
     if (!canSwitch()) return;
     fromInbox.current = undefined;
     visit(id);
+  }
+
+  // Search can find a task in any space. The guard above has asked already, so
+  // this follows the link itself.
+  function visitAnywhere(target: string, id: string) {
+    if (target === space?.id && tasks.has(id)) return visitFromBoard(id);
+    if (!leave()) return;
+    history.pushState(null, '', '#' + target + '?task=' + encodeURIComponent(id));
+    followLink();
   }
 
   function showInbox() {
@@ -257,6 +267,9 @@ function App() {
   useEffect(() => { followLink(); }, []);
   const detailId = panel?.type === 'details' ? selected?.item.id : undefined;
   const approval = panel?.type === 'details' ? panel.approval : undefined;
+  useEffect(() => {
+    if (explicit && space && selected && detailId) rememberTask({ id: detailId, space: space.id, title: selected.item.title });
+  }, [space?.id, detailId, explicit]);
   const drawer = machinesOpen ? panel.type : undefined;
   useEffect(() => {
     if (!space) {
@@ -444,7 +457,8 @@ function App() {
   }
 
   // The steps of a template or a run come from its workflow.
-  const from = panel?.type === 'add' && panel.kind === 'task' && panel.from ? tasks.get(panel.from) : undefined;
+  // From search a task goes in the space, not under the open task.
+  const from = panel?.type === 'add' && panel.kind === 'task' && panel.start === undefined && panel.from ? tasks.get(panel.from) : undefined;
   const newParent = from?.item.kind === 'task' && !from.template && !runPlace(from.item.id, tasks) ? from.item : undefined;
 
   // A listed run has no card. Its owner decides whether it is on the board.
@@ -461,7 +475,7 @@ function App() {
   </div> : hidden && <p role="status">{hidden}</p>;
 
   return (
-    <div onInputCapture={event => { if ((event.target as Element).closest('dialog:not(.topbar-sheet, .learning, .new-task)') && !(event.target as Element).closest('[data-in-place]')) dirty.current = true; }} className="app" data-docked={docked || undefined} aria-busy={busy}>
+    <div onInputCapture={event => { if ((event.target as Element).closest('dialog:not(.topbar-sheet, .learning, .new-task, .task-search)') && !(event.target as Element).closest('[data-in-place]')) dirty.current = true; }} className="app" data-docked={docked || undefined} aria-busy={busy}>
       {removal && <SpaceRemoval spaces={spaces} view={removal === 'remove' ? view : undefined} tag={viewTag}
         close={() => { setRemoval(undefined); if (removal === 'remove') setPanel({ type: 'space-settings' }); }} done={id => {
           setRemoval(undefined);
@@ -495,7 +509,9 @@ function App() {
           onCreateSpace={parentSpaceId => leave() && setPanel({ type: 'create-space', parentSpaceId })}
           onRemovedSpaces={() => { if (leave()) { setPanel(undefined); setRemoval('restore'); } }}
           onSpaceSettings={() => leave() && setPanel({ type: 'space-settings' })}
+          view={view}
           onVisit={visitFromBoard}
+          onVisitAnywhere={visitAnywhere}
           onFilterChange={next => { setRestored({ epoch: restored.epoch }); setRelated(undefined); setFilter(next); }}
           workflow={workflow?.space === space?.id ? workflow?.id : undefined}
           onWorkflowClose={() => setWorkflow(undefined)}
@@ -503,9 +519,9 @@ function App() {
           onRefresh={() => refresh(space?.id, undefined, detailId)}
           onToggleMachines={() => leave() && setPanel(machinesOpen ? undefined : { type: 'machines' })}
           onToggleActivity={() => { if (!leave()) return; setPanel(undefined); setLive(!live && !activityOpen); }}
-          onAddItem={kind => {
+          onAddItem={(kind, start) => {
             const from = panel?.type === 'details' ? panel.id : undefined;
-            if (leave()) setPanel({ type: 'add', kind, from });
+            if (leave()) setPanel({ type: 'add', kind, from, start });
           }}
         />
         {(!panel || drawerOpen) && notice}
@@ -545,11 +561,12 @@ function App() {
           inspect={id => {
             if (!entries.some(e => e.item.id === id) || !canSwitch()) return false;
             open(id, false);
+            rememberTask({ id, space: space.id, title: tasks.get(id)!.item.title });
             return true;
           }}
           covered={!!panel} />}
       </main>
-      {panel?.type === 'add' && view && <NewTask spaces={spaces} view={view} kind={panel.kind} created={created} close={closeNew}
+      {panel?.type === 'add' && view && <NewTask spaces={spaces} view={view} kind={panel.kind} start={panel.start} created={created} close={closeNew}
         parent={newParent && { id: newParent.id, title: newParent.title }} />}
       {panel?.type === 'create-space' && <NewSpace spaces={spaces} parent={panel.parentSpaceId} close={closeSpace}
         created={async id => { setPanel(undefined); await refresh(id); }} />}

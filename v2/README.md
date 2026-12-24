@@ -20,10 +20,23 @@ To reopen the same schema 4 fixture, keep its directory and run
 are rejected. Stop the process with Ctrl+C. Use synthetic tasks only.
 This server has no user authentication or production execution route.
 
-Use the magnifying glass or Cmd/Ctrl+K to search the active space by title,
-ID or inline subtask. Use the arrow keys and Enter to open a result or
-Escape to cancel. Visible matches are centered. Hidden matches open in
-the details sheet without changing saved folds, positions or state filters.
+Use the magnifying glass or Cmd/Ctrl+K to search every space for tasks,
+ideas, spaces, pull requests and issues. Words match in any order, in a
+title, an ID or a subtask. Paste a PR, issue or link to see the tasks that
+have it. **This space** narrows the search. Before you type, the tasks you
+opened last in this browser are listed.
+
+Use the arrow keys and Enter to open a result, or Escape to cancel. Hidden
+and folded matches open in the details sheet without changing saved folds,
+positions or state filters. Cmd/Ctrl+C copies the marked task for an agent
+when no text is selected. Under **Do**, search opens pages such as Inbox and
+Machines. Cmd/Ctrl+Enter opens the new task window with your text as the title.
+
+Everything is matched in the browser, and nothing you type is sent anywhere.
+Opening search reads `GET /api/search` once: titles, IDs, subtask names,
+states and PR and issue references of every space. Other links are sent as a
+hash, because an address can hold a token. Only the operator can read it, and
+signed agents are refused. Until it arrives, search covers the open space.
 
 Rename the shared card in Canvas workshop, fold it, then switch to v2
 release planning. The title follows the task. Folding, position and

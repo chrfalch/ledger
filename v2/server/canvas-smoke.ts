@@ -116,7 +116,7 @@ try {
       await card.getByTitle('Unfold').waitFor();
       const beforeSearch = actions.length;
       await page.keyboard.press('Control+k');
-      const query = page.getByRole('combobox', { name: 'Search tasks and ideas' });
+      const query = page.getByRole('combobox', { name: 'Search or do anything' });
       await query.fill('Missing result xyzzy');
       await page.getByText('No results found').waitFor();
       await query.fill('smaller screen');

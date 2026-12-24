@@ -1510,6 +1510,11 @@ export class PlanningStore {
     return this.#transaction(() => this.#view(spaceId, false, observe, 'canvas', undefined, prepare), 'read');
   }
 
+  // Search finds folded tasks too, so it needs their state and links.
+  searchSnapshot(observe: (links: PrLink[]) => Followed[], prepare?: (view: SpaceView) => void) {
+    return this.#transaction(() => this.listSpaces().map(space => this.#view(space.id, false, observe, 'all', undefined, prepare)!), 'read');
+  }
+
   // Tree previews compare placed tasks irrespective of presentation folds.
   // Keep reports and delivery evidence out of the structural comparison.
   planningStructure(spaceId: string): SpaceEntry[] {
