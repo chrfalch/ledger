@@ -212,19 +212,27 @@ try {
   const reviewer = 'a'.repeat(64);
   const editor = dialog.locator('.workflow-editor');
   await button('Edit workflow').tap();
-  await editor.getByLabel('Step to edit').selectOption('first');
-  await editor.getByLabel('Step title').fill('Triage the current PR');
-  await editor.getByLabel('Rationale').fill('Make the scope explicit');
-  await editor.getByLabel('Evidence (one per line)').fill('Operator feedback');
+  const draftStep = (key: string) => editor.locator(`[data-step="${key}"]`);
+  // Every step can be read at once, with its own rules as sentences.
+  assert.equal(await editor.locator('.draft-step').count(), 6);
+  assert.match(await draftStep('bot').innerText(), /Ask me before the work starts\.[\s\S]*Skip this step unless/);
+  await draftStep('first').getByLabel('Name of step 1').fill('Triage the current PR');
+  await editor.getByLabel('Why change it?').fill('Make the scope explicit');
+  await editor.getByLabel(/What showed it/).fill('Operator feedback');
   await button('Save draft').tap();
   await button('Review draft').waitFor();
   assert.equal(store.workflowRecords('operator','version',reviewer).length, 2);
   assert.equal(store.workflowRecords('operator','draft',reviewer).length, 1);
   await button('Review draft').tap();
-  await button('Add substep').tap();
-  await editor.getByLabel('Step title').fill('Record follow-up');
-  await editor.getByLabel('Who decides').selectOption('agent');
-  await editor.getByLabel('Applies when').fill('Follow-up needed');
+  await button('Add step').tap();
+  const added = editor.locator('.draft-step').last();
+  await added.getByLabel('Name of step 6').fill('Record follow-up');
+  await added.getByRole('button', { name: 'Rule', exact: true }).tap();
+  await page.getByRole('option', { name: /^Skip this step unless something/ }).tap();
+  await page.getByRole('textbox', { name: 'This is true' }).fill('Follow-up needed');
+  await page.keyboard.press('Enter');
+  await added.getByRole('button', { name: /Change who decides/ }).tap();
+  await page.getByRole('option', { name: 'An agent decides' }).tap();
   await button('Preview changes').tap();
   await button('Publish version').waitFor();
   const diff = dialog.locator('.workflow-diff');
@@ -398,7 +406,7 @@ try {
   await page.goto(url + '/#child');
   await page.waitForFunction(() => document.querySelector('header')?.textContent?.includes('Child'));
   await open();
-  await dialog.getByText('Inherited', {exact:true}).waitFor();
+  await dialog.getByText('From spaces above', {exact:true}).waitFor();
   await keyboard.click();
   await button('Preview local copy').click();
   await button('Make local copy').click();
@@ -611,11 +619,25 @@ try {
   await visitor.waitForURL(url + '/#canvas');
   await visitor.goBack();
   await library.locator('.workflow-graph').getByText('Measure disk').waitFor();
-  // Unsaved edits hold the page.
+  // Unsaved edits are kept, so a link can be followed and the edits are there on the way back.
   await library.getByRole('button', { name: 'Edit workflow' }).click();
-  await library.getByRole('textbox').first().fill('Changed');
+  const name = library.getByRole('textbox', { name: 'Name of the workflow' });
+  await name.fill('Changed');
+  await visitor.evaluate(hash => { location.hash = hash; }, '#canvas?workflow=' + 'a'.repeat(64));
+  await library.locator('.workflow-graph').getByText('Triage').waitFor();
+  await visitor.goBack();
+  await library.getByRole('button', { name: 'Continue editing' }).click();
+  assert.equal(await name.inputValue(), 'Changed');
+  // When the browser cannot keep them, they hold the page.
+  await visitor.evaluate(() => { Storage.prototype.setItem = () => { throw Error('Full'); }; });
+  await name.fill('Changed again');
+  await library.getByText('This browser cannot keep your edits.').waitFor();
   await visitor.evaluate(hash => { location.hash = hash; }, '#canvas?workflow=' + 'a'.repeat(64));
   await visitor.waitForURL(address('b'.repeat(64)));
+  assert.equal(await name.inputValue(), 'Changed again');
+  visitor.once('dialog', question => void question.dismiss());
+  await library.getByRole('button', { name: 'Close workflows' }).click();
+  assert.equal(await name.inputValue(), 'Changed again');
   await visitor.close();
   for (const [target, text] of [
     [address('c'.repeat(64)), /workflow is unavailable in the linked space/],

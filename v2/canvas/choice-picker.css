@@ -13,7 +13,7 @@
 .rule-picker [aria-disabled=true] { cursor: default; }
 .rule-picker [aria-disabled=true] strong { color: var(--muted); }
 .rule-picker [data-danger] strong { color: var(--danger); }
-.sheet .rule-picker input[role=combobox] { width: 100%; min-height: 40px; padding: 0 12px; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; outline: none; background: none; }
+:is(.sheet, .workflow-editor) .rule-picker input[role=combobox] { width: 100%; min-height: 40px; padding: 0 12px; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; outline: none; background: none; }
 .rule-picker > div > p { margin: 0; padding: 10px 12px; color: var(--muted); font-size: 13px; }
 .rule-picker form { display: grid; gap: 8px; padding: 12px; }
 .rule-picker form strong { font-size: 13px; }
@@ -37,6 +37,6 @@ dialog.rule-sheet[open] { display: flex; flex-direction: column; }
 .rule-sheet form > strong { display: none; }
 .rule-sheet button { min-width: 44px; min-height: 44px; }
 
-.sheet .field-conflict dl { padding: 0; border: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; margin: 6px 0 12px; font-size: 14px; }
+:is(.sheet, .workflows) .field-conflict dl { padding: 0; border: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; margin: 6px 0 12px; font-size: 14px; }
 .field-conflict dt { color: var(--muted); }
 .field-conflict dd { margin: 0; text-align: left; overflow-wrap: anywhere; }

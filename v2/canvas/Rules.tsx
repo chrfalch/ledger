@@ -99,9 +99,9 @@ export function Rules({ view, entry, disabled, reload, back, close }: Props & {
       <SavingProblem saver={saver} what="rule" reads={(change, changed) => reads(context, change, changed)} rebase={change => rebase(entry, change)}
         drop={() => { flushSync(saver.drop); word('add')?.focus(); }} />
       {!!all.length && <ul className="rule-list">
-        {all.map(rule => <Card key={rule.key} rule={rule} locked={locked} at={at} start={start} change={choose}
+        {all.map(rule => <RuleCard key={rule.key} rule={rule} locked={locked} at={at} start={start} change={choose}
           forget={() => { try { localStorage.removeItem(localKey(item.id)); } catch { /* Nothing was kept. */ } setLocal([]); word('add')?.focus(); }}>
-          {picker(rule.key, plain(rule))}</Card>)}
+          {picker(rule.key, plain(rule))}</RuleCard>)}
       </ul>}
       <div className="rule-add">
         <button type="button" className="secondary" data-word="add" aria-haspopup="listbox" aria-expanded={at === 'add'} aria-disabled={locked}
@@ -114,8 +114,9 @@ export function Rules({ view, entry, disabled, reload, back, close }: Props & {
   </div>;
 }
 
-function Card({ rule, locked, at, start, change, forget, children }: {
-  rule: Rule; locked: boolean; at?: string; start: (at: string, card: string, open: Menu | Write) => void; change: (change: Change) => void; forget: () => void; children: ReactNode;
+/** One rule as a sentence, with the words that can be changed. */
+export function RuleCard({ rule, locked, at, start, change, forget, children }: {
+  rule: Rule; locked: boolean; at?: string; start: (at: string, card: string, open: Menu | Write) => void; change: (change: Change) => void; forget?: () => void; children: ReactNode;
 }) {
   const { sentence, note, remove, repair, local } = rule;
   const show = (part: Word) => !part.open ? <b className="rule-name" key={part.id}><Mark {...part} />{part.text}</b> :

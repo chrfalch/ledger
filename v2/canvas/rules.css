@@ -17,8 +17,8 @@
 .rule-list { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; }
 .rule { min-width: 0; padding: 12px 8px 12px 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-muted); }
 .rule-line { display: flex; align-items: flex-start; gap: 8px; }
-.sheet .rule-line p { flex: 1; min-width: 0; margin: 0; color: var(--text); font-size: 15px; line-height: 1.6; overflow-wrap: anywhere; }
-.sheet .rule-line p:has(.rule-word) { line-height: 2.2; }
+:is(.sheet, .workflow-editor) .rule-line p { flex: 1; min-width: 0; margin: 0; color: var(--text); font-size: 15px; line-height: 1.6; overflow-wrap: anywhere; }
+:is(.sheet, .workflow-editor) .rule-line p:has(.rule-word) { line-height: 2.2; }
 .rule small { display: block; margin: 2px 8px 0 0; color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; }
 .rule-end { display: inline-flex; align-items: last baseline; max-width: 100%; vertical-align: middle; line-height: 1.35; }
 .rule-name { font-size: 14px; font-weight: 600; }
@@ -45,5 +45,5 @@
 
 @media (max-width: 680px), (pointer: coarse) {
   .rules :is(header > button, .rule-word, .rule-remove, .task-back, .save-status button, .rule-repair button, .rule-add button, .field-conflict button) { min-width: 44px; min-height: 44px; }
-  .sheet .rule-line p:has(.rule-word) { line-height: 3; }
+  :is(.sheet, .workflow-editor) .rule-line p:has(.rule-word) { line-height: 3; }
 }
