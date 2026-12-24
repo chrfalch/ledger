@@ -15,7 +15,8 @@ details**.
 
 The canvas reads what LLP 0023 records. It writes only through LLP 0023's
 requests: opening the Start sheet, which makes a prompt revision and an
-operator request; pressing Start; the operator's answers, sent as the
+operator request; closing it, which drops an unused request; pressing
+Start; the operator's answers, sent as the
 events LLP 0023 names; and [copy events](#copy-events). Every label here
 can change without changing LLP 0023.
 
@@ -42,16 +43,17 @@ The lead box computes a task's lead without any attempt first. That is the
 for a lead's state, such as "can start now" on a parent, reads the base
 lead, so an attempt on a subtask never changes its parent's wording.
 
-The lead code calls LLP 0023's `startable()` from `v2/core`, the same
-function as the host's check, so the two cannot disagree about Start.
+The lead code reads the host's `startable` and "gets Start" fields from
+LLP 0023 on each entry, made by the same function as the host's check, so
+the two cannot disagree about Start. It never works them out itself.
 Every visible [startable](0023-dispatched-actions.decision.md#which-tasks-get-start)
 task has the base lead `ready`, `new` or `unreported`. A step of a workflow
 run can also have such a lead, for example "You approved it", and shows no
 Start, because `startable()` says no.
 
 A startable task inside a folded card keeps its folded lead, which has no
-Start button. It still offers Start in More task actions and in its inbox
-row.
+Start button. It still offers Start in More task actions, and in its inbox
+row if it has one.
 
 ## Where Start appears
 
@@ -173,8 +175,10 @@ Each attempt row has:
 - `attempt`: the action ID, the attempt number and the reason.
 
 The inbox sends the answers that need no choice as new inbox actions named
-after their LLP 0023 events: `accepted-mode`, `no-arrival-done` and
-`no-arrival-undone`, each with the `attempt` key. Answering `unknown` and
+after their LLP 0023 events: `accepted-mode` and `no-arrival-done`, each
+with the `attempt` key. As for every inbox change, `no-arrival-done`
+returns the request that undoes it, `undo-no-arrival-done`, which records
+`no arrival undone`. Answering `unknown` and
 keeping a result both need a choice, so their rows open the attempt in the
 task panel instead.
 
@@ -246,7 +250,9 @@ receipt and its events.
     Start;
   - a run step with a `ready` lead shows no Start;
   - a startable task inside a folded card offers Start in More task actions
-    and in its inbox row, and its folded lead has no Start button;
+    and in its inbox row if it has one, from the host's fields, and its
+    folded lead has no Start button;
+  - closing the sheet without Start sends the close request;
   - a task whose lead has another button offers Start in More task actions.
 - **Lead box:**
   - pressing Start… opens the sheet and dispatches nothing;

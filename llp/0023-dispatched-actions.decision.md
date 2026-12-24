@@ -1,7 +1,7 @@
 # LLP 0023: Actions that Ledger dispatches to agents
 
 **Type:** Decision
-**Status:** Draft
+**Status:** Accepted
 **Date:** 2026-12-24
 **Related:** LLP 0004, LLP 0011, LLP 0012, LLP 0014, LLP 0017, LLP 0024, LLP 0025, LLP 0026
 
@@ -117,7 +117,7 @@ An **action** has an `id`, which is `act-` and 16 hexadecimal characters
 from a hash of its trigger and verb. That way the same fact never yields
 two actions. It also has:
 
-- `trigger`: a ready signal at a task revision, or the operator's request
+- `trigger`: a ready signal, by its ID and the task revision, or the operator's request
   in the task panel;
 - `verb`: phase 1 has only `start`;
 - `task`: space and item.
@@ -137,7 +137,8 @@ state that fits wins, in this order:
 4. **arrived:** its latest attempt has an arrival.
 5. **failed:** its latest attempt failed.
 6. **dismissed:** the inbox has a Done or Dismiss row for its ready signal,
-   in `inbox_done`. Undo removes that row, so the action is proposed again.
+   in `inbox_done`. Undo removes that row, so the action is proposed
+   again, or lapsed if the signal was retired meanwhile.
    The inbox never calls the action layer.
 7. **proposed:** its trigger holds and it has no attempt.
 8. **lapsed:** its trigger no longer holds and it has no attempt, for
@@ -145,9 +146,10 @@ state that fits wins, in this order:
    retired. A lapsed action gets no attempt. If the signal is raised again,
    that is a new trigger and a new action.
 
-A superseded or arrived action is never active again. Since a reported
-task is not startable, its task gets Start again only if the report is
-hidden by a correction or the task moves back to Planned.
+A superseded or arrived action is never active again. When a report
+superseded it, the task is not startable while that report stands, so it
+gets Start again only if the report is hidden by a correction. An action
+superseded by a new revision leaves the task startable.
 
 An **attempt** has:
 
@@ -165,7 +167,7 @@ An **attempt** has:
 | `flags` | `no arrival`, `mode not confirmed` and `conflicting results`, each with when it began and ended. See [What needs the operator](#what-needs-the-operator). |
 | `receipt` | What the adapter returned. See [the contract](#the-adapter-contract). Never a path. |
 | `arrival` | When the agent's own report with the attempt's marker came, if it did. |
-| `candidate` | A report with the marker that came while the attempt was `unknown`, or `claimed` past its result deadline. See [Unknown attempts](#unknown-attempts). |
+| `candidate` | A report with the marker that came while the attempt was `claimed` or `unknown`. See [Deadlines](#deadlines) and [Unknown attempts](#unknown-attempts). |
 | `evidence` | Later or conflicting results and lookup findings. |
 | `events` | Each change of the attempt, its flags and the operator's answers. Each has `at`, the time it took effect, and `recordedAt`, the time the host wrote it, both on the host's clock. See [Deadlines](#deadlines). |
 
@@ -195,9 +197,14 @@ A task is **startable** when all of these hold:
   so this also leaves out every step whose condition or approval is
   pending, declined or skipped.
 
-One function in `v2/core`, `startable(view, entry)`, answers this with
-yes or no. The host's checks call it, and so does the lead code: every
-visible startable task has the base lead `ready`, `new` or `unreported` in
+One function in `v2/core`, `startable()`, answers this with yes or no. It
+runs on the host, with the full planning data, because the canvas view
+leaves out reports and prerequisites of folded tasks. It also returns the
+number of unmet prerequisites. The host's checks call it, and the host
+sends its answer, and "gets Start", as fields on every entry of the space
+view, folded ones included. The canvas reads those fields and never works
+them out itself. Every visible startable task has the base lead `ready`,
+`new` or `unreported` in
 [LLP 0026](0026-dispatch-on-the-canvas.decision.md#the-base-lead). Folding
 is display only: a task inside a folded card is startable on the same
 terms.
@@ -227,8 +234,9 @@ When the operator opens the Start sheet, the host picks the action:
 
 An operator request belongs to the sheet that made it. Its ID comes from
 the sheet's client ID, so a retry of the same opening finds it and another
-opening never does. A request that no Start used is dropped when its
-sheet closes, or after an hour at most, and is never listed.
+opening never does. Closing the sheet sends a close request, which drops
+a request that no Start used. A request whose close never came is dropped
+after an hour. An unused request is never listed.
 
 Two sheets opened on a task with a proposed ready-signal action both use
 that action. The first Start adds the attempt, and the second is refused
@@ -247,18 +255,24 @@ arrival and superseding until it ends.
 | Reason | Begins | Ends | Operator's event |
 |---|---|---|---|
 | `unknown` | The attempt becomes `unknown`. | The operator answers, or a late result from the claiming installation replaces `unknown`. | `answered started` or `answered not started` |
-| `conflicting results` | A second, different final result; a marker report on a `failed` attempt; a late `failed` result on an attempt with a candidate; or `answered not started` with a candidate. | The operator keeps one result. | `kept result` |
+| `conflicting results` | A second, different final result; a marker report on a `failed` attempt; a `failed` result, on time or late, on an attempt with a candidate; or `answered not started` with a candidate. | The operator keeps one result. | `kept result` |
 | `mode not confirmed` | A `delivered` result whose effective mode differs or can't be read. | The operator accepts the mode, or the task finishes. | `accepted mode` |
-| `no arrival` | 10 minutes after `delivered`, or after `answered started` without a candidate, while the attempt is still open. A superseded attempt is closed, so the flag never begins on one. | An arrival, superseding, the task finishing, or the operator's Done. | `no arrival done`, which `no arrival undone` reverses |
+| `no arrival` | 10 minutes after `delivered`, after `answered started` without a candidate, or after `kept result` without an arrival, while the attempt is still open. A superseded attempt is closed, so the flag never begins on one. | An arrival, superseding, the task finishing, or the operator's Done. | `no arrival done`, which `no arrival undone` reverses |
 
-`kept result` names one of the attempt's results or its candidate, and
-sets the attempt from it:
+`kept result` is allowed only on the action's latest attempt, and only
+while no other attempt on the task is open. Otherwise the results stay
+evidence and the flag ends when the operator dismisses it, with the same
+event. It names one of the attempt's results or its candidate, and sets
+the attempt from it:
 
 - a kept `delivered` result, or a kept candidate, makes the attempt
   `delivered`, clears `reason`, and takes the candidate or the marker
   report as its arrival if there is one;
 - a kept `failed` result makes the attempt `failed` with that result's
   reason, and the marker report stays evidence.
+
+A kept `delivered` result with no arrival starts `no arrival` 10 minutes
+after the `kept result` event.
 
 The other results stay in `evidence`.
 
@@ -347,14 +361,15 @@ sent again is signed again with a new `sentAt`.
    transaction the host:
    - does not hand out an attempt whose claim deadline has passed (see
      [Deadlines](#deadlines));
-   - repeats [dispatch checks](#dispatch) 2 and 3, leaving this attempt
-     out of check 2. If one fails, the attempt becomes `failed`, `refused
-     at claim`, with the check named;
+   - for a `dispatched` attempt only, repeats [dispatch checks](#dispatch)
+     2 and 3, leaving this attempt out of check 2. If one fails, the
+     attempt becomes `failed`, `refused at claim`, with the check named;
    - moves the attempt to `claimed`, with a result deadline 5 minutes
      ahead.
 
    Only one installation can claim an attempt. Asking again returns the
-   same claim to the same installation. The reply carries the attempt, the
+   same claim to the same installation, unchanged and without the checks,
+   so an agent's own report cannot refuse its running attempt. The reply carries the attempt, the
    full prompt and its digest.
 2. **Record.** The dispatcher checks the digest and inserts its local
    record. The insert is exclusive across every dispatcher process on the
@@ -366,7 +381,8 @@ sent again is signed again with a new `sentAt`.
    claimed attempt, and only from a key of the installation that claimed it.
    - `delivered` and `failed` are final. A later result that differs is
      kept as evidence, and the attempt gets the `conflicting results`
-     flag.
+     flag. A `failed` result on an attempt with a candidate keeps the
+     candidate as evidence and flags `conflicting results` too.
    - `unknown` is not final. A later `delivered` or `failed` from the same
      installation replaces it. A late `delivered` takes the candidate, if
      there is one, as its arrival. A late `failed` keeps the candidate as
@@ -388,13 +404,18 @@ so nothing waits for the machine to come back:
 - An open `delivered` attempt 10 minutes after delivery with no arrival
   reads with the `no arrival` flag. A superseded attempt never does.
 
-Reads never write. Each claim or poll from any dispatcher records the
-deadline events of every attempt whose deadline has passed, not only its
-own, under the planning write lock. The canvas host runs its own
-dispatcher, which polls every 15 seconds, so each event is recorded within
-a minute of its deadline. The event's `at` is the deadline. Its
-`recordedAt` is when it was written. A machine that was offline claims
-nothing old.
+Reads never write. The host records deadline events itself, as the first
+step of the transaction that handles a claim or poll, and only after that
+request has passed the signature and clock checks. It records them for
+every attempt in every space whose deadline has passed, whatever the
+requesting grant's scope, since the events come from the host's clock and
+not from the request. A refused request records nothing.
+
+Start is offered only for a machine whose dispatcher reached the host in
+the last 2 minutes, so some poll follows every dispatch. Until it comes,
+reads derive the same state, and Activity uses the event's `at`. The
+event's `at` is the deadline. Its `recordedAt` is when it was written. A
+machine that was offline claims nothing old.
 
 ## The dispatcher
 
@@ -493,9 +514,10 @@ arrival. It is not closed.
 
 ### Arrival
 
-A report whose note carries the marker of the action's open attempt counts
-as that attempt's arrival, except on a `claimed` attempt, where it is the
-candidate until the result comes (see [Deadlines](#deadlines)). A marker
+A report whose note carries the marker counts as the attempt's arrival
+only when the attempt is `delivered` and open. On a `claimed` attempt it is
+the candidate until the result comes (see [Deadlines](#deadlines)). On a
+`dispatched` attempt, which has no agent yet, it is kept as evidence. A marker
 report on an `unknown` attempt is its candidate (see [Unknown
 attempts](#unknown-attempts)). One on a `failed` attempt is kept as
 evidence and flags `conflicting results`. One on a closed attempt, after
@@ -662,17 +684,26 @@ stages and keep the evidence:
     attempt left out;
   - a claim whose check fails ends the attempt `refused at claim`, with
     the check named;
-  - a superseded attempt is no longer open, never gets `no arrival`, and
-    the task can get Start again once a correction hides the report;
+  - a superseded attempt is no longer open and never gets `no arrival`; a
+    task superseded by a report gets Start again once a correction hides
+    it, and one superseded by a revision gets it at once;
+  - asking again for a claim returns it unchanged, even after the agent
+    reported;
+  - a `failed` result with a candidate flags `conflicting results`;
+  - `kept result` is refused on an older attempt and while another attempt
+    is open;
+  - a marker report on a `dispatched` attempt is evidence only;
+  - a ready signal raised again gets a new action;
   - a retired ready signal makes its proposed action `lapsed`;
   - a marker report on a claimed attempt becomes its candidate, and a
     `delivered` result takes it as the arrival;
   - a late `delivered` takes the candidate as arrival, and a late `failed`
     with a candidate flags `conflicting results`;
   - `kept result` sets the state, reason and arrival as stated;
-  - `startable()` agrees with the lead code for every task in the
-    qualification fixtures, and run steps, Waiting tasks and parents get no
-    proposal;
+  - every visible startable task has a `ready`, `new` or `unreported`
+    base lead, no task that `startable()` rejects shows Start, folded
+    tasks get the host's field, and run steps, Waiting tasks and parents
+    get no proposal;
   - a marker report on an `unknown` attempt becomes its candidate, does not
     supersede, and "Started" settles the attempt as arrived with no
     `no arrival` flag;
@@ -688,12 +719,12 @@ stages and keep the evidence:
     get a new operator request;
   - a retry with the same sheet ID gives the same request, and another
     opening never reuses it;
-  - an unused request is dropped when its sheet closes;
+  - an unused request is dropped by the close request, or after an hour;
   - a second sheet on a proposed action is refused by check 1;
   - a new press after a quick failure tries again.
 - **Deadline events:** reads write nothing; each deadline event is recorded
-  by the next poll of any dispatcher, within a minute, with the deadline as
-  `at`.
+  by the next accepted claim or poll, for every space, with the deadline
+  as `at`; a refused request records nothing.
 - **Untrusted text:**
   - a description that tries to close the fence stays inside it;
   - a description that tells the agent to do something else is recorded,
