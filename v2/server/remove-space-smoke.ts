@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
 import { PlanningStore } from '../core/planning.js';
 import { startFixtureServer } from './server.js';
+import { manage } from '../canvas/smoke-more.js';
 
 const store = PlanningStore.memory();
 store.apply({ action: 'create-space', operation: 'new', spaceId: 'a', title: 'Workshop' });
@@ -15,7 +16,7 @@ try {
   const button = (name: string) => page.getByRole('button', { name, exact: true });
   await page.goto(url);
   await button('Space: Workshop').click();
-  await button('Space settings').click();
+  await manage(page, 'Space settings');
   await button('Remove space…').click();
   await page.getByText(/1 item in this space/).waitFor();
   await button('Cancel').click();
@@ -25,13 +26,13 @@ try {
   assert.equal(new URL(page.url()).hash, '');
   await page.reload();
   await button('Space: None').click();
-  await button('Removed spaces').click();
+  await manage(page, 'Removed spaces');
   await button('Restore Workshop').click();
   await page.locator('[data-id="sample"]').waitFor();
   await page.setViewportSize({ width: 1280, height: 800 });
   store.apply({ action: 'create-space', operation: 'next', spaceId: 'b', title: 'Other' });
   await button('Space: Workshop').click();
-  await button('Space settings').click();
+  await manage(page, 'Space settings');
   await button('Remove space…').click();
   await button('Remove space').click();
   await button('Space: Other').waitFor();

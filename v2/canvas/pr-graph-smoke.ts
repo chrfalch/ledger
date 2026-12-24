@@ -4,7 +4,7 @@ import { chromium } from 'playwright';
 import { PlanningStore } from '../core/planning.js';
 import type { PrNode } from '../core/pr-graph.js';
 import { applyFixtureCommand } from '../server/commands.js';
-import { more } from './smoke-more.js';
+import { more, chooseStates } from './smoke-more.js';
 
 const store = PlanningStore.memory();
 store.apply({ action: 'create-space', operation: 'space', spaceId: 's', title: 'Space' });
@@ -162,8 +162,7 @@ try {
   prs[1].lastKnown = { state: 'open', checks: 'SUCCESS' };
   await more(page, 'Refresh');
   await second.getByText(/Stale ·/).waitFor();
-  const filter = page.getByRole('button', { name: /^Task state:/ });
-  await filter.click();
+  await chooseStates(page);
   await page.getByRole('button', { name: 'Select none' }).click();
   await page.getByRole('checkbox', { name: 'Verified', exact: true }).check();
   await second.waitFor({ state: 'hidden' });
@@ -197,7 +196,7 @@ try {
   await page.keyboard.press('Escape');
   await compile.getByTitle('Unfold', { exact: true }).click();
   await first.locator('.pull-signals').waitFor();
-  await filter.click();
+  await chooseStates(page);
   await page.getByRole('button', { name: 'Clear task state filter' }).click();
   await page.keyboard.press('Escape');
   await second.waitFor();

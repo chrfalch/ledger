@@ -44,9 +44,9 @@ bookmarks belong to each space. Removing a card preserves its task.
 **Where this task runs** in a task shows its repository, branch, needs and the
 other spaces it is shown in. Each can be changed there.
 
-To clean up, open the space chooser, then **Space settings** and
+To clean up, open the space chooser, then **Manage**, **Space settings** and
 **Remove space…**. Confirm the name and item count. Other spaces keep their shared cards. Choose
-**Removed spaces** → **Restore** to recover the layout and tasks, including
+**Manage** → **Removed spaces** → **Restore** to recover the layout and tasks, including
 items unique to that space. Shared items show their latest edits. Removal
 does not erase data, reclaim disk space or stop running work.
 
@@ -275,8 +275,27 @@ A parent with only promoted rows, no requirements and no report of its own
 inherits its children's display state. All children must be placed in the
 space and verified for it to turn green. Reopening a child updates the
 parent. This display rule never records a report or releases dependencies.
-Use the space title in the top bar to switch, create or rename spaces. The
-top bar also has the canvas number, the state filter, search, Inbox, Activity,
+
+The filter button in the top bar shows a set of tasks:
+
+- **Active**: every state in which work can still go on, so not Verified,
+  Skipped, Archived or Abandoned.
+- **Needs me**: the tasks that the inbox lists under **Needs you**. A run shows
+  on its owner, and a folded parent shows when it holds one. Unread changes do
+  not add cards here.
+- **Done**: Verified and Skipped.
+- **Everything**: every state.
+- **Choose states…**: any other choice, and **Reset** to the default view.
+
+**Needs me** belongs to this tab and space. The chosen states are kept for later.
+
+The space title in the top bar opens the space menu. **Go to space** finds a
+space by a part of its name, and Enter opens the first one. **Recent** has the
+spaces last open in this browser. **Manage** has the space
+settings, where a space can also be removed, new subspaces and the removed
+spaces. A short list without subspaces has no search and no Recent.
+
+The top bar also has the canvas number, the state filter, search, Inbox, Activity,
 Machines and **Add**. **More options** (•••) holds Workflows, Bookmarks, Mark all as
 seen, How agents work with me, Refresh and Theme. It also says so when the
 server runs on a fixture or a copy. Opening a list leaves the graph in place.
@@ -383,8 +402,9 @@ report, and agents can see it. Done, Dismiss, **Mark seen** and the ✓✓ butto
 offer Undo. Use the arrow keys, Enter and Escape. See
 [LLP 0014](../llp/0014-actionable-attention.decision.md#operator-inbox).
 
-A red dot on the space chooser indicates unseen changes in any space.
-Each space in the list shows the number of distinct tasks with unread changes.
+The red numbers in the space menu count the inbox rows under **Needs you**. The
+space button has a red dot exactly when the menu has such a number. A small grey
+dot means other unseen changes. A folded space shows a dot for the spaces in it.
 Task cards retain numbered badges.
 Unread badges override the state filter until acknowledged. A folded parent
 shows its children’s badge without unfolding. The saved filter stays intact. To acknowledge all changes in the current space,

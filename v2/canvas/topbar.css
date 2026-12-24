@@ -530,7 +530,9 @@ dialog.topbar-sheet::backdrop {
   .overflow-trigger .filter-dot { top: 9px; right: 9px; }
 
   .topbar-sheet .overlay-body { padding: 8px 10px; }
-  .topbar-sheet :is(.overlay-item, .state-option, .state-bulk button) { min-height: 44px; }
+  .topbar-sheet :is(.overlay-item, .state-option, .state-bulk button, .spaces-footer button, .space-search) { min-height: 44px; }
+  .topbar-sheet .spaces-footer { bottom: -8px; margin: 6px -10px -8px; padding: 4px 10px 8px; }
+  .topbar-sheet .spaces-footer p { font-size: 13px; }
   .topbar-sheet .overlay-item { font-size: 14px; padding: 8px 12px; }
   .topbar-sheet .overlay-item-meta { font-size: 13px; }
   .topbar-sheet .state-option { font-size: 14px; }
@@ -569,8 +571,28 @@ dialog.topbar-sheet::backdrop {
 .phone-bar .topbar-add svg { width: 24px; height: 24px; }
 .phone-bar[data-empty] button:disabled { opacity: 0.5; }
 
-/* Keep the count column aligned when the current space changes. */
-.space-option:not([aria-current="true"]) .overlay-check { visibility: hidden; }
+.space-option:not([aria-current="true"]) .overlay-check { display: none; }
+.space-option .change-dot { flex: none; }
+.unseen-dot { flex: none; width: 7px; height: 7px; margin: 0 5px; border-radius: 50%; background: var(--muted); }
+.overlay-group { padding: 8px 10px 4px; color: var(--muted); font-size: 12px; font-weight: 600; }
+.quick-filter { font-weight: 600; }
+.choose-states { color: var(--accent); font-weight: 600; }
+
+/* Always in reach below a long tree. */
+.spaces-footer {
+  position: sticky;
+  bottom: -6px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  margin: 6px -6px -6px;
+  padding: 4px 6px 10px;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+}
+.spaces-footer button { min-height: 36px; padding: 0 10px; gap: 5px; color: var(--accent); font-size: 13px; font-weight: 600; }
+.spaces-footer p { flex-basis: 100%; padding: 2px 10px 0; color: var(--muted); font-size: 12px; }
+.spaces-overlay .overlay-body { scroll-padding-block: 4px 100px; }
 
 .canvas-number {
   flex: none;
@@ -607,7 +629,7 @@ dialog.topbar-sheet::backdrop {
   flex: 0 0 32px;
   color: var(--muted);
 }
-.space-toggle .change-dot {
+.space-toggle :is(.change-dot, .unseen-dot) {
   position: absolute;
   top: 5px;
   right: 2px;
@@ -615,6 +637,7 @@ dialog.topbar-sheet::backdrop {
   min-width: 8px;
   padding: 0;
 }
+.space-toggle .unseen-dot { margin: 0; }
 .space-branches .space-option .overlay-item-label {
   white-space: normal;
   overflow-wrap: anywhere;

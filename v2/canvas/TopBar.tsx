@@ -4,9 +4,11 @@ import { nextChoice, type ThemeChoice } from '../../web/src/theme.ts';
 import { useTheme } from '../../web/src/theme.tsx';
 import type { Item, Space, SpaceView } from '../core/planning.js';
 import { defaultStates } from '../core/preferences.js';
-import { cardState, cardStates, type StateFilter } from './Canvas';
+import { cardState, cardStates } from './Canvas';
+import { isDefault, quickFilter, quickFilters, type StateFilter } from './filters';
 import { Icon } from './icons';
-import { spaceChoices } from './spaceTree';
+import { recentSpaces } from './recent';
+import { spaceChoices, spaceMarks, type SpaceMark } from './spaceTree';
 import { flushSync } from 'react-dom';
 import { AgentPreferences } from './AgentPreferences';
 import { Learning } from './Learning';
@@ -16,7 +18,7 @@ import { InboxButton } from './Inbox';
 import { SpaceUpdates, useChanges } from './Changes';
 import './topbar.css';
 
-type Menu = 'spaces' | 'bookmarks' | 'state' | 'overflow' | 'add';
+type Menu = 'spaces' | 'manage' | 'bookmarks' | 'state' | 'states' | 'overflow' | 'add';
 
 type TopBarProps = {
   spaces: Space[];
@@ -28,6 +30,8 @@ type TopBarProps = {
   /** The server runs on a fixture or a copy, not on the live board. */
   trial: boolean;
   filter: StateFilter;
+  /** Only what needs the operator shows. The states are kept for later. */
+  needsMe: boolean;
   busy: boolean;
   disabled: boolean;
   gesturing: boolean;
@@ -37,7 +41,7 @@ type TopBarProps = {
   drawerOpen: boolean;
   machinesOpen: boolean;
   activityOpen: boolean;
-  inbox: { count: number; open: boolean; toggle: () => void; trigger: RefObject<HTMLButtonElement | null> };
+  inbox: { needs?: { space: string }[]; open: boolean; toggle: () => void; trigger: RefObject<HTMLButtonElement | null> };
   machinesButton: RefObject<HTMLButtonElement | null>;
   activityButton: RefObject<HTMLButtonElement | null>;
   overflowButton: RefObject<HTMLButtonElement | null>;
@@ -48,7 +52,7 @@ type TopBarProps = {
   view?: SpaceView;
   onVisit: (id: string) => void;
   onVisitAnywhere: (space: string, id: string) => void;
-  onFilterChange: (next: StateFilter) => void;
+  onFilterChange: (next: StateFilter | 'needs-me') => void;
   workflow?: string;
   onWorkflowClose: () => void;
   onWorkflow: (id?: string) => void;
@@ -160,7 +164,7 @@ export function useMediaQuery(query: string) {
 const FOCUSABLE = 'button:not(:disabled), input:not(:disabled), [href], select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
 
 function focusFirst(body: HTMLElement | null, fallback: HTMLElement | null) {
-  const option = body?.querySelector<HTMLElement>('.space-branches .space-option[aria-current="true"]')
+  const option = body?.querySelector<HTMLElement>(':is(.space-option, .quick-filter)[aria-current="true"]')
     ?? body?.querySelector<HTMLElement>('.space-option');
   const first = option ?? body?.querySelector<HTMLElement>(FOCUSABLE) ?? fallback;
   first?.focus({ preventScroll: true });
@@ -338,24 +342,33 @@ function TopBarOverlay({
   );
 }
 
-function SpaceChooser({ spaces, space, changed, disabled, choose }: {
+const needYou = (count: number) => count + (count === 1 ? ' needs you' : ' need you');
+
+function SpaceChooser({ spaces, space, needs, unseen, disabled, choose }: {
   spaces: Space[];
   space?: Space;
-  changed: Map<string, number>;
+  /** The inbox rows that need the operator. Absent until they are known. */
+  needs?: { space: string }[];
+  /** How many tasks have unseen changes, by space. */
+  unseen: Map<string, number>;
   disabled: boolean;
   choose: (id: string) => void;
 }) {
   const rows = spaceChoices(spaces);
+  const marks = spaceMarks(rows, needs ?? [], unseen);
   const current = rows.find(row => row.space.id === space?.id);
   const nested = rows.some(row => row.hasChildren);
+  // A short plain list needs neither a search nor a second list.
+  const long = nested || spaces.length >= 8;
+  const [recent] = useState(() => recentSpaces());
   const [expanded, setExpanded] = useState(() => new Set(current ? [...current.ancestors, current.space.id] : []));
   const [query, setQuery] = useState('');
   const filter = query.trim().toLowerCase();
   const terms = filter.split(/\s+/);
-  const unreadBranches = new Set(rows.flatMap(row => changed.has(row.space.id) ? row.ancestors : []));
   const visible = rows.filter(row => filter
     ? terms.every(term => row.label.toLowerCase().includes(term) || row.space.id.toLowerCase().includes(term))
     : row.ancestors.every(id => expanded.has(id)));
+  const last = long && !filter ? recent.flatMap(id => rows.find(row => row.space.id === id) ?? []).slice(0, 4) : [];
   function toggle(id: string) {
     setExpanded(previous => {
       const next = new Set(previous);
@@ -364,21 +377,41 @@ function SpaceChooser({ spaces, space, changed, disabled, choose }: {
       return next;
     });
   }
+  function option({ space: { id, title }, path, label, depth }: typeof rows[number], full: boolean, icon: boolean) {
+    const { needs, unseen } = marks.get(id)!;
+    return <button type="button" className="overlay-item space-option" disabled={disabled}
+      aria-current={space?.id === id ? 'true' : undefined}
+      aria-description={[depth && !full ? label : '', needs ? needYou(needs) : '',
+        unseen ? unseen + (unseen === 1 ? ' task' : ' tasks') + ' with unseen changes' : ''].filter(Boolean).join(' · ') || undefined}
+      title={label} onClick={() => choose(id)}>
+      {icon && <Icon name="space" />}
+      <span className="overlay-item-label">{full ? label : label === path ? title : title + ' (' + id + ')'}</span>
+      <CheckIcon className="overlay-check" />
+      <SpaceDot needs={needs} unseen={unseen} />
+    </button>;
+  }
 
   if (!spaces.length) return <p className="overlay-empty">No spaces yet.</p>;
   return <>
-    {(nested || spaces.length >= 8) && (
-      <input type="search" className="space-search" value={query} placeholder="Search spaces"
-        aria-label="Search spaces" onChange={event => setQuery(event.target.value)} />
+    {long && (
+      <input type="search" className="space-search" value={query} placeholder="Go to space"
+        aria-label="Go to space" onChange={event => setQuery(event.target.value)}
+        onKeyDown={event => { if (event.key === 'Enter' && filter && visible.length) choose(visible[0].space.id); }} />
     )}
-    <div className={nested ? 'overlay-list space-branches' : 'overlay-list'} role="group" aria-label="Spaces">
+    {last.length > 1 && <div className="overlay-list" role="group" aria-label="Recent">
+      <h3 className="overlay-group" aria-hidden="true">Recent</h3>
+      {last.map(row => <div className="space-row" key={row.space.id}>
+        {option(row, last.some(other => other !== row && other.space.title === row.space.title), false)}
+      </div>)}
+    </div>}
+    <div className={nested ? 'overlay-list space-branches' : 'overlay-list'} role="group" aria-label={filter ? 'Matching spaces' : 'All spaces'}>
+      {last.length > 1 && <h3 className="overlay-group" aria-hidden="true">All spaces</h3>}
       {!visible.length && <p className="overlay-empty" role="status">No matching spaces.</p>}
-      {visible.map(({space: item, depth, path, label, hasChildren, ancestors}, index) => {
-        const id = item.id;
-        const title = label === path ? item.title : item.title + ' (' + id + ')';
-        const count = changed.get(id);
+      {visible.map((row, index) => {
+        const { space: { id, title }, depth, hasChildren, ancestors } = row;
         const open = expanded.has(id);
-        const hint = !open && unreadBranches.has(id);
+        const { below } = marks.get(id)!;
+        const hint = open ? undefined : below.needs ? needYou(below.needs) + ' in subspaces' : below.unseen ? 'Unseen changes in subspaces' : undefined;
         const parent = ancestors.at(-1);
         return (
           <div className="space-row" key={id} style={{paddingInlineStart: filter ? 0 : Math.min(depth, 5) * 14}}
@@ -394,26 +427,23 @@ function SpaceChooser({ spaces, space, changed, disabled, choose }: {
             }}>
             {nested && !filter && (hasChildren ? (
               <button type="button" className="space-toggle" aria-expanded={open} disabled={disabled}
-                aria-label={(open ? 'Collapse ' : 'Expand ') + title}
-                aria-description={hint ? 'Unread changes in subspaces' : undefined} onClick={() => toggle(id)}>
+                aria-label={(open ? 'Collapse ' : 'Expand ') + title} aria-description={hint} onClick={() => toggle(id)}>
                 <Icon name={open ? 'fold' : 'unfold'} />
-                {hint && <span className="change-dot" aria-hidden="true" />}
+                {hint && <SpaceDot needs={below.needs} unseen={below.unseen} small />}
               </button>
             ) : <span className="space-indent" />)}
-            <button type="button" className="overlay-item space-option" disabled={disabled}
-              aria-current={space?.id === id ? 'true' : undefined}
-              aria-description={[depth && !filter ? label : '', count ? count + (count === 1 ? ' unread task' : ' unread tasks') : ''].filter(Boolean).join(' · ') || undefined}
-              title={label} onClick={() => choose(id)}>
-              {(!nested || filter) && <Icon name="space" />}
-              <span className="overlay-item-label">{filter ? label : title}</span>
-              {count && <span className="change-dot" aria-hidden="true">{count}</span>}
-              <CheckIcon className="overlay-check" />
-            </button>
+            {option(row, !!filter, !nested || !!filter)}
           </div>
         );
       })}
     </div>
   </>;
+}
+
+/** Red counts what needs the operator. The quiet dot is for other unseen changes. The control around it says both. */
+function SpaceDot({ needs, unseen, small }: Pick<SpaceMark, 'needs' | 'unseen'> & { small?: boolean }) {
+  if (needs) return <span className="change-dot" aria-hidden="true">{!small && needs}</span>;
+  return unseen ? <span className="unseen-dot" aria-hidden="true" /> : null;
 }
 
 export function TopBar({
@@ -425,6 +455,7 @@ export function TopBar({
   viewTag,
   trial,
   filter,
+  needsMe,
   busy,
   disabled,
   gesturing,
@@ -462,7 +493,9 @@ export function TopBar({
   const [searching, setSearching] = useState(false);
   const [openMenu, setOpenMenu] = useState<Menu | null>(null);
   const changes = useChanges();
-  const changedSpaces = new Map(changes.spaces.filter(g => g.items.length).map(g => [g.space, g.items.length]));
+  const unseen = new Map(changes.spaces.filter(g => g.items.length).map(g => [g.space, g.items.length]));
+  // The red dot shows exactly when the menu has a red number.
+  const needSpaces = new Set(inbox.needs?.map(row => row.space)).size;
   const addTrigger = useRef<HTMLButtonElement>(null);
   const spaceTrigger = useRef<HTMLButtonElement>(null);
   const stateTrigger = useRef<HTMLButtonElement>(null);
@@ -470,15 +503,15 @@ export function TopBar({
   const present = new Set(entries.map(cardState));
   const hidden = cardStates.filter(state => !filter.includes(state) &&
     (state !== 'archived' && state !== 'abandoned' || present.has(state)));
-  const isDefault = filter.length === defaultStates.length && defaultStates.every(s => filter.includes(s));
-  const filtered = hidden.length > 0;
-  const summary = !filtered
+  const filtered = needsMe || hidden.length > 0;
+  const quick = needsMe ? 'Needs me' : quickFilter(filter);
+  const summary = quick ?? (!filtered
     ? 'All states'
     : hidden.length === 1
       ? 'Except ' + stateTitle(hidden[0])
       : filter.length === 1
         ? stateTitle(filter[0])
-        : filter.length + ' of ' + cardStates.length;
+        : filter.length + ' of ' + cardStates.length);
   const stateDisabled = disabled || gesturing || drawerOpen;
   const tasks = entries.length - ideas;
 
@@ -501,8 +534,8 @@ export function TopBar({
 
   useEffect(() => {
     setOpenMenu(current => {
-      if (current === 'state' && (stateDisabled || !entries.length)) return null;
-      if ((current === 'spaces' || current === 'bookmarks') && disabled) return null;
+      if ((current === 'state' || current === 'states') && (stateDisabled || !entries.length)) return null;
+      if ((current === 'spaces' || current === 'manage' || current === 'bookmarks') && disabled) return null;
       if (current === 'bookmarks' && !space) return null;
       return current;
     });
@@ -511,9 +544,9 @@ export function TopBar({
   function triggerFor(menu: Menu) {
     switch (menu) {
       case 'add': return addTrigger;
-      case 'spaces': return spaceTrigger;
+      case 'spaces': case 'manage': return spaceTrigger;
       // A phone shows this button only while a filter is on.
-      case 'state': return stateTrigger.current ? stateTrigger : overflowButton;
+      case 'state': case 'states': return stateTrigger.current ? stateTrigger : overflowButton;
       case 'bookmarks': case 'overflow': return overflowButton;
     }
   }
@@ -533,7 +566,7 @@ export function TopBar({
   const viewButton = (open: boolean, toggle: () => void) => phone
     ? { 'aria-current': open ? 'page' as const : undefined, onClick: () => { if (!open) toggle(); } }
     : { 'aria-expanded': open, onClick: toggle };
-  const inboxTab = <InboxButton count={inbox.count} trigger={inbox.trigger} phone={phone} disabled={disabled} {...viewButton(inbox.open, inbox.toggle)} />;
+  const inboxTab = <InboxButton count={inbox.needs?.length ?? 0} trigger={inbox.trigger} phone={phone} disabled={disabled} {...viewButton(inbox.open, inbox.toggle)} />;
   const activityTab = (space || phone) && <button ref={activityButton} type="button" className={phone ? undefined : 'topbar-btn drawer-toggle'}
     title="Activity" aria-label="Activity" disabled={disabled || !viewTag} {...viewButton(activityOpen, onToggleActivity)}>
     <Icon name="activity" /><span>Activity</span>
@@ -570,14 +603,14 @@ export function TopBar({
             className="topbar-btn space-trigger"
             disabled={disabled}
             aria-haspopup="dialog"
-            aria-expanded={openMenu === 'spaces'}
+            aria-expanded={openMenu === 'spaces' || openMenu === 'manage'}
             aria-label={space ? `Space: ${space.title}` : 'Space: None'}
-            aria-description={changedSpaces.size ? 'Unseen changes in one or more spaces' : undefined}
+            aria-description={needSpaces ? 'Something needs you in ' + needSpaces + (needSpaces === 1 ? ' space' : ' spaces') : undefined}
             title={activePath ?? space?.title ?? 'Planning canvas'}
-            onClick={() => toggle('spaces')}
+            onClick={() => toggle(openMenu === 'manage' ? 'manage' : 'spaces')}
           >
             <span className="space-title">{space?.title ?? 'Planning canvas'}</span>
-            {changedSpaces.size > 0 && <span className="change-dot" aria-hidden="true" />}
+            {needSpaces > 0 && <span className="change-dot" aria-hidden="true" />}
             <CaretIcon className="space-caret" />
           </button>
         </h1>
@@ -590,11 +623,11 @@ export function TopBar({
             className="topbar-btn state-trigger"
             disabled={stateDisabled}
             aria-haspopup="dialog"
-            aria-expanded={openMenu === 'state'}
+            aria-expanded={openMenu === 'state' || openMenu === 'states'}
             aria-label={'Task state: ' + summary}
             title={'Task state: ' + summary}
             data-filtered={filtered ? 'true' : undefined}
-            onClick={() => toggle('state')}
+            onClick={() => toggle(openMenu === 'states' ? 'states' : 'state')}
           >
             <FilterIcon />
             <span className="state-summary">{summary}</span>
@@ -641,49 +674,34 @@ export function TopBar({
           triggerRef={spaceTrigger}
           onClose={restore => closeMenu('spaces', restore)}
         >
-          <SpaceChooser spaces={spaces} space={space} changed={changedSpaces} disabled={disabled}
+          <SpaceChooser spaces={spaces} space={space} needs={inbox.needs} unseen={unseen} disabled={disabled}
             choose={id => {
               closeMenu('spaces', id === space?.id);
               if (id !== space?.id) onSelectSpace(id);
             }} />
-          <div className="overlay-divider" role="separator" />
+          <div className="spaces-footer">
+            <button type="button" disabled={disabled} onClick={() => { closeMenu('spaces', false); onCreateSpace(); }}>
+              <Icon name="add" />New space
+            </button>
+            <button type="button" disabled={disabled} aria-haspopup="dialog" onClick={() => setOpenMenu('manage')}>Manage</button>
+            {spaces.length > 0 && <p>{inbox.needs ? 'Numbers count what needs you, not every update.' : 'Checking what needs you…'}
+              {unseen.size > 0 && ' A small dot means other unseen changes.'}</p>}
+          </div>
+        </TopBarOverlay>
+      )}
+
+      {openMenu === 'manage' && (
+        <TopBarOverlay title="Manage spaces" subtitle={activePath ?? space?.title} align="start" phone={phone}
+          triggerRef={spaceTrigger} onClose={restore => closeMenu('manage', restore)}>
           <div className="overlay-actions">
-            <button
-              type="button"
-              className="overlay-item"
-              disabled={disabled}
-              onClick={() => {
-                closeMenu('spaces', false);
-                onCreateSpace();
-              }}
-            >
-              <Icon name="add" />
-              <span className="overlay-item-label">New space</span>
-            </button>
-            {space && (
-              <button type="button" className="overlay-item" disabled={disabled}
-                onClick={() => { closeMenu('spaces', false); onCreateSpace(space.id); }}>
-                <Icon name="branch" /><span className="overlay-item-label">New subspace</span>
-              </button>
-            )}
-            {space && (
-              <button
-                type="button"
-                className="overlay-item"
-                disabled={disabled}
-                onClick={() => {
-                  closeMenu('spaces', false);
-                  onSpaceSettings();
-                }}
-              >
-                <Icon name="edit" />
-                <span className="overlay-item-label">Space settings</span>
-              </button>
-            )}
-            <button className="overlay-item" disabled={disabled}
-              onClick={() => { closeMenu('spaces', false); onRemovedSpaces(); }}>
-              <Icon name="refresh" /><span className="overlay-item-label">Removed spaces</span>
-            </button>
+            {space && <>
+              <MenuItem icon={<Icon name="edit" />} label="Space settings" disabled={disabled}
+                onClick={() => { closeMenu('manage', false); onSpaceSettings(); }} />
+              <MenuItem icon={<Icon name="branch" />} label="New subspace" disabled={disabled}
+                onClick={() => { closeMenu('manage', false); onCreateSpace(space.id); }} />
+            </>}
+            <MenuItem icon={<Icon name="refresh" />} label="Removed spaces" disabled={disabled}
+              onClick={() => { closeMenu('manage', false); onRemovedSpaces(); }} />
           </div>
         </TopBarOverlay>
       )}
@@ -723,13 +741,30 @@ export function TopBar({
       )}
 
       {openMenu === 'state' && entries.length > 0 && (
+        <TopBarOverlay title="Show" align="start" phone={phone} triggerRef={stateTrigger} onClose={restore => closeMenu('state', restore)}>
+          <div className="overlay-list">
+            {[...quickFilters.slice(0, 1), { name: 'Needs me', states: 'needs-me' as const }, ...quickFilters.slice(1)].map(({ name, states }) => (
+              <MenuItem key={name} icon={null} label={name} className="quick-filter" aria-current={name === quick || undefined}
+                onClick={() => { onFilterChange(states); closeMenu('state', true); }}>
+                {name === quick && <CheckIcon className="overlay-check" />}
+              </MenuItem>
+            ))}
+            <div className="overlay-divider" role="separator" />
+            <MenuItem icon={null} label="Choose states…" className="choose-states" aria-haspopup="dialog"
+              meta={quick ? undefined : summary} aria-label="Choose states…" aria-description={quick ? undefined : 'Now ' + summary}
+              onClick={() => setOpenMenu('states')} />
+          </div>
+        </TopBarOverlay>
+      )}
+
+      {openMenu === 'states' && entries.length > 0 && (
         <TopBarOverlay
           title="Task state"
           className="state-overlay"
           align="start"
           phone={phone}
           triggerRef={stateTrigger}
-          onClose={restore => closeMenu('state', restore)}
+          onClose={restore => closeMenu('states', restore)}
         >
           <fieldset className="state-fieldset" disabled={stateDisabled}>
             <legend className="sr-only">Visible states</legend>
@@ -738,11 +773,11 @@ export function TopBar({
               <button type="button" onClick={() => onFilterChange([])}>Select none</button>
               <button
                 type="button"
-                disabled={isDefault || stateDisabled}
+                disabled={!needsMe && isDefault(filter) || stateDisabled}
                 aria-label="Clear task state filter"
                 onClick={() => {
                   onFilterChange(defaultStates);
-                  closeMenu('state', true);
+                  closeMenu('states', true);
                 }}
               >
                 Reset

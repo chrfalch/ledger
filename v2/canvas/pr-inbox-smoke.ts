@@ -10,6 +10,7 @@ import { openFixture } from '../server/fixture.js';
 import { add } from './smoke-add.js';
 import { startFixtureServer } from '../server/server.js';
 import { postNotice, pending, recordReceipt, answerNotice } from '../follow/work.js';
+import { chooseStates } from './smoke-more.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'changed-tasks-'));
 const store = openFixture(dir);
@@ -33,6 +34,10 @@ try {
   const cursor = Number(postNotice(file,n)!.cursor);
   postNotice(file,{ ...n, id: 'two', kind: 'ready', message: 'Build ready' });
   postNotice(file,{ ...n, id: 'three', task: 'shared-layout' });
+  // Another space has something that needs the operator.
+  store.apply({ action: 'create-space', operation: 'names', spaceId: 'names', title: 'Names' });
+  store.createAndPlace({ action: 'create', operation: 'ask', id: 'ask', kind: 'task', title: 'Pick a name' }, 'names', 'ask-place');
+  store.report({ spaceId: 'names', itemId: 'ask', revision: 0, agent: 'Claude', stage: 'Waiting', note: 'Two names left.', needs: 'Choose a name' });
   await page.goto(url + '/#canvas');
   const menu = page.locator('.space-trigger');
   assert.equal(await menu.locator('.change-dot').textContent(), '');
@@ -67,17 +72,18 @@ try {
   assert.equal(await page.locator('.sheet').count(), 0);
   await menu.click();
   const checkAlignment = async () => {
-    const positions = await page.locator('.space-option .change-dot').evaluateAll(dots =>
+    const positions = await page.locator('.space-option .unseen-dot').evaluateAll(dots =>
       dots.map(dot => dot.getBoundingClientRect().right));
     assert.equal(positions.length, 2);
-    assert.ok(Math.abs(positions[0] - positions[1]) < 1, 'Reserve the current-space checkmark column');
+    assert.ok(Math.abs(positions[0] - positions[1]) < 1, 'The current space keeps its dot in the same column');
   };
   await checkAlignment();
-  assert.deepEqual(await page.locator('.space-option .change-dot').allTextContents(), ['2', '1']);
-  assert.equal(await page.locator('.space-option[aria-current=true]').getAttribute('aria-description'), '2 unread tasks');
+  // The number counts what needs the operator. Updates get the quiet dot.
+  assert.deepEqual(await page.locator('.space-option .change-dot').allTextContents(), ['1']);
+  assert.equal(await page.locator('.space-option', { hasText: 'Names' }).getAttribute('aria-description'), '1 needs you');
+  assert.equal(await page.locator('.space-option[aria-current=true]').getAttribute('aria-description'), '2 tasks with unseen changes');
   await page.keyboard.press('Escape');
-  const filter = page.getByRole('button', { name: /^Task state:/ });
-  await filter.click();
+  await chooseStates(page);
   await page.getByRole('button', { name: 'Select none' }).click();
   await page.keyboard.press('Escape');
   await page.locator('#card-inbox').waitFor({ state: 'detached' });
@@ -116,23 +122,26 @@ try {
   await page.locator('.update-history').getByText('Changes requested').waitFor();
   assert.equal(pending(file).questions, 1);
   await page.keyboard.press('Escape');
-  await filter.click();
+  await chooseStates(page);
   assert.equal(await page.locator('.state-option input:checked').count(), 0);
   await page.getByRole('button', { name: 'Select all' }).click();
   await page.keyboard.press('Escape');
   await page.setViewportSize({ width: 375, height: 730 });
   await menu.click();
   await checkAlignment();
-  const remaining = page.locator('.space-option[aria-current=true] .change-dot');
-  assert.equal(await remaining.textContent(), '1');
-  assert.ok(Math.abs((await remaining.boundingBox())!.height - 14) < 0.5);
+  const current = page.locator('.space-option[aria-current=true]');
+  assert.equal(await current.getAttribute('aria-description'), '1 task with unseen changes');
+  assert.ok(Math.abs((await page.locator('.space-option .change-dot').boundingBox())!.height - 14) < 0.5);
   const cleared = page.waitForResponse(r => r.url().endsWith('/changes/seen') && r.ok());
   assert.equal(await page.locator('.spaces-overlay').getByText(/Changed tasks|Mark all/).count(), 0);
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'More options' }).click();
   await page.getByRole('button', { name: 'Mark all as seen in ' + store.view('canvas')!.space.title }).click();
   await cleared;
-  await menu.locator('.change-dot').waitFor({ state: 'detached' });
+  await menu.click();
+  await current.locator('.unseen-dot').waitFor({ state: 'detached' });
+  assert.equal(await menu.locator('.change-dot').count(), 1, 'Seen is not the same as answered');
+  await page.keyboard.press('Escape');
   assert.equal(pending(file).unread, 0);
   assert.equal(pending(file).questions, 1);
   for (const child of ['ios', 'notes']) {

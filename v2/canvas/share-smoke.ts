@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
 import { PlanningStore } from '../core/planning.js';
 import { applyFixtureCommand } from '../server/commands.js';
+import { manage } from './smoke-more.js';
 
 const store = PlanningStore.memory();
 for (const spaceId of ['source', 'target']) {
@@ -69,7 +70,7 @@ try {
   await click('Create space');
   await page.getByRole('button', { name: 'Space: New plan' }).waitFor();
   await spaces.click();
-  await click('Space settings');
+  await manage(page, 'Space settings');
   await page.getByRole('button', { name: /Change the name/ }).click();
   await page.getByLabel('Space name').fill('Updated plan');
   await click('Save');

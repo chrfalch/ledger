@@ -7,7 +7,7 @@ import { PlanningStore } from '../core/planning.js';
 import { createTree } from '../client/tree.js';
 import { applyFixtureCommand, type FixtureCommand } from '../server/commands.js';
 import type { TreeCommand } from '../server/server.js';
-import { more } from './smoke-more.js';
+import { more, chooseStates, manage } from './smoke-more.js';
 
 const store = PlanningStore.memory();
 for (const spaceId of ['design', 'research']) {
@@ -253,7 +253,7 @@ try {
   await button('Create space').click();
   await page.getByRole('button', { name: 'Space: New plan' }).waitFor();
   await spaces.click();
-  await button('Space settings').click();
+  await manage(page, 'Space settings');
   await page.getByRole('button', { name: /Change the name/ }).click();
   await page.getByLabel('Space name').fill('Updated plan');
   await button('Save').click();
@@ -439,7 +439,7 @@ try {
   const picker = page.getByRole('group', { name: 'Visible states' });
   const stateToggle = (name: string) => picker.getByRole('checkbox', { name, exact: true });
   async function selectOnly(state: string) {
-    if (await filter.getAttribute('aria-expanded') !== 'true') await filter.click();
+    if (await filter.getAttribute('aria-expanded') !== 'true') await chooseStates(page);
     await button('Select none').click();
     await stateToggle(state[0].toUpperCase() + state.slice(1)).check();
   }
@@ -529,7 +529,7 @@ try {
   await button('State review').click();
   await node('st-blocked').waitFor();
 
-  await filter.click();
+  await chooseStates(page);
   await stateToggle('Verified').uncheck();
   await node('st-verified').waitFor({ state: 'detached' });
   assert.equal(await filter.getAttribute('aria-label'), 'Task state: Except Verified');
@@ -547,7 +547,7 @@ try {
   await page.getByText('Hidden by the current task state filter.').waitFor();
   await button('Close').click();
   assert.equal(await page.locator('.card').count(), 7);
-  await filter.click();
+  await chooseStates(page);
   await button('Select all').click();
   assert.equal(await page.locator('.card').count(), 9);
   for (const state of ['idea', 'working', 'review', 'waiting', 'blocked', 'deferred', 'verified']) {
@@ -783,13 +783,14 @@ try {
   await spaces.click();
   await button('New space').waitFor();
   await page.keyboard.press('End');
-  await button('Removed spaces').and(page.locator(':focus')).waitFor();
+  await button('Manage').and(page.locator(':focus')).waitFor();
   await page.keyboard.press('Home');
   await page.locator('.space-option').first().and(page.locator(':focus')).waitFor();
   assert.deepEqual(await graph.boundingBox(), bounds);
   await page.keyboard.press('Escape');
   await spaces.and(page.locator(':focus')).waitFor();
   await more(page, /^Task state/);
+  await button('Choose states…').click();
   const popup = await picker.boundingBox();
   assert.ok(popup && popup.x >= 0 && popup.x + popup.width <= 390 && popup.y + popup.height <= 844);
   await page.keyboard.press('Escape');
@@ -853,7 +854,7 @@ try {
   }
   await more(page, 'Refresh');
   await ready();
-  await filter.click();
+  await chooseStates(page);
   for (const stage of ['Archived', 'Abandoned']) {
     assert.equal(await stateToggle(stage).isChecked(),false);
     assert.equal(await node('old-' + stage).count(),0);
