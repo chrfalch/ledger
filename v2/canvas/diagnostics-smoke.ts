@@ -97,6 +97,8 @@ try {
   assert.equal(requests, count);
   await button('Activity').click();
   await panel.waitFor();
+  // The open task above may have marked its changes as seen. This one is new.
+  postNotice(file, { id: 'later', space: 'canvas', task: 'keyboard', kind: 'ready', message: 'Later build' });
   await page.reload();
   await button('Activity').waitFor();
   assert.equal(await panel.count(), 0);
