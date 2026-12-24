@@ -604,37 +604,44 @@ try {
         ], events: [],
       }));
       const preview = page.locator('.task-placement');
-      const openPreview = async () => {
+      const rules = page.locator('.sheet.rules');
+      const pick = (name: RegExp) => rules.getByRole('option', { name }).click();
+      const add = async (...path: RegExp[]) => {
+        await button('Add rule').click();
+        for (const name of path) await pick(name);
+      };
+      const openRun = async () => {
         await card.locator('.content').click();
         await page.locator('[data-details=run] > summary').click();
-        await button('Edit requirements').click();
-        await preview.getByLabel('Local checkout').waitFor();
       };
-      await openPreview();
-      await preview.getByLabel('Local checkout').selectOption('repo.org.app');
-      await preview.getByLabel('Require Xcode').check();
-      const minimum = preview.getByLabel('Xcode version');
-      await minimum.fill('27.');
-      assert.ok(await preview.getByRole('button', { name: 'Save requirements' }).isDisabled());
-      await minimum.fill('27.11');
-      await minimum.fill('27.3');
-      await preview.getByLabel('Match exactly').check();
-      await preview.getByLabel('Match exactly').uncheck();
-      await preview.getByLabel('Node runtime').selectOption('runtime.node26');
+      await openRun();
+      await button('Edit requirements').click();
+      await add(/^Needs a checkout/, /^org\/app$/);
+      await rules.getByRole('button', { name: /^org\/app/ }).waitFor();
+      await add(/^Needs Xcode/, /^Exactly one version/);
+      const version = rules.getByRole('textbox', { name: 'Xcode version' });
+      await version.fill('27.');
+      await version.press('Enter');
+      await rules.getByText('Type a version like 27.3.').waitFor();
+      await version.fill('27.3');
+      await version.press('Enter');
+      await rules.getByRole('button', { name: /^exactly Xcode 27\.3/ }).click();
+      await pick(/^A version or newer/);
+      await version.press('Enter');
+      await rules.getByRole('button', { name: /^Xcode 27\.3 or newer/ }).waitFor();
+      await add(/^Needs a Node version/, /^Node 26$/);
+      await rules.getByRole('button', { name: /^Node 26/ }).waitFor();
+      await rules.getByRole('button', { name: /^Back to/ }).click();
+      await page.locator('[data-details=run] > summary').click();
       await preview.getByText(/^Start preview/).click();
       const start = preview.getByRole('region', { name: 'Start preview' });
       await start.getByText('Choose the machine yourself').waitFor();
       assert.ok((await start.locator('pre').innerText()).startsWith(title));
       await start.getByText(/Launch disabled/).waitFor();
-      await preview.getByRole('button', { name: 'Save requirements' }).click();
-      await ready();
-      await preview.locator('.requirements-value').filter({ hasText: /Xcode/ }).waitFor();
-      await page.evaluate(() => localStorage.removeItem('ledger.placement.shared-layout'));
+      await start.getByText('org/app · Node 26 · Xcode ≥ 27.3').waitFor();
       await button('Close').click();
-      await openPreview();
-      assert.equal(await preview.getByLabel('Local checkout').inputValue(), 'repo.org.app');
-      assert.ok(await preview.getByLabel('Require Xcode').isChecked());
-      assert.equal(await minimum.inputValue(), '27.3');
+      await openRun();
+      await preview.locator('.requirements-value').getByText('org/app · Node 26 · Xcode ≥ 27.3').waitFor();
       await button('Close').click();
     });
     await run(async store => {

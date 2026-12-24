@@ -3,7 +3,6 @@
 .task-disclosure { border-bottom: 1px solid var(--border); min-width: 0; }
 .task-disclosure > summary { padding: 10px 0; cursor: pointer; font-size: 14px; font-weight: 650; }
 .task-disclosure > summary small { margin-left: 10px; font-size: 12px; font-weight: 500; color: var(--muted); }
-.task-disclosure > summary small.unsaved, .requirements-draft { color: var(--amber); }
 .task-disclosure[open] { padding-bottom: 14px; }
 
 .detail-switch { display: flex; flex-wrap: wrap; gap: 3px; width: fit-content; max-width: 100%; padding: 3px; border-radius: 9px; background: var(--muted-bg); }
@@ -23,11 +22,7 @@
 .requirements-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
 .requirements-line h4, .sheet .usage > h4:first-child { margin: 0; font-size: 13px; font-weight: 650; }
 .requirements-value { color: var(--muted); overflow-wrap: anywhere; min-width: 0; }
-.requirements-draft { font-size: 12px; }
 button.inline-edit { min-width: 28px; min-height: 28px; padding: 0 6px; }
-.task-placement .placement-options { margin-top: 4px; }
-.task-placement .placement-actions button { margin-left: 0; }
-.task-placement .placement-actions p { flex-basis: 100%; }
 .start-preview-toggle > summary { cursor: pointer; padding: 2px 0; font-size: 12.5px; color: var(--muted); }
 .start-preview-toggle .start-preview { border-top: 0; padding-top: 8px; }
 

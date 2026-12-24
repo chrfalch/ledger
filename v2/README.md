@@ -102,6 +102,16 @@ open, unlike the new-task window, because an existing task can have more to do.
 the background. If its reply is lost, **Retry** sends the same change again, or
 first reads whether it is there, so nothing is added twice.
 
+**Waiting and approval** in a task shows its rules as sentences: which tasks
+come first, what a merge or release waits for and who does it, when a step is
+skipped, when to ask first and what the machine needs. Choose a word to change
+it. **Add rule** offers only what this task can have. Each choice is saved at
+once, with **Undo** for the last one. Ledger is read before every save, so a
+newer rule is shown and never overwritten. The canvas sends one
+`replace-dependency` command to change a prerequisite, so the task never has
+neither or both. The rules of a workflow run are read-only. A rule never gives
+an agent permission to merge or publish.
+
 Click a title, goal, done when or context to edit it there. Links in the text
 still open. Text is saved three seconds after the last key, and at once when
 you leave the field, the task or the page. Until Ledger confirms it, it is kept

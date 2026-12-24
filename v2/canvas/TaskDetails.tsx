@@ -1,9 +1,8 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import type { SpaceView } from '../core/planning.js';
-import type { FixtureCommand } from '../server/commands.js';
 import { Execution } from './Execution';
 import { Icon } from './icons';
-import { PlacementPreview, useRequirementsDraft } from './PlacementPreview';
+import { PlacementPreview } from './PlacementPreview';
 import { UpdateHistory } from './UpdateHistory';
 import { Usage } from './Usage';
 import { Worktree } from './Worktree';
@@ -52,11 +51,10 @@ function CopyId({ id }: { id: string }) {
 }
 
 // Activity and Run & details start closed. Their fetching and polling parts mount only while showing.
-export function TaskDetails({ entry, space, disabled, save, visit, history, technical, children, entries, parent }: {
+export function TaskDetails({ entry, space, openRules, visit, history, technical, children, entries, parent }: {
   entry: Entry;
   space: SpaceView['space'];
-  disabled: boolean;
-  save: (commands: FixtureCommand[]) => Promise<boolean>;
+  openRules?: () => void;
   visit: (id: string) => void;
   /** The title history panel. Mounted only while the History view is showing. */
   history?: ReactNode;
@@ -79,8 +77,7 @@ export function TaskDetails({ entry, space, disabled, save, visit, history, tech
   const [picked, setView] = useState<View>();
   // Open on reports when there are some, otherwise on the first view that has something to load.
   const view = picked && views.includes(picked) ? picked : reports ? 'reports' : views[1] ?? 'reports';
-  const draft = useRequirementsDraft(item);
-  return <div className="task-details" data-unsaved-requirements={task && draft.unsaved}>
+  return <div className="task-details">
     <details className="task-disclosure" data-details="activity" onToggle={e => setActivity(e.currentTarget.open)}>
       <summary>Activity{reports > 0 && <small>{reports} {reports === 1 ? 'report' : 'reports'}</small>}</summary>
       {activity && <>
@@ -97,13 +94,12 @@ export function TaskDetails({ entry, space, disabled, save, visit, history, tech
       </>}
     </details>
     <details className="task-disclosure" data-details="run" onToggle={e => setRun(e.currentTarget.open)}>
-      <summary>{task ? 'Run & details' : 'Details'}
-        {task && draft.unsaved && <small className="unsaved">Unsaved requirements</small>}</summary>
+      <summary>{task ? 'Run & details' : 'Details'}</summary>
       <div className="run-details">
         {technical}
         {task && run && <>
           <Worktree spaceId={space.id} itemId={item.id} />
-          <PlacementPreview entry={entry} disabled={disabled} save={save} draft={draft} />
+          <PlacementPreview entry={entry} edit={openRules} />
           <Usage spaceId={space.id} itemId={item.id} />
         </>}
         <dl className="task-record">

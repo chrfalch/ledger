@@ -6,7 +6,7 @@ import { loadPreferences, readRoute, savePreferences } from './navigation';
 import type { Viewport } from '@xyflow/react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import type { Item } from '../core/planning.js';
+import type { Item, SpaceView } from '../core/planning.js';
 import type { FixtureCommand } from '../server/commands.js';
 import { load, Rejected, send } from './api';
 import { NewTask, type Created } from './NewTask';
@@ -30,7 +30,7 @@ import '@xyflow/react/dist/style.css';
 import './styles.css';
 
 type Problem = { message: string; retry?: () => void };
-// Forms for steps, rows and requirements stay on the version they opened with.
+// Forms for rows, steps and links stay on the version they opened with.
 // A change of only the text is safe to show under them.
 function textOnly(shown: Item, recent?: Item) {
   if (!recent || recent.revision <= shown.revision) return false;
@@ -293,7 +293,7 @@ function App() {
   useEffect(() => {
     function navigate() {
       if (location.hash === currentHash.current) return;
-      if (busy || removal || gesturing || dirty.current || document.querySelector('[data-workflow-dirty=true]') || (panel && !drawerOpen && panel.type !== 'details' && panel.type !== 'add')) {
+      if (busy || removal || gesturing || dirty.current || document.querySelector('[data-workflow-dirty=true], [data-unsaved-rules=true]') || (panel && !drawerOpen && panel.type !== 'details' && panel.type !== 'add')) {
         history.replaceState(null, '', currentHash.current);
         setProblem({ message: 'Finish the current action or close the panel before following a link.' });
       } else followLink();
@@ -316,7 +316,8 @@ function App() {
           if (!dirty.current) void refresh(next.view?.space.id);
           return;
         }
-        if (panel?.type === 'details') {
+        // The rules are read again before every change, so they can follow along.
+        if (panel?.type === 'details' && !panel.rules) {
           // Keep the original item, row and dependency revisions for open editors.
           // Observations can change independently while the sheet is open.
           const observed = next.view;
@@ -342,6 +343,7 @@ function App() {
         textEdits.observe(next.view?.entries.map(e => e.item) ?? []);
         if (next.viewTag !== viewTag || JSON.stringify(next.view?.workers) !== JSON.stringify(view?.workers) || JSON.stringify(next.spaces) !== JSON.stringify(spaces)) {
           setData(next);
+          closeRemoved(next.view);
         }
       } catch {
         // Keep the last good view and retry quietly on the next tick.
@@ -360,6 +362,8 @@ function App() {
   useEffect(() => onTextSaved(item => setData(current => current.view ? { ...current, view: { ...current.view,
     entries: current.view.entries.map(entry => entry.item.id === item.id && textOnly(entry.item, item) ? { ...entry, item } : entry) } } : current)), []);
 
+  const closeRemoved = (next?: SpaceView) => setPanel(shown => shown?.type === 'details' && !next?.entries.some(entry => entry.item.id === shown.id) ? undefined : shown);
+
   // Shows what is on the server now without pausing the page or its forms.
   const reads = useRef(0);
   async function reload() {
@@ -368,6 +372,7 @@ function App() {
     if (read !== reads.current || !next?.view || next.view.space.id !== currentSpace.current) return;
     textEdits.observe(next.view.entries.map(entry => entry.item));
     setData(next);
+    closeRemoved(next.view);
     return next.view;
   }
   useEffect(() => onAdded(job => { if (job.space === currentSpace.current) void reload(); }));
@@ -540,7 +545,8 @@ function App() {
       {panel?.type === 'add' && view && <NewTask spaces={spaces} view={view} kind={panel.kind} created={created} close={closeNew}
         parent={newParent && { id: newParent.id, title: newParent.title }} />}
       {panel && !drawerOpen && panel.type !== 'add' && <Sheet onWorkflow={afterWorkflow} docked={docked} leaveGuard={leaveGuard} spaces={spaces} key={selected?.item.id} panel={panel} view={view} entry={selected} disabled={disabled}
-        notice={notice} explicit={explicit} refresh={() => refresh(space?.id, undefined, selected?.item.id)}
+        notice={notice} explicit={explicit} refresh={() => refresh(space?.id, undefined, selected?.item.id)} reload={reload}
+        showRules={rules => { setPanel(shown => shown?.type === 'details' ? { ...shown, rules } : shown); if (rules) void reload(); }}
         share={panel.type === 'details' && space ? <ShareItem spaces={spaces} source={space.id}
           itemId={panel.id} disabled={disabled} save={save} /> : undefined} visit={visit} showRelated={id => {
           setPanel(undefined);

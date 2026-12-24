@@ -1,9 +1,9 @@
 import { Learning } from './Learning';
-import { DeliveryOrder } from './DeliveryOrder';
 import { TaskNpm } from './TaskNpm';
 import { nextCheck, reviewerNames } from './progress';
 import { TaskReason, taskReason } from './TaskReason';
 import { Relations } from './Relations';
+import { Rules, RulesSummary } from './Rules';
 import { TaskDetails } from './TaskDetails';
 import { TaskIssues } from './TaskIssues';
 import { TaskPulls } from './TaskPulls';
@@ -36,7 +36,7 @@ import { RunRows } from './OwnedRuns';
 
 export type Panel = { type: 'create-space'; parentSpaceId?: string }
   | { type: 'rename-space' }
-  | { type: 'details'; id: string; trail?: string[]; approval?: string };
+  | { type: 'details'; id: string; trail?: string[]; approval?: string; rules?: boolean };
 type Entry = SpaceView['entries'][number];
 
 function Coordinator({ space, root }: { space: string; root: string }) {
@@ -172,7 +172,7 @@ function History({ spaceId, itemId, revision }: { spaceId: string; itemId: strin
   );
 }
 
-export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, view, entry, close, disabled, save, notice, share, visit, showRelated, explicit }: {
+export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, view, entry, close, disabled, save, notice, share, visit, showRelated, explicit, reload, showRules }: {
   onWorkflow: (id?: string) => void;
   refresh: () => Promise<void>;
   explicit: boolean;
@@ -180,6 +180,9 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
   leaveGuard: Ref<() => boolean>;
   share?: ReactNode;
   showRelated: (id: string) => void;
+  /** Reads the space again without closing anything. */
+  reload: () => Promise<unknown>;
+  showRules: (open: boolean) => void;
   panel: Panel;
   spaces: Space[];
   view?: SpaceView;
@@ -249,18 +252,26 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
     if (item && id !== item.id && canLeaveTask()) visit(id, [...trail, item.id]);
   }
   function hasUnsaved() {
-    return details && !!dialog.current?.querySelector('[data-unsaved-step="true"], [data-unsaved-description="true"], [data-unsaved-relation="true"], [data-unsaved-pr="true"], [data-unsaved-npm="true"], [data-unsaved-order="true"], [data-unsaved-requirements="true"], [data-unsaved-proposal="true"]');
+    return details && !!dialog.current?.querySelector('[data-unsaved-step="true"], [data-unsaved-description="true"], [data-unsaved-relation="true"], [data-unsaved-pr="true"], [data-unsaved-npm="true"], [data-unsaved-rules="true"], [data-unsaved-proposal="true"]');
   }
-  function canLeaveTask() {
-    return !hasUnsaved() || window.confirm('Discard unsaved changes and leave this task? Cancel to keep editing or save.');
+  function canLeaveTask(where = 'leave this task') {
+    return !hasUnsaved() || window.confirm(`Discard unsaved changes and ${where}? Cancel to keep editing or save.`);
   }
-  useImperativeHandle(leaveGuard, () => canLeaveTask);
+  const rules = panel.type === 'details' && !!panel.rules && visible && item?.kind === 'task';
+  const openRules = () => { if (canLeaveTask('open the rules')) showRules(true); };
+  const cameBack = useRef(false);
+  useEffect(() => {
+    if (!rules && cameBack.current) document.getElementById('open-rules')?.focus();
+    cameBack.current = !!rules;
+    // It was folded or changed meanwhile. The forms below keep their own version.
+    if (!rules && panel.type === 'details' && panel.rules) showRules(false);
+  }, [rules]);
+  useImperativeHandle(leaveGuard, () => () => canLeaveTask());
   function requestClose() {
     if (canLeaveTask()) close();
   }
   const menu = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
-  const [editStep, setEditStep] = useState<string>();
   const [workflowTask, setWorkflowTask] = useState<string>();
   const [more, setMore] = useState(false);
   useEffect(() => {
@@ -303,6 +314,7 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
   function dismiss() {
     if (more) { setMore(false); trigger.current?.focus(); }
     else if (confirm) setConfirm(false);
+    else if (rules) { if (canLeaveTask('go back')) showRules(false); }
     else requestClose();
   }
 
@@ -337,7 +349,8 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
         dismiss();
       }}
       onClick={event => { if (event.target === dialog.current) requestClose(); }}>
-      <div className="sheet">
+      {rules ? <Rules view={view!} entry={entry!} disabled={disabled} reload={reload} close={requestClose}
+        back={sure => { if (sure || canLeaveTask('go back')) showRules(false); }} /> : <div className="sheet">
         <header>
           {details ? <div className={'sheet-heading ' + item!.kind}>
             <div className="task-path">
@@ -393,11 +406,6 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
                 }}>
                 <Icon name="agent" />{entry?.repeatableId ? 'Update workflow' : 'Make repeatable'}
               </button>}
-              {item!.kind === 'task' && visible && !entry!.workflowRun && !item!.step &&
-                <button type="button" disabled={disabled} onClick={() => {
-                  setMore(false);
-                  setEditStep(item!.id);
-                }}><Icon name="branch" />Add step rule</button>}
               {share && <button type="button" aria-label="Share across spaces" aria-expanded={sharing}
                 onClick={() => { setSharing(!sharing); setMore(false); trigger.current?.focus(); }}>
                 <Icon name="share" />Share across spaces
@@ -431,12 +439,11 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
         <div className="sheet-body">
         {notice}
         {details && (visible || panel.approval) && item?.kind === 'task' && entry && space &&
-          <Step key={item.id + ':' + (panel.approval ?? '')} approval={panel.approval} entry={entry} space={space.id} disabled={disabled} save={save} refresh={refresh}
+          <Step key={item.id + ':' + (panel.approval ?? '')} approval={panel.approval} entry={entry} space={space.id} disabled={disabled} refresh={refresh}
             blocked={!!entry.missingDependency || !!entry.dependencyIds?.some(id => {
               const stage = view!.entries.find(e => e.item.id === id)?.completion?.stage;
               return stage !== 'Verified' && stage !== 'Skipped';
-            })}
-            editing={editStep === item.id && !entry.workflowRun} edit={open => setEditStep(open ? item.id : undefined)}/>}
+            })} />}
         {details && item?.kind === 'task' && space && <WhatsNew key={space.id + ':' + item.id}
           space={space.id} task={item.id} shownDelivery={reason?.delivery} automatic={explicit} entries={view!.entries}
           visit={navigate} />}
@@ -501,14 +508,14 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
               refresh={refresh} />}
             {item.kind === 'task' && <TaskNpm entry={entry} space={space.id} disabled={disabled} refresh={refresh} />}
             <TaskPulls entry={entry} view={view} disabled={disabled} save={save} refresh={refresh} />
-            {item.kind === 'task' && <DeliveryOrder key={'order-' + item.id} entry={entry} view={view} disabled={disabled} refresh={refresh} />}
             {item.kind === 'task' && <Relations entry={entry} entries={view.entries} disabled={disabled}
               save={save} visit={navigate} />}
           </section>}
+          {visible && item.kind === 'task' && <RulesSummary view={view} entry={entry} disabled={disabled} open={openRules} />}
           {visible && <AddBox key={'add-' + item.id} entry={entry} view={view} pickImages={pickImages} open={openAdd} />}
           {/* A run leads with its steps. */}
           {runRoot && description}
-          <TaskDetails entry={entry} space={space} entries={view.entries} parent={parentEntry?.item} disabled={disabled} save={save} visit={navigate}
+          <TaskDetails entry={entry} space={space} entries={view.entries} parent={parentEntry?.item} visit={navigate} openRules={visible && item.kind === 'task' ? openRules : undefined}
             history={<History spaceId={space.id} itemId={item.id} revision={item.revision} />}
             technical={visible && <DescriptionEditor mode="technical" item={item} repositories={space.repositories} disabled={disabled} save={save} />}>
             {item.kind === 'task' && <ProposalReview entry={entry} space={space} disabled={disabled} save={save} />}
@@ -519,7 +526,7 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
           <button type="button" aria-label="Image" onClick={() => pickImages.current?.()}><Icon name="image" /></button>
           <button type="button" aria-label="Link" onClick={() => openAdd.current?.()}><Icon name="link" /></button>
         </EditBar>}
-      </div>
+      </div>}
     </dialog>
   );
 }

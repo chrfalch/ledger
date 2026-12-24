@@ -43,7 +43,7 @@ try {
         subscriptionRemaining: 60, capabilities: ['codex.quota', 'runtime.node26', 'repo.org.app'] }], events: [] } });
     }
     if (path === '/api/spaces') return route.fulfill({ json: store.listSpaces() });
-    if (path === '/api/spaces/s') return route.fulfill({ json: store.view('s') });
+    if (path === '/api/spaces/s') return route.fulfill({ json: store.view('s'), headers: { 'X-Ledger-View': String(store.get('task')!.revision) } });
     if (path.endsWith('/execution') || path.endsWith('/worktree')) return route.fulfill({ json: null });
     if (path.endsWith('/history')) return route.fulfill({ json: [] });
     if (path.endsWith('/usage')) {
@@ -103,53 +103,40 @@ try {
   await record.getByText('Copied', { exact: true }).waitFor();
   assert.equal(await page.evaluate('window.copied'), 'task');
 
-  // Requirements open from an inline pencil. The fleet is read only while the editor or preview shows.
-  const root = page.locator('dialog .task-details');
+  // The pencil opens the rules. The fleet is read only while its choices are on screen.
   const placement = run.locator('.task-placement');
-  const pencil = placement.getByRole('button', { name: 'Edit requirements' });
+  const rules = page.locator('.sheet.rules');
+  const requirements = () => store.view('s')!.entries.find(e => e.item.id === 'task')!.item.requirements;
   assert.equal(fleetRequests, 0);
-  assert.equal(await root.getAttribute('data-unsaved-requirements'), 'false');
   await placement.getByText('None selected').waitFor();
-  await pencil.click();
-  await placement.getByLabel('Node runtime').waitFor();
-  await placement.locator('option', { hasText: 'Node 26' }).waitFor({ state: 'attached' });
+  await placement.getByRole('button', { name: 'Edit requirements' }).click();
+  await rules.getByRole('button', { name: 'Add rule' }).click();
+  await rules.getByRole('option', { name: /^Needs a Node version/ }).waitFor();
+  assert.equal(fleetRequests, 0);
+  await rules.getByRole('option', { name: /^Needs a Node version/ }).click();
+  await rules.getByRole('option', { name: 'Node 26' }).click();
+  await rules.getByRole('button', { name: /^Node 26/ }).waitFor();
   assert.ok(fleetRequests > 0);
-  assert.equal(await root.getAttribute('data-unsaved-requirements'), 'false');
-  await placement.getByLabel('Node runtime').selectOption('runtime.node26');
-  await placement.getByLabel('Require Xcode').check();
-  await placement.getByLabel('Xcode version').fill('27.3');
-  assert.equal(await root.getAttribute('data-unsaved-requirements'), 'true');
-
-  // A dirty draft survives a collapse and a new item revision.
-  await toggle.click();
-  await placement.waitFor({ state: 'detached' });
-  await run.locator('> summary').getByText('Unsaved requirements').waitFor();
-  assert.equal(await root.getAttribute('data-unsaved-requirements'), 'true');
   const idle = fleetRequests;
   await page.clock.fastForward(6000);
   assert.equal(fleetRequests, idle);
-  await page.getByRole('button', { name: 'Edit title' }).press('Enter');
-  await page.getByRole('textbox', { name: 'Title', exact: true }).fill('task renamed');
-  await page.keyboard.press('Enter');
-  await page.getByRole('dialog').getByRole('heading', { name: 'task renamed' }).waitFor();
-  await page.locator('.save-status .saved').waitFor();
-  await toggle.click();
-  await record.getByText('2', { exact: true }).waitFor();
-  assert.equal(await placement.getByLabel('Node runtime').inputValue(), 'runtime.node26');
-  assert.equal(await placement.getByLabel('Xcode version').inputValue(), '27.3');
-  assert.equal(await root.getAttribute('data-unsaved-requirements'), 'true');
-  await placement.getByRole('button', { name: 'Save requirements' }).click();
-  await page.locator('dialog .task-details[data-unsaved-requirements="false"]').waitFor();
-  assert.deepEqual(store.view('s')!.entries.find(e => e.item.id === 'task')!.item.requirements, ['runtime.node26', 'tool.xcode>=27.3']);
-  assert.equal(await placement.getByLabel('Node runtime').count(), 0);
-  await placement.getByText('Node 26', { exact: false }).first().waitFor();
 
-  // Discarding an edit returns to the shared value.
-  await pencil.click();
-  await placement.getByLabel('Require Xcode').uncheck();
-  assert.equal(await root.getAttribute('data-unsaved-requirements'), 'true');
-  await placement.getByRole('button', { name: 'Discard draft' }).click();
-  assert.equal(await root.getAttribute('data-unsaved-requirements'), 'false');
+  // Half-written text survives a new item revision.
+  await rules.getByRole('button', { name: 'Add rule' }).click();
+  await rules.getByRole('option', { name: /^Needs Xcode/ }).click();
+  await rules.getByRole('option', { name: /^A version or newer/ }).click();
+  const version = rules.getByRole('textbox', { name: 'Xcode version' });
+  await version.fill('27.3');
+  store.apply({ action: 'rename', operation: 'renamed', id: 'task', revision: store.get('task')!.revision, title: 'task renamed' });
+  await page.clock.fastForward(3000);
+  await rules.getByRole('button', { name: 'Back to task renamed' }).waitFor();
+  assert.equal(await version.inputValue(), '27.3');
+  await rules.getByRole('button', { name: 'Save', exact: true }).click();
+  await rules.locator('.save-status .saved').waitFor();
+  assert.deepEqual(requirements(), ['runtime.node26', 'tool.xcode>=27.3']);
+  await rules.getByRole('button', { name: 'Back to task renamed' }).click();
+  await toggle.click();
+  await placement.getByText('Node 26', { exact: false }).first().waitFor();
   assert.ok(await run.evaluate(el => el.scrollWidth <= el.clientWidth));
   assert.deepEqual(errors, []);
 } finally {

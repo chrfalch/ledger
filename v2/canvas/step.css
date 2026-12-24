@@ -13,13 +13,10 @@
 }
 .workflow-step legend { font-weight: 600; margin-bottom: 8px; }
 .workflow-step label { display: grid; gap: 5px; font-size: 14px; }
-.workflow-step :is(textarea,select) { width: 100%; min-width: 0; font-size: 16px; min-height: 44px; }
-.workflow-step :is(.step-approval,.step-heading), .workflow-step fieldset > div {
+.workflow-step textarea { width: 100%; min-width: 0; font-size: 16px; min-height: 44px; }
+.workflow-step fieldset > div {
   display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
 }
-.workflow-step .step-approval { flex-wrap: nowrap; }
-.workflow-step .step-approval input { width: 20px; height: 20px; flex-shrink: 0; }
-.workflow-step .step-heading { justify-content: space-between; }
 .workflow-step button { min-height: 44px; min-width: 44px; }
 .workflow-step form { min-width: 0; }
 .workflow-step [role=alert] { color: var(--danger); }
