@@ -10,10 +10,11 @@ type Entry = SpaceView['entries'][number];
 type Group = { space: string; items: Receipt[] };
 type Reference = Pick<Detail, 'label' | 'state' | 'draft'>;
 type Snapshot = { references?: Reference[]; spaces: Group[]; details: Detail[] };
+type OfferUndo = (text: string, undo: SeenUndo) => void;
 const Context = createContext<{
   references: Reference[]; spaces: Group[]; marked: Map<string, string[]>; failed: boolean;
   clear: (group: Group) => Promise<SeenUndo | undefined>;
-  offerUndo: (undo: SeenUndo) => void;
+  offerUndo: OfferUndo;
 }>({ references: [], spaces: [], marked: new Map(), failed: false, clear: async () => undefined, offerUndo: () => {} });
 export const useChanges = () => useContext(Context);
 
@@ -28,7 +29,7 @@ async function load(path: string, signal: AbortSignal): Promise<Snapshot> {
 }
 
 export function ChangeProvider({ view, children, revision = 0, offerUndo }: {
-  view?: SpaceView; children: ReactNode; revision?: number; offerUndo: (undo: SeenUndo) => void;
+  view?: SpaceView; children: ReactNode; revision?: number; offerUndo: OfferUndo;
 }) {
   const [references, setReferences] = useState<Reference[]>([]);
   const [spaces, setSpaces] = useState<Group[]>([]);
@@ -84,6 +85,10 @@ export function ChangeProvider({ view, children, revision = 0, offerUndo }: {
   return <Context.Provider value={{ references, spaces, marked, failed, clear, offerUndo }}>{children}</Context.Provider>;
 }
 
+// An event of a PR is one update, also when several tasks follow that PR.
+const seenCount = ({ work, pr, attention }: SeenUndo) =>
+  work.length + new Set(pr.map(([, cursor]) => cursor)).size + attention.length;
+
 /** The row in More options. `done` closes the menu, so that the undo below it can be reached. */
 export function SpaceUpdates({ space, done }: { space: SpaceView['space']; done: () => void }) {
   const { spaces, clear, failed, offerUndo } = useChanges();
@@ -101,7 +106,8 @@ export function SpaceUpdates({ space, done }: { space: SpaceView['space']; done:
         try {
           const undo = await clear(group);
           done();
-          if (undo) offerUndo(undo);
+          const count = undo && seenCount(undo);
+          if (count) offerUndo(count + (count === 1 ? ' update' : ' updates') + ' in ' + space.title + ' marked as seen', undo);
         } catch { setError(true); } finally { setBusy(false); }
       }}>
       <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"

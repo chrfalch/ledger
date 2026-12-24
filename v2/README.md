@@ -278,8 +278,8 @@ parent. This display rule never records a report or releases dependencies.
 Use the space title in the top bar to switch, create or rename spaces. The
 top bar also has the canvas number, the state filter, search, Inbox, Activity,
 Machines and **Add**. **More options** (•••) holds Workflows, Bookmarks, Mark all as
-seen, How agents work with me, Refresh and Theme. Opening a list leaves the
-graph in place.
+seen, How agents work with me, Refresh and Theme. It also says so when the
+server runs on a fixture or a copy. Opening a list leaves the graph in place.
 
 On a phone, up to 680 px wide, a bar at the bottom has Board, Inbox, Add,
 Search and Activity. The canvas number, the state filter and Machines are then
@@ -384,7 +384,8 @@ Each space in the list shows the number of distinct tasks with unread changes.
 Task cards retain numbered badges.
 Unread badges override the state filter until acknowledged. A folded parent
 shows its children’s badge without unfolding. The saved filter stays intact. To acknowledge all changes in the current space,
-use **Mark all as seen** in **More options**.
+use **Mark all as seen** in **More options**. The notice says how many it marked.
+Its Undo brings back exactly those.
 **Past updates** in task details includes earlier PR and work notices,
 unanswered questions and conversations, even after acknowledgement. Folded
 parents signal updates inside. Opening a task displays **What’s new** and

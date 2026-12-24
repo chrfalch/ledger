@@ -223,7 +223,9 @@ export function UndoNotice({ undo, inPanel, done }: { undo: Undo; inPanel: boole
     onPointerEnter={() => setHeld(true)} onPointerLeave={() => setHeld(false)}
     onFocus={() => setHeld(true)} onBlur={() => setHeld(false)}>
     <span>{state === 'failed' ? 'Could not undo. Try again.' : undo.text}</span>
-    <button type="button" className="inbox-link" disabled={state === 'busy'} onClick={async () => {
+    <button type="button" className="inbox-link" aria-disabled={state === 'busy' || undefined} onClick={async () => {
+      // Still focusable meanwhile, so that focus can move on when the notice goes.
+      if (state === 'busy') return;
       setState('busy');
       try { await changeInbox(undo.action); done(true); } catch { setState('failed'); }
     }}>Undo</button>

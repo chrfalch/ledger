@@ -44,8 +44,8 @@ const describe = (error: unknown) => error instanceof Error ? error.message : 'R
 
 function App() {
   const preferences = useRef<{ space: string; value: import('../core/preferences').Preferences } | null>(null);
-  const [{ spaces, view, viewTag }, setData] = useState<Awaited<ReturnType<typeof load>>>({
-    spaces: [], view: undefined, viewTag: undefined,
+  const [{ spaces, trial, view, viewTag }, setData] = useState<Awaited<ReturnType<typeof load>>>({
+    spaces: [], trial: false, view: undefined, viewTag: undefined,
   });
   const [workflow, setWorkflow] = useState<{ space: string; id: string }>();
   const [panel, setPanel] = useState<Panel | { type: 'create-space'; parentSpaceId?: string } | { type: 'space-settings' } | { type: 'add'; kind: Item['kind']; from?: string; start?: string } | { type: 'activity' } | { type: 'plan-history' } | { type: 'machines' } | { type: 'inbox' }>();
@@ -478,7 +478,7 @@ function App() {
           setRemoval(undefined);
           void refresh(id);
         }} />}
-      <ChangeProvider view={view} revision={epoch} offerUndo={seen => setUndo({ text: 'Marked all as seen', action: { action: 'undo-seen', undo: seen } })}>
+      <ChangeProvider view={view} revision={epoch} offerUndo={(text, seen) => setUndo({ text, action: { action: 'undo-seen', undo: seen } })}>
       <AgentSelection onCue={receiveCue} primary={primary} spaceId={space?.id}>
       <main>
         <TopBar
@@ -488,6 +488,7 @@ function App() {
           bookmarks={bookmarks}
           ideas={ideas}
           viewTag={viewTag}
+          trial={trial}
           filter={filter}
           busy={busy}
           disabled={disabled}
@@ -574,7 +575,8 @@ function App() {
       <UnsavedNotice shown={detailId} />
       {undo && <UndoNotice key={JSON.stringify(undo.action)} undo={undo} inPanel={inboxOpen}
         done={restored => {
-          if (inboxOpen && document.activeElement?.closest('.undo-notice')) document.querySelector<HTMLElement>('.inbox')?.focus();
+          if (document.activeElement?.closest('.undo-notice'))
+            (inboxOpen ? document.querySelector<HTMLElement>('.inbox') : overflowButton.current)?.focus({ preventScroll: true });
           setUndo(undefined);
           if (restored) setEpoch(n => n + 1);
         }} />}

@@ -25,6 +25,8 @@ type TopBarProps = {
   bookmarks: SpaceView['entries'];
   ideas: number;
   viewTag?: string | null;
+  /** The server runs on a fixture or a copy, not on the live board. */
+  trial: boolean;
   filter: StateFilter;
   busy: boolean;
   disabled: boolean;
@@ -421,6 +423,7 @@ export function TopBar({
   bookmarks,
   ideas,
   viewTag,
+  trial,
   filter,
   busy,
   disabled,
@@ -811,10 +814,10 @@ export function TopBar({
               onClick={() => { closeMenu('overflow', true); onRefresh(); }} />
             <ThemeButton choice={theme.choice} onCycle={theme.cycle} />
           </div>
-          <div className="fixture-notice" role="note">
+          {trial && <div className="fixture-notice" role="note">
             <span className="fixture-badge">v2</span>
-            <span>Synthetic fixture</span>
-          </div>
+            <span>Test board, not the live one</span>
+          </div>}
         </TopBarOverlay>
       )}
       {space && view && <Search
