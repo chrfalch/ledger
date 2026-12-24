@@ -23,8 +23,8 @@ import { Canvas, cardState, cardStates, type StateFilter } from './Canvas';
 import { Icon } from './icons';
 import { Inbox, UndoNotice, useInbox, type InboxTarget, type Undo } from './Inbox';
 import { Machines } from './Machines';
-import { ShareItem } from './ShareItem';
 import { Sheet, type Panel } from './Sheet';
+import { NewSpace, SpaceSettings } from './SpaceSettings';
 import { TopBar, useMediaQuery } from './TopBar';
 import '@xyflow/react/dist/style.css';
 import './styles.css';
@@ -48,7 +48,7 @@ function App() {
     spaces: [], view: undefined, viewTag: undefined,
   });
   const [workflow, setWorkflow] = useState<{ space: string; id: string }>();
-  const [panel, setPanel] = useState<Panel | { type: 'add'; kind: Item['kind']; from?: string } | { type: 'activity' } | { type: 'machines' } | { type: 'inbox' }>();
+  const [panel, setPanel] = useState<Panel | { type: 'create-space'; parentSpaceId?: string } | { type: 'space-settings' } | { type: 'add'; kind: Item['kind']; from?: string } | { type: 'activity' } | { type: 'machines' } | { type: 'inbox' }>();
   const activityButton = useRef<HTMLButtonElement>(null);
   const machinesButton = useRef<HTMLButtonElement>(null);
   const overflowButton = useRef<HTMLButtonElement>(null);
@@ -293,7 +293,7 @@ function App() {
   useEffect(() => {
     function navigate() {
       if (location.hash === currentHash.current) return;
-      if (busy || removal || gesturing || dirty.current || document.querySelector('[data-workflow-dirty=true], [data-unsaved-rules=true]') || (panel && !drawerOpen && panel.type !== 'details' && panel.type !== 'add')) {
+      if (busy || removal || gesturing || dirty.current || document.querySelector('[data-workflow-dirty=true], [data-unsaved-rules=true]')) {
         history.replaceState(null, '', currentHash.current);
         setProblem({ message: 'Finish the current action or close the panel before following a link.' });
       } else followLink();
@@ -395,11 +395,18 @@ function App() {
     });
   }
 
+  function closeSpace() {
+    setPanel(undefined);
+    requestAnimationFrame(() => {
+      if (document.activeElement === document.body) document.querySelector<HTMLElement>('.space-trigger')?.focus();
+    });
+  }
+
   async function save(commands: FixtureCommand[]) {
     setBusy(true);
     setProblem(undefined);
     const first = commands[0];
-    const id = first.action === 'create-space' ? first.spaceId : space?.id;
+    const id = space?.id;
     let completed = 0;
     try {
       for (const command of commands) {
@@ -420,7 +427,7 @@ function App() {
           const latest = await load(space?.id);
           setData(latest);
           const current = latest.view?.entries.find(e => e.item.id === selected?.item.id);
-          if ((selected && !current) || (panel?.type === 'rename-space' && latest.view?.space.id !== space?.id)) setPanel(undefined);
+          if (selected && !current) setPanel(undefined);
           setProblem({ message: `${error.message}. Review the latest version before trying again.` });
         } catch (readError) {
           setProblem({ message: `${error.message}. Refresh failed. ${describe(readError)}`, retry: () => refresh(space?.id) });
@@ -456,7 +463,7 @@ function App() {
   return (
     <div onInputCapture={event => { if ((event.target as Element).closest('dialog:not(.topbar-sheet, .learning, .new-task)') && !(event.target as Element).closest('[data-in-place]')) dirty.current = true; }} className="app" data-docked={docked || undefined} aria-busy={busy}>
       {removal && <SpaceRemoval spaces={spaces} view={removal === 'remove' ? view : undefined} tag={viewTag}
-        close={() => setRemoval(undefined)} done={id => {
+        close={() => { setRemoval(undefined); if (removal === 'remove') setPanel({ type: 'space-settings' }); }} done={id => {
           setRemoval(undefined);
           void refresh(id);
         }} />}
@@ -486,8 +493,8 @@ function App() {
           overflowButton={overflowButton}
           onSelectSpace={id => { if (leave()) void refresh(id); }}
           onCreateSpace={parentSpaceId => leave() && setPanel({ type: 'create-space', parentSpaceId })}
-          onManageSpaces={action => { if (leave()) { setPanel(undefined); setRemoval(action); } }}
-          onRenameSpace={() => leave() && setPanel({ type: 'rename-space' })}
+          onRemovedSpaces={() => { if (leave()) { setPanel(undefined); setRemoval('restore'); } }}
+          onSpaceSettings={() => leave() && setPanel({ type: 'space-settings' })}
           onVisit={visitFromBoard}
           onFilterChange={next => { setRestored({ epoch: restored.epoch }); setRelated(undefined); setFilter(next); }}
           workflow={workflow?.space === space?.id ? workflow?.id : undefined}
@@ -544,11 +551,14 @@ function App() {
       </main>
       {panel?.type === 'add' && view && <NewTask spaces={spaces} view={view} kind={panel.kind} created={created} close={closeNew}
         parent={newParent && { id: newParent.id, title: newParent.title }} />}
-      {panel && !drawerOpen && panel.type !== 'add' && <Sheet onWorkflow={afterWorkflow} docked={docked} leaveGuard={leaveGuard} spaces={spaces} key={selected?.item.id} panel={panel} view={view} entry={selected} disabled={disabled}
+      {panel?.type === 'create-space' && <NewSpace spaces={spaces} parent={panel.parentSpaceId} close={closeSpace}
+        created={async id => { setPanel(undefined); await refresh(id); }} />}
+      {panel?.type === 'space-settings' && space && <SpaceSettings key={space.id} spaces={spaces} space={space} disabled={disabled} reload={reload} close={closeSpace}
+        remove={viewTag ? () => { setPanel(undefined); setRemoval('remove'); } : undefined} />}
+      {panel?.type === 'details' && <Sheet onWorkflow={afterWorkflow} docked={docked} leaveGuard={leaveGuard} spaces={spaces} key={selected?.item.id} panel={panel} view={view} entry={selected} disabled={disabled}
         notice={notice} explicit={explicit} refresh={() => refresh(space?.id, undefined, selected?.item.id)} reload={reload}
         showRules={rules => { setPanel(shown => shown?.type === 'details' ? { ...shown, rules } : shown); if (rules) void reload(); }}
-        share={panel.type === 'details' && space ? <ShareItem spaces={spaces} source={space.id}
-          itemId={panel.id} disabled={disabled} save={save} /> : undefined} visit={visit} showRelated={id => {
+        visit={visit} showRelated={id => {
           setPanel(undefined);
           setRelated(id);
         }} close={() => { if (!busy) closePanel(); }} save={save} />}

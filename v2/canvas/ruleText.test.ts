@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import type { OrderCommand } from '../core/delivery-order.js';
 import { PlanningStore } from '../core/planning.js';
 import { applyFixtureCommand, type FixtureCommand } from '../server/commands.js';
-import { addMenu, command, meaning, obstacle, plain, rebase, reverse, rules, standing, summary, type Change, type Menu, type Option, type RuleContext, type Word, type Write } from './ruleText.js';
+import { addMenu, branchWrite, command, meaning, obstacle, plain, reads, rebase, repositoryMenu, reverse, rules, standing, summary, type Change, type Menu, type Option, type RuleContext, type Word, type Write } from './ruleText.js';
 
 let count = 0;
 const op = () => 'op-' + ++count;
@@ -222,4 +222,25 @@ test('what the rules mean now, without a promise', () => {
   assert.equal(delivery({}), '#9 waits until “Buy soil” is done.');
   assert.equal(delivery({ state: 'unknown' }), 'Ledger does not know how #9 stands now. What it last read is missing or old.');
   assert.equal(delivery({ state: 'ready', reasons: [] }), 'Nothing else has to come before #9. An agent does it, if it has permission.');
+});
+
+test('the repository and the branch are saved one at a time and keep the text', () => {
+  const { store, context, save } = garden();
+  store.apply({ action: 'set-description', operation: op(), id: 'beds', revision: 1, description: { goal: 'Plan them', context: '', acceptanceCriteria: '', links: [], repository: 'else/where' } });
+  store.apply({ action: 'rename-space', operation: op(), spaceId: 's', revision: 1, title: 'Garden', repositories: ['team/garden'] });
+  const menu = repositoryMenu(context());
+  assert.deepEqual(menu.options([]).map(option => [option.label, option.hint]), [['team/garden', undefined], ['else/where', 'Not a repository of this space.'], ['No repository', undefined]]);
+  assert.equal(menu.typed!.option('no name'), undefined);
+  const change = choose(menu, 'team/garden').change!;
+  const branch = typed(branchWrite(context()), 'spring/beds') as Change;
+  save(change);
+  save(branch);
+  const { description } = store.get('beds')!;
+  assert.deepEqual([description?.goal, description?.repository, description?.branch], ['Plan them', 'team/garden', 'spring/beds']);
+  assert.match(typed(branchWrite(context()), 'spring beds') as string, /Type a branch name/);
+  store.apply({ action: 'set-description', operation: op(), id: 'beds', revision: store.get('beds')!.revision, description: { ...description!, branch: 'autumn' } });
+  assert.equal(standing(context().entry, reverse(branch)!), 'conflict');
+  assert.deepEqual([reads(context(), branch, false), reads(context(), reverse(branch)!, true)], ['autumn', 'No branch']);
+  save(rebase(context().entry, typed(branchWrite(context()), '') as Change));
+  assert.equal(store.get('beds')!.description?.branch, undefined);
 });

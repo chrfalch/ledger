@@ -103,9 +103,10 @@ under the current space. For example, Expo can contain SDK duty and Siri.
 Use the chevron to expand Expo, or select its name to open its own board.
 Search by name or path to jump straight to a nested space.
 
-To move an existing branch, open **Rename or move space** and choose a
-**Parent space** or **Top level**. Links, tasks and repository settings stay
-with each board. Move or remove child spaces before removing their parent.
+**Space settings** in the same menu shows the name, the space it is inside, the
+repositories and the team. Choose a value to change it. It is saved at once and
+**Undo** puts it back. Links, tasks and repositories stay with each board when
+it moves. Move or remove child spaces before removing their parent.
 
 ## What deserves your attention?
 

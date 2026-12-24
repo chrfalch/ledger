@@ -28,8 +28,11 @@ the details sheet without changing saved folds, positions or state filters.
 Rename the shared card in Canvas workshop, fold it, then switch to v2
 release planning. The title follows the task. Folding, position and
 bookmarks belong to each space. Removing a card preserves its task.
-To clean up, open the space chooser and select **Remove space**. Confirm
-the name and item count. Other spaces keep their shared cards. Choose
+**Where this task runs** in a task shows its repository, branch, needs and the
+other spaces it is shown in. Each can be changed there.
+
+To clean up, open the space chooser, then **Space settings** and
+**Remove space…**. Confirm the name and item count. Other spaces keep their shared cards. Choose
 **Removed spaces** → **Restore** to recover the layout and tasks, including
 items unique to that space. Shared items show their latest edits. Removal
 does not erase data, reclaim disk space or stop running work.

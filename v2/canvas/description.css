@@ -2,13 +2,10 @@
 .description-editor > div { min-width: 0; flex: 1 0 100%; }
 .description-line { display: flex; align-items: flex-start; gap: 6px; padding-block: 4px; }
 .description-line > div { flex: 1; min-width: 0; overflow-wrap: anywhere; align-self: center; }
-.description-line p { margin: 2px 0; white-space: pre-wrap; font-size: 14px; line-height: 1.45; }
 .description-line small { margin-left: 8px; color: var(--muted); }
 .description-label { display: block; font-size: 12px; font-weight: 600; color: var(--muted); }
 .description-line button { flex: none; padding: 0; width: 34px; height: 34px; color: var(--muted); }
-.description-editor button.description-add { padding: 0 4px; color: var(--accent); font-size: 13px; }
 .description-edit { display: grid; gap: 6px; grid-template-columns: minmax(0,1fr); padding: 4px 0; }
-.sheet .description-editor pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
 .description-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .description-actions .danger { margin-right: auto; }
 @media (max-width:680px) {

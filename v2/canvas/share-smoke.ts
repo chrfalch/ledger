@@ -38,24 +38,27 @@ try {
     return route.abort();
   });
   await page.goto('https://fixture.invalid/#source?task=example');
-  const more = page.getByRole('button', { name: 'More task actions' });
-  await more.click();
-  await page.getByRole('button', { name: 'Share across spaces' }).click();
-  assert.equal(await more.getAttribute('aria-expanded'), 'false');
-  const share = page.getByRole('button', { name: 'Share with target' });
-  await share.waitFor();
-  // Another user adds and removes the item while the original dialog stays open.
+  const sharing = page.getByRole('group', { name: 'Also shown in' });
+  await sharing.getByText('Only in source').waitFor();
+  await sharing.getByRole('button', { name: 'Add a space' }).click();
+  const target = page.getByRole('option', { name: 'target' });
+  await target.waitFor();
+  // Another user adds and removes the item while the choices stay open. The write
+  // uses the revision of that moment, so it is not refused.
   const pair = { spaceId: 'target', itemId: 'example' };
   store.apply({ ...pair, action: 'add-placement', operation: 'add', revision: 0 });
   store.apply({ ...pair, action: 'remove-placement', operation: 'remove', revision: 1 });
-  await share.click();
-  await page.getByText(/Stale revision/).waitFor();
-  assert.equal(store.view('target')!.entries.length, 0);
-  await share.click();
-  await page.getByRole('dialog').getByText('Shared', { exact: true }).waitFor();
-  assert.equal(store.getPlacement('target', 'example')?.revision, 3);
+  // They do it once more between the read and the write. It is read again.
+  await page.route('**/api/commands', route => {
+    store.apply({ ...pair, action: 'add-placement', operation: 'add-again', revision: 2 });
+    store.apply({ ...pair, action: 'remove-placement', operation: 'remove-again', revision: 3 });
+    return route.fallback();
+  }, { times: 1 });
+  await target.click();
+  await sharing.getByText('target', { exact: true }).waitFor();
+  assert.equal(store.getPlacement('target', 'example')?.revision, 5);
   assert.equal(store.getPlacement('source', 'example')?.revision, 1);
-  assert.equal(await share.count(), 0);
+  assert.equal(await sharing.getByRole('button', { name: 'Add a space' }).count(), 0);
 
   const spaces = page.getByRole('button', { name: /^Space(?:s|:|$)/ });
   const click = (name: string) => page.getByRole('button', { name, exact: true }).click();
@@ -66,9 +69,10 @@ try {
   await click('Create space');
   await page.getByRole('button', { name: 'Space: New plan' }).waitFor();
   await spaces.click();
-  await click('Rename or move space');
+  await click('Space settings');
+  await page.getByRole('button', { name: /Change the name/ }).click();
   await page.getByLabel('Space name').fill('Updated plan');
-  await click('Save name');
+  await click('Save');
   await page.getByRole('button', { name: 'Space: Updated plan' }).waitFor();
   assert.equal(store.listSpaces().find(space => space.title === 'Updated plan')?.revision, 2);
 } finally {

@@ -1,0 +1,64 @@
+/* Settings that are read and changed in the same place. */
+.settings-card { min-width: 0; border: 1px solid var(--border); border-radius: 12px; }
+.sheet .settings-card { padding: 4px 16px 10px; }
+.settings-head { display: flex; align-items: center; min-height: 42px; }
+.sheet .settings-card :is(h3, h4) { margin: 0; font-size: 13px; font-weight: 650; letter-spacing: 0; }
+.settings-card > .field-conflict { margin: 0 0 10px; }
+.setting { display: grid; grid-template-columns: 120px minmax(0, 1fr); align-items: start; gap: 2px 14px; padding: 7px 0; border-top: 1px solid var(--border); }
+.setting-label { padding-top: 7px; color: var(--muted); font-size: 13px; }
+.setting-value { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-height: 32px; font-size: 14px; }
+.setting-value > a { font-size: 12.5px; }
+.setting small { display: block; margin-top: 4px; color: var(--muted); font-size: 12.5px; line-height: 1.45; overflow-wrap: anywhere; }
+.setting-value small { display: inline; margin: 0; }
+.setting-none { color: var(--muted); }
+.setting-button {
+  display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; min-height: 30px; margin-left: -8px; padding: 4px 8px; border: 1px solid transparent; border-radius: 8px;
+  color: var(--text); font: inherit; text-align: left; white-space: normal; overflow-wrap: anywhere;
+}
+.setting-button > span:first-of-type { min-width: 0; }
+.setting-button[data-empty=true] { color: var(--muted); }
+.setting-button:hover, .setting-button[aria-expanded=true] { border-color: var(--accent); background: none; }
+.setting-button > svg, .setting-chip > svg { flex: none; width: 14px; height: 14px; color: var(--teal); }
+.setting-chip {
+  display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; min-height: 30px; padding-left: 9px;
+  border: 1px solid var(--border-strong); border-radius: 8px; background: light-dark(#f3f4fb, #252a39); font-size: 13px; font-weight: 600;
+}
+.setting-chip > span { min-width: 0; padding-block: 4px; overflow-wrap: anywhere; }
+.setting-chip > span:last-child { padding-right: 9px; }
+.setting-chip .setting-button { margin: 0 -6px 0 -9px; min-height: 28px; border: 0; }
+.setting-chip > button:last-child { flex: none; min-width: 28px; min-height: 28px; padding: 0; color: var(--muted); }
+.setting-chip > button:last-child svg { width: 13px; height: 13px; }
+.settings-card .setting-add { padding: 0 6px; font-size: 13px; }
+.setting-add svg { width: 14px; height: 14px; }
+.settings-card button[aria-disabled=true] { opacity: .6; cursor: default; }
+.settings-card .rule-picker { margin: 0 0 10px; }
+.setting-unsaved { flex-basis: 100%; justify-content: start; white-space: normal; text-align: left; overflow-wrap: anywhere; }
+.setting-local { font-size: 13px; }
+
+dialog.space-settings { width: min(520px, 100%); }
+.space-settings .sheet > header { gap: 10px; }
+.space-settings header h2 { margin-right: auto; outline: none; }
+.space-settings header .save-status { margin: 0; }
+.space-settings .settings-card .setting:first-child { border-top: 0; }
+.settings-end { display: flex; justify-content: flex-end; gap: 8px; }
+.settings-end .link { order: -1; }
+.new-space-name { color: var(--muted); font-size: 13px; }
+.new-space-name input { color: var(--text); font-size: 16px; }
+.new-space-status { margin: 0; color: var(--muted); font-size: 13px; }
+.new-space-status:empty { display: none; }
+.new-space-status[data-problem] { color: var(--danger); }
+
+@media (max-width: 680px), (pointer: coarse) {
+  .space-settings :is(header, footer) button { min-width: 44px; min-height: 44px; }
+  .settings-card button { min-height: 44px; }
+  .setting-value, .setting-chip, .setting-chip .setting-button { min-height: 44px; }
+  .setting-chip > button:last-child { min-width: 44px; min-height: 44px; }
+  .settings-card :is(.save-status, .field-conflict) button { min-width: 44px; }
+  .setting-value > a { display: inline-flex; align-items: center; min-height: 44px; }
+}
+@media (max-width: 680px) {
+  dialog.space-settings { width: 100%; }
+  .setting { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .setting-label { padding-top: 2px; font-size: 12.5px; }
+  .setting-value { font-size: 15px; }
+}

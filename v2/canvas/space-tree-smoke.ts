@@ -41,7 +41,9 @@ try {
   );
   const button = (name: string) => page.getByRole('button', { name, exact: true });
   const trigger = page.locator('.space-trigger');
-  const parent = page.getByRole('combobox', { name: 'Parent space' });
+  const parent = page.getByRole('button', { name: /Change the space it is inside/ });
+  const inside = page.getByRole('listbox', { name: 'Inside' }).getByRole('option');
+  const move = async (name: string) => { await parent.click(); await inside.filter({ hasText: name }).click(); };
   const search = page.getByRole('searchbox', { name: 'Search spaces' });
   await page.goto(url + '/#rn');
   await trigger.click();
@@ -65,27 +67,22 @@ try {
   await button('Space: SDK duty').waitFor();
   await page.setViewportSize({ width: 360, height: 740 });
   await trigger.click();
-  await button('Remove space').click();
+  await button('Space settings').click();
+  await button('Remove space…').click();
   await page.getByRole('alert').filter({ hasText: 'child spaces' }).waitFor();
   assert.ok(await button('Remove space').isDisabled());
   await button('Cancel').click();
-  await trigger.click();
-  await button('Rename or move space').click();
-  assert.equal(await parent.inputValue(), 'expo');
-  assert.deepEqual(
-    await parent
-      .locator('option')
-      .evaluateAll((options) => options.map((o) => (o as HTMLOptionElement).value)),
-    ['', 'expo', 'rn', 'abi'],
-  );
-  await parent.selectOption('rn');
-  await button('Save changes').click();
+  assert.match(await parent.innerText(), /^Expo/);
+  await parent.click();
+  assert.deepEqual(await inside.locator('strong').allInnerTexts(), ['Top level', 'Expo', 'React Native', 'React Native › ABI']);
+  await inside.filter({ hasText: 'React Native' }).first().click();
   await page.locator('.space-trigger[title="React Native › SDK duty"]').waitFor();
   assert.equal(new URL(page.url()).hash, '#sdk');
   assert.equal(store.view('triage')!.space.parentSpaceId, 'sdk');
+  await button('Close').click();
   await trigger.click();
   await button('New subspace').click();
-  assert.equal(await parent.inputValue(), 'sdk');
+  assert.match(await parent.innerText(), /^React Native › SDK duty/);
   await page.getByLabel('Space name').fill('Next week');
   await button('Create space').click();
   await button('Space: Next week').waitFor();
@@ -95,17 +92,15 @@ try {
   assert.ok(
     await page.locator('.spaces-overlay .overlay-body').evaluate((el) => el.scrollWidth <= el.clientWidth),
   );
-  await button('Rename or move space').click();
-  await parent.selectOption('');
-  await button('Save changes').click();
+  await button('Space settings').click();
+  await move('Top level');
   await page.locator('.space-trigger[title="Next week"]').waitFor();
   assert.equal(store.view(id)?.space.parentSpaceId, undefined);
   await page.goto(url + '/#expo?task=ticket');
   await page.reload();
-  await button('More task actions').click();
-  await button('Share across spaces').click();
-  await button('Share with React Native › SDK duty › Triage').click();
-  await page.getByText('Shared', { exact: true }).waitFor();
+  await button('Add a space').click();
+  await page.getByRole('option', { name: 'React Native › SDK duty › Triage' }).click();
+  await button('Stop showing it in · React Native › SDK duty › Triage').waitFor();
   assert.equal(store.view('triage')?.entries.length, 1);
   assert.equal(store.view('sdk')?.entries.length, 0);
   assert.deepEqual(errors, []);

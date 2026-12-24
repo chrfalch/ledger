@@ -56,6 +56,8 @@ export async function load(spaceId?: string, signal?: AbortSignal) {
   return { spaces, view: result?.data, viewTag: result?.viewTag };
 }
 
+export const loadSpaces = async () => (await request<Space[]>('/api/spaces')).data;
+
 export async function loadFleet(signal: AbortSignal) {
   return (await request<Fleet>('/api/fleet', { signal })).data;
 }

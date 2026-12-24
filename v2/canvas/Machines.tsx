@@ -29,7 +29,7 @@ function useFeed<T>(load: (signal: AbortSignal) => Promise<T>, every: number) {
   }, [load, every]);
   return feed;
 }
-export const useFleet = () => useFeed(loadFleet, 2000);
+export const useFleet = (every = 2000) => useFeed(loadFleet, every);
 
 const minute = 60_000, day = 1440 * minute;
 function age(ms: number) {
