@@ -22,8 +22,6 @@ export function FieldHelp({ label, text }: { label: string; text: string }) {
 }
 
 const fields = {
-  repository: ['Repository', 'owner/repository'],
-  branch: ['Branch', 'feature/login'],
   links: ['Link', 'https://… or t3-thread://…'],
   pullRequest: ['PR reference', 'https://github.com/owner/repo/pull/123'],
 } as const;
@@ -34,15 +32,14 @@ function prUrl(value: string) {
 }
 const identity = (url: string) => prUrl(url) ?? url;
 
-export function DescriptionEditor({ item, llps, entries, visit, repositories, disabled, save, mode = 'links', excludePulls = [] }: {
+export function DescriptionEditor({ item, llps, entries, visit, disabled, save, mode = 'links', excludePulls = [] }: {
   item: Item;
   llps?: LlpReference[];
   entries?: SpaceView['entries'];
   visit?: (id: string) => void;
-  repositories?: string[];
   disabled: boolean;
   save: (commands: FixtureCommand[]) => Promise<boolean>;
-  mode?: 'links' | 'technical' | 'pulls';
+  mode?: 'links' | 'pulls';
   excludePulls?: string[];
 }) {
   const id = useId();
@@ -50,7 +47,6 @@ export function DescriptionEditor({ item, llps, entries, visit, repositories, di
   const container = useRef<HTMLFieldSetElement>(null);
   const current = item.description ?? { goal: '', context: '', acceptanceCriteria: '', links: [] };
   const { links, pullRequest } = current;
-  const single = (field: Field) => field === 'links' ? '' : current[field] ?? '';
   const mentions = [...new Set([pullRequest, ...links].map(link => link && prUrl(link)).filter((url): url is string => !!url))];
   const visible = mentions.filter(url => !excludePulls.some(other => identity(other) === url));
   const ordinary = [...new Set(links.filter(link => !prUrl(link)))];
@@ -58,10 +54,9 @@ export function DescriptionEditor({ item, llps, entries, visit, repositories, di
   const inherited = llps?.filter(ref => ref.sourceId !== item.id) ?? [];
   const dirty = !!draft && draft.original !== draft.text;
   const hasOriginal = draft && (!draft.original || [...ordinary, ...visible].includes(draft.original));
-  const stale = !!draft && (draft.field === 'links' || draft.field === 'pullRequest'
-    ? !hasOriginal : single(draft.field) !== draft.original);
+  const stale = !!draft && !hasOriginal;
 
-  function start(button: HTMLElement, field: Field, original = single(field)) {
+  function start(button: HTMLElement, field: Field, original: string) {
     const active = button.closest('dialog')?.querySelector<HTMLElement>('[data-description-editing]');
     if (active) {
       active.closest('details')?.setAttribute('open', '');
@@ -90,20 +85,17 @@ export function DescriptionEditor({ item, llps, entries, visit, repositories, di
   // original URL, never an array index that can move during a refresh.
   function edited({ field, original, text }: Draft) {
     const value = text.trim();
-    if (field === 'links' || field === 'pullRequest') {
-      if (field === 'pullRequest' && value && (!value.startsWith('https://github.com/') || !prUrl(value))) throw Error('Enter a GitHub pull request URL.');
-      if (value && excludePulls.some(url => identity(url) === identity(value))) throw Error('This pull request is already linked.');
-      const primary = pullRequest && identity(pullRequest) === original;
-      if (value && identity(value) !== original && [...ordinary, ...mentions].includes(identity(value)))
-        throw Error('This link already exists.');
-      const nextLinks = links.filter(link => identity(link) !== original);
-      if (!primary && value) {
-        const index = links.findIndex(link => identity(link) === original);
-        nextLinks.splice(index < 0 ? nextLinks.length : index, 0, value);
-      }
-      return description({ ...current, links: nextLinks, pullRequest: primary ? value || undefined : pullRequest });
+    if (field === 'pullRequest' && value && (!value.startsWith('https://github.com/') || !prUrl(value))) throw Error('Enter a GitHub pull request URL.');
+    if (value && excludePulls.some(url => identity(url) === identity(value))) throw Error('This pull request is already linked.');
+    const primary = pullRequest && identity(pullRequest) === original;
+    if (value && identity(value) !== original && [...ordinary, ...mentions].includes(identity(value)))
+      throw Error('This link already exists.');
+    const nextLinks = links.filter(link => identity(link) !== original);
+    if (!primary && value) {
+      const index = links.findIndex(link => identity(link) === original);
+      nextLinks.splice(index < 0 ? nextLinks.length : index, 0, value);
     }
-    return description({ ...current, [field]: value || undefined });
+    return description({ ...current, links: nextLinks, pullRequest: primary ? value || undefined : pullRequest });
   }
   let next: ReturnType<typeof description> | undefined;
   let error: string | undefined;
@@ -117,57 +109,45 @@ export function DescriptionEditor({ item, llps, entries, visit, repositories, di
   }
   function editor(active: Draft) {
     const [label, placeholder] = fields[active.field];
-    const link = active.field === 'links' || active.field === 'pullRequest';
     return <div className="description-edit" data-description-editing="" onKeyDown={event => {
       if (event.nativeEvent.isComposing) return;
       if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); end(); }
       if (event.key === 'Enter' && event.target instanceof HTMLInputElement) { event.preventDefault(); void submit(); }
     }}>
       <label htmlFor={id}>{label}</label>
-      <input id={id} placeholder={placeholder} autoFocus value={active.text} list={active.field === 'repository' ? id + '-repos' : undefined}
+      <input id={id} placeholder={placeholder} autoFocus value={active.text}
         onChange={event => setDraft({ ...active, text: event.target.value })} />
       {error && <p role="alert">{error}</p>}
-      {stale && <div role="alert">
-        {link ? 'This link changed or was removed. Copy your draft before cancelling.' : <>
-          <p>This field changed. Saved value</p>
-          <pre>{single(active.field) || '(empty)'}</pre>
-          <button type="button" className="secondary" onClick={() => setDraft({...active,original:single(active.field)})}>Keep draft</button>
-        </>}
-      </div>}
+      {stale && <div role="alert">This link changed or was removed. Copy your draft before cancelling.</div>}
       <div className="description-actions">
-        {link && active.original && active.text && <button type="button" className="danger"
+        {active.original && active.text && <button type="button" className="danger"
           onClick={() => setDraft({...active,text:''})}>Remove</button>}
         <button type="button" className="secondary" onClick={end}>Cancel</button>
         <button type="button" className="primary" disabled={!next} onClick={submit}>
-          {link && active.original && !active.text.trim() ? 'Save removal' : 'Save'}
+          {active.original && !active.text.trim() ? 'Save removal' : 'Save'}
         </button>
       </div>
     </div>;
   }
-  function row(field: Field, value = single(field), ref?: LlpReference) {
+  function row(field: Field, value: string, ref?: LlpReference) {
     const label = fields[field][0];
-    const link = field === 'links' || field === 'pullRequest';
-    const editing = draft?.field === field && (!link || draft.original === value);
-    const key = field + (link ? value : '');
+    const editing = draft?.field === field && draft.original === value;
+    const key = field + value;
     if (editing) return <div key={key}>{editor(draft)}</div>;
-    if (!value) return <button type="button" className="description-add" data-field={field} key={key}
-      onClick={event => start(event.currentTarget, field, '')}><Icon name="add"/>Add {label.toLowerCase()}</button>;
     return <div className="description-line" key={key}>
       <div>
-        {!link && <span className="description-label">{label}</span>}
-        {field === 'repository' ? <a href={'https://github.com/' + value} target="_blank" rel="noreferrer">{value}</a> :
-          field === 'pullRequest' ? <><PullLink url={value}/><small>Reference only</small></> :
+        {field === 'pullRequest' ? <><PullLink url={value}/><small>Reference only</small></> :
           ref ? <LlpLink reference={ref} /> :
-          field === 'links' ? <a href={value} target="_blank" rel="noreferrer" title={value}>{linkedImage(value)?.split('/').at(-1) ?? value}</a> : <p>{value}</p>}
+          <a href={value} target="_blank" rel="noreferrer" title={value}>{linkedImage(value)?.split('/').at(-1) ?? value}</a>}
       </div>
-      <button type="button" data-field={field} data-url={link ? value : undefined} aria-label={ref ? 'Edit ' + documentLabel(ref) : 'Edit ' + label.toLowerCase() + (link ? ' ' + value : '')}
+      <button type="button" data-field={field} data-url={value} aria-label={ref ? 'Edit ' + documentLabel(ref) : 'Edit ' + label.toLowerCase() + ' ' + value}
         onClick={event => start(event.currentTarget,field,value)}><Icon name="edit"/></button>
     </div>;
   }
   if (mode === 'pulls' && !visible.length && !draft) return null;
   if (mode === 'links' && !ordinary.length && !inherited.length && !draft) return null;
   return <fieldset className={'description-editor description-' + mode} ref={container} data-unsaved-description={dirty}
-    aria-label={mode === 'links' ? 'Links' : mode === 'technical' ? 'Repository details' : 'PR references'} disabled={disabled}>
+    aria-label={mode === 'links' ? 'Links' : 'PR references'} disabled={disabled}>
     {mode === 'links' && <>
       {ordinary.filter(url => !direct.some(ref => ref.url === url)).map(link => row('links',link))}
       {(direct.length > 0 || inherited.length > 0) && <div className="llp-references">
@@ -181,10 +161,6 @@ export function DescriptionEditor({ item, llps, entries, visit, repositories, di
           </div>
         </div>)}
       </div>}
-    </>}
-    {mode === 'technical' && <>
-      {row('repository')}{row('branch')}
-      <datalist id={id + '-repos'}>{repositories?.map(repo => <option key={repo} value={repo} />)}</datalist>
     </>}
     {mode === 'pulls' && visible.map(url => row('pullRequest',url))}
     {draft && ((draft.field === 'pullRequest' && !visible.includes(draft.original)) ||

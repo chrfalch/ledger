@@ -103,13 +103,13 @@ try {
   await record.getByText('Copied', { exact: true }).waitFor();
   assert.equal(await page.evaluate('window.copied'), 'task');
 
-  // The pencil opens the rules. The fleet is read only while its choices are on screen.
+  // The fleet is read only while its choices are on screen.
   const placement = run.locator('.task-placement');
   const rules = page.locator('.sheet.rules');
   const requirements = () => store.view('s')!.entries.find(e => e.item.id === 'task')!.item.requirements;
   assert.equal(fleetRequests, 0);
-  await placement.getByText('None selected').waitFor();
-  await placement.getByRole('button', { name: 'Edit requirements' }).click();
+  await page.getByRole('group', { name: 'Needs' }).getByRole('button', { name: 'Add what it needs' }).waitFor();
+  await page.locator('#open-rules').click();
   await rules.getByRole('button', { name: 'Add rule' }).click();
   await rules.getByRole('option', { name: /^Needs a Node version/ }).waitFor();
   assert.equal(fleetRequests, 0);
@@ -136,7 +136,8 @@ try {
   assert.deepEqual(requirements(), ['runtime.node26', 'tool.xcode>=27.3']);
   await rules.getByRole('button', { name: 'Back to task renamed' }).click();
   await toggle.click();
-  await placement.getByText('Node 26', { exact: false }).first().waitFor();
+  await page.getByRole('group', { name: 'Needs' }).getByText('Node 26', { exact: true }).waitFor();
+  await placement.getByText(/^Start preview/).waitFor();
   assert.ok(await run.evaluate(el => el.scrollWidth <= el.clientWidth));
   assert.deepEqual(errors, []);
 } finally {

@@ -51,15 +51,12 @@ function CopyId({ id }: { id: string }) {
 }
 
 // Activity and Run & details start closed. Their fetching and polling parts mount only while showing.
-export function TaskDetails({ entry, space, openRules, visit, history, technical, children, entries, parent }: {
+export function TaskDetails({ entry, space, visit, history, children, entries, parent }: {
   entry: Entry;
   space: SpaceView['space'];
-  openRules?: () => void;
   visit: (id: string) => void;
   /** The title history panel. Mounted only while the History view is showing. */
   history?: ReactNode;
-  /** The repository and branch inline editor. Stays mounted so its draft survives a collapse. */
-  technical?: ReactNode;
   /** The proposal review. Stays mounted so its draft survives a collapse. */
   children?: ReactNode;
   /** Every entry in the space, so plan history can name and link other tasks. Defaults to this entry. */
@@ -96,10 +93,9 @@ export function TaskDetails({ entry, space, openRules, visit, history, technical
     <details className="task-disclosure" data-details="run" onToggle={e => setRun(e.currentTarget.open)}>
       <summary>{task ? 'Run & details' : 'Details'}</summary>
       <div className="run-details">
-        {technical}
         {task && run && <>
           <Worktree spaceId={space.id} itemId={item.id} />
-          <PlacementPreview entry={entry} edit={openRules} />
+          <PlacementPreview entry={entry} />
           <Usage spaceId={space.id} itemId={item.id} />
         </>}
         <dl className="task-record">

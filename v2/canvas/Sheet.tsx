@@ -6,6 +6,7 @@ import { Relations } from './Relations';
 import { Rules, RulesSummary } from './Rules';
 import { TaskDetails } from './TaskDetails';
 import { TaskIssues } from './TaskIssues';
+import { TaskPlace } from './TaskPlace';
 import { TaskPulls } from './TaskPulls';
 import './task-sheet.css';
 import { stateLabel } from './delivery';
@@ -20,7 +21,6 @@ import { textEdits, useEdits } from './textEdits';
 import { TaskImages } from './TaskImages';
 import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react';
 import type { FixtureCommand } from '../server/commands.js';
-import { spaceChoices } from './spaceTree';
 import type { Item, Space, SpaceView } from '../core/planning.js';
 import { visibleTaskIds } from '../core/visibility.js';
 import { loadHistory, uuid, type ItemHistoryEntry } from './api';
@@ -34,8 +34,7 @@ import { displayStage, usesChildProgress } from '../core/parent-progress.js';
 import { needsOperator, runPlace, runRows } from './runRows';
 import { RunRows } from './OwnedRuns';
 
-export type Panel = { type: 'create-space'; parentSpaceId?: string }
-  | { type: 'rename-space' }
+export type Panel =
   | { type: 'details'; id: string; trail?: string[]; approval?: string; rules?: boolean };
 type Entry = SpaceView['entries'][number];
 
@@ -172,13 +171,12 @@ function History({ spaceId, itemId, revision }: { spaceId: string; itemId: strin
   );
 }
 
-export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, view, entry, close, disabled, save, notice, share, visit, showRelated, explicit, reload, showRules }: {
+export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, view, entry, close, disabled, save, notice, visit, showRelated, explicit, reload, showRules }: {
   onWorkflow: (id?: string) => void;
   refresh: () => Promise<void>;
   explicit: boolean;
   docked: boolean;
   leaveGuard: Ref<() => boolean>;
-  share?: ReactNode;
   showRelated: (id: string) => void;
   /** Reads the space again without closing anything. */
   reload: () => Promise<unknown>;
@@ -197,21 +195,6 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
   const { item, placement } = entry ?? {};
   const space = view?.space;
   const parentEntry = item?.parentId ? view?.entries.find(e => e.item.id === item.parentId) : undefined;
-  const initialTitle = panel.type === 'rename-space' ? space!.title : item?.title;
-  // On conflict, keep edited fields and pick up fresh values for untouched ones.
-  const initialRepos = panel.type === 'rename-space' ? space!.repositories?.join(', ') ?? '' : '';
-  const [draftRepos, setRepoText] = useState<string>();
-  const repoText = draftRepos ?? initialRepos;
-  const editingSpace = panel.type === 'rename-space';
-  const initialParent = editingSpace ? space!.parentSpaceId ?? '' : '';
-  const [draftParent, setParent] = useState(panel.type === 'create-space' ? panel.parentSpaceId : undefined);
-  const parentId = draftParent ?? initialParent;
-  const parents = editingSpace || panel.type === 'create-space' ? spaceChoices(spaces).filter(row =>
-    !editingSpace || (row.space.id !== space!.id && !row.ancestors.includes(space!.id))) : [];
-  const missingParent = !!parentId && !parents.some(row => row.space.id === parentId);
-  const repositories = repoText.split(',').map(r => r.trim()).filter(Boolean);
-  const [draftTitle, setTitle] = useState<string>();
-  const title = draftTitle ?? initialTitle ?? '';
   const [confirm, setConfirm] = useState(false);
   // The details sheet names itself after its item; the smaller form panels keep a generic heading.
   const details = panel.type === 'details' && !!item;
@@ -287,7 +270,6 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
       document.removeEventListener('focusin', dismiss);
     };
   }, [more]);
-  const [sharing, setSharing] = useState(false);
   const copyForT3 = useCopyForT3(space?.id, item);
   const stage = details && !entry!.template ? displayStage(entry!) : undefined;
   const label = details ? stateLabel(entry!) : undefined;
@@ -299,17 +281,12 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
       entries={view.entries} visit={navigate} disabled={disabled} save={save} />
     <TaskImages key={'images-' + item.id} space={space.id} item={item.id} images={entry.images} links={item.description?.links} pick={pickImages} />
   </>;
-  const heading = {
-    'create-space': panel.type === 'create-space' && panel.parentSpaceId ? 'New subspace' : 'New space', 'rename-space': 'Rename or move space', details: 'Item details',
-  }[panel.type];
-
   useLayoutEffect(() => {
     const element = dialog.current!;
     if (docked) element.show();
     else element.showModal();
-    if (panel.type !== 'details') element.querySelector('input')?.focus();
     return () => element.close();
-  }, [panel.type, docked]);
+  }, [docked]);
 
   function dismiss() {
     if (more) { setMore(false); trigger.current?.focus(); }
@@ -330,17 +307,6 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
     window.addEventListener('keydown', escape);
     return () => window.removeEventListener('keydown', escape);
   });
-
-  function submit() {
-    const name = title.trim();
-    if (!name || disabled) return;
-    switch (panel.type) {
-      case 'create-space':
-        return save([{ action: 'create-space', repositories, parentSpaceId: parentId || null, operation: uuid(), spaceId: uuid(), title: name }]);
-      case 'rename-space':
-        return save([{ action: 'rename-space', repositories, parentSpaceId: parentId || null, operation: uuid(), spaceId: space!.id, revision: space!.revision, title: name }]);
-    }
-  }
 
   return (
     <dialog ref={dialog} aria-labelledby="heading" className={details ? 'item-sheet details-sheet' : 'item-sheet'}
@@ -371,7 +337,7 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
             <div className="task-title-row">
               <EditField key={item!.id} space={space!.id} item={item!} field="title" />
             </div>
-          </div> : <h2 id="heading">{heading}</h2>}
+          </div> : <h2 id="heading">Item details</h2>}
           <button aria-label="Close" title="Close" onClick={requestClose}><Icon name="close" /></button>
         </header>
         {details && space && <>
@@ -406,10 +372,6 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
                 }}>
                 <Icon name="agent" />{entry?.repeatableId ? 'Update workflow' : 'Make repeatable'}
               </button>}
-              {share && <button type="button" aria-label="Share across spaces" aria-expanded={sharing}
-                onClick={() => { setSharing(!sharing); setMore(false); trigger.current?.focus(); }}>
-                <Icon name="share" />Share across spaces
-              </button>}
               <button type="button" title="Copies a reference only. Grants no permission to edit."
                 onClick={() => { void copyForT3.copy(); setMore(false); trigger.current?.focus(); }}><Icon name="copy" />Copy for T3</button>
               <button type="button" className="danger" disabled={disabled}
@@ -424,9 +386,6 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
           </div>}
           {workflowTask === item!.id && <Learning spaceId={space!.id} repositories={space!.repositories ?? []}
             source={{ id: item!.id, title: item!.title }} close={(id, changed) => { setWorkflowTask(undefined); if (id || changed) onWorkflow(id); }} />}
-          {sharing && share && <div id="share-panel" className="sheet-panel">
-            <button className="close-share" onClick={() => setSharing(false)} aria-label="Close sharing"><Icon name="close" /></button>{share}
-          </div>}
           {confirm && placement && <div className="sheet-panel remove">
             <p>Remove this card from {space.title}? It stays in Ledger and in any other spaces.</p>
             <button className="danger" disabled={disabled} onClick={() => { if (canLeaveTask()) void save([{
@@ -473,32 +432,6 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
           {next && <p><b>Next</b> · {next}</p>}
           {item?.completed && <p>Completed</p>}
         </div>}
-        {!details && <form onSubmit={event => { event.preventDefault(); submit(); }}>
-          <fieldset disabled={disabled}>
-            <label>Space name
-              <input required value={title}
-                onChange={event => setTitle(event.target.value)} />
-            </label>
-            <label>Parent space
-              <select aria-label="Parent space" value={parentId} onChange={event => setParent(event.target.value)}>
-                <option value="">Top level</option>
-                {missingParent && <option disabled value={parentId}>Unavailable — choose another parent</option>}
-                {parents.map(({space, label}) => <option key={space.id} value={space.id}>{label}</option>)}
-              </select>
-              <small>{editingSpace ? 'Child spaces move with this space. Links and tasks stay the same.' :
-                'Each space has its own tasks and repository settings.'}</small>
-            </label>
-            <label>Repositories (optional)
-              <input value={repoText} onChange={event => setRepoText(event.target.value)}
-                placeholder="expo/expo, facebook/react-native" />
-              <small>Comma-separated owner/repo names. Planning context only.</small>
-            </label>
-            <button className="primary" disabled={!title.trim() || missingParent ||
-              (parentId === initialParent && title.trim() === initialTitle && repoText === initialRepos)}>
-              {editingSpace && parentId !== initialParent ? 'Save changes' : editingSpace ? 'Save name' : 'Create space'}
-            </button>
-          </fieldset>
-        </form>}
         {details && entry && view && item && space && <>
           {!runRoot && description}
           {item.link && !/^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+$/.test(item.link) &&
@@ -512,12 +445,12 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
               save={save} visit={navigate} />}
           </section>}
           {visible && item.kind === 'task' && <RulesSummary view={view} entry={entry} disabled={disabled} open={openRules} />}
+          <TaskPlace key={'place-' + item.id} view={view} entry={entry} spaces={spaces} visible={!!visible} disabled={disabled} reload={reload} />
           {visible && <AddBox key={'add-' + item.id} entry={entry} view={view} pickImages={pickImages} open={openAdd} />}
           {/* A run leads with its steps. */}
           {runRoot && description}
-          <TaskDetails entry={entry} space={space} entries={view.entries} parent={parentEntry?.item} visit={navigate} openRules={visible && item.kind === 'task' ? openRules : undefined}
-            history={<History spaceId={space.id} itemId={item.id} revision={item.revision} />}
-            technical={visible && <DescriptionEditor mode="technical" item={item} repositories={space.repositories} disabled={disabled} save={save} />}>
+          <TaskDetails entry={entry} space={space} entries={view.entries} parent={parentEntry?.item} visit={navigate}
+            history={<History spaceId={space.id} itemId={item.id} revision={item.revision} />}>
             {item.kind === 'task' && <ProposalReview entry={entry} space={space} disabled={disabled} save={save} />}
           </TaskDetails>
         </>}

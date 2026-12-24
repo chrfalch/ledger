@@ -15,11 +15,11 @@ try {
   const button = (name: string) => page.getByRole('button', { name, exact: true });
   await page.goto(url);
   await button('Space: Workshop').click();
-  await button('Remove space').click();
+  await button('Space settings').click();
+  await button('Remove space…').click();
   await page.getByText(/1 item in this space/).waitFor();
   await button('Cancel').click();
-  await button('Space: Workshop').click();
-  await button('Remove space').click();
+  await button('Remove space…').click();
   await button('Remove space').click();
   await button('Space: None').waitFor();
   assert.equal(new URL(page.url()).hash, '');
@@ -31,7 +31,8 @@ try {
   await page.setViewportSize({ width: 1280, height: 800 });
   store.apply({ action: 'create-space', operation: 'next', spaceId: 'b', title: 'Other' });
   await button('Space: Workshop').click();
-  await button('Remove space').click();
+  await button('Space settings').click();
+  await button('Remove space…').click();
   await button('Remove space').click();
   await button('Space: Other').waitFor();
   assert.equal(store.get('sample')?.title, 'Only here');

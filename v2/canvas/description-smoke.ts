@@ -93,16 +93,16 @@ try {
     assert.deepEqual(store.get(id)?.description?.links,[]);
     await page.reload();
     await definition.getByText('draft notes').waitFor();
-    const run = page.locator('details[data-details="run"]');
-    assert.equal(await run.evaluate(details => details.hasAttribute('open')),false);
-    await run.locator(':scope > summary').click();
-    await button('Add repository').click();
-    await edit.locator('input').fill('org/repo');
-    await save.click();
-    await button('Add branch').click();
+    const place = page.locator('.settings-card');
+    await place.getByRole('button', { name: /Change the repository/ }).click();
+    await page.getByRole('combobox', { name: 'Search · Repository' }).fill('org/repo');
+    await page.getByRole('option', { name: /^org\/repo/ }).click();
+    await place.getByRole('link', { name: 'Open on GitHub' }).waitFor();
+    await place.getByRole('button', { name: /Change the branch/ }).click();
     await field('Branch').fill('feature/login');
-    await save.click();
-    await edit.waitFor({state:'detached'});
+    await field('Branch').press('Enter');
+    await place.locator('[data-setting=branch]').getByText('feature/login').waitFor();
+    assert.equal(store.get(id)?.description?.repository,'org/repo');
     assert.equal(store.get(id)?.description?.branch,'feature/login');
     const pr='https://github.com/org/repo/pull/3';
     store.apply({action:'set-description',id,revision:store.get(id)!.revision,operation:'reference-' + id,

@@ -1,7 +1,7 @@
 import { requirements } from '../core/requirements.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { advise } from './advice.js';
+import { advise, whoCanRun } from './advice.js';
 
 const now = 100000;
 const a = { id: 'a', lastSeen: now, capabilities: ['codex.quota'], runningTasks: 0, subscriptionRemaining: 20 };
@@ -61,4 +61,17 @@ test('active Xcode versions compare numerically and unknowns cannot satisfy a ve
   for (const bad of ['>=', '>=27.03', '>27.3', '>=27.3.1.1', '=0', '27.3', '=27.3 beta'])
     assert.throws(() => requirements(['tool.xcode' + bad]), /Invalid task requirement/);
   assert.throws(() => requirements(['tool.xcode', minimum]), /Duplicate/);
+});
+
+test('who can run a task is only said for a fresh report', () => {
+  const node = ['runtime.node26', 'tool.xcode.27.4'];
+  const needs = ['runtime.node26', 'tool.xcode>=27.3'];
+  const old = now - 61_000;
+  const say = (...machines: typeof a[]) => whoCanRun(machines, now, needs);
+  assert.match(say(), /does not know which ones/);
+  assert.equal(say(a, { ...b, capabilities: node }), 'b can run it.');
+  assert.equal(say({ ...b, capabilities: node }, { ...a, capabilities: node }), 'a and b can run it.');
+  assert.equal(say(a, { ...b, capabilities: node, lastSeen: old }), 'No machine that reported just now has all of this. b could when it last reported.');
+  assert.equal(say({ ...a, capabilities: node, lastSeen: old }, { ...b, capabilities: node, lastSeen: now + 5000 }),
+    'No machine has reported lately, so Ledger does not know who can run it now. a and b could when they last reported.');
 });

@@ -252,10 +252,12 @@ try {
   await button('Create space').click();
   await page.getByRole('button', { name: 'Space: New plan' }).waitFor();
   await spaces.click();
-  await button('Rename or move space').click();
+  await button('Space settings').click();
+  await page.getByRole('button', { name: /Change the name/ }).click();
   await page.getByLabel('Space name').fill('Updated plan');
-  await button('Save name').click();
+  await button('Save').click();
   await page.getByRole('button', { name: 'Space: Updated plan' }).waitFor();
+  await button('Close').click();
   await page.reload();
   await page.getByRole('button', { name: 'Space: Updated plan' }).waitFor();
 

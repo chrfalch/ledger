@@ -610,12 +610,8 @@ try {
         await button('Add rule').click();
         for (const name of path) await pick(name);
       };
-      const openRun = async () => {
-        await card.locator('.content').click();
-        await page.locator('[data-details=run] > summary').click();
-      };
-      await openRun();
-      await button('Edit requirements').click();
+      await card.locator('.content').click();
+      await page.locator('#open-rules').click();
       await add(/^Needs a checkout/, /^org\/app$/);
       await rules.getByRole('button', { name: /^org\/app/ }).waitFor();
       await add(/^Needs Xcode/, /^Exactly one version/);
@@ -640,8 +636,9 @@ try {
       await start.getByText(/Launch disabled/).waitFor();
       await start.getByText('org/app · Node 26 · Xcode ≥ 27.3').waitFor();
       await button('Close').click();
-      await openRun();
-      await preview.locator('.requirements-value').getByText('org/app · Node 26 · Xcode ≥ 27.3').waitFor();
+      await card.locator('.content').click();
+      await page.locator('[data-setting=needs]').waitFor();
+      assert.deepEqual(await page.locator('[data-setting=needs] .setting-chip .setting-button > span:first-of-type').allInnerTexts(), ['org/app', 'Node 26', 'Xcode 27.3 or newer']);
       await button('Close').click();
     });
     await run(async store => {

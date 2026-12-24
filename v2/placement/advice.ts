@@ -49,3 +49,16 @@ export function advise(machines: Fleet['machines'], now: number, required: strin
     : 'Fewest active T3 runs among machines with quota left.';
   return { picks: peers.map(r => r.id), reason, rows };
 }
+
+const names = (ids: string[]) => ids.length < 2 ? ids.join('') : ids.slice(0, -1).join(', ') + ' and ' + ids.at(-1);
+/** Who has everything the task needs, only as far as the machines have said. */
+export function whoCanRun(machines: Fleet['machines'], now: number, required: string[]) {
+  if (!machines.length) return 'No machine has told Ledger what it has, so Ledger does not know which ones can run it.';
+  const able = machines.filter(({ capabilities }) => required.every(label => meetsRequirement(capabilities, label)));
+  const [fresh, old] = [true, false].map(wanted => able.filter(({ lastSeen }) => (freshness(lastSeen, now) === 'current') === wanted).map(({ id }) => id).sort());
+  const heard = machines.some(({ lastSeen }) => freshness(lastSeen, now) === 'current');
+  return [
+    fresh.length ? names(fresh) + ' can run it.' : heard ? 'No machine that reported just now has all of this.' : 'No machine has reported lately, so Ledger does not know who can run it now.',
+    ...(old.length ? [`${names(old)} could when ${old.length === 1 ? 'it' : 'they'} last reported.`] : []),
+  ].join(' ');
+}

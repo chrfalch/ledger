@@ -40,8 +40,8 @@ type TopBarProps = {
   overflowButton: RefObject<HTMLButtonElement | null>;
   onSelectSpace: (id: string) => void;
   onCreateSpace: (parentSpaceId?: string) => void;
-  onManageSpaces: (action: 'remove' | 'restore') => void;
-  onRenameSpace: () => void;
+  onRemovedSpaces: () => void;
+  onSpaceSettings: () => void;
   onVisit: (id: string) => void;
   onFilterChange: (next: StateFilter) => void;
   workflow?: string;
@@ -433,8 +433,8 @@ export function TopBar({
   overflowButton,
   onSelectSpace,
   onCreateSpace,
-  onManageSpaces,
-  onRenameSpace,
+  onRemovedSpaces,
+  onSpaceSettings,
   onVisit,
   onFilterChange,
   workflow,
@@ -717,19 +717,15 @@ export function TopBar({
                 disabled={disabled}
                 onClick={() => {
                   closeMenu('spaces', false);
-                  onRenameSpace();
+                  onSpaceSettings();
                 }}
               >
                 <Icon name="edit" />
-                <span className="overlay-item-label">Rename or move space</span>
+                <span className="overlay-item-label">Space settings</span>
               </button>
             )}
-            {space && <button className="overlay-item" disabled={disabled || !viewTag}
-              onClick={() => { closeMenu('spaces', false); onManageSpaces('remove'); }}>
-              <Icon name="minus" /><span className="overlay-item-label">Remove space</span>
-            </button>}
             <button className="overlay-item" disabled={disabled}
-              onClick={() => { closeMenu('spaces', false); onManageSpaces('restore'); }}>
+              onClick={() => { closeMenu('spaces', false); onRemovedSpaces(); }}>
               <Icon name="refresh" /><span className="overlay-item-label">Removed spaces</span>
             </button>
           </div>

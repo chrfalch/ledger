@@ -2,19 +2,20 @@ import type { DeliveryStep, Fulfilment, OrderCommand, Source, Target } from '../
 import type { SpaceView } from '../core/planning.js';
 import type { PrNode } from '../core/pr-graph.js';
 import type { PrCondition } from '../core/pr-requirements.js';
+import { description, type Description } from '../core/description.js';
 import { requirements, validXcodeVersion } from '../core/requirements.js';
 import type { StepRule } from '../core/step.js';
 import { visibleTaskIds } from '../core/visibility.js';
 import { capabilityName } from '../placement/advice.js';
 import type { FixtureCommand } from '../server/commands.js';
 import { dependents } from './addInput.js';
+import type * as choices from './choices.js';
 import { nodeId } from './projection.js';
 
 // The rules of a task as sentences, and each change of a word as one command.
 // A change knows the value it started from, so a newer value is never lost.
 
 type Entry = SpaceView['entries'][number];
-type IconName = 'task' | 'clock' | 'package' | 'branch' | 'check' | 'machines';
 export type RuleContext = { view: SpaceView; entry: Entry; state: (entry: Entry) => string };
 
 type Order = { prerequisites: Target[]; fulfilment?: Fulfilment; missing?: number };
@@ -26,23 +27,15 @@ export type Change =
   | { type: 'order'; source: Source; from: Order; to: Order }
   | { type: 'condition'; from?: Condition; to?: Condition }
   | { type: 'approval'; from: boolean; to: boolean }
-  | { type: 'needs'; from: Needs; to: Needs };
+  | { type: 'needs'; from: Needs; to: Needs }
+  /** Where the work happens. Not a rule, but saved and compared in the same way. */
+  | { type: 'repository' | 'branch'; from?: string; to?: string };
 
-export type Option = {
-  key: string; label: string; hint?: string; icon?: IconName; pull?: PrNode;
-  selected?: boolean; danger?: boolean;
-  /** Why this cannot be chosen now. */
-  blocked?: string;
-  change?: Change; open?: Menu | Write;
-};
-export type Menu = { title: string; options: (capabilities: string[]) => Option[]; empty?: string;
-  /** The options come from what the machines report. */
-  fleet?: boolean };
-export type Write = { title: string; label: string; value: string; placeholder: string; max: number;
-  /** The change, or what is wrong with the text. */
-  change: (text: string) => Change | string };
+export type Option = choices.Option<Change>;
+export type Menu = choices.Menu<Change>;
+export type Write = choices.Write<Change>;
 /** A word that opens something can be changed. */
-export type Word = { id: string; text: string; icon?: IconName; pull?: PrNode; label?: string; open?: Menu | Write;
+export type Word = { id: string; text: string; icon?: choices.IconName; pull?: PrNode; label?: string; open?: Menu | Write;
   /** An invitation to add. It is not part of the rule. */
   extra?: boolean };
 export type Rule = {
@@ -64,7 +57,7 @@ const met = (entry?: Entry) => entry?.completion?.stage === 'Verified' || entry?
 const list = (items: string[]) => items.length < 2 ? items.join('') : items.slice(0, -1).join(', ') + ' and ' + items.at(-1);
 
 // Deliveries: what can wait, and what it can wait for.
-type Known = { target: Target; name: string; ending: string; hint: string; icon?: IconName; pull?: PrNode; condition?: PrCondition };
+type Known = { target: Target; name: string; ending: string; hint: string; icon?: choices.IconName; pull?: PrNode; condition?: PrCondition };
 const endings: Record<PrCondition, string> = { merge: 'is merged', review: 'is reviewed', approval: 'is approved', checks: 'passes its checks' };
 function targets({ view, state }: RuleContext): Known[] {
   const visible = visibleTaskIds(view.entries);
@@ -134,6 +127,7 @@ function current(entry: Entry, change: Exclude<Change, { type: 'after' }>): unkn
     case 'order': return orderOf(stepOf(entry, change.source));
     case 'condition': return conditionOf(entry.item.step);
     case 'approval': return !!entry.item.step?.approvalRequired;
+    case 'repository': case 'branch': return entry.item.description?.[change.type];
     case 'needs': {
       const needs = needsOf(entry.item.requirements);
       return Object.fromEntries(Object.keys({ ...change.from, ...change.to }).map(key => [key, needs[key as Category]]));
@@ -170,7 +164,7 @@ export const reverse = (change: Change): Change | undefined => change.type === '
 /** Why a change cannot be saved now, whatever its revision. */
 export function obstacle({ view, entry }: Pick<RuleContext, 'view' | 'entry'>, change: Change): string | undefined {
   const visible = visibleTaskIds(view.entries);
-  if (!visible.has(entry.item.id)) return 'This task is inside a folded task now. Unfold that one first.';
+  if (entry.item.kind === 'task' && !visible.has(entry.item.id)) return 'This task is inside a folded task now. Unfold that one first.';
   switch (change.type) {
     case 'after': return [change.from, change.to].some(id => id && !visible.has(id)) ? 'The other task is folded or no longer in this space.' : undefined;
     case 'order': return !deliveries({ view, entry, state: () => '' }).some(({ target }) => targetId(target) === targetId(change.source)) ? 'This task no longer waits for it.' :
@@ -178,6 +172,9 @@ export function obstacle({ view, entry }: Pick<RuleContext, 'view' | 'entry'>, c
     case 'condition': case 'approval': return entry.workflowRun ? 'The rules of a run come from its workflow.' : undefined;
   }
 }
+
+const describe = ({ item }: Entry, part: Partial<Description>) =>
+  description({ goal: '', context: '', acceptanceCriteria: '', links: [], ...item.description, ...part });
 
 export function command({ view, entry }: Pick<RuleContext, 'view' | 'entry'>, change: Change, operation: string): FixtureCommand | OrderCommand {
   const { id, revision, step } = entry.item;
@@ -193,6 +190,8 @@ export function command({ view, entry }: Pick<RuleContext, 'view' | 'entry'>, ch
       return { action: 'set-delivery-order', operation, spaceId: view.space.id, source: change.source, revision: stepOf(entry, change.source)?.revision ?? 0,
         prerequisites, ...(fulfilment && { fulfilment }) };
     }
+    case 'repository': case 'branch':
+      return { action: 'set-description', operation, id, revision, description: describe(entry, { [change.type]: change.to }) };
     case 'needs':
       return { action: 'set-requirements', operation, id, revision, requirements: requirements(Object.values({ ...needsOf(entry.item.requirements), ...change.to }).filter(Boolean)) };
     default: {
@@ -279,6 +278,32 @@ function needMenu(category: Category, label?: string): Menu {
   ] };
 }
 
+/** The kinds of needs that this task does not have yet. */
+export function needOptions({ entry }: Pick<RuleContext, 'entry'>): Option[] {
+  const needs = needsOf(entry.item.requirements);
+  return (['repo', 'runtime', 'tool'] as const).filter(category => !needs[category]).map(category => ({
+    key: category, label: { repo: 'Needs a checkout on the machine…', runtime: 'Needs a Node version…', tool: 'Needs Xcode…' }[category], icon: 'machines', open: needMenu(category) }));
+}
+
+// Where the work happens.
+const placed = (entry: Entry, part: Partial<Description>) => { try { describe(entry, part); return true; } catch { return false; } };
+export function repositoryMenu({ view, entry }: Pick<RuleContext, 'view' | 'entry'>): Menu {
+  const from = entry.item.description?.repository;
+  const known = view.space.repositories ?? [];
+  const is = (a?: string, b?: string) => a?.toLowerCase() === b?.toLowerCase();
+  const option = (to: string): Option => ({ key: to, label: to, icon: 'repository', selected: is(to, from), change: { type: 'repository', from, to },
+    ...(!known.some(other => is(other, to)) && { hint: 'Not a repository of this space.' }) });
+  return { title: 'Repository', empty: 'This space has no repositories yet. Type one like owner/name.', options: () => [
+    ...known.map(option), ...(from && !known.some(other => is(other, from)) ? [option(from)] : []),
+    ...(from ? [{ key: '', label: 'No repository', change: { type: 'repository', from } } satisfies Option] : [])],
+  typed: { placeholder: 'Search, or type owner/name', option: text => placed(entry, { repository: text }) ? option(text) : undefined } };
+}
+export function branchWrite({ entry }: Pick<RuleContext, 'entry'>): Write {
+  const from = entry.item.description?.branch;
+  return { title: 'Branch', label: 'Branch', value: from ?? '', placeholder: 'feature/login', max: 240,
+    change: text => !text && from ? { type: 'branch', from } : text && placed(entry, { branch: text }) ? { type: 'branch', from, to: text } : 'Type a branch name like feature/login.' };
+}
+
 const verbs: Record<PrCondition | 'npm', [string, string]> = { merge: ['Merge ', ''], review: ['Get ', ' reviewed'], approval: ['Get ', ' approved'], checks: ['Get the checks of ', ' to pass'], npm: ['Publish ', ''] };
 const verb = ({ condition, name }: Known) => verbs[condition ?? 'npm'].join(name);
 function orderRule(context: RuleContext, known: Known, step: DeliveryStep): Rule {
@@ -351,6 +376,8 @@ export function rules(context: RuleContext, local: string[] = []): Rule[] {
 export function reads(context: RuleContext, change: Change, changed: boolean): string {
   const { entry } = context;
   const { item } = entry;
+  if (change.type === 'repository' || change.type === 'branch')
+    return (changed ? change.to : item.description?.[change.type]) ?? 'No ' + change.type;
   let next = entry;
   if (changed) switch (change.type) {
     case 'after': next = { ...entry, dependencyIds: change.to ? [change.to] : [] }; break;
@@ -370,15 +397,13 @@ export function reads(context: RuleContext, change: Change, changed: boolean): s
 }
 /** The word to return to after a change. */
 export const wordOf = (change: Change) => change.type === 'after' ? change.to && 'after-' + change.to : change.type === 'order' ? 'order-' + targetId(change.source) + 'who' :
-  change.type === 'condition' ? 'decider' : undefined;
+  change.type === 'condition' ? 'decider' : change.type === 'repository' || change.type === 'branch' ? change.type : undefined;
 
 /** Only rules that this task can have and does not have yet. */
 export function addMenu(context: RuleContext): Menu {
   const { entry } = context;
-  const { step, requirements: labels } = entry.item;
-  return { title: 'Add a rule', options: () => {
-    const needs = needsOf(labels);
-    return [
+  const { step } = entry.item;
+  return { title: 'Add a rule', options: () => [
       { key: 'after', label: 'Start when another task is done…', icon: 'clock', open: afterMenu(context) },
       ...deliveries(context).filter(({ target }) => !isRule(stepOf(entry, target as Source))).flatMap((known): Option[] => {
         const source = known.target as Source;
@@ -394,10 +419,8 @@ export function addMenu(context: RuleContext): Menu {
           { key: 'signal', label: 'Skip this step unless a PR or release is ready…', hint: 'Ledger decides in each run.', icon: 'branch', open: { title: 'Skip this step unless', options: () => signalOptions(undefined, '') } },
         ] satisfies Option[]),
       ]),
-      ...(['repo', 'runtime', 'tool'] as const).filter(category => !needs[category]).map((category): Option => ({
-        key: category, label: { repo: 'Needs a checkout on the machine…', runtime: 'Needs a Node version…', tool: 'Needs Xcode…' }[category], icon: 'machines', open: needMenu(category) })),
-    ];
-  } };
+      ...needOptions(context),
+    ] };
 }
 
 /** A few lines for the panel. The tasks it waits for have their own list there. */
