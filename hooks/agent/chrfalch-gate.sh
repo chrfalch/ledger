@@ -31,9 +31,23 @@ unreadable() {
   exit 0
 }
 
-input=$(cat) || unreadable
-command=$(printf '%s' "$input" | jq -er '.tool_input | .command // ""') || unreadable
-cwd=$(printf '%s' "$input" | jq -er '.cwd // ""') || unreadable
+# This runs before every Bash call, and each process costs milliseconds, so the shell reads the input
+# itself (read stops at end of input with status 1, which is not an error) and one jq reads all three fields.
+IFS= read -r -d '' input
+[ -n "$input" ] || unreadable
+# The tool name and folder come first, one line each, so neither may hold a line break. The command
+# takes the rest, and the final dot keeps $( ) from eating its trailing newlines too early.
+fields=$(printf '%s' "$input" | jq -er '
+  def line: if type == "string" then . else tojson end | if test("\n") then error("line break") else . end;
+  (.tool_name // "" | line), (.cwd // "" | line), ((.tool_input | .command // "" | if type == "string" then . else tojson end) + ".")') ||
+  unreadable
+tool=${fields%%$'\n'*}
+fields=${fields#*$'\n'}
+cwd=${fields%%$'\n'*}
+command=${fields#*$'\n'}
+command=${command%.}
+# As $( ) would have: no trailing newlines.
+while [ "${command%$'\n'}" != "$command" ]; do command=${command%$'\n'}; done
 printf 'x' | grep -qE 'x' || unreadable
 
 decide() {
@@ -46,14 +60,21 @@ ask="This posts to GitHub as chrfalch (the operator's own account). Approve only
 no_merge="Merging as chrfalch is not allowed from this machine. Give the operator the PR link to merge in the browser."
 bot_target="This would post as chrfalch-bot to a repo where the bot has no rights. Run it from ~/work/expo or ~/work/react so it posts as chrfalch, after the operator approves."
 
-# Resolved, so that a work folder reached through a symlink still counts.
+# Resolved, so that a work folder reached through a symlink still counts. Only on first use, since
+# most commands leave before any folder matters.
 work_roots=()
-for folder in expo react; do
-  root=$(cd -P "$HOME/work/$folder" 2>/dev/null && pwd -P) && work_roots+=("$root")
-done
+roots_read=false
+read_work_roots() {
+  local folder root
+  roots_read=true
+  for folder in expo react; do
+    root=$(cd -P "$HOME/work/$folder" 2>/dev/null && pwd -P) && work_roots+=("$root")
+  done
+}
 
 under_work() {
   local real root
+  $roots_read || read_work_roots
   real=$(cd -P "$1" 2>/dev/null && pwd -P) || return 1
   for root in "${work_roots[@]}"; do
     case $real/ in "$root"/*) return 0 ;; esac
@@ -64,7 +85,6 @@ under_work() {
 # T3 Code's PR and issue tools, by name. T3 runs gh itself, in the folder of the thread or of its
 # project, so they act as chrfalch where gh does. A draft PR without labels runs, like a plain draft
 # from gh.
-tool=$(printf '%s' "$input" | jq -r '.tool_name // ""')
 
 # t3_as_chrfalch: whether the tool acts as chrfalch. The session may have moved to another folder, a
 # worktree elsewhere belongs to a project here, and another project or machine has its own account.
