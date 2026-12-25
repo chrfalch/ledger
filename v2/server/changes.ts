@@ -19,7 +19,11 @@ export function attentionDetail(row: ReturnType<PlanningStore['attention']>[numb
   return { kind: row.kind, label, text: row.text, observedAt: row.at };
 }
 export type { Detail } from '../follow/detail.js';
-export type Sources = { store: PlanningStore; inboxFile?: string; workFile?: string; handledFile?: string };
+export type Sources = { store: PlanningStore; inboxFile?: string; workFile?: string; handledFile?: string;
+  /** What dispatchers reported, for machine names. @ref LLP 0026#the-inbox */
+  dispatchers?: () => import('./dispatch.js').Dispatcher[];
+  /** Who answers on the canvas. */
+  operator?: string };
 const id = (key: unknown): key is string => typeof key === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(key);
 function placed(store: PlanningStore, space: string, task: string) {
   const p = store.getPlacement(space, task);
@@ -193,7 +197,7 @@ export function clearChanges({ store, inboxFile, workFile }: Sources, input: unk
 // A bounded, read-only view of this space. Never return raw journal payloads,
 // standalone watches, unrelated task IDs or the contents of private answers.
 export type LogLine = {
-  key: string; source: 'Plan' | 'Space' | 'Agent' | 'Work' | 'PR' | 'Issue' | 'Release';
+  key: string; source: 'Plan' | 'Space' | 'Agent' | 'Work' | 'PR' | 'Issue' | 'Release' | 'Start';
   // What a plan edit changed. Other sources name their own subject.
   subject?: 'task' | 'idea' | 'row' | 'dependency' | 'step' | 'pr';
   // Absent when the journal recorded no time. Never estimate one.
@@ -314,6 +318,13 @@ export function diagnostics({ store, inboxFile, workFile }: Sources, space: stri
       }
     });
   } catch { unavailable.push('PR'); }
+  // The same attempt events as Activity, with their exact times. @ref LLP 0026#activity
+  try {
+    for (const action of store.startActions({ space })) for (const a of action.attempts) for (const e of a.events)
+      timed.push({ space, key: `start-${action.id}-${a.number}-${e.sequence ?? e.kind + '-' + e.at}`, source: 'Start', at: e.at,
+        text: `attempt ${a.number} · ${e.kind}${e.recordedAt === undefined ? ' (not recorded yet)' : e.recordedAt !== e.at ? ' · recorded later' : ''} · ${a.installation}`,
+        tasks: tasks(action.task) });
+  } catch { unavailable.push('Start'); }
   // Bound observations before merging, so a burst of plan edits cannot push
   // them out. The sort is stable: undated lines keep their journal order first.
   return { lines: lines.concat(timed.sort(byTime).slice(-120)).sort(byTime), unavailable };

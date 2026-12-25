@@ -30,6 +30,8 @@ import { taskReference } from './reference';
 import { runLabel } from './flow';
 import { needsOperator, runPlace, runRows } from './runRows';
 import { RunRows } from './OwnedRuns';
+import { StartSheet } from './StartSheet';
+import { recordCopy } from './api';
 
 export type Panel =
   | { type: 'details'; id: string; trail?: string[]; approval?: string; rules?: boolean };
@@ -57,7 +59,9 @@ function useCopyForT3(spaceId: string | undefined, item: Item | undefined) {
   const [result, setResult] = useState<{ reference: string; status: 'copied' | 'manual' }>();
   const reference = spaceId && item ? taskReference(spaceId, item) : '';
 
+  // Recorded either way: the fallback box selects the text when it is focused. @ref LLP 0026#copy-events
   async function copy() {
+    if (spaceId && item?.kind === 'task') recordCopy(spaceId, item.id, 'copy for t3');
     try {
       await navigator.clipboard.writeText(reference);
       setResult({ reference, status: 'copied' });
@@ -144,7 +148,11 @@ function History({ spaceId, itemId, revision }: { spaceId: string; itemId: strin
   );
 }
 
-export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, view, entry, close, disabled, save, notice, visit, showRelated, explicit, reload, showRules }: {
+export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, view, entry, close, disabled, save, notice, visit, showRelated, explicit, reload, showRules, startNow, cancelStart }: {
+  /** Opened from an inbox row's Start…: the Start sheet shows over the task. */
+  startNow?: boolean;
+  /** Cancelling a Start sheet that the inbox opened closes the task too. */
+  cancelStart?: () => void;
   onWorkflow: (id?: string) => void;
   refresh: () => Promise<void>;
   explicit: boolean;
@@ -235,6 +243,10 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
     };
   }, [more]);
   const copyForT3 = useCopyForT3(space?.id, item);
+  // Only the Start sheet's own Start button dispatches. @ref LLP 0026#where-start-appears
+  const [starting, setStarting] = useState(!!startNow);
+  const fromInbox = useRef(!!startNow);
+  const canStart = details && item?.kind === 'task' && !!entry?.getsStart;
   const description = details && entry && view && space && visible && <>
     <div className="definition" key={'definition-' + item.id}>
       {(['goal', 'acceptanceCriteria', 'context'] as const).map(field => <EditField key={field} space={space.id} item={item} field={field} />)}
@@ -326,6 +338,8 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
                 }}>
                 <Icon name="agent" />{entry?.repeatableId ? 'Update workflow' : 'Make repeatable'}
               </button>}
+              {canStart && <button type="button" disabled={disabled}
+                onClick={() => { setMore(false); fromInbox.current = false; setStarting(true); }}><Icon name="agent" />Start…</button>}
               <button type="button" title="Copies a reference only. Grants no permission to edit."
                 onClick={() => { void copyForT3.copy(); setMore(false); trigger.current?.focus(); }}><Icon name="copy" />Copy for T3</button>
               <button type="button" className="danger" disabled={disabled}
@@ -354,7 +368,21 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
         </>}
         <div className="sheet-body">
         {notice}
-        {details && entry && view && <LeadBox key={'lead-' + item.id} view={view} entry={entry} disabled={disabled} open={navigate} />}
+        {details && entry && view && <LeadBox key={'lead-' + item.id} view={view} entry={entry} disabled={disabled} open={navigate}
+          start={() => { fromInbox.current = false; setStarting(true); }} />}
+        {starting && details && space && item && <StartSheet space={space.id} task={item.id} title={item.title}
+          close={() => {
+            setStarting(false);
+            if (fromInbox.current && cancelStart) cancelStart();
+            else document.querySelector<HTMLElement>('.lead-action, .task-more')?.focus();
+          }}
+          started={() => {
+            setStarting(false);
+            void refresh().then(() => {
+              const heading = document.getElementById('lead-title');
+              if (heading) { heading.tabIndex = -1; heading.focus({ preventScroll: true }); }
+            });
+          }} />}
         {entry?.run && <p className="run-line">{runLabel(entry, true)}{entry.reviewSubject && <> · head <code title={entry.reviewSubject.head}>{
           entry.reviewSubject.head.slice(0, 8)}</code>{entry.reviewSubject.superseded && ' · older head'}</>}</p>}
         {details && (visible || panel.approval) && item?.kind === 'task' && entry && space &&
@@ -389,7 +417,7 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
           {visible && <AddBox key={'add-' + item.id} entry={entry} view={view} pickImages={pickImages} open={openAdd} />}
           {/* A run leads with its steps. */}
           {runRoot && description}
-          <TaskDetails entry={entry} space={space} entries={view.entries} parent={parentEntry?.item} visit={navigate} visible={!!visible}
+          <TaskDetails entry={entry} space={space} entries={view.entries} changed={() => void refresh()} parent={parentEntry?.item} visit={navigate} visible={!!visible}
             history={<History spaceId={space.id} itemId={item.id} revision={item.revision} />}>
             {item.kind === 'task' && <ProposalReview entry={entry} space={space} disabled={disabled} save={save} />}
           </TaskDetails>

@@ -9,6 +9,7 @@ import { PlacementPreview } from './PlacementPreview';
 import { UpdateHistory } from './UpdateHistory';
 import { Usage } from './Usage';
 import { Worktree } from './Worktree';
+import { Attempts } from './Attempts';
 import './task-details.css';
 
 type Entry = SpaceView['entries'][number];
@@ -54,7 +55,9 @@ function CopyId({ id }: { id: string }) {
 }
 
 // Activity and Run & details start closed. Their fetching and polling parts mount only while showing.
-export function TaskDetails({ entry, space, visit, history, children, entries, parent, visible }: {
+export function TaskDetails({ entry, space, visit, history, children, entries, parent, visible, changed = () => {} }: {
+  /** An answer about an attempt changed the task. */
+  changed?: () => void;
   entry: Entry;
   space: SpaceView['space'];
   visit: (id: string) => void;
@@ -101,6 +104,7 @@ export function TaskDetails({ entry, space, visit, history, children, entries, p
       <summary>{task ? 'Run & details' : 'Details'}<small>{task ? runLabel(entry) ?? 'Worktree, machines, usage and ID' : 'ID and space'}</small></summary>
       <div className="run-details">
         {task && run && <>
+          <Attempts space={space.id} task={item.id} changed={changed} />
           {visible && !item.parentId && <Coordinator space={space.id} root={item.id} />}
           <Worktree spaceId={space.id} itemId={item.id} />
           <PlacementPreview entry={entry} />

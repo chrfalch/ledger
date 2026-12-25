@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { Limit } from '../everywhere/subscriptions.mjs';
-import type { AccountAdvice, AccountRow, MachineRow, MachinesView } from '../server/machines.js';
+import type { AccountAdvice, AccountRow, MachineRow, MachinesView as Reports } from '../server/machines.js';
+import type { Dispatcher } from '../server/dispatch.js';
 import { Ago } from './Ago';
 import { loadFleet, loadMachines } from './api';
 import { Icon } from './icons';
@@ -32,7 +33,9 @@ function useFeed<T>(load: (signal: AbortSignal) => Promise<T>, every: number) {
 }
 export const useFleet = (every = 2000) => useFeed(loadFleet, every);
 
+type MachinesView = Reports & { dispatchers?: Dispatcher[] };
 const day = 86_400_000;
+const fresh = 2 * 60_000;
 function when(iso: string, now: number) {
   const date = new Date(iso);
   const time = date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
@@ -66,18 +69,22 @@ export function Machines({ close }: { close: () => void }) {
     <div className="drawer-body">
       {!feed ? <p role="status">Loading machines…</p> :
         !view ? <p role="status">Machine reports unavailable. Retrying…</p> :
-        !view.machines.length ? <p role="status">No machine is set up to report yet.</p> :
+        !view.machines.length && !view.dispatchers?.length ? <p role="status">No machine is set up to report yet.</p> :
         <Overview view={view} />}
     </div>
   </aside>;
 }
 
 function Overview({ view }: { view: MachinesView }) {
-  const { now, machines, accounts, suggestions, newest } = view;
+  const { now, machines, accounts, suggestions, newest, dispatchers = [] } = view;
+  const byName = new Map(dispatchers.map(d => [d.name, d]));
+  const alone = dispatchers.filter(d => !machines.some(machine => machine.name === d.name));
   return <>
     <Suggested suggestions={suggestions} now={now} />
     <h3>Machines</h3>
-    {machines.map(machine => <Machine key={machine.id} machine={machine} newest={newest} />)}
+    {machines.map(machine => <Machine key={machine.id} machine={machine} newest={newest} dispatcher={byName.get(machine.name)} now={now} />)}
+    {alone.map(d => <details key={d.installation}><summary><div className="machine-line"><strong>{d.name}</strong>
+      <span>No machine report</span></div></summary><dl><DispatcherFacts dispatcher={d} now={now} /></dl></details>)}
     <h3>Accounts</h3>
     <p>What is left. Percentages do not compare plan sizes.</p>
     {!accounts.length && <p>No account readings yet.</p>}
@@ -104,7 +111,19 @@ function Suggested({ suggestions, now }: { suggestions: AccountAdvice[]; now: nu
   </section>;
 }
 
-function Machine({ machine, newest }: { machine: MachineRow; newest: string | null }) {
+/** What a machine's dispatcher reported. Like the account suggestion, it starts and reserves nothing. @ref LLP 0026#machines-and-run--details */
+function DispatcherFacts({ dispatcher: d, now }: { dispatcher?: Dispatcher; now: number }) {
+  if (!d) return <div data-dispatcher="none"><dt>Dispatcher</dt><dd>No dispatcher is installed, so Start cannot use this machine</dd></div>;
+  const qualified = d.adapters.filter(a => a.qualified);
+  return <>
+    <div data-dispatcher="installed"><dt>Dispatcher</dt><dd>Installed · reached Ledger <Ago at={d.reachedAt} />
+      {now - d.reachedAt > fresh ? '. Start lists it again when it is back' : ''}</dd></div>
+    <div><dt>Serves</dt><dd>{d.repositories.length ? d.repositories.map(r => r.repository).join(', ') : 'No repository'}</dd></div>
+    <div><dt>Qualified adapters</dt><dd>{qualified.length ? qualified.map(a => a.adapter).join(', ') : 'None has passed qualification here'}</dd></div>
+  </>;
+}
+
+function Machine({ machine, newest, dispatcher, now }: { machine: MachineRow; newest: string | null; dispatcher?: Dispatcher; now: number }) {
   const { name, lastSeen, online, version, runs, logins } = machine;
   const running = runs === null ? 'T3 runs unknown' : runs === 0 ? 'No T3 runs' : runs + (runs === 1 ? ' T3 run' : ' T3 runs');
   return <details>
@@ -121,6 +140,7 @@ function Machine({ machine, newest }: { machine: MachineRow; newest: string | nu
       {logins.map((login, index) => <div key={index}><dt>{title(login)}</dt>
         <dd>{login.reason ?? states[login.status]}{online ? '' : ', when last seen'}</dd></div>)}
       <div><dt>Running</dt><dd>{running}. Terminal sessions are not counted</dd></div>
+      <DispatcherFacts dispatcher={dispatcher} now={now} />
     </dl>
   </details>;
 }

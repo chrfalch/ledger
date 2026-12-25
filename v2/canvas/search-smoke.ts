@@ -232,7 +232,9 @@ async function keyboard() {
   await page.keyboard.press('Escape');
   await dialog.waitFor({ state: 'detached' });
   assert.deepEqual(outside, [], 'Typing and pasting ask no other service');
-  assert.deepEqual(writes, [], 'Searching changes nothing');
+  // Only the copy events of LLP 0026, one per copy, which the Start sheet warns about.
+  assert.deepEqual(writes.filter(path => !/^\/api\/spaces\/[^/]+\/items\/[^/]+\/copies$/.test(path)), [], 'Searching changes nothing');
+  assert.deepEqual(writes, ['/api/spaces/house/items/warm/copies', '/api/spaces/house/items/heater/copies']);
   assert.equal(reads.length, 4, 'One read each time search opens');
   await page.context().close();
 }

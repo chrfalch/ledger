@@ -4,7 +4,7 @@ import { visibleTaskIds } from '../core/visibility.js';
 import { indexView, type IndexedReference, type IndexedTask } from '../search/index.js';
 import { findSubjects, subjectName, type SubjectRef } from '../search/reference.js';
 import { matches, placeOf, prepare, search, split, termsOf, type Found, type Prepared, type ReferenceHit } from '../search/search.js';
-import { loadSearchIndex } from './api';
+import { loadSearchIndex, recordCopy } from './api';
 import { PrIcon } from './ChangeVisual';
 import { Icon } from './icons';
 import { useKeyboardInset } from './InPlace';
@@ -228,9 +228,11 @@ function SearchDialog({ view, spaces, actions, close, onTask, onSpace, onSubject
         failed || only ? none + ' in this space.' : none + '.') + (main.unregistered ? ' ' + main.unregistered + ' is not registered in this space.' : '');
 
   const target = active?.task;
-  async function copy() {
+  async function copy(control: 'copy for agent in search' | 'search shortcut') {
     if (!target) return;
     const reference = taskReference(target.space, target.task);
+    // Recorded either way: the fallback box selects the text when it is focused. @ref LLP 0026#copy-events
+    recordCopy(target.space, target.task.id, control);
     try {
       await navigator.clipboard.writeText(reference);
       setCopied({ key: active.key });
@@ -252,7 +254,7 @@ function SearchDialog({ view, spaces, actions, close, onTask, onSpace, onSubject
     } else if (event.key.toLowerCase() === 'c' && modified && !event.shiftKey && !event.altKey && target &&
       field.selectionStart === field.selectionEnd && !getSelection()?.toString()) {
       event.preventDefault();
-      void copy();
+      void copy('search shortcut');
     }
   }
   const stay = (event: React.MouseEvent) => event.preventDefault();
@@ -292,7 +294,7 @@ function SearchDialog({ view, spaces, actions, close, onTask, onSpace, onSubject
     <footer data-quiet={(!failed && !loading) || undefined}>
       {!phone && <>
         <span aria-hidden="true"><kbd>↑↓</kbd> Move</span><span aria-hidden="true"><kbd>↵</kbd> Open</span>
-        <button type="button" disabled={!target} onMouseDown={stay} onClick={() => void copy()}><kbd aria-hidden="true">{command}C</kbd> Copy for agent</button>
+        <button type="button" disabled={!target} onMouseDown={stay} onClick={() => void copy('copy for agent in search')}><kbd aria-hidden="true">{command}C</kbd> Copy for agent</button>
       </>}
       <span className="search-state" role="status">{copied && !copied.text && copied.key === active?.key ? 'Copied.' :
         failed ? `The other spaces could not be read. This is only ${nameOf(here)}.` : loading ? 'Reading the other spaces…' : ''}</span>

@@ -22,6 +22,7 @@ import { defaultStates } from '../core/preferences.js';
 import { Canvas, cardState, cardStates } from './Canvas';
 import { carriers, readNeedsMe, saveNeedsMe, standsFor, type StateFilter } from './filters';
 import { Icon } from './icons';
+import { showAttempt } from './Attempts';
 import { Inbox, UndoNotice, useInbox, type InboxTarget, type Undo } from './Inbox';
 import { Machines } from './Machines';
 import { Sheet, type Panel } from './Sheet';
@@ -143,10 +144,24 @@ function App() {
   }
 
   // A link, so that Back returns here as well.
-  const openFrom = (type: 'inbox' | 'activity') => ({ space: target, task }: InboxTarget) => {
+  const openFrom = (type: 'inbox' | 'activity') => ({ space: target, task, attempt }: InboxTarget) => {
     origin.current = { panel: type, task };
+    attemptFor.current = attempt;
     location.hash = '#' + target + '?task=' + encodeURIComponent(task);
   };
+
+  // An inbox row's Start… opens the task with the Start sheet over it.
+  const startFor = useRef<string>(undefined);
+  const startFrom = (target: InboxTarget) => { startFor.current = target.task; openFrom('inbox')(target); };
+  // An inbox row about an attempt opens it in Run & details.
+  const attemptFor = useRef<{ action: string; number: number }>(undefined);
+  useEffect(() => {
+    if (panel?.type !== 'details' || !selected) return;
+    startFor.current = undefined;
+    const attempt = attemptFor.current;
+    attemptFor.current = undefined;
+    if (attempt) requestAnimationFrame(() => showAttempt(attempt));
+  }, [panel, selected]);
 
   function closePanel() {
     if (origin.current && panel?.type === 'details') showOrigin();
@@ -547,7 +562,7 @@ function App() {
           <div className="surface" onClick={event => {
             if (drawerOpen && event.target === event.currentTarget) setPanel(undefined);
           }}>
-            {inboxOpen && <Inbox {...inbox} returnTo={cameBack.current} open={openFrom('inbox')}
+            {inboxOpen && <Inbox {...inbox} returnTo={cameBack.current} open={openFrom('inbox')} start={startFrom}
               changed={next => { if (next) setUndo(next); setEpoch(n => n + 1); }}
               close={() => { setPanel(undefined); inboxButton.current?.focus(); }} />}
             {panel?.type === 'activity' && space && <Activity spaces={spaces} space={space} returning={!!cameBack.current} open={openFrom('activity')}
@@ -587,6 +602,7 @@ function App() {
         remove={viewTag ? () => { setPanel(undefined); setRemoval('remove'); } : undefined} />}
       {panel?.type === 'details' && <Sheet onWorkflow={afterWorkflow} docked={docked} leaveGuard={leaveGuard} spaces={spaces} key={selected?.item.id} panel={panel} view={view} entry={selected} disabled={disabled}
         notice={notice} explicit={explicit} refresh={() => refresh(space?.id, undefined, selected?.item.id)} reload={reload}
+        startNow={!!selected && startFor.current === selected.item.id} cancelStart={() => { if (!busy) closePanel(); }}
         showRules={rules => { setPanel(shown => shown?.type === 'details' ? { ...shown, rules } : shown); if (rules) void reload(); }}
         visit={visit} showRelated={id => {
           setPanel(undefined);

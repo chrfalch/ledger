@@ -7,6 +7,8 @@ import { pullFor } from '../follow/reference.js';
 import type { Followed } from '../follow/store.js';
 import { access, noticeColumns } from '../follow/work.js';
 import { githubRows, pulls, routeChanges, type Sources } from './changes.js';
+import { eventSaid, flagSaid, type NeedsReason } from '../core/dispatch-text.js';
+import type { Action } from '../core/dispatch.js';
 
 export type FeedEvent = {
   key: string; at: number; space: string; task: string; title: string;
@@ -20,6 +22,8 @@ export type FeedEvent = {
   links?: Record<string, string>;
   /** Entries of one task and day with the same key are shown as one. */
   fold?: string;
+  /** When the host wrote it. The feed pages and finds new entries by this. Absent means `at`. @ref LLP 0026#activity */
+  recordedAt?: number;
 };
 export type FeedPage = { events: FeedEvent[]; nextBefore?: number; unavailable: string[] };
 type Said = Pick<FeedEvent, 'by' | 'text' | 'detail' | 'mark' | 'fold'>;
@@ -189,12 +193,53 @@ function noticeEvents(file: string, spaces: string[], tasks: ReadonlyMap<string,
 }
 
 const numbers = /(?<![\w/])#\d+\b/g;
+const written = (event: FeedEvent) => event.recordedAt ?? event.at;
+
+/**
+ * One entry per attempt event, none folded. The arrival replaces the entry of
+ * a plain Working report, and the feed only reads. @ref LLP 0026#activity
+ */
+export function startEvents(actions: Action[], spaces: string[], tasks: ReadonlyMap<string, Home>, names: Map<string, string>, before?: number) {
+  const events: FeedEvent[] = [];
+  const replaced = new Set<string>();
+  for (const action of actions) {
+    const home = tasks.get(action.task);
+    if (!home || !spaces.includes(action.space)) continue;
+    for (const a of action.attempts) {
+      const machine = names.get(a.claimedBy ?? a.installation) ?? a.claimedBy ?? a.installation;
+      const on = (name: NeedsReason) => name === 'unknown' ? a.state === 'unknown' : a.flags.some(f => f.name === name && f.ended === undefined);
+      const view = { machine, adapter: a.adapter, mode: a.mode, repository: a.repository };
+      const add = (key: string, at: number, recordedAt: number | undefined, said: ReturnType<typeof eventSaid>) => {
+        if (said) events.push({ key: `start-${action.id}-${a.number}-${key}`, at, recordedAt: recordedAt ?? at, space: action.space, task: action.task,
+          title: home.title, ...said });
+      };
+      a.events.forEach((e, i) => {
+        // An undone Done leaves no entry.
+        if (e.kind === 'no arrival undone') return;
+        if (e.kind === 'no arrival done' && a.events.slice(i + 1).find(x => x.kind === 'no arrival done' || x.kind === 'no arrival undone')?.kind === 'no arrival undone') return;
+        const event = e.kind === 'kept result' && typeof e.result === 'number' ? { ...e, keptAt: a.events.find(x => x.sequence === e.result)?.at } : e;
+        add(String(e.sequence ?? e.kind + '-' + e.at), e.at, e.recordedAt, eventSaid(event, view, on));
+      });
+      const stamp = (t: number) => a.events.find(e => e.at === t && e.recordedAt !== undefined)?.recordedAt;
+      for (const flag of a.flags) {
+        if (flag.name === 'mode not confirmed') add('mode-' + flag.began, flag.began, stamp(flag.began), flagSaid.mode(a.mode, a.receipt?.mode, on(flag.name)));
+        if (flag.name === 'conflicting results') add('conflict-' + flag.began, flag.began, stamp(flag.began), flagSaid.conflict(machine, on(flag.name)));
+      }
+      if (a.candidate) add('candidate', a.candidate.at, undefined, flagSaid.candidate(a.candidate.agent, a.state === 'unknown'));
+      if (a.arrival) {
+        add('arrival', a.arrival.at, undefined, flagSaid.arrival(a.arrival.agent));
+        replaced.add(`report-${a.arrival.item}-${action.space}-${a.arrival.revision}`);
+      }
+    }
+  }
+  return { events: events.filter(event => before === undefined || written(event) < before), replaced };
+}
 
 /**
  * One page of what happened, in one space or in all of them. It only reads, so
  * nothing is marked as seen, and it never contacts GitHub.
  */
-export function activityFeed({ store, inboxFile, workFile }: Sources, space?: string, before?: number, limit = pageSize): FeedPage | undefined {
+export function activityFeed({ store, inboxFile, workFile, dispatchers }: Sources, space?: string, before?: number, limit = pageSize): FeedPage | undefined {
   const span = { before, limit };
   const feed = store.activityFeed(space, span);
   if (!feed) return;
@@ -215,10 +260,19 @@ export function activityFeed({ store, inboxFile, workFile }: Sources, space?: st
       ...said, ...(Object.keys(named).length && { links: named }) };
   });
   const unavailable: string[] = [];
+  try {
+    const names = new Map((dispatchers?.() ?? []).map(d => [d.installation, d.name]));
+    const starts = startEvents(store.startActions({}), spaces, tasks, names, before);
+    // Only a plain Working report gives way to its arrival. A request keeps its own entry and mark.
+    for (let i = events.length - 1; i >= 0; i--)
+      if (starts.replaced.has(events[i].key) && events[i].text === 'worked on it') events.splice(i, 1);
+    events.push(...starts.events);
+  } catch { unavailable.push('Starts'); }
   try { if (workFile) events.push(...noticeEvents(workFile, spaces, tasks, span)); } catch { unavailable.push('Notices'); }
   try { pulls(inboxFile, false, db => { events.push(...pullEvents(db, links, tasks, span)); }); } catch { unavailable.push('Pull requests'); }
-  events.sort((a, b) => b.at - a.at);
+  // By the time the host wrote each entry, so an event stamped at a past deadline is still news.
+  events.sort((a, b) => written(b) - written(a) || b.at - a.at);
   if (events.length <= limit) return { events, unavailable };
-  const nextBefore = events[limit - 1].at;
-  return { events: events.filter(event => event.at >= nextBefore), nextBefore, unavailable };
+  const nextBefore = written(events[limit - 1]);
+  return { events: events.filter(event => written(event) >= nextBefore), nextBefore, unavailable };
 }
