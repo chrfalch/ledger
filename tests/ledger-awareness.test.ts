@@ -7,7 +7,8 @@ import { finalizeAdvice, openTreesReport, statusLineText, sessionReport, taskTit
 import { fileStore } from '../tools/ledger/file-store.js';
 import type { GateQuestion } from '../tools/ledger/gates.js';
 import { ledgerPaths } from '../tools/ledger/paths.js';
-import { activeTasks, findTasks } from '../tools/ledger/tasks.js';
+import { parseLedger } from '../tools/ledger/format.js';
+import { activeTasks, findTasks, type Task } from '../tools/ledger/tasks.js';
 import { addWorktree } from '../tools/ledger/git.js';
 import { commandEnv, fakeClock, fakeGitForFile, fakeInit, git, home, LEDGER_BIN, putActive, runInProcessWith, storeFolder, worktreeOf } from './ledger-core-fixtures.js';
 import { backgroundPids, ledgerOkHere, machine, machineEnv, remote, setUpHere, type Machine } from './ledger-git-fixtures.js';
@@ -1156,4 +1157,25 @@ test('D28: ledger statusline on git storage gives up on a clone whose git hangs,
   assert.equal(ran.status, 0, ran.stderr);
   assert.equal(ran.stdout, '');
   assert.ok(took < 5_000, `the status line took ${took} ms`);
+});
+
+test('the open trees report reads each slug a fixed number of times, however many tasks there are', (t) => {
+  const main = checkout(home(t), 'app');
+  /** How often the report reads a slug of `trees` parents with four children each. */
+  const readsFor = (trees: number): number => {
+    let reads = 0;
+    const task = (slug: string, spec: Spec, place: 'backlog' | 'archive'): Task => {
+      const ledger = parseLedger(ledgerMd(slug, spec));
+      const found = { file: `${place}/${slug}`, name: slug, slug, place, status: place === 'archive' ? 'retired' : 'backlog', repo: main, repoKeys: [main], main, mtimeMs: 1, ledger } as unknown as Task;
+      return Object.defineProperty(found, 'slug', { enumerable: true, get: () => (reads++, slug) });
+    };
+    const tasks = Array.from({ length: trees }, (_, tree) => [
+      task(`epic-${tree}`, { children: [0, 1, 2, 3].map((child) => `- step-${tree}-${child}`) }, 'backlog'),
+      ...[0, 1, 2, 3].map((child) => task(`step-${tree}-${child}`, { location: [`- parent: epic-${tree}`] }, child === 0 ? 'backlog' : 'archive')),
+    ]).flat();
+    assert.match(openTreesReport(tasks, main), /^- epic-0 backlog — 1 open child$/m);
+    return reads / tasks.length;
+  };
+  const [small, large] = [readsFor(20), readsFor(200)];
+  assert.ok(large < small * 2, `${large} slug reads per task with 1000 tasks, ${small} with 100`);
 });
