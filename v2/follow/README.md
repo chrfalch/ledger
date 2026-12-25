@@ -255,6 +255,15 @@ including past events in the task view. The underlying journal and any
 independent follows remain intact. Linking makes an active task eligible for the shared observer.
 
 
+### Reading the journal
+
+`journal.ts` keeps what these rules need from each journal row in the memory of
+the process, one entry per database file. A read parses only the rows that
+arrived since the last one. This works because rows are only appended: never
+update or delete a row of `github_changes`. A replaced, restored or shortened
+file is read again from the start. Links, receipts and handled decisions are not
+kept, so they always apply at once.
+
 ### What stays quiet
 
 Every reader of the journal applies the same rules (`quietEvents`). They are
