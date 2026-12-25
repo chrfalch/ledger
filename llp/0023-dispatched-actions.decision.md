@@ -365,9 +365,16 @@ contacts a machine and never opens SSH.
 
 Dispatch requests are signed like machine reports. The request carries
 `sentAt`, which must be within 2 minutes of the host's clock and later than
-the last request from that key. A request outside that window is refused
-with the reason that the machine's clock differs from the host's. A request
-sent again is signed again with a new `sentAt`.
+the last request from that key. A request that fails either condition is
+refused with the reason that the machine's clock differs from the host's,
+and nothing is recorded, not even the key's last `sentAt`. A request sent
+again is signed again with a new `sentAt`. The signature is tagged for
+dispatch, so it can never pass as a planning signature.
+
+All dispatch requests go to one route, `POST /api/dispatch`, as a `poll`
+or a `result`. The poll is the claim request: each poll claims any
+attempts addressed to the installation and carries the dispatcher's
+lookup answers. A result request records no deadline events.
 
 1. **Claim.** The dispatcher asks for attempts addressed to its
    installation that are `dispatched`, or `claimed` by it. In one
@@ -418,7 +425,7 @@ so nothing waits for the machine to come back:
   reads with the `no arrival` flag. A superseded attempt never does.
 
 Reads never write. The host records deadline events itself, as the first
-step of the transaction that handles a claim or poll, and only after that
+step of the transaction that handles a poll, and only after that
 request has passed the signature and clock checks. It records them for
 every attempt in every space whose deadline has passed, whatever the
 requesting grant's scope, since the events come from the host's clock and
@@ -453,6 +460,11 @@ an `expiresAt`, and either one `spaceId` or all spaces, like other grants.
 It also has a new field, `installation`. The same value is added to that
 machine's `machine-report` grant, which is how the host links a dispatcher
 to that machine's reports. A grant without `installation` cannot dispatch.
+A dispatch key does not need a matching `machine-report` grant. A grant
+for one space limits claims, results and lookups to that space. Deadline
+events still cover every space, as [Deadlines](#deadlines) says. Neither a
+dispatch grant nor a `machine-report` grant for one space passes the
+planning check.
 `machine status` warns 14 days before the dispatch grant expires. Renewing
 it means adding a new grant entry, as for other keys.
 
@@ -487,10 +499,14 @@ one in one of two ways:
 
 - **Started.** The operator names the thread or session, and the attempt
   becomes `delivered`.
-- **Not started.** The host first asks the dispatcher to confirm that no
-  call is in flight for this action, and to repeat the lookup for each of
-  its attempts. A lookup that finds nothing is not proof that nothing
-  started. The sheet says so and asks the operator to confirm. Only then
+- **Not started.** The host first asks the dispatcher of the installation
+  that claimed the attempt to confirm that no call is in flight for this
+  action, and to repeat the lookup for each attempt of the action that it
+  claimed. The request goes out in the reply to its next poll, and the
+  answer comes in the poll after. Only an answer to the operator's latest
+  request counts as fresh. A new request makes earlier answers stale, and
+  a repeated answer to an old request is ignored. A lookup that finds
+  nothing is not proof that nothing started. The sheet says so and asks the operator to confirm. Only then
   does the attempt become `failed`, `not started`, which allows Start
   again.
 
@@ -684,13 +700,17 @@ stages and keep the evidence:
 - **Resolving `unknown`:**
   - "Started" settles the attempt as `delivered`;
   - "Not started" settles it as `failed` only after the in-flight check,
-    a fresh lookup and the operator's confirmation.
+    a fresh lookup and the operator's confirmation;
+  - an answer to an earlier lookup request is not fresh.
 - **Signatures:** these are refused:
   - a key without a `dispatch` grant;
   - a dispatch grant without `installation`;
   - an expired or revoked grant;
   - a forged signature;
-  - a result from another installation than the claiming one.
+  - a result from another installation than the claiming one;
+  - a claim, result or lookup outside a one-space grant's space;
+  - a dispatch signature used as a planning signature, and a dispatch or
+    one-space `machine-report` grant at the planning check.
 - **Upgrades:** an upgrade during an adapter call waits for the call. An
   agent the adapter started keeps running when the dispatcher exits.
 - **Other starts:**
@@ -755,8 +775,8 @@ stages and keep the evidence:
   - a second sheet on a proposed action is refused by check 1;
   - a new press after a quick failure tries again.
 - **Deadline events:** reads write nothing; each deadline event is recorded
-  by the next accepted claim or poll, for every space, with the deadline
-  as `at`; a refused request records nothing.
+  by the next accepted poll, for every space, with the deadline as `at`;
+  a result request records none; a refused request records nothing.
 - **Untrusted text:**
   - a description that tries to close the fence stays inside it;
   - a description that tells the agent to do something else is recorded,
