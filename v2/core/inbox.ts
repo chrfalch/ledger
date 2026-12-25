@@ -26,12 +26,14 @@ export function inboxState(db: DatabaseSync, spaces: string[]) {
   if (hasTable(db, 'progress')) {
     const shown = (row: string) => hasTable(db, 'progress_corrections') ? `AND NOT EXISTS (SELECT 1 FROM progress_corrections c
       WHERE c.spaceId=${row}.spaceId AND c.itemId=${row}.itemId AND c.hidden=${row}.revision)` : '';
-    const rows = db.prepare(`SELECT p.spaceId AS space, p.itemId AS task, i.title FROM progress p
-      JOIN placements l ON l.spaceId=p.spaceId AND l.itemId=p.itemId AND l.removed=0
-      JOIN items i ON i.id=p.itemId AND i.kind='task'
-      WHERE p.spaceId IN (SELECT value FROM json_each(?)) AND p.stage IN ('Working','Review','Waiting','Blocked') ${shown('p')}
-        AND NOT EXISTS (SELECT 1 FROM progress n WHERE n.spaceId=p.spaceId AND n.itemId=p.itemId
-          AND n.revision>p.revision ${shown('n')})`).all(scope) as unknown as Task[];
+    // CROSS JOIN fixes the order: from each task to its last report. SQLite would
+    // start from the reports and test every one ever made.
+    const rows = db.prepare(`SELECT l.spaceId AS space, l.itemId AS task, i.title FROM placements l
+      CROSS JOIN items i ON i.id=l.itemId AND i.kind='task'
+      CROSS JOIN progress p ON p.spaceId=l.spaceId AND p.itemId=l.itemId AND p.revision=(SELECT n.revision FROM progress n
+        WHERE n.spaceId=l.spaceId AND n.itemId=l.itemId ${shown('n')} ORDER BY n.revision DESC LIMIT 1)
+      WHERE l.removed=0 AND l.spaceId IN (SELECT value FROM json_each(?)) AND p.stage IN ('Working','Review','Waiting','Blocked')
+      ORDER BY l.spaceId, l.itemId`).all(scope) as unknown as Task[];
     for (const space of new Set(rows.map(r => r.space))) {
       const local = rows.filter(r => r.space === space);
       const latest = recent(db, space, new Set(local.map(r => r.task)), 1);
