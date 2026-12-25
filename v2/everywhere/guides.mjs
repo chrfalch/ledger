@@ -359,8 +359,10 @@ reports. Neither a report nor a passing test approves a protected action.
 
 ### Ask the operator
 
-Add \`"needs":"Mark #123 ready and pick a reviewer"\` to a Working, Review,
-Waiting or Blocked report when the operator must do or decide something.
+Add \`"needs":"Mark #123 ready and pick a reviewer"\` to a Working, Waiting
+or Blocked report when the operator must do or decide something. A request
+for the operator is not a Review: Review is only for a reviewer with the
+\`review\` object above.
 Phrase it as the action, on one line of up to 240 UTF-16 code units. Name the
 PR if it is about one. Never use it for progress, failed CI or a wait for
 someone else. The task stays in the operator's inbox until a later report
