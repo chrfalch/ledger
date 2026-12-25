@@ -29,6 +29,7 @@ import { closeSync, openSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite';
 import { visibleTaskIds } from './visibility.js';
+import * as dispatch from './dispatch.js';
 import { validateGraph, type DependencyEdge } from '../graph/index.js';
 
 export class PlanningGraphError extends Error {}
@@ -80,12 +81,22 @@ type SpaceEntry = {
   images?: TaskImage[];
   /** All that a task inside a folded one shows of its state. */
   foldedState?: { stage?: import('./completion.js').Completion['stage']; ready?: boolean };
+  // From the host's full planning data, folded tasks included. The canvas
+  // reads these and never works them out. @ref LLP 0023#which-tasks-get-start
+  startable?: boolean;
+  getsStart?: boolean;
+  unmetPrerequisites?: number;
   childrenProgress?: { templates?: number; ready?: boolean; verified: number; skipped?: number; total: number; incomplete?: boolean; inherited?: Update['stage'] | 'Skipped' };
   item: Item;
   placement: Placement;
   rows?: InlineRow[];
   dependencyIds?: string[];
   dependencyRevisions?: Record<string, number>;
+};
+export type StartPrepare = {
+  observe?: (links: PrLink[]) => Followed[];
+  runs?: (view: SpaceView) => void;
+  templates?: (view: SpaceView) => void;
 };
 export type AgentSelections = { revision: number; itemIds: string[] };
 export type AgentSelection = { revision: number; itemId: string | null };
@@ -1456,7 +1467,9 @@ export class PlanningStore {
       writeCompletions(this.#db, changes);
       for (const change of changes) this.runIndex().dirty(change.input.itemId);
       const after = graph.gates(this.#db, spaceId, () => view);
+      const last = this.#lastSignal();
       graph.reportBatch(this.#db, spaceId, changes.map(change => change.input), before, after);
+      this.#propose(spaceId, last, observe);
       return changes.length;
     });
   }
@@ -1472,7 +1485,9 @@ export class PlanningStore {
       if (!view) throw Error('Unknown space');
       const before = this.#gates(space);
       const result = decideStep(this.#db, view, operator, raw, channel);
+      const last = this.#lastSignal();
       if ('stepState' in result) graph.reportBatch(this.#db, space, [], before, this.#gates(space));
+      this.#propose(space, last, observe);
       return result;
     });
   }
@@ -1498,8 +1513,11 @@ export class PlanningStore {
       const before = changed ? this.#gates(input.spaceId) : undefined;
       const revision = report(this.#db, input);
       this.runIndex().dirty(input.itemId);
-      if (before && revision !== previous?.revision)
+      if (before && revision !== previous?.revision) {
+        const last = this.#lastSignal();
         graph.reported(this.#db, input, before, this.#gates(input.spaceId));
+        this.#propose(input.spaceId, last, observe);
+      }
       return revision;
     });
   }
@@ -1686,6 +1704,7 @@ export class PlanningStore {
       resolve: deliveryResolver(orders, entries, requirements.links, visible),
       reports: automaticReports(this.#db, spaceId), proofs, protectedTask: id => !!reportRoot(this.#db, id),
     }, projection === 'journal');
+    if (projection !== 'journal') this.#markStartable(view, reports, dependencies);
     for (const entry of view.entries) if (!visible.has(entry.item.id)) {
       if (projection !== 'planning') delete entry.stepState;
       delete entry.delivery;
@@ -1709,6 +1728,148 @@ export class PlanningStore {
       if (active.length) entry.dependencyIds = active;
     }
     return view;
+  }
+
+  // Before folded tasks lose their reports and prerequisites.
+  #markStartable(view: SpaceView, reports: Map<string, Update[]>, dependencies: Map<string, string>) {
+    const byId = new Map(view.entries.map(e => [e.item.id, e]));
+    const stage = (e: SpaceEntry) => e.completion?.stage ?? e.foldedState?.stage ?? 'Planned';
+    const busy = dispatch.busyTasks(this.#db, Date.now());
+    for (const entry of view.entries) {
+      const pairs = JSON.parse(dependencies.get(entry.item.id) ?? '[]') as [string | null, number, number][];
+      const { startable, unmet } = dispatch.startable({
+        kind: entry.item.kind, stage: stage(entry), reported: !!reports.get(entry.item.id)?.length,
+        subtasks: entry.rows?.filter(row => row.promoted).length ?? 0, checkedOff: entry.item.completed === true,
+        prerequisites: pairs.filter(([, , removed]) => !removed).map(([id]) => {
+          const target = id === null ? undefined : byId.get(id);
+          return target && stage(target);
+        }),
+        template: !!entry.template, workflowStep: !!entry.item.step, runStep: !!entry.workflowRun || !!entry.run,
+      });
+      entry.startable = startable;
+      entry.getsStart = startable && !busy.has(entry.item.id);
+      if (entry.item.kind === 'task') entry.unmetPrerequisites = unmet;
+    }
+  }
+
+  // The highest ready signal so far, to find the ones a write raises.
+  #lastSignal() {
+    if (!this.#db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='graph_attention'").get()) return 0;
+    return Number(this.#db.prepare('SELECT coalesce(max(id),0) AS n FROM graph_attention').get()!.n);
+  }
+
+  // A startable task that gains a ready signal gets a proposed start action.
+  // Waiting tasks, parents and run steps get none. Attention never calls this.
+  // @ref LLP 0023#triggers
+  #propose(space: string, after: number, observe?: (links: PrLink[]) => Followed[]) {
+    const raised = graph.signals(this.#db, space).filter(s => s.id > after && s.kind === 'ready' && s.own);
+    if (!raised.length) return;
+    const entries = new Map(this.#view(space, false, observe, 'all')!.entries.map(e => [e.item.id, e]));
+    for (const signal of raised) {
+      const entry = entries.get(signal.task);
+      if (entry?.startable) dispatch.propose(this.#db, space, signal.task, signal, entry.item.revision);
+    }
+  }
+
+  // The Start sheet, dispatch and the operator's answers. The canvas host's
+  // routes call these. `prepare` adds what only the host knows, such as runs
+  // and workflow templates, to the view that decides startability.
+  // @ref LLP 0023#dispatch
+  #startView(space: string, observe?: (links: PrLink[]) => Followed[], prepare?: StartPrepare) {
+    const view = this.#view(space, false, observe, 'all', undefined, prepare?.runs);
+    if (!view) throw Error('Unknown space');
+    prepare?.templates?.(view);
+    dispatch.withholdTemplates(view);
+    return new Map(view.entries.map(e => [e.item.id, e]));
+  }
+
+  #taskInfo(task: string) {
+    const item = this.get(task);
+    if (!item || item.kind !== 'task') throw Error('Unknown task');
+    return { title: item.title, description: item.description, revision: item.revision };
+  }
+
+  #selected(space: string, task: string) {
+    return this.agentSelections(space)?.itemIds.includes(task) ?? false;
+  }
+
+  openStartSheet(space: string, task: string, sheet: string, prepare?: StartPrepare, now = Date.now()) {
+    return this.#transaction(() => {
+      if (this.#archived(space)) throw Error('Unknown space');
+      const entry = this.#startView(space, prepare?.observe, prepare).get(task);
+      if (!entry || entry.item.kind !== 'task') throw Error('Unknown task');
+      return dispatch.openSheet(this.#db, { space, task, sheet, getsStart: !!entry.getsStart, info: this.#taskInfo(task),
+        selected: this.#selected(space, task), now });
+    });
+  }
+
+  editStartNote(input: { space: string; task: string; action: string; sheet: string; revision: number; note: string }, now = Date.now()) {
+    return this.#transaction(() => {
+      const action = dispatch.readAction(this.#db, input.action, now);
+      if (!action || action.space !== input.space || action.task !== input.task) throw Error('Unknown action');
+      return dispatch.editNote(this.#db, { ...input, info: this.#taskInfo(input.task), selected: this.#selected(input.space, input.task), now });
+    });
+  }
+
+  closeStartSheet(input: { action: string; sheet: string }, now = Date.now()) {
+    return this.#transaction(() => dispatch.closeSheet(this.#db, { ...input, now }));
+  }
+
+  dispatchStart(input: dispatch.DispatchInput & { space: string; task: string }, offers: (choice: dispatch.Choice) => boolean,
+    prepare?: StartPrepare, now = Date.now()) {
+    return this.#transaction(() => {
+      const action = dispatch.readAction(this.#db, input.action, now);
+      if (action && (action.space !== input.space || action.task !== input.task)) throw Error('Unknown action');
+      const entries = action ? this.#startView(action.space, prepare?.observe, prepare) : new Map<string, SpaceEntry>();
+      return dispatch.dispatch(this.#db, input, { now, offers, startable: task => !!entries.get(task)?.startable,
+        selected: (space, task) => this.#selected(space, task), info: task => this.#taskInfo(task) });
+    });
+  }
+
+  // For the signed claim route, after its signature and clock checks.
+  claimStarts(installation: string, prepare?: StartPrepare, now = Date.now()) {
+    return this.#transaction(() => {
+      const views = new Map<string, Map<string, SpaceEntry>>();
+      return dispatch.claim(this.#db, installation, now, task => {
+        const spaces = this.#db.prepare('SELECT DISTINCT space FROM dispatch_actions WHERE task=?').all(task).map(r => String(r.space));
+        return spaces.some(space => {
+          if (!views.has(space)) views.set(space, this.#archived(space) ? new Map() : this.#startView(space, prepare?.observe, prepare));
+          return !!views.get(space)!.get(task)?.startable;
+        });
+      });
+    });
+  }
+
+  recordStartDeadlines(now = Date.now()) {
+    return this.#transaction(() => dispatch.recordDeadlines(this.#db, now));
+  }
+
+  recordStartResult(installation: string, input: dispatch.ResultInput, now = Date.now()) {
+    return this.#transaction(() => dispatch.recordResult(this.#db, installation, input, now));
+  }
+
+  answerStart(action: string, attempt: number, input: dispatch.Answer, by: string, now = Date.now()) {
+    return this.#transaction(() => dispatch.answer(this.#db, action, attempt, input, by, now));
+  }
+
+  recordCopy(space: string, task: string, control: string, now = Date.now()) {
+    return this.#transaction(() => {
+      const placement = this.getPlacement(space, task);
+      if (!placement || 'removed' in placement) throw Error('Unknown task');
+      dispatch.recordCopy(this.#db, space, task, control, now);
+    });
+  }
+
+  startActions(filter: { space?: string; task?: string }, now = Date.now()) {
+    return this.#transaction(() => dispatch.listActions(this.#db, filter, now), 'read');
+  }
+
+  startBusyTasks(now = Date.now()) {
+    return this.#transaction(() => dispatch.busyTasks(this.#db, now), 'read');
+  }
+
+  startReasons(spaces: string[], now = Date.now()) {
+    return this.#transaction(() => dispatch.dispatchReasons(this.#db, spaces, now), 'read');
   }
 
   agentSelection(spaceId: string, update?: AgentSelection): AgentSelection | undefined {
