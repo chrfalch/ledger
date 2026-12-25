@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url';
 import test, { type TestContext } from 'node:test';
 import { PlanningStore } from '../core/planning.js';
 import { startFixtureServer } from '../server/server.js';
-import { accountFrom, baseEnv, cliAdapter, cliModes, findSession, parseVersion, sessionId } from './cli-adapter.mjs';
+import { accountFrom, baseEnv, cliAdapter, cliModes, findSession, parseVersion, reportRule, sessionId } from './cli-adapter.mjs';
 import { addRepository, createDispatcher, localRecords, saveConfig } from './dispatcher.mjs';
 
 // LLP 0025 qualification items and the LLP 0023 adapter contract for the CLI
@@ -94,7 +94,7 @@ function machineFor(t: TestContext) {
   const call = (n: number, over: Record<string, unknown> = {}) => {
     const remembered: unknown[] = [];
     return { remembered, input: { key: key(n), marker: '#dispatch:' + key(n), prompt: 'Do the task. #dispatch:' + key(n), digest: 'd',
-      repository: 'owner/repo', path: checkout, base: 'main', branch: 'ledger/' + key(n), provider: 'claude', model: 'haiku', mode: 'acceptEdits',
+      space: 'trial-1', repository: 'owner/repo', path: checkout, base: 'main', branch: 'ledger/' + key(n), provider: 'claude', model: 'haiku', mode: 'acceptEdits',
       remember: (data: unknown) => remembered.push(data), ...over } };
   };
   return { dir, bin, home, config, checkout, env, view, behave, git, starts, finished, adapter, call };
@@ -142,7 +142,8 @@ test('launch: one Claude in a new worktree on the branch, in its own session, wi
   assert.equal(m.starts().length, 1);
   const worktree = join(m.dir, 'cli', 'worktrees', key(1));
   assert.equal(start.cwd, worktree);
-  assert.deepEqual(start.argv, ['-p', '--session-id', session, '--permission-mode', 'acceptEdits', '--output-format', 'stream-json', '--verbose', '--model', 'haiku']);
+  assert.deepEqual(start.argv, ['-p', '--session-id', session, '--permission-mode', 'acceptEdits', '--allowedTools', 'Bash(ledger-v2 --space trial-1 report:*)',
+    '--output-format', 'stream-json', '--verbose', '--model', 'haiku']);
   assert.equal(start.stdin, input.prompt);
   // setsid: its own process group, so launchd does not kill it with the job.
   assert.equal(start.pgid, start.pid);
@@ -164,7 +165,34 @@ test('launch: one Claude in a new worktree on the branch, in its own session, wi
   assert.deepEqual(m.finished(), []);
   // The default model passes no --model; dontAsk is passed as asked.
   await a.launch(m.call(2, { model: 'default', mode: 'dontAsk' }).input);
-  assert.deepEqual(m.starts()[1].argv.slice(3), ['--permission-mode', 'dontAsk', '--output-format', 'stream-json', '--verbose']);
+  assert.deepEqual(m.starts()[1].argv.slice(3), ['--permission-mode', 'dontAsk', '--allowedTools', 'Bash(ledger-v2 --space trial-1 report:*)',
+    '--output-format', 'stream-json', '--verbose']);
+});
+
+test('allow rule: each launch, in either mode, carries exactly one rule, the Ledger report for the task\'s space, and nothing broader', async t => {
+  const m = machineFor(t);
+  m.behave({ runFor: 60_000 });
+  const a = m.adapter();
+  await a.launch(m.call(1, { space: 'sdk-on-call' }).input);
+  await a.launch(m.call(2, { mode: 'dontAsk', space: 'A_b-9' }).input);
+  for (const [i, space] of [[0, 'sdk-on-call'], [1, 'A_b-9']] as const) {
+    const { argv } = m.starts()[i];
+    // One rule, passed once, and no other way to add or widen permissions.
+    assert.equal(argv.filter(x => x === '--allowedTools').length, 1);
+    assert.equal(argv[argv.indexOf('--allowedTools') + 1], 'Bash(ledger-v2 --space ' + space + ' report:*)');
+    assert.deepEqual(argv.filter(x => /^--(?:allowed-?tools|settings|setting-sources|add-dir|dangerously|permission-prompt|mcp-config|disallowed)/i.test(x)),
+      ['--allowedTools']);
+    assert.deepEqual(argv.filter(x => /^Bash|^\w+\(/.test(x)), ['Bash(ledger-v2 --space ' + space + ' report:*)']);
+    assert.ok(!argv.some(x => /^Bash\(ledger-v2(?: --space [^ )]+)?(?::\*)?\)$|^Bash$|\*\*/.test(x)), 'no wider rule');
+  }
+  assert.equal(reportRule('trial'), 'Bash(ledger-v2 --space trial report:*)');
+  // The space is an ID: anything that could widen or end the rule is refused, and nothing starts.
+  for (const space of ['', 'a b', 'a:*', 'a)', 'a report:*) Bash(*', 's;ls', '*', 'x'.repeat(129), undefined, 7]) {
+    assert.throws(() => reportRule(space as string), /space ID/);
+    await assert.rejects(a.launch(m.call(3, { space }).input), /space ID/);
+  }
+  assert.equal(m.starts().length, 2);
+  assert.equal(existsSync(join(m.dir, 'cli', 'worktrees', key(3))), false);
 });
 
 test('launch refuses what it does not offer, and never launches twice for one key', async t => {
@@ -368,6 +396,9 @@ test('dispatch: Start offers the CLI adapter, the claim gives one session in the
   assert.equal(h.starts().length, 1);
   assert.equal(h.starts()[0].cwd, join(h.cliDir, 'worktrees', action + '.1'));
   assert.match(h.starts()[0].stdin, new RegExp('#dispatch:' + action + '\\.1'));
+  // The rule names the space the claim came from.
+  assert.match(h.starts()[0].stdin, /Task: space s, item a,/);
+  assert.equal(h.starts()[0].argv[h.starts()[0].argv.indexOf('--allowedTools') + 1], 'Bash(ledger-v2 --space s report:*)');
   // A later poll and a repeated claim launch nothing.
   await d.cycle();
   await d.idle();

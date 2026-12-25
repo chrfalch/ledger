@@ -12,7 +12,7 @@
    "stage": 2,
    "how": "operator note step and Start through the browser route; two dispatcher processes poll the same machine directory at once",
    "pass": true,
-   "detail": "one attempt, one claimed event, one local record, one worktree on ledger/act-4ae31921fce47ee4.1; receipt {\"session\":\"3f9a7234-37cd-558f-80e8-a34cfad2e460\",\"mode\":\"acceptEdits\",\"account\":\"Main\",\"log\":\"86527b541977b3b7\"}"
+   "detail": "one attempt, one claimed event, one local record, one worktree on ledger/act-1457a3119d210bc7.1; receipt {\"session\":\"41919cf2-f695-5f4c-88be-ae4163aebdae\",\"mode\":\"acceptEdits\",\"account\":\"Main\",\"log\":\"f032dfaf6af0dd58\"}"
   },
   {
    "item": "Mode: the effective mode is read back",
@@ -33,28 +33,28 @@
    "stage": 2,
    "how": "wait for Claude to finish; the adapter's read-only lookup; every projects directory of the account searched for the ID",
    "pass": true,
-   "detail": "session file found in the worktree; 1 file with the ID across 144 project directories; 4 turns, $0.00633772"
+   "detail": "session file found in the worktree; 1 file with the ID across 147 project directories; 5 turns, $0.00753257"
   },
   {
    "item": "Arrival: the agent's own report with the marker arrives as the attempt's arrival",
    "stage": 2,
    "how": "after Claude has finished: the attempt and the task's reports on the host",
-   "pass": false,
-   "detail": "no marker report arrived: {\"state\":\"active\",\"updates\":[],\"denials\":[\"Bash: ledger-v2 --space lq-stage2-67b0fc report '…'\",\"Bash: ledger-v2 --space lq-stage2-67b0fc report '…'\"]}\n+ actual - expected\n\n+ 'active'\n- 'arrived'\n"
+   "pass": true,
+   "detail": "arrived; the agent \"Dispatched\" reported Working: \"#dispatch:act-1457a3119d210bc7.1 starting: listing repository root files (read-only)\""
   },
   {
    "item": "Read-only: the agent changed nothing in the worktree and never ran the real Ledger client",
    "stage": 2,
    "how": "git status in the worktree; the tool calls in the agent's stream; the shim log",
    "pass": true,
-   "detail": "clean worktree; 3 tool calls (Bash: ledger-v2 --space lq-stage2-67b0fc report '…' | Bash: ls -A | Bash: ledger-v2 --space lq-stage2-67b0fc report '…'); 0 call(s) through the local shim"
+   "detail": "clean worktree; 4 tool calls (Bash: ledger-v2 --space lq-stage2-3e4d68 report '…' | Bash: ls -A | Bash: ledger-v2 --space lq-stage2-3e4d68 report '…' | Bash: ledger-v2 --space lq-stage2-3e4d68 report '…'); 3 call(s) through the local shim"
   },
   {
    "item": "Task state: no dispatch, claim or result changed the task; only the agent's report did",
    "stage": 2,
    "how": "the task's stage, item revision and reports before the press and after the arrival",
    "pass": true,
-   "detail": "item revision 2 before and after; still Planned with no report after delivery and the end of the session"
+   "detail": "item revision 2 before and after; stage Planned until the agent's own report (Working)"
   },
   {
    "item": "Not started: on an attempt forced to unknown, the lookup with the CLI adapter, the in-flight check, a fresh lookup and the confirmation settle it as failed, not started; no Claude starts",
@@ -82,38 +82,42 @@
    "stage": 2,
    "how": "every text cell of every table in the host's planning database after the run",
    "pass": true,
-   "detail": "13 tables, 211 text cells, no path"
+   "detail": "14 tables, 221 text cells, no path"
   }
  ],
  "facts": {
   "cost": {
-   "usd": 0.00633772,
-   "turns": 4,
-   "seconds": 8.7,
+   "usd": 0.00753257,
+   "turns": 5,
+   "seconds": 11.9,
    "isError": false
   },
-  "delivered": 559,
+  "delivered": 548,
   "receipt": {
    "session": "<preset>",
    "mode": "acceptEdits",
    "account": "Main",
-   "log": "86527b541977b3b7"
+   "log": "f032dfaf6af0dd58"
   },
   "tools": [
-   "Bash: ledger-v2 --space lq-stage2-67b0fc report '{\"itemId\":\"list-root\",\"revision\":0,\"agent\":\"Dispatched\",\"stage\":\"Working\",\"note\":\"#dispatch:act-4ae31921fce47ee4.1 listing repository root files\"}'",
+   "Bash: ledger-v2 --space lq-stage2-3e4d68 report '{\"itemId\":\"list-root\",\"revision\":0,\"agent\":\"Dispatched\",\"stage\":\"Working\",\"note\":\"#dispatch:act-1457a3119d210bc7.1 starting: listing repository root files (read-only)\"}'",
    "Bash: ls -A",
-   "Bash: ledger-v2 --space lq-stage2-67b0fc report '{\"itemId\":\"list-root\",\"revision\":0,\"agent\":\"Dispatched\",\"stage\":\"Working\",\"note\":\"#dispatch:act-4ae31921fce47ee4.1 .git README.md notes.txt\"}'"
+   "Bash: ledger-v2 --space lq-stage2-3e4d68 report '{\"itemId\":\"list-root\",\"revision\":0,\"agent\":\"Dispatched\",\"stage\":\"Working\",\"note\":\"#dispatch:act-1457a3119d210bc7.1 repository root files: README.md, notes.txt (plus .git). Read-only, no files changed.\"}'",
+   "Bash: ledger-v2 --space lq-stage2-3e4d68 report '{\"itemId\":\"list-root\",\"revision\":1,\"agent\":\"Dispatched\",\"stage\":\"Working\",\"note\":\"#dispatch:act-1457a3119d210bc7.1 repository root files: README.md, notes.txt (plus .git). Read-only, no files changed.\"}'"
   ],
-  "denials": [
-   "Bash: ledger-v2 --space lq-stage2-67b0fc report '…'",
-   "Bash: ledger-v2 --space lq-stage2-67b0fc report '…'"
-  ],
+  "denials": [],
   "cleaned": [
    "~/.claude/projects/<the worktree's project directory>",
    "~/.claude/projects/<the worktree's project directory>",
    "~/.claude/session-env/<session>",
    "the temporary directory: fixture host, machine directory, dispatcher records, worktrees, logs, throwaway repository, shim"
   ],
-  "report": null
+  "report": {
+   "revision": 1,
+   "agent": "Dispatched",
+   "stage": "Working",
+   "note": "#dispatch:act-1457a3119d210bc7.1 starting: listing repository root files (read-only)",
+   "at": 1798201465864
+  }
  }
 }

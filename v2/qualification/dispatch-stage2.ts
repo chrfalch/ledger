@@ -57,9 +57,12 @@ mkdirSync(repo);
 await run('git', ['init', '-q', '-b', 'main', repo]);
 writeFileSync(join(repo, 'README.md'), '# Throwaway\n');
 writeFileSync(join(repo, 'notes.txt'), 'nothing here\n');
-// Run 1 showed that in acceptEdits the account's rules refuse the agent's
-// `ledger-v2` call, so no marker report can arrive. With --allow-report the
-// throwaway checkout carries a project rule that allows the local shim only.
+// Runs 1 to 3 showed that in -p mode Claude refuses the agent's `ledger-v2`
+// call without an allow rule, so no marker report could arrive. The adapter
+// now passes one rule for `ledger-v2 --space SPACE report`, the form the note
+// below names. --allow-report keeps run 2's setup: a project rule in the
+// throwaway checkout, which Claude ignores because the checkout is not
+// trusted.
 if (process.argv.includes('--allow-report')) {
   mkdirSync(join(repo, '.claude'));
   writeFileSync(join(repo, '.claude', 'settings.json'), JSON.stringify({ permissions: { allow: ['Bash(ledger-v2:*)'] } }, null, 1) + '\n');

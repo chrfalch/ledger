@@ -8,6 +8,7 @@ export const initTimeout: number;
 export const cliModes: ModeOffer[];
 export const cliModels: string[];
 export function sessionId(key: string): string;
+export function reportRule(space: string): string;
 export function baseEnv(env: Record<string, string | undefined>): Record<string, string>;
 export function childEnv(env: Record<string, string | undefined>, account: Pick<CliAccount, 'directory'>): Record<string, string>;
 export function accountFrom(view: unknown, home: string): CliAccount;

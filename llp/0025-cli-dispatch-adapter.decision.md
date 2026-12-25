@@ -1,10 +1,11 @@
 # LLP 0025: The CLI dispatch adapter
 
 **Type:** Decision
-**Status:** Accepted. Qualified on Claude 2.1.358: probes 1 to 5, the
-adapter's tests against a fake `claude` for every item below, and one real
-dispatch through the dispatcher on a throwaway repository. See
-[Qualification results](#qualification-results).
+**Status:** Accepted. Qualified on Claude 2.1.358: probes 1 to 6, the
+adapter's tests against a fake `claude` for every item below, and real
+dispatches through the dispatcher on a throwaway repository. See
+[Qualification results](#qualification-results). Amended on 2026-12-25 with
+the [report rule](#the-report-rule); see [Changes](#changes).
 **Date:** 2026-12-25
 **Related:** LLP 0011, LLP 0023
 
@@ -77,6 +78,9 @@ fails the call. It then starts `claude` with:
 - `--session-id`, a name-based UUID (version 5) made from the action ID and
   attempt number, so the lookup can derive it again;
 - `--permission-mode`, the attempt's mode;
+- `--allowedTools 'Bash(ledger-v2 --space SPACE report:*)'`, one allow
+  rule for the agent's Ledger report in the task's space, and nothing
+  else. See [The report rule](#the-report-rule);
 - `--output-format stream-json --verbose`. Without `--verbose` Claude exits
   with code 1 before it starts a session;
 - `--model`, unless the model is `default`, which leaves the account's own
@@ -123,6 +127,46 @@ The adapter reads stdout until the first JSON line, which is the
 
 The local record stores the account's config directory and the worktree
 path, and neither ever leaves the machine.
+
+### The report rule
+
+The agent's first fixed instruction is to report Working with the marker.
+In `-p` mode nobody can approve a command, so Claude refuses every Bash
+command that no allow rule names, in `acceptEdits` and in `dontAsk`. A
+repository's own rules do not help on a checkout that has not been
+trusted (probe 4). Without a rule the report is always refused, and the
+attempt can only end in `no arrival`. Stage 2 of the LLP 0023
+qualification showed exactly that in its first three runs.
+
+So the adapter passes one rule at launch:
+
+```
+--allowedTools 'Bash(ledger-v2 --space SPACE report:*)'
+```
+
+`SPACE` is the task's space ID from the attempt's claim, which the
+dispatcher hands to the adapter. It must match `[A-Za-z0-9_-]{1,128}`, so
+it cannot end the rule or widen it; any other value fails the call before
+anything starts. The rule is the same in both modes. No other command, tool
+or settings file is added, and the account's hooks and gates still apply,
+so a hook that denies or asks still refuses the report.
+
+Claude matches the rule as a prefix of the whole command at a word
+boundary, and checks each part of a compound command on its own
+(probe 6). So the rule allows `ledger-v2 --space SPACE report JSON`, and
+refuses the same command chained
+with `&&`, `;`, `|` or `&`, one with `$(…)` or backticks, one with an
+environment prefix, another space, another subcommand, and a command such
+as `reportx`. A redirect of the report's output counts as a file write:
+`acceptEdits` allows it inside the worktree, as it does every edit there,
+and `dontAsk` refuses it.
+
+The rule names the command `ledger-v2`, found on the agent's `PATH`. An
+agent that runs the client by another path, such as
+`~/.local/bin/ledger-v2`, which the Ledger skill names, does not match it,
+and its report is refused as before. The prompt or the operator note must
+therefore tell the agent to report with `ledger-v2 --space SPACE report`
+as its own command, as the stage 2 note does.
 
 ### Correlation and lookup
 
@@ -171,8 +215,8 @@ whose main checkout was not trusted (probe 4):
 
 | Mode | What it allows | Here |
 |---|---|---|
-| `dontAsk` | Reading files and read-only commands, such as `ls` or `git status`. Every other tool call is refused unless an allow rule names it, so with no rules it cannot edit files or commit. | Offered, for read-only work. |
-| `acceptEdits` | Also file edits inside the worktree and simple file commands there, such as `touch`. Edits outside the worktree are refused. | The default. |
+| `dontAsk` | Reading files and read-only commands, such as `ls` or `git status`, and the agent's Ledger report through the [report rule](#the-report-rule). Every other tool call is refused unless an allow rule names it, so with the account's rules it cannot edit files or commit. | Offered, for read-only work. |
+| `acceptEdits` | Also file edits inside the worktree and simple file commands there, such as `touch`, and the same Ledger report. Edits outside the worktree are refused. | The default. |
 | `auto` | A classifier decides each call. It allowed edits inside the worktree and a write outside it. | Not offered yet. It needs a separate opt-in for the machine, which does not exist yet. |
 | `bypassPermissions` | Every tool call runs without a check, including writes outside the worktree. | Not offered yet, for the same reason. |
 | `manual`, `plan` | Not offered. One needs a person to answer, and the other does no work. | — |
@@ -182,15 +226,17 @@ hook that answers `ask`, since nobody can approve it. The operator's hooks
 and gates, such as the GitHub gate, therefore hold in every mode.
 
 Allow rules come from the account's user settings, from `--settings` and
-from `--allowedTools`, and they apply under `dontAsk`. Allow rules in a
+from `--allowedTools`, and they apply under `dontAsk` and `acceptEdits`.
+The adapter adds only the report rule. Allow rules in a
 repository's `.claude/settings.json` are ignored, with a warning on stderr,
 until the repository's main checkout has been trusted in the account's
 config. Hooks from that file ran anyway. Trust follows the main checkout,
 so a new worktree of a trusted repository is trusted.
 
 The Start sheet says, for `acceptEdits`, that the agent can edit only
-inside its new worktree, and for `dontAsk`, that it can change nothing
-that the machine's allow rules do not name.
+inside its new worktree and sends its report with `ledger-v2`, and for
+`dontAsk`, that it sends its report with `ledger-v2` and can change nothing
+else that the machine's allow rules do not name.
 
 The adapter reads the effective mode from `permissionMode` in the `init`
 event. In every probe it matched the requested mode. If the event lacks
@@ -241,6 +287,8 @@ version with each result.
    table above from the answer.
 5. **Detached run.** Does the agent keep running when the dispatcher exits
    and launchd restarts it?
+6. **Report rule.** Which commands does the report rule let through in
+   each offered mode, and which does it refuse?
 
 ## Probe results
 
@@ -290,6 +338,24 @@ session files and the throwaway repository were removed afterwards.
    first second can leave a started process with no session file, so
    that case is `unknown`.
 
+6. **Report rule.** Four runs on haiku in an untrusted throwaway
+   directory, with a fake `ledger-v2` first on `PATH` that only logged its
+   arguments, and `--setting-sources project`, so that only the rule and the
+   mode decided. Each prompt listed commands to run verbatim, one per call.
+   With `--allowedTools 'Bash(ledger-v2 --space qp-s1 report:*)'` in
+   `acceptEdits`: the plain report ran, and so did a report whose quoted
+   JSON held `;` and `&&`, with nothing else run. Refused: the report
+   followed by `&& node -e …`, `; node -e …`, `| node -e …` or
+   `& node -e …`; an argument with `$(node -e …)` or backticks;
+   `PATH=/tmp ledger-v2 …`; `--space qp-s10`; `show t` instead of `report`;
+   and `reportx`. No file that the refused parts would have written exists.
+   A redirect of the report's output to a file in the directory ran, and
+   one outside it was refused. In `dontAsk` with the rule, the plain report
+   ran and both redirects were refused. In `acceptEdits` without the rule,
+   the plain report was refused, as in stage 2. The four runs cost $0.0156
+   in all. *For the adapter:* the rule above, with the space checked as an
+   ID.
+
 Other observations: `--max-budget-usd 0.3` stopped a run only after its
 first turn had cost $0.42, with result `error_max_budget_usd` and exit
 code 1. The budget is checked between turns and is not a hard cap.
@@ -299,15 +365,34 @@ code 1. The budget is checked between turns and is not a hard cap.
 The adapter is offered for a Claude version only after these pass on it:
 
 - the [protocol qualification](0023-dispatched-actions.decision.md#qualification);
-- probes 1 to 5 (passed on 2.1.358, see [Probe results](#probe-results));
+- probes 1 to 6 (passed on 2.1.358, see [Probe results](#probe-results));
 - one dispatch that gives exactly one session in the new worktree, in
   `acceptEdits`, with the mode read back or reported as unconfirmed, and
   an edit outside the worktree refused;
+- one dispatch whose agent sends its Working report with the marker
+  through the report rule, and whose report arrives as the attempt's
+  arrival;
+- every launch carries the report rule for the task's space, in both
+  modes, and no other allow rule or settings;
 - after a crash between the record and the call, the lookup and an
   `unknown`, with no second session;
 - after a crash between the spawn and the `init` event, the lookup and a
   `delivered` or `unknown` that matches what is on disk, with no second
   session.
+
+## Changes
+
+- **2026-12-25, the report rule.** Stage 2 of the LLP 0023 qualification
+  found that no dispatched agent could send its Working report: in `-p`
+  mode Claude refuses every Bash command without an allow rule, and the
+  adapter passed none. The first account of it blamed the account's gate
+  hook, which in fact allows the command. The adapter now passes one rule
+  for `ledger-v2 --space SPACE report`, the dispatcher passes the claim's
+  space for it, and probe 6, the tests and two real dispatches show that
+  it allows the report and nothing broader. The mode texts on the Start
+  sheet now name the report. The decision stays Accepted, since this
+  meets the contract the LLP already required; it does not widen either
+  mode beyond the report.
 
 ## Qualification results
 
@@ -332,6 +417,13 @@ exits first, or hangs, as each test asks. It covers:
   another model, a missing base) and a second launch for the same key,
   each refused without starting anything;
 - the mode read back from `init`, and `null` when it is missing;
+- the report rule: exactly one `--allowedTools`, whose value is
+  `Bash(ledger-v2 --space SPACE report:*)` for the call's space, in both
+  modes; no `--settings`, `--setting-sources`, `--add-dir`,
+  `--dangerously-*` or other rule; a space that is not an ID (empty, with a
+  space, `:*`, `)`, `;`, `*`, too long, or not a string) fails the call and
+  starts nothing; through the dispatcher, the rule names the claim's
+  space;
 - Claude exiting first, and a session ID already in use in the directory,
   each `failed` with the exit code and stderr, with the empty worktree and
   branch removed;
@@ -368,6 +460,17 @@ no file). The run took 3 turns and cost $0.0102. No request to the host
 carried a path. The session file, its file-history and session-env
 entries, the project directories, the worktree and the throwaway
 repository were removed afterwards.
+
+**The report rule, real dispatches.** Stage 2 of the LLP 0023
+qualification ran the same setup through the dispatcher with a fixture
+host, the real account and `claude` 2.1.358 on haiku in `acceptEdits`,
+and a local `ledger-v2` shim first on `PATH` that talked only to the
+fixture host. Before the rule, all three runs had their report refused
+(`permission_denials`). With it, in runs 4 and 5 the agent's first command
+was `ledger-v2 --space … report` with the marker, it arrived as the
+attempt's arrival, the result had no permission denials, and the worktree
+stayed clean. The runs cost $0.0069 and $0.0075. See
+`v2/qualification/0023-stages-1-2.md`.
 
 **Not run against the real CLI:** the two crash cases ran against the fake
 only. Probe 5 showed with the real CLI that a detached Claude outlives the
