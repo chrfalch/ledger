@@ -97,7 +97,7 @@ export function ensureTables(db: DatabaseSync) {
     ) STRICT;
     CREATE TABLE IF NOT EXISTS dispatch_events (
       sequence INTEGER PRIMARY KEY, action TEXT NOT NULL, number INTEGER NOT NULL, kind TEXT NOT NULL,
-      body TEXT NOT NULL, at INTEGER NOT NULL, recordedAt INTEGER NOT NULL,
+      body TEXT NOT NULL, at INTEGER NOT NULL, recordedAt INTEGER NOT NULL, seen INTEGER NOT NULL,
       FOREIGN KEY (action, number) REFERENCES dispatch_attempts(action, number)
     ) STRICT;
     CREATE TABLE IF NOT EXISTS dispatch_copies (
@@ -114,8 +114,10 @@ const exists = (db: DatabaseSync) => hasTable(db, 'dispatch_actions');
 type ActionRow = { id: string; space: string; task: string; kind: 'ready' | 'request'; signal: number | null;
   sheet: string | null; revision: number; at: number; closed: number | null };
 type AttemptRow = Choice & { action: string; number: number; press: string; by: string; at: number; prompt: number; digest: string; confirmations: string };
-type EventRow = { sequence: number; action: string; number: number; kind: string; body: string; at: number; recordedAt: number };
-type ReportRow = { item: string; revision: number; at: number; note: string; stage: string; agent: string };
+// `seen` is the last report written before the event, so reports and events
+// that share a millisecond keep the order in which they were written.
+type EventRow = { sequence: number; action: string; number: number; kind: string; body: string; at: number; recordedAt: number; seen: number };
+type ReportRow = { item: string; revision: number; at: number; note: string; stage: string; agent: string; rowid: number };
 
 const terminalStages = new Set(['Verified', 'Archived', 'Abandoned']);
 
@@ -131,8 +133,8 @@ function treeReports(db: DatabaseSync, space: string, task: string): ReportRow[]
   if (!hasTable(db, 'progress')) return [];
   return db.prepare(`WITH RECURSIVE tree(id) AS (
     SELECT ? UNION SELECT childId FROM inline_rows JOIN tree ON parentId=tree.id WHERE childId IS NOT NULL
-  ) SELECT itemId AS item, revision, at, note, stage, agent FROM progress JOIN tree ON itemId=tree.id
-    WHERE spaceId=? ORDER BY at, revision`).all(task, space) as unknown as ReportRow[];
+  ) SELECT itemId AS item, revision, at, note, stage, agent, progress.rowid AS rowid FROM progress JOIN tree ON itemId=tree.id
+    WHERE spaceId=? ORDER BY progress.rowid`).all(task, space) as unknown as ReportRow[];
 }
 
 function itemRevision(db: DatabaseSync, task: string) {
@@ -158,6 +160,7 @@ function signalDismissed(db: DatabaseSync, space: string, task: string, signal: 
 const reportOf = (r: ReportRow): MarkerReport => ({ item: r.item, revision: r.revision, at: r.at, agent: r.agent });
 
 type Item = { t: number; order: number; apply: () => void };
+const lastReport = (db: DatabaseSync) => hasTable(db, 'progress') ? Number(db.prepare('SELECT coalesce(max(rowid),0) AS n FROM progress').get()!.n) : 0;
 
 // One pass over everything that happened to the action, in time order. A
 // deadline that passed acts at the deadline, whether or not the host has
@@ -235,7 +238,7 @@ export function deriveAction(db: DatabaseSync, row: ActionRow, now: number): Act
   const items: Item[] = [];
   for (const e of eventRows) {
     const body = JSON.parse(e.body) as Record<string, unknown>;
-    items.push({ t: e.at, order: 1, apply: () => {
+    items.push({ t: e.at, order: e.seen + 0.5, apply: () => {
       const a = attempts.get(e.number);
       if (e.kind === 'dispatched') {
         const r = attemptRows.find(x => x.number === e.number)!;
@@ -330,7 +333,7 @@ export function deriveAction(db: DatabaseSync, row: ActionRow, now: number): Act
     } });
   }
   for (const r of reports) {
-    items.push({ t: r.at, order: 2, apply: () => {
+    items.push({ t: r.at, order: r.rowid, apply: () => {
       const m = parseMarker(r.note);
       const a = m && m.action === row.id ? attempts.get(m.attempt) : undefined;
       if (r.item === row.task && terminalStages.has(r.stage)) {
@@ -353,10 +356,10 @@ export function deriveAction(db: DatabaseSync, row: ActionRow, now: number): Act
       supersede(r.at, 'report');
     } });
   }
-  if (changed !== undefined) items.push({ t: changed, order: 2, apply: () => supersede(changed, 'revision') });
+  if (changed !== undefined) items.push({ t: changed, order: Infinity, apply: () => supersede(changed, 'revision') });
   if (row.kind === 'request') {
     const drop = (t: number) => { if (!action.attempts.length && action.dropped === undefined) action.dropped = t; };
-    if (row.closed !== null) items.push({ t: row.closed, order: 3, apply: () => drop(row.closed!) });
+    if (row.closed !== null) items.push({ t: row.closed, order: Infinity, apply: () => drop(row.closed!) });
     timers.push({ t: row.at + requestLife, live: () => !action.attempts.length, apply: () => drop(row.at + requestLife) });
   }
   items.sort((a, b) => a.t - b.t || a.order - b.order);
@@ -709,8 +712,8 @@ export function dispatch(db: DatabaseSync, input: DispatchInput, context: Dispat
 }
 
 function addEvent(db: DatabaseSync, action: string, number: number, kind: string, body: object, at: number, recordedAt: number) {
-  db.prepare('INSERT INTO dispatch_events(action, number, kind, body, at, recordedAt) VALUES (?,?,?,?,?,?)')
-    .run(action, number, kind, JSON.stringify(body), at, recordedAt);
+  db.prepare('INSERT INTO dispatch_events(action, number, kind, body, at, recordedAt, seen) VALUES (?,?,?,?,?,?,?)')
+    .run(action, number, kind, JSON.stringify(body), at, recordedAt, lastReport(db));
 }
 
 // The host's own clock events. The first step of every accepted claim or
