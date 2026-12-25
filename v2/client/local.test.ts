@@ -74,6 +74,23 @@ function seedMultiSpace(store: PlanningStore) {
   );
 }
 
+test('the item count of each space is the number of entries in its view', t => {
+  const store = PlanningStore.memory();
+  t.after(() => store.close());
+  seedMultiSpace(store);
+  const check = () => {
+    const spaces = listSpaces(store);
+    for (const { id, itemCount } of spaces) assert.equal(itemCount, store.view(id)!.entries.length, id);
+    return new Map(spaces.map(space => [space.id, space.itemCount]));
+  };
+  assert.equal(check().get('ops-east'), 0);
+
+  const view = store.view('alpha-space')!;
+  const { placement } = view.entries.find(entry => entry.item.id === 'idea-notes')!;
+  store.apply({ action: 'remove-placement', operation: 'unplace', spaceId: 'alpha-space', itemId: 'idea-notes', revision: placement.revision });
+  assert.equal(check().get('alpha-space'), view.entries.length - 1);
+});
+
 test('list spaces and resolve spaces or items by ID, case-insensitive ID, exact title or unique substring', t => {
   const store = PlanningStore.memory();
   t.after(() => store.close());
