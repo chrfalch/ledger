@@ -1,7 +1,7 @@
 # LLP 0026: Dispatched actions on the canvas
 
 **Type:** Decision
-**Status:** Draft
+**Status:** Accepted
 **Date:** 2026-12-24
 **Related:** LLP 0014, LLP 0023
 
@@ -361,6 +361,6 @@ paging by `recordedAt` and the arrival rule.
   facts do not carry the provider's allowance yet, so the sheet suggests
   nothing in that case and asks for a machine.
 - **Not started.** It needs the dispatcher's confirmation that no call is in
-  flight. Until that route exists the canvas can record only Started.
-- **The README.** The amendments listed above go into `v2/README.md` when
-  this LLP is accepted.
+  flight. The signed route for that exists since #412 (`step: 'lookup'`),
+  but the canvas does not send it yet, so it records only Started. Wiring
+  it is a follow-up on the canvas task.
