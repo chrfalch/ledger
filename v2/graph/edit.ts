@@ -40,7 +40,8 @@ function areTasks(db: DatabaseSync, a: TaskId, b: TaskId): boolean {
  * False means "not proven": run validateGraph, which decides and words the error.
  *
  * A new cycle must use an edge that the edit added, so searching from those
- * edges is enough. This says nothing about problems that were there before.
+ * edges is enough. This says nothing about problems that were there before, so
+ * the caller must know that the graph was valid.
  */
 export function provesEditSafe(db: DatabaseSync, edit: GraphEdit): boolean {
   switch (edit.kind) {

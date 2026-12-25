@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import { PlanningGraphError, PlanningStore } from '../core/planning.js';
 import { buildMilestoneGraph, provesEditSafe, validateGraph, type GraphInput } from './index.js';
 
@@ -176,26 +176,91 @@ test('missing and non-task endpoints are not proven', () => {
   db.close();
 });
 
-test('an old cycle elsewhere blocks only edits that would join a cycle', t => {
+function shared(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), 'graph-edit-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const file = join(dir, 'planning.sqlite');
   const store = PlanningStore.create(file);
-  t.after(() => store.close());
+  // Another connection, like a second program or a direct database edit.
+  const other = new DatabaseSync(file);
+  t.after(() => { other.close(); store.close(); rmSync(dir, { recursive: true, force: true }); });
   let n = 0;
   const operation = () => `op-${++n}`;
   for (const id of ['a', 'b', 'c', 'd', 'e', 'f']) store.apply({ action: 'create', operation: operation(), id, kind: 'task', title: id });
-  const db = new DatabaseSync(file);
-  db.exec("INSERT INTO dependencies VALUES ('a','b',1,0), ('b','a',1,0), ('c','d',1,0), ('d','c',1,0)");
-  db.close();
   const link = (taskId: string, dependsOn: string) =>
     store.apply({ action: 'add-dependency', operation: operation(), taskId, dependsOn, revision: 0 });
+  const unlink = (taskId: string, dependsOn: string) =>
+    store.apply({ action: 'remove-dependency', operation: operation(), taskId, dependsOn, revision: 1 });
+  return { store, other, link, unlink, operation };
+}
 
+test('any graph edit is refused until the whole graph is valid, as before', t => {
+  const { other, link, unlink } = shared(t);
   link('e', 'f');
-  // A rejection still lists every problem in the store, the old ones too.
-  assert.throws(() => link('f', 'e'), (error: Error) => error instanceof PlanningGraphError &&
-    /a:ready.*c:ready.*e:ready/.test(error.message));
-  // Two separate cycles can be repaired one edge at a time.
-  store.apply({ action: 'remove-dependency', operation: operation(), taskId: 'a', dependsOn: 'b', revision: 1 });
-  store.apply({ action: 'remove-dependency', operation: operation(), taskId: 'c', dependsOn: 'd', revision: 1 });
+  other.exec("INSERT INTO dependencies VALUES ('a','b',1,0), ('b','a',1,0)");
+  // The edit itself is harmless, but another connection broke the graph.
+  for (let i = 0; i < 2; i++) assert.throws(() => link('c', 'd'), (error: Error) => error instanceof PlanningGraphError && /a:ready/.test(error.message));
+  assert.throws(() => unlink('e', 'f'), PlanningGraphError);
+  unlink('a', 'b');
+  link('c', 'd');
+  assert.throws(() => link('d', 'c'), PlanningGraphError);
+});
+
+test('a check that passed inside a rolled back write is forgotten', t => {
+  const { store, other, link, unlink } = shared(t);
+  other.exec("INSERT INTO dependencies VALUES ('a','b',1,0), ('b','a',1,0)");
+  // The first command repairs the graph and passes. The second one undoes it all.
+  assert.throws(() => store.writeBatch(() => {
+    unlink('a', 'b');
+    throw Error('Undo');
+  }), /Undo/);
+  assert.throws(() => link('c', 'd'), PlanningGraphError);
+});
+
+test('two writers on one file and rollbacks get the same decision and message as the full check', t => {
+  const { store, other, operation } = shared(t);
+  const next = random(42);
+  const ids = ['a', 'b', 'c', 'd', 'e', 'f'];
+  const read = (): Model => ({
+    parents: new Map(ids.map(id => [id, null])),
+    deps: new Map(other.prepare('SELECT * FROM dependencies').all().map(row => [`${row.taskId} ${row.dependsOn}`, { revision: Number(row.revision), active: !row.removed }])),
+  });
+  const seen = { accepted: 0, refused: 0, foreign: 0, batch: 0, preview: 0, brokenBefore: 0 };
+  for (let step = 0; step < 1500; step++) {
+    const model = read(), broken = !!fullCheck(model), roll = next();
+    let a = ids[Math.floor(next() * 6)]!, b = ids[Math.floor(next() * 6)]!;
+    // Repair a broken graph often, so that both states are common.
+    const active = [...model.deps].filter(([, dep]) => dep.active).map(([key]) => key);
+    if (broken && next() < 0.7) [a, b] = active[Math.floor(next() * active.length)]!.split(' ') as [string, string];
+    const dep = model.deps.get(`${a} ${b}`);
+    const flip = { action: dep?.active ? 'remove-dependency' as const : 'add-dependency' as const, taskId: a, dependsOn: b, revision: dep?.revision ?? 0 };
+    if (roll < 0.15) {
+      // No check at all: this can break the graph or repair it.
+      other.prepare('INSERT INTO dependencies VALUES (?,?,?,?) ON CONFLICT DO UPDATE SET revision=excluded.revision, removed=excluded.removed')
+        .run(a, b, flip.revision + 1, Number(!!dep?.active));
+      seen.foreign++;
+      continue;
+    }
+    if (broken) seen.brokenBefore++;
+    const after: Model = { parents: model.parents, deps: new Map(model.deps) };
+    after.deps.set(`${a} ${b}`, { revision: flip.revision + 1, active: !dep?.active });
+    const expected = fullCheck(after);
+    let actual: string | undefined;
+    try {
+      if (roll < 0.4) {
+        seen.batch++;
+        store.writeBatch(() => { store.apply({ ...flip, operation: operation() }); throw Error('Undo'); });
+      } else if (roll < 0.5) {
+        seen.preview++;
+        store.preview(() => store.apply({ ...flip, operation: operation() }));
+      } else store.apply({ ...flip, operation: operation() });
+    } catch (error) { actual = (error as Error).message; }
+    if (roll < 0.5) {
+      assert.equal(actual, expected ?? (roll < 0.4 ? 'Undo' : undefined), `step ${step}`);
+      assert.deepEqual(read(), model);
+      continue;
+    }
+    assert.equal(actual, expected, `step ${step}`);
+    seen[expected ? 'refused' : 'accepted']++;
+  }
+  for (const [name, count] of Object.entries(seen)) assert.ok(count > 100, `${name}: ${JSON.stringify(seen)}`);
 });

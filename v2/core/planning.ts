@@ -382,6 +382,9 @@ const busyTimeout = 'PRAGMA busy_timeout = 500';
 // Synthetic planning fixtures only. No binding to the installed Ledger home.
 export class PlanningStore {
   readonly #db: DatabaseSync;
+  // SQLite's data_version when the full graph check last passed. It changes when
+  // any other connection commits, so then the graph is unknown again.
+  #graphValid?: number;
   // An in-memory plan keeps no files.
   readonly #files?: ImageFiles;
 
@@ -609,13 +612,19 @@ export class PlanningStore {
     // atomicity even if the batch callback catches the error.
     this.#db.exec(nested ? 'SAVEPOINT command' : mode === 'read' ? 'BEGIN' : 'BEGIN IMMEDIATE');
     this.#inTransaction = true;
+    const graphValid = this.#graphValid;
     try {
       const result = execute();
       if (!nested && mode === 'write') this.runIndex().flush(this);
-      if (mode === 'preview') this.#db.exec(nested ? 'ROLLBACK TO command; RELEASE command' : 'ROLLBACK');
+      if (mode === 'preview') {
+        this.#graphValid = graphValid;
+        this.#db.exec(nested ? 'ROLLBACK TO command; RELEASE command' : 'ROLLBACK');
+      }
       else this.#db.exec(nested ? 'RELEASE command' : 'COMMIT');
       return result;
     } catch (error) {
+      // The check may have passed only because of what is now rolled back.
+      this.#graphValid = graphValid;
       try {
         this.#db.exec(nested ? 'ROLLBACK TO command; RELEASE command' : 'ROLLBACK');
       } catch { // SQLite may already have rolled back.
@@ -1165,10 +1174,14 @@ export class PlanningStore {
     return removed ? { ...dependency, removed: true } : dependency;
   }
 
-  // Edits run one at a time, so a valid store stays valid when each edit is
-  // proven safe. The full check loads every task and words the rejection.
+  // The full check loads every task and words the rejection. Skip it only when
+  // the graph was valid before this edit and the edit is proven to keep it so.
+  // The first edit of a connection, and the first after a commit by another
+  // connection, always runs it.
   #validateGraph(edit: GraphEdit) {
-    if (provesEditSafe(this.#db, edit)) return;
+    const version = Number(this.#db.prepare('PRAGMA data_version').get()!.data_version);
+    if (this.#graphValid === version && provesEditSafe(this.#db, edit)) return;
+    this.#graphValid = undefined;
     // Row completion records planning progress. Graph satisfaction needs verified completion.
     const tasks = this.#db.prepare(`
       SELECT i.id, r.parentId FROM items i
@@ -1181,6 +1194,7 @@ export class PlanningStore {
       const issues = [...result.errors.map(error => error.message), ...result.cycles.map(cycle => cycle.summary)];
       throw new PlanningGraphError(`Invalid planning graph. ${issues.join(' ')}`);
     }
+    this.#graphValid = version;
   }
 
   get(id: string): Item | undefined {
