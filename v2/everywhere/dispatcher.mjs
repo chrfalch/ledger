@@ -112,8 +112,9 @@ function writeOnce(path, data) {
   finally { rmSync(temp, { force: true }); }
 }
 
+export const lockLimit = 100;
 function acquire(path) {
-  if (Buffer.byteLength(path) > 100) throw Error('The Ledger directory path is too long for a lock');
+  if (Buffer.byteLength(path) > lockLimit) throw Error('The Ledger directory path is too long for a lock');
   const server = createServer(socket => socket.end());
   return new Promise(done => {
     server.once('error', () => done(null));
@@ -185,6 +186,10 @@ async function post(origin, root, signer, fetcher, command) {
 export function createDispatcher(context, deps = {}) {
   const { root, origin, signer } = context;
   mkdirSync(recordsDir(root), { recursive: true, mode: 0o700 });
+  // A lock socket path over about 100 bytes cannot be made, and every claim
+  // would then fail before its record. Refuse to start instead of claiming.
+  const lockBytes = Buffer.byteLength(files(root, 'act-0000000000000000.999').lock);
+  if (lockBytes > lockLimit) throw Error(`The Ledger directory path is too long for dispatch locks (${lockBytes} bytes, limit ${lockLimit}). Use a shorter Ledger directory.`);
   const adapters = deps.adapters ?? { record: recordingAdapter(join(recordsDir(root), 'recording.jsonl')),
     cli: cliAdapter({ dir: join(recordsDir(root), 'cli') }), t3: t3Adapter({ dir: t3Dir(root) }) };
   const now = deps.now ?? Date.now;
@@ -306,7 +311,12 @@ export function createDispatcher(context, deps = {}) {
   }
 
   function track(promise) {
-    const tracked = promise.catch(() => null).finally(() => calls.delete(tracked));
+    // A claim that fails before its record is kept in the state, so machine
+    // status shows it, rather than being dropped without a word.
+    const tracked = promise.catch(error => {
+      writeJson(statePath(root), { ...readState(root), claimError: clean(error?.message ?? String(error), 200), claimErrorAt: now() });
+      return null;
+    }).finally(() => calls.delete(tracked));
     calls.add(tracked);
     return tracked;
   }

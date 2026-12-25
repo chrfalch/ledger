@@ -58,4 +58,5 @@ export function localRecords(root: string): Promise<LocalRecord[]>;
 export function clean(text: unknown, max?: number): string;
 export function branchName(id: string): string;
 export function gitBranchExists(path: string, branch: string): Promise<boolean>;
+export const lockLimit: number;
 export function createDispatcher(context: { root: string; origin: string; signer: Signer }, deps?: DispatcherDeps): Dispatcher;
