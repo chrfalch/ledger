@@ -32,6 +32,7 @@ import {
   markerFormat,
   markerText,
   must,
+  NETWORK_TIMEOUT_MS,
   notLedgers,
   nulSeparated,
   readStatus,
@@ -457,10 +458,8 @@ function syncClone(sync: Sync, deadline?: number): void {
   // Before the fetch, so the ledgers are committed here even when the remote cannot be reached.
   locked(() => commitChanges(clone, { host, ownHosts: sync.ownHosts, warn, deadline }));
   for (let tries = 1; ; tries++) {
-    // The fetch moves refs of the clone, so it holds the lock, and no other fetch moves them before the commit it found
-    // is read. Only the push, which changes nothing here, runs outside it.
-    const { base, head, count } = locked(() => {
-      const base = fetch(sync, upstream, deadline);
+    // The network runs outside the lock, in the download of the fetch and in the push, so a slow remote holds up no write.
+    const { base, head, count } = withFetched(sync, upstream, deadline, (base) => {
       commitChanges(clone, { host, ownHosts: sync.ownHosts, warn, deadline });
       rebaseOnto(sync, { upstream, incoming: base }, deadline);
       return { base, ...checkedOutgoing(sync, base, branch) };
@@ -472,7 +471,7 @@ function syncClone(sync: Sync, deadline?: number): void {
       withCloneLock(clone, () => moveForward(clone, upstream, head));
       return line(`Pushed ${plural(count, 'commit')} to ${remote.shown}.`);
     }
-    const now = locked(() => fetch(sync, upstream, deadline));
+    const now = withFetched(sync, upstream, deadline, (tip) => tip);
     if (now !== '' && isAncestor(clone, head, now)) return line(`Nothing to push: ${remote.shown} has every ledger commit.`);
     if (now === base || tries === PUSH_TRIES) {
       throw new SyncProblem('push', `git push to ${remote.shown} failed, so the ledger commits stay in ${sync.where}, not pushed.\n${pushed.stderr}`);
@@ -494,7 +493,7 @@ const REFUSED = /^\s*! \[(?:rejected|remote rejected)\]|^ledger pre-push:/m;
 /**
  * The remote of git storage for a commit that must land as made or not at all, as a mailbox record must (LLP 0004 "At
  * most once per start id"), checked once as a sync checks it. Each call ends by `deadline`, its lock waits included.
- * `fetch` fetches the remote's branch under the clone lock and gives its tip, '' when the remote has none. `push` pushes
+ * `fetch` fetches the remote's branch (withFetched) and gives its tip, '' when the remote has none. `push` pushes
  * `commit`, which its caller built on `base`, the tip `fetch` gave: a plain push, which the remote takes only as a
  * fast-forward, with no lock held through it, so writes here go on meanwhile; nothing in the clone changes but its
  * remote-tracking ref.
@@ -506,7 +505,7 @@ export function remoteTip(paths: LedgerPaths, deadline: number): { fetch: () => 
   const sync: Sync = { clone, where: paths.tilde(clone), remote, line: () => {}, host: validHost(paths.home), ownHosts: ownHosts(paths.home) };
   const branch = branchOf(clone, deadline);
   const upstream = `refs/remotes/origin/${branch}`;
-  const fetched = (): string => withCloneLock(clone, () => fetch(sync, upstream, deadline), { waitMs: waitUntil(deadline) });
+  const fetched = (): string => withFetched(sync, upstream, deadline, (tip) => tip);
   const push = (commit: string, base: string): TipPush => {
     checkedOutgoing(sync, base, branch, commit);
     const pushed = remoteGit(clone, ['push', '--quiet', '--no-follow-tags', remote.url, `${commit}:refs/heads/${branch}`], { deadline });
@@ -547,58 +546,136 @@ function moveForward(clone: string, ref: string, commit: string): void {
   if (now === '' || isAncestor(clone, now, commit)) cloneGit(clone, ['update-ref', ref, commit, now]);
 }
 
+/** Commits by branch name. */
+type Tips = ReadonlyMap<string, string>;
+
+const TRACKING = 'refs/remotes/origin/';
+
+/** Refs of one linked worktree, which git keeps in that worktree's folder alone. */
+const DOWNLOADED = 'refs/worktree/heads/';
+
+/** The commit of each ref under `prefix`, by its name without it; a symbolic ref, as origin/HEAD, names no branch of the remote. */
+function tipsUnder(clone: string, prefix: string, deadline?: number, gitDir?: string): Tips {
+  const listed = must(cloneGit(clone, [...(gitDir === undefined ? [] : [`--git-dir=${gitDir}`]), 'for-each-ref', '--format=%(objectname) %(refname) %(symref)', prefix], { deadline }));
+  return new Map(
+    listed.split('\n').flatMap((line) => {
+      const [commit, ref, symbolic] = line.split(' ');
+      return ref === undefined || symbolic !== '' ? [] : [[ref.slice(prefix.length), commit] as const];
+    }),
+  );
+}
+
+const sameTips = (a: Tips, b: Tips): boolean => a.size === b.size && [...a].every(([branch, commit]) => b.get(branch) === commit);
+
+const DOWNLOAD_FOLDER = 'ledger-fetch-';
+
+/** Longer than the network calls of a download may take together, so an older folder was left by a process that was stopped. */
+const DOWNLOAD_STALE_MS = 4 * NETWORK_TIMEOUT_MS;
+
 /**
- * Fetches every branch of the checked URL into refs/remotes/origin/, and gives the commit `upstream` then names, or ''
- * when the remote has no such branch. Every later step uses that commit, never the ref, which a person may move. A
- * branch the remote moved back, as a force-push that removed commits does, fails that fetch; then the branch of
- * `upstream` is fetched alone and moved only forward, and when the remote moved that one back, it stops with the ref
- * left as it was. Call it under the clone lock.
+ * Runs `work` with a new git folder in the clone's .git/worktrees, which shares the clone's objects and config and keeps
+ * refs and lock files of its own, and removes it after. It names no worktree, so git worktree list leaves it out, and it
+ * is locked, so git worktree prune leaves it alone.
  */
-function fetch({ clone, where, remote }: Sync, upstream: string, deadline?: number): string {
-  const unreadable = (ref: string, read: GitRun): SyncProblem =>
-    new SyncProblem(read.timedOut ? 'timeout' : 'git', `git could not read ${ref} in ${where}: ${read.stderr.split('\n')[0] || 'no error text'}`);
-  const tip = (ref: string): string => {
-    // With --quiet, exit 1 with no words is git's only answer for a ref that does not exist. A ref whose commit is
-    // missing gives that answer too once peeled, so the ref is read first, and only then its commit.
-    const named = cloneGit(clone, ['rev-parse', '--verify', '--quiet', ref], { deadline });
-    if (named.status === 1 && named.stderr === '') return '';
-    if (!named.ok) throw unreadable(ref, named);
-    const commit = cloneGit(clone, ['rev-parse', '--verify', '--quiet', `${named.stdout.trim()}^{commit}`], { deadline });
-    if (!commit.ok) throw unreadable(ref, commit.stderr === '' ? { ...commit, stderr: `it names ${named.stdout.trim()}, which is no commit this clone holds` } : commit);
-    return commit.stdout.trim();
-  };
-  // Whatever fetch.showForcedUpdates says: without that check, git moves a branch back with no error.
-  const fetched = remoteGit(clone, ['fetch', '--quiet', '--prune', '--no-tags', '--show-forced-updates', remote.url, 'refs/heads/*:refs/remotes/origin/*'], { deadline });
-  if (fetched.ok) return tip(upstream);
-  const unreachable = (): SyncProblem =>
-    new SyncProblem(
-      fetched.timedOut ? 'timeout' : 'network',
-      `Could not reach ${remote.shown}, so nothing was pulled or pushed; the ledger commits stay in ${where}.\n${fetched.stderr.split('\n')[0] || 'no error text'}`,
-    );
-  if (fetched.timedOut) throw unreachable();
-  // Into FETCH_HEAD only, so no ref moves before the ancestry is checked: by the commits, not by the text of git, which
-  // the locale changes.
-  const name = upstream.replace(/^refs\/remotes\/origin\//, '');
-  const branch = `refs/heads/${name}`;
-  if (!remoteGit(clone, ['fetch', '--quiet', '--no-tags', remote.url, branch], { deadline }).ok) {
-    // Exit 2 is git's own answer that the remote has no such ref, whatever the locale.
-    if (remoteGit(clone, ['ls-remote', '--exit-code', remote.url, branch], { deadline }).status === 2) {
-      throw new SyncProblem(
-        'incoming',
-        [
-          `${remote.shown} has no branch ${name}, which this clone pushes to, and the fetch of its other branches failed, so nothing was pulled or pushed; the ledger commits stay in ${where}.`,
-          `If another branch there lost commits, as after a force-push: run git fetch --force origin in ${where}, then ledger store sync, which pushes ${name} again.`,
-          fetched.stderr.split('\n')[0],
-        ]
-          .filter(Boolean)
-          .join('\n'),
-      );
-    }
-    throw unreachable();
+function withDownloadFolder<T>(clone: string, work: (gitDir: string) => T): T {
+  const worktrees = path.join(clone, '.git', 'worktrees');
+  mkdirSync(worktrees, { recursive: true });
+  for (const name of readdirSync(worktrees).filter((each) => each.startsWith(DOWNLOAD_FOLDER))) {
+    const left = path.join(worktrees, name);
+    const stat = lstatSync(left, { throwIfNoEntry: false });
+    if (stat !== undefined && Date.now() - stat.mtimeMs > DOWNLOAD_STALE_MS) rmSync(left, { recursive: true, force: true });
   }
-  const [known, head] = [tip(upstream), tip('FETCH_HEAD')];
-  if (head === '') throw unreachable();
-  const kept = known === '' || ancestry(clone, known, head, deadline);
+  const gitDir = mkdtempSync(path.join(worktrees, DOWNLOAD_FOLDER));
+  try {
+    writeFileSync(path.join(gitDir, 'locked'), 'ledger downloads into this folder\n');
+    writeFileSync(path.join(gitDir, 'commondir'), '../..\n');
+    // No branch of the clone, which git would then hold as checked out here.
+    writeFileSync(path.join(gitDir, 'HEAD'), 'ref: refs/worktree/none\n');
+    // Where a clone keeps its refs in reftables, git asks for the folder of these.
+    if (isTaken(path.join(clone, '.git', 'reftable'))) for (const name of ['refs', 'reftable']) mkdirSync(path.join(gitDir, name));
+    return work(gitDir);
+  } finally {
+    rmSync(gitDir, { recursive: true, force: true });
+  }
+}
+
+/** What the remote holds: the tip of each of its branches, or with `only`, of the clone's branch alone, as git could not fetch them all. */
+type Download = { tips: Tips; only: boolean };
+
+/**
+ * Downloads every branch of the checked URL into the objects of the clone, and gives their tips. It moves no ref of the
+ * clone and leaves no lock file where checkFinished looks for one, so it needs no clone lock. When git cannot fetch them
+ * all, it fetches the branch of `upstream` alone.
+ */
+function download({ clone, where, remote }: Sync, upstream: string, deadline?: number): Download {
+  return withDownloadFolder(clone, (gitDir) => {
+    const name = upstream.slice(TRACKING.length);
+    // No maintenance, which would take lock files of the clone; the next commit does it, under the clone lock.
+    const fetchInto = (branch: string): GitRun =>
+      remoteGit(
+        clone,
+        [`--git-dir=${gitDir}`, '-c', 'gc.auto=0', '-c', 'maintenance.auto=false', 'fetch', '--quiet', '--no-tags', '--no-write-fetch-head', remote.url, `+refs/heads/${branch}:${DOWNLOADED}${branch}`],
+        { deadline },
+      );
+    const fetched = fetchInto('*');
+    if (!fetched.ok) {
+      const unreachable = (): SyncProblem =>
+        new SyncProblem(
+          fetched.timedOut ? 'timeout' : 'network',
+          `Could not reach ${remote.shown}, so nothing was pulled or pushed; the ledger commits stay in ${where}.\n${fetched.stderr.split('\n')[0] || 'no error text'}`,
+        );
+      if (fetched.timedOut) throw unreachable();
+      if (!fetchInto(name).ok) {
+        // Exit 2 is git's own answer that the remote has no such ref, whatever the locale.
+        if (remoteGit(clone, ['ls-remote', '--exit-code', remote.url, `refs/heads/${name}`], { deadline }).status === 2) throw noBranch({ where, remote }, name, fetched.stderr.split('\n')[0]);
+        throw unreachable();
+      }
+    }
+    return { tips: tipsUnder(clone, DOWNLOADED, deadline, gitDir), only: !fetched.ok };
+  });
+}
+
+/** The remote has no branch `name`, and its other branches could not all be fetched, for `reason`. */
+const noBranch = ({ where, remote }: Pick<Sync, 'where' | 'remote'>, name: string, reason: string): SyncProblem =>
+  new SyncProblem(
+    'incoming',
+    [
+      `${remote.shown} has no branch ${name}, which this clone pushes to, and the fetch of its other branches failed, so nothing was pulled or pushed; the ledger commits stay in ${where}.`,
+      `If another branch there lost commits, as after a force-push: run git fetch --force origin in ${where}, then ledger store sync, which pushes ${name} again.`,
+      reason,
+    ]
+      .filter(Boolean)
+      .join('\n'),
+  );
+
+/**
+ * Moves refs/remotes/origin/ from `known`, what it holds now, to what `download` found, and gives the commit `upstream`
+ * then names, or '' when the remote has no such branch. Every later step uses that commit, never the ref, which a person
+ * may move. A branch moves only forward: when the remote moved another branch back, that ref stays as it was, and when it
+ * moved the branch of `upstream` back, as a force-push that removed commits does, this stops. Call it under the clone lock.
+ */
+function moveTracking({ clone, where, remote }: Sync, upstream: string, { tips, only }: Download, known: Tips, deadline?: number): string {
+  const name = upstream.slice(TRACKING.length);
+  const gone = only ? [] : [...known.keys()].filter((branch) => !tips.has(branch));
+  const changed = [...tips].filter(([branch, commit]) => known.get(branch) !== commit);
+  // By the commits, not by the text of git, which the locale changes.
+  const moves = changed.map(([branch, commit]) => {
+    const from = known.get(branch);
+    return { branch, commit, from, forward: from === undefined || ancestry(clone, from, commit, deadline) };
+  });
+  const forward = moves.filter((move) => move.forward === true);
+  const update = (lines: string[]): GitRun => cloneGit(clone, ['update-ref', '--stdin'], { input: lines.map((line) => `${line}\n`).join(''), deadline });
+  const updateLine = ({ branch, commit, from }: (typeof moves)[number]): string => ['update', `${TRACKING}${branch}`, commit, ...(from === undefined ? [] : [from])].join(' ');
+  // Removed first, as a branch a/b can only follow a branch a that is gone.
+  if (gone.length > 0) must(update(gone.map((branch) => `delete ${TRACKING}${branch} ${known.get(branch)}`)));
+  if (forward.length > 0) {
+    const moved = update(forward.map(updateLine));
+    const own = forward.find(({ branch }) => branch === name);
+    // One branch git cannot store here, as a second spelling of a name on a volume that ignores case, must not keep back the others' one that counts.
+    if (!moved.ok && (moved.timedOut || own === undefined || forward.length === 1)) must(moved);
+    if (!moved.ok && own !== undefined) must(update([updateLine(own)]));
+  }
+  const kept = moves.find(({ branch }) => branch === name)?.forward ?? true;
   if (typeof kept === 'object') {
     throw new SyncProblem(
       kept.timedOut ? 'timeout' : 'git',
@@ -616,8 +693,49 @@ function fetch({ clone, where, remote }: Sync, upstream: string, deadline?: numb
       ].join('\n'),
     );
   }
-  must(cloneGit(clone, ['update-ref', upstream, head, known], { deadline }));
-  return head;
+  const back = moves.filter((move) => move.forward !== true).map(({ branch }) => branch);
+  if (!tips.has(name) && back.length > 0) throw noBranch({ where, remote }, name, `The remote moved back ${shownPaths(back)}.`);
+  return trackedTip({ clone, where }, upstream, deadline);
+}
+
+/** The commit `ref` names, or '' when there is no such ref. */
+function trackedTip({ clone, where }: Pick<Sync, 'clone' | 'where'>, ref: string, deadline?: number): string {
+  const unreadable = (read: GitRun): SyncProblem => new SyncProblem(read.timedOut ? 'timeout' : 'git', `git could not read ${ref} in ${where}: ${read.stderr.split('\n')[0] || 'no error text'}`);
+  // With --quiet, exit 1 with no words is git's only answer for a ref that does not exist. A ref whose commit is
+  // missing gives that answer too once peeled, so the ref is read first, and only then its commit.
+  const named = cloneGit(clone, ['rev-parse', '--verify', '--quiet', ref], { deadline });
+  if (named.status === 1 && named.stderr === '') return '';
+  if (!named.ok) throw unreadable(named);
+  const commit = cloneGit(clone, ['rev-parse', '--verify', '--quiet', `${named.stdout.trim()}^{commit}`], { deadline });
+  if (!commit.ok) throw unreadable(commit.stderr === '' ? { ...commit, stderr: `it names ${named.stdout.trim()}, which is no commit this clone holds` } : commit);
+  return commit.stdout.trim();
+}
+
+/** How often a download is made again because another fetch or push moved the remote-tracking refs during it. */
+const DOWNLOAD_TRIES = 3;
+
+/**
+ * Fetches every branch of the remote into refs/remotes/origin/, and runs `work` with the commit `upstream` then names
+ * (moveTracking), under the same hold of the clone lock, so no other fetch moves the refs in between. The network part
+ * runs before the lock is taken, as writes wait for that lock and a remote may be slow or hang.
+ *
+ * Another process may move those refs meanwhile, and what was downloaded may then be older than they are, which would
+ * look as if the remote had lost commits. So a download counts only while the refs are as they were before it started,
+ * or already as it found the remote; else it is made again. After DOWNLOAD_TRIES the lock is held for the download too.
+ */
+function withFetched<T>(sync: Sync, upstream: string, deadline: number | undefined, work: (incoming: string) => T): T {
+  const { clone } = sync;
+  const locked = <R>(run: () => R): R => withCloneLock(clone, run, { waitMs: waitUntil(deadline) });
+  for (let tries = 1; tries <= DOWNLOAD_TRIES; tries++) {
+    const before = tipsUnder(clone, TRACKING, deadline);
+    const got = download(sync, upstream, deadline);
+    const done = locked(() => {
+      const known = tipsUnder(clone, TRACKING, deadline);
+      return sameTips(known, before) || sameTips(known, got.tips) ? { value: work(moveTracking(sync, upstream, got, known, deadline)) } : undefined;
+    });
+    if (done !== undefined) return done.value;
+  }
+  return locked(() => work(moveTracking(sync, upstream, download(sync, upstream, deadline), tipsUnder(clone, TRACKING, deadline), deadline)));
 }
 
 /**
@@ -1186,19 +1304,21 @@ export function pullForSession(paths: LedgerPaths, deadline: number): void {
     if (cloneProblem(clone, deadline) !== undefined) return;
     number = takeSyncNumber(paths, { waitMs: left() });
     const sync: Sync = { clone, where: paths.tilde(clone), remote: checkedRemote(clone, deadline), line: () => {}, host: validHost(paths.home), ownHosts: ownHosts(paths.home) };
-    withCloneLock(
+    const upstream = withCloneLock(
       clone,
       () => {
         checkFinished(clone, deadline);
         const upstream = `refs/remotes/origin/${branchOf(clone, deadline)}`;
         installHook(clone, sync, deadline);
         installGitignore(clone);
-        const incoming = fetch(sync, upstream, deadline);
-        commitChanges(clone, { deadline, host: sync.host, ownHosts: sync.ownHosts });
-        rebaseOnto(sync, { upstream, incoming }, deadline);
+        return upstream;
       },
       { waitMs: left() },
     );
+    withFetched(sync, upstream, deadline, (incoming) => {
+      commitChanges(clone, { deadline, host: sync.host, ownHosts: sync.ownHosts });
+      rebaseOnto(sync, { upstream, incoming }, deadline);
+    });
   } catch (error) {
     if (number !== undefined && error instanceof SyncProblem && !clearsByItself(error)) recordProblem(paths, error, number, { waitMs: left() });
   }
@@ -1301,11 +1421,13 @@ export function pullLedgers(paths: LedgerPaths, line: Line): boolean {
   const clone = setUpClone(paths);
   const sync: Sync = { clone, where: paths.tilde(clone), remote: checkedRemote(clone), line, host: validHost(paths.home), ownHosts: ownHosts(paths.home) };
   const head = (): string => must(cloneGit(clone, ['rev-parse', 'HEAD'])).trim();
-  const changed = withCloneLock(clone, () => {
+  const upstream = withCloneLock(clone, () => {
     checkFinished(clone);
-    const upstream = `refs/remotes/origin/${branchOf(clone)}`;
+    return `refs/remotes/origin/${branchOf(clone)}`;
+  });
+  const changed = withFetched(sync, upstream, undefined, (incoming) => {
+    checkFinished(clone);
     const before = head();
-    const incoming = fetch(sync, upstream);
     keepingUncommittedMeter(clone, () => rebaseOnto(sync, { upstream, incoming }));
     return head() !== before;
   });

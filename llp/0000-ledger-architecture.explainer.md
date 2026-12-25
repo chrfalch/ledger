@@ -2774,8 +2774,16 @@ the operator approves it.
 
 The git store also keeps a clone lock, `~/.claude/ledger-data.lock`, and the
 last sync problem, `~/.claude/ledger-data.status.json`, outside the clone.
-Every git call that changes the clone holds the clone lock, so no two of them
-run at once. The clearing of a rebase left in the clone holds it too, and needs
+Every git call that changes the files, the index or the refs of the clone holds
+the clone lock, so no two of them run at once. No step that waits for the
+remote holds it, as every write waits for this lock and gives up after five
+seconds. `withFetched` in `tools/ledger/sync.ts` therefore downloads before it
+takes the lock. The download adds objects to the clone and keeps its refs and
+lock files in a folder of its own, `.git/worktrees/ledger-fetch-<random>`. Then
+`moveTracking` moves `refs/remotes/origin/` under the lock, each branch only
+forward. When another process moved those refs during the download, the download
+is made again, as it may be older than they are. After three such downloads the
+fourth holds the lock. The clearing of a rebase left in the clone holds it too, and needs
 no lock of its own. So does the clearing of a git lock file a stopped git left
 (see [Known gaps](#known-gaps)). While the clearing holds the clone lock, no
 ledger git that changes the clone runs, so only a git started outside ledger

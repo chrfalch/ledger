@@ -166,7 +166,7 @@ export class SyncProblem extends Failure {
 /** A sync problem the next sync clears by itself, as only the time or the network ran out; it is not recorded. */
 export const clearsByItself = ({ problem }: SyncProblem): boolean => problem === 'network' || problem === 'timeout';
 
-const NETWORK_TIMEOUT_MS = 120_000;
+export const NETWORK_TIMEOUT_MS = 120_000;
 
 /** `status` is the exit code of git, null when it did not start or was stopped. */
 export type GitRun = { ok: boolean; status: number | null; stdout: string; stderr: string; timedOut: boolean };
@@ -221,8 +221,9 @@ export const nulSeparated = (text: string): string[] => text.split('\0').filter(
 
 /**
  * Runs `work` while this process holds the clone lock, ~/.claude/ledger-data.lock: every write to the clone and every git
- * call that changes it, a fetch too. A sync holds it for every step but the push, which changes nothing in the clone. A
- * process that still runs keeps it, however long it takes.
+ * call that changes its files, index or refs. A sync holds it for every step but those that wait for the remote: the
+ * push, which changes nothing in the clone, and the download of a fetch, which only adds objects. A process that still
+ * runs keeps it, however long it takes.
  */
 export const withCloneLock = <T>(clone: string, work: () => T, { waitMs }: Pick<LockOptions, 'waitMs'> = {}): T => withLock(clone, work, { waitMs, keepWhileRunning: true });
 
