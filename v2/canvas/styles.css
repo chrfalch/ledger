@@ -799,11 +799,13 @@ main { --flow-line: light-dark(#46749d, #85b8e5); }
   border: 3px solid light-dark(#1474db, #60baff);
   border-radius: inherit;
   pointer-events: none;
-  animation: worker-pulse 2.4s ease-in-out infinite;
+  box-shadow: 0 0 9px #3498ff70;
+  /* The pulse ends and the ring stays. An endless one makes the browser draw every frame while an agent runs. */
+  animation: worker-pulse 2.4s ease-in-out 3;
 }
+/* Opacity only, so a pulse repaints nothing. */
 @keyframes worker-pulse {
-  0%, 100% { opacity: .6; }
-  50% { opacity: 1; box-shadow: 0 0 9px #3498ff70; }
+  50% { opacity: .45; }
 }
 @media (prefers-reduced-motion: reduce) {
   .card[data-running]::after { animation: none; }

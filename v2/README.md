@@ -266,7 +266,8 @@ Side-by-side branches show where work can proceed independently. A blue
 outline marks a recent worker claim or progress update. The parent counts
 distinct active runs on direct children and lists other Working and Waiting
 tasks separately. The outline expires after two minutes without a fresh
-signal. A steady outline replaces the pulse when reduced motion is enabled.
+signal. It pulses three times when work starts and then stays steady. With
+reduced motion it is steady from the start.
 
 Archived records have no confirmed outcome. Abandoned records have evidence
 that work stopped. Both are hidden by default. Choose either in Task state
