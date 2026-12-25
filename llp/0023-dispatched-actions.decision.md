@@ -444,19 +444,30 @@ machine that was offline claims nothing old.
 The dispatcher is the Ledger client run by a launchd job with `KeepAlive`
 and `AbandonProcessGroup`. So agents that an adapter starts keep running
 when the dispatcher exits. It asks the host for work every 15 seconds. Each
-request carries a short report of what it offers:
+poll carries a short report of what it offers. Result requests carry none:
 
 - the repositories it serves;
 - for each one, the adapters available there, with their providers, models
   and allowed modes;
 - whether an adapter call is in flight.
 
-It never sends a path.
+It never sends a path. Adapter errors and lookup findings are cleaned of
+paths before they are sent, and a receipt that contains a path is sent as
+`unknown` rather than `delivered`. A result the host has not answered is
+sent again with later polls, after a clock refusal or while the host
+cannot be reached. The dispatcher stops resending it after a 2xx, 400, 403
+or 404 reply.
 
 `machine install --dispatch` installs the dispatcher, after the operator
 approves it for that machine. It creates a dispatch key and prints the
 public key for the canvas host. Its grant entry has `access: "dispatch"`,
 an `expiresAt`, and either one `spaceId` or all spaces, like other grants.
+All spaces is the default, and `--space` narrows the grant to one space.
+The grant lasts 90 days unless `--days` sets another lifetime. The
+installation is a random ID (`mac-` and 12 hex characters), never the
+hostname. The command installs only the dispatcher, not the report job.
+Running it again keeps the key and prints a new grant entry, which is how
+the grant is renewed.
 It also has a new field, `installation`. The same value is added to that
 machine's `machine-report` grant, which is how the host links a dispatcher
 to that machine's reports. A grant without `installation` cannot dispatch.
@@ -465,18 +476,30 @@ for one space limits claims, results and lookups to that space. Deadline
 events still cover every space, as [Deadlines](#deadlines) says. Neither a
 dispatch grant nor a `machine-report` grant for one space passes the
 planning check.
-`machine status` warns 14 days before the dispatch grant expires. Renewing
+`machine status` warns 14 days before the dispatch grant expires, and
+says when it has expired. It uses the `expiresAt` that install saved on
+the machine, since the client cannot read the host's grant file. Renewing
 it means adding a new grant entry, as for other keys.
 
 The canvas host runs its own dispatcher the same way, never inside the
-canvas server. `machine remove` removes it.
+canvas server. `machine remove` stops the dispatcher and deletes its key
+and configuration. It keeps the local attempt records as evidence.
 
 The operator adds a repository with `machine dispatch add owner/name PATH`.
 The path stays on the machine. A claim for a repository the dispatcher does
 not serve fails with that reason.
 
 The worktree branch is `ledger/<action id>.<attempt>`. If it already
-exists, the attempt fails and nothing is overwritten.
+exists, the attempt fails with `branch exists` and nothing is
+overwritten. The dispatcher checks local branches and remote-tracking refs
+and fetches nothing. An adapter may check the remote itself, as
+[LLP 0024](0024-t3-dispatch-adapter.decision.md) does. The repository and
+branch checks run after the local record is written, so a record
+interrupted before them reports `unknown`. A claim whose prompt does not
+match its digest is skipped and gets no result, so the attempt becomes
+`unknown` and nothing is launched. A process that dies after taking the
+lock but before writing its record leaves nothing behind, and that attempt
+also becomes `unknown` with nothing launched.
 
 **Upgrades.** Between polls the dispatcher checks whether the installed
 Ledger client has changed. If it has, it stops claiming. It waits until no
