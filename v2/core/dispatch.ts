@@ -491,6 +491,7 @@ export function buildPrompt(input: { action: string; attempt: number; space: str
     [
       'Instructions:',
       `- Report Working within the first minutes, with ${mark} in the note.`,
+      `  Send reports as \`ledger-v2 --space ${input.space} report '<json>'\`, exactly so: no path before ledger-v2 and nothing chained after it.`,
       '- Follow the Ledger rules.',
       '- When nobody can answer a question, report a needs line and stop.',
     ].join('\n'),

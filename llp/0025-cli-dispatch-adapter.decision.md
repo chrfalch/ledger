@@ -164,9 +164,10 @@ and `dontAsk` refuses it.
 The rule names the command `ledger-v2`, found on the agent's `PATH`. An
 agent that runs the client by another path, such as
 `~/.local/bin/ledger-v2`, which the Ledger skill names, does not match it,
-and its report is refused as before. The prompt or the operator note must
-therefore tell the agent to report with `ledger-v2 --space SPACE report`
-as its own command, as the stage 2 note does.
+and its report is refused as before. So the fixed prompt in
+[LLP 0023](0023-dispatched-actions.decision.md#the-prompt) tells the agent
+to send reports as `ledger-v2 --space SPACE report '<json>'`, exactly so,
+and the agent's `PATH` must find the Ledger client as `ledger-v2`.
 
 ### Correlation and lookup
 

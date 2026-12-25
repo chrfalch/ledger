@@ -295,7 +295,11 @@ Ledger writes the prompt. It holds, in this order:
 1. A fixed header with the action ID, the attempt number and the marker.
 2. The task reference: space ID, item ID and item revision. It is fixed.
 3. Fixed instructions:
-   - report Working within the first minutes, with the marker in the note;
+   - report Working within the first minutes, with the marker in the note,
+     sent as `ledger-v2 --space <space> report '<json>'` with no path before
+     the command and nothing chained after it, since that is the one form an
+     adapter may allow without asking (see
+     [LLP 0025](0025-cli-dispatch-adapter.decision.md));
    - follow the Ledger rules;
    - when nobody can answer a question, report a `needs` line and stop.
 4. An optional note from the operator.
