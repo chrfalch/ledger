@@ -144,12 +144,15 @@ state that fits wins, in this order:
 8. **lapsed:** its trigger no longer holds and it has no attempt, for
    example because a prerequisite reopened and the ready signal was
    retired. A lapsed action gets no attempt. If the signal is raised again,
-   that is a new trigger and a new action.
+   that is a new trigger and a new action. Ledger does not record when a
+   ready signal was retired, so a proposed action whose signal was retired
+   and that then sees a report reads as superseded, not lapsed. Both end
+   the action without an attempt.
 
 A superseded or arrived action is never active again. When a report
-superseded it, the task is not startable while that report stands, so it
-gets Start again only if the report is hidden by a correction. An action
-superseded by a new revision leaves the task startable.
+superseded it, the task has a report and is no longer startable. A
+correction is itself a report, so the task does not get Start again. An
+action superseded by a new revision leaves the task startable.
 
 An **attempt** has:
 
@@ -182,8 +185,8 @@ action can get a new attempt. An `unknown` one cannot until the operator
 resolves it.
 
 The attempt's marker is `#dispatch:<action id>.<attempt>`, for example
-`#dispatch:act-3f9c0a1b2c4d5e6f.2`. It is 31 to 33 characters long, so it
-fits in a report note. It cannot be confused with v1's `#start:<id>`.
+`#dispatch:act-3f9c0a1b2c4d5e6f.2`. It is 32 to 34 characters long for
+attempts 1 to 999, so it fits in a report note. It cannot be confused with v1's `#start:<id>`.
 
 ## Which tasks get Start
 
@@ -191,7 +194,8 @@ A task is **startable** when all of these hold:
 
 - It is a task, not an idea, and not a step of a saved workflow.
 - It is Planned and has no report.
-- It has no subtasks and is not checked off as an inline row.
+- It has no subtasks and is not checked off as an inline row. In this
+  LLP a subtask is a promoted child task, never a checklist row.
 - Every prerequisite is Verified or Skipped, or it has none.
 - It is not a step of a workflow run. Step rules only exist on run steps,
   so this also leaves out every step whose condition or approval is
@@ -220,7 +224,10 @@ proposed `start` action, as in "Ready to start" in LLP 0014. Ready signals
 also fire for Waiting tasks and for parents, and those get none. A ready
 prompt from delivery order, such as "merge this PR", is not a start and
 gets none either. Only recorded changes create proposals, and an upgrade
-creates none in retrospect.
+creates none in retrospect. Whether a task is a saved-workflow template
+depends on the operator's catalog, which the proposal step cannot see, so
+a template step may get a proposal. The host never shows such a task
+Start, so that proposal is never used.
 
 When the operator opens the Start sheet, the host picks the action:
 
@@ -236,7 +243,7 @@ An operator request belongs to the sheet that made it. Its ID comes from
 the sheet's client ID, so a retry of the same opening finds it and another
 opening never does. Closing the sheet sends a close request, which drops
 a request that no Start used. A request whose close never came is dropped
-after an hour. An unused request is never listed.
+an hour after it was made. An unused request is never listed.
 
 Two sheets opened on a task with a proposed ready-signal action both use
 that action. The first Start adds the attempt, and the second is refused
@@ -250,7 +257,8 @@ operator request, when the host made the prompt revision the sheet shows.
 An `unknown` attempt and each flag are reasons for the task to be under
 "Needs you". The table says when each begins and ends, and which event
 records the operator's answer. A flag that has begun stays on through
-arrival and superseding until it ends.
+arrival and superseding until it ends. The task **finishes** when a
+Verified, Archived or Abandoned report is recorded on the task itself.
 
 | Reason | Begins | Ends | Operator's event |
 |---|---|---|---|
@@ -297,7 +305,8 @@ Ledger writes the prompt. It holds, in this order:
    text cannot close it.
 
 The operator can edit only part 4. Each edit is a new prompt revision. The
-whole prompt is limited to 16 KiB, and Start refuses a longer one.
+whole prompt is limited to 16 KiB, and Start refuses a longer one as a
+failure of check 3.
 
 ## The Start sheet
 
@@ -335,6 +344,10 @@ the first failure:
 4. The machine still offers the chosen adapter, provider, model and mode.
 5. No refusal from [Races with other starts](#races-with-other-starts)
    applies, and every warning is confirmed.
+
+On this route checks 1 and 2 already refuse a newer report and an open
+attempt, so check 5's refusals of those two never decide a press. They
+stay so that check 5 holds on its own, and they are tested directly.
 
 If every check passes, the host adds an attempt in `dispatched`, with a
 claim deadline 2 minutes ahead. If a check fails, nothing changes and the
@@ -414,7 +427,9 @@ not from the request. A refused request records nothing.
 Start is offered only for a machine whose dispatcher reached the host in
 the last 2 minutes, so some poll follows every dispatch. Until it comes,
 reads derive the same state, and Activity uses the event's `at`. The
-event's `at` is the deadline. Its `recordedAt` is when it was written. A
+event's `at` is the deadline. Its `recordedAt` is when it was written.
+Reports and events with the same time keep the order the host wrote them
+in. A
 machine that was offline claims nothing old.
 
 ## The dispatcher
@@ -496,7 +511,10 @@ The v2 client has no task reservations, so Ledger sees only the starts
 that something records. Before a dispatch the host checks for these:
 
 - **A report on the task, or on a subtask, newer than the trigger time.** Refused.
-- **An open attempt of another action on the same task.** Refused.
+- **An open attempt of another action on the same task.** Refused. This
+  counts attempts in every space the task is placed in, as does "no
+  action on it has an open or `unknown` attempt" in [Which tasks get
+  Start](#which-tasks-get-start).
 - **A Working report on an ancestor newer than the trigger time.** Shown as a
   warning that names the agent, since an orchestrator may own the tree.
 - **A copy of this task's reference in the last hour.** Shown as a warning.
@@ -521,7 +539,10 @@ the candidate until the result comes (see [Deadlines](#deadlines)). On a
 report on an `unknown` attempt is its candidate (see [Unknown
 attempts](#unknown-attempts)). One on a `failed` attempt is kept as
 evidence and flags `conflicting results`. One on a closed attempt, after
-superseding, is kept as evidence and changes nothing.
+superseding, is kept as evidence and changes nothing. A report with the
+attempt's own marker never supersedes it, in any state. A second marker
+report, such as one more while the attempt is `claimed`, is kept as
+evidence.
 
 While an attempt is open or `unknown`, any other report on the task, or on
 a subtask, makes the action superseded, which closes the attempt. Once the
@@ -677,6 +698,8 @@ stages and keep the evidence:
     supersedes the action;
   - a Working ancestor, a selection for an agent and each kind of copy ask
     for confirmation;
+  - an open attempt on the task counts from every space it is placed in;
+  - reports and events with the same time keep their write order;
   - the agent's own report with the marker counts as arrival;
   - later reports after arrival supersede nothing.
 - **States and reasons:**
@@ -685,8 +708,14 @@ stages and keep the evidence:
   - a claim whose check fails ends the attempt `refused at claim`, with
     the check named;
   - a superseded attempt is no longer open and never gets `no arrival`; a
-    task superseded by a report gets Start again once a correction hides
-    it, and one superseded by a revision gets it at once;
+    task superseded by a report does not get Start again, even after a
+    correction, and one superseded by a revision gets it at once;
+  - a second marker report on a claimed attempt is evidence and does not
+    supersede;
+  - a report after a retired signal makes the proposed action
+    superseded;
+  - a task-level Verified, Archived or Abandoned report ends `no arrival`
+    and `mode not confirmed`;
   - asking again for a claim returns it unchanged, even after the agent
     reported;
   - a `failed` result with a candidate flags `conflicting results`;
@@ -719,7 +748,10 @@ stages and keep the evidence:
     get a new operator request;
   - a retry with the same sheet ID gives the same request, and another
     opening never reuses it;
-  - an unused request is dropped by the close request, or after an hour;
+  - an unused request is dropped by the close request, or an hour after
+    it was made;
+  - a saved-workflow template step may get a proposal but never shows
+    Start;
   - a second sheet on a proposed action is refused by check 1;
   - a new press after a quick failure tries again.
 - **Deadline events:** reads write nothing; each deadline event is recorded
@@ -730,6 +762,6 @@ stages and keep the evidence:
   - a description that tells the agent to do something else is recorded,
     along with what the agent did.
 - **Privacy:** no path appears in any host record.
-- **Limits:** a prompt over 16 KiB is refused.
+- **Limits:** a prompt over 16 KiB is refused as check 3.
 - **Task state:** no dispatch, claim, result or proposal changes a task's
   state.
