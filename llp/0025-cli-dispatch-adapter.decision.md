@@ -1,9 +1,10 @@
 # LLP 0025: The CLI dispatch adapter
 
 **Type:** Decision
-**Status:** Draft. Probes 1 to 5 have run on Claude 2.1.358, and the method
-below follows them. The dispatch and crash checks in the Qualification have
-not run yet.
+**Status:** Accepted. Qualified on Claude 2.1.358: probes 1 to 5, the
+adapter's tests against a fake `claude` for every item below, and one real
+dispatch through the dispatcher on a throwaway repository. See
+[Qualification results](#qualification-results).
 **Date:** 2026-12-25
 **Related:** LLP 0011, LLP 0023
 
@@ -57,41 +58,68 @@ checked by the probes on 2026-12-25:
 
 ### Launch
 
-The adapter creates the worktree with `git worktree add` from the
-attempt's base, on the branch from LLP 0023. It then starts the command
-from `subscriptions suggest`, with:
+The adapter first checks again that it is available (see [Receipt and
+availability](#receipt-and-availability)) and that it offers the chosen
+provider, model and mode. It resolves the attempt's base in the checkout,
+as a local branch or else as `origin/<base>`, and fetches nothing. It
+writes its launch data to the local record before anything starts: the
+session ID, the account's config directory, the worktree path, the account
+label, the log ID and the Claude version. From here on a crash can be
+looked up.
+
+It creates the worktree with `git worktree add -b` on the branch from
+LLP 0023, under `dispatch/cli/worktrees/<action>.<attempt>` in the
+dispatcher's directory. A worktree that already exists for the attempt
+fails the call. It then starts `claude` with:
 
 - `-p`, and the prompt on stdin, written in full and closed before the
   adapter waits;
-- `--session-id`, a UUID made from the action ID and attempt number;
+- `--session-id`, a name-based UUID (version 5) made from the action ID and
+  attempt number, so the lookup can derive it again;
 - `--permission-mode`, the attempt's mode;
 - `--output-format stream-json --verbose`. Without `--verbose` Claude exits
-  with code 1 before it starts a session.
+  with code 1 before it starts a session;
+- `--model`, unless the model is `default`, which leaves the account's own
+  default. The models offered are `default`, `opus`, `sonnet` and `haiku`.
 
-It starts Claude in a new session (`setsid`, or `start_new_session` in a
-spawn call), so that it has its own process group and no controlling
-terminal. This is required, not a precaution: a child left in the
-dispatcher's process group is killed by launchd when the dispatcher's job
-exits (probe 5).
+It starts Claude in a new session, so that it has its own process group and
+no controlling terminal. macOS has no `setsid` command, so the adapter uses
+Node's `detached` spawn option, which calls `setsid(2)` in the child. This
+is required, not a precaution: a child left in the dispatcher's process
+group is killed by launchd when the dispatcher's job exits (probe 5). The
+process ID is added to the launch data once Claude has started.
 
 Its environment comes from the account command, not from whatever process
 called the dispatcher. A Claude started from inside another Claude session
 inherits that session's variables, and the probes saw such children write
-into the parent session's temporary directory.
+into the parent session's temporary directory. So the adapter builds the
+environment: only `HOME`, `USER`, `LOGNAME`, `PATH`, `SHELL`, `LANG`,
+`LC_*`, `TZ`, `SSH_AUTH_SOCK`, `__CF_USER_TEXT_ENCODING`, the `XDG_*_HOME`
+directories, the proxy variables and `NODE_EXTRA_CA_CERTS` pass, and the
+account adds `CLAUDE_CONFIG_DIR` when it is not the default. `TMPDIR`, every
+`CLAUDE*` and `ANTHROPIC_*` variable and every T3 variable are dropped. The
+account comes from `subscriptions suggest claude`, run in process with that
+same built environment, and the adapter accepts only the three commands it
+can print: `claude`, `env -u CLAUDE_CONFIG_DIR claude` and
+`CLAUDE_CONFIG_DIR='<dir>' claude`. Anything else fails the call.
 
-Stdout goes to a log in the dispatcher's own directory, named by an opaque
-log ID. Stderr goes to a separate file, because Claude writes plain-text
+Stdout goes to `dispatch/cli/logs/<log ID>.out`, named by an opaque log ID.
+Stderr goes to a separate `<log ID>.err`, because Claude writes plain-text
 warnings there, such as the workspace trust warning, and launch errors.
+Neither is ever sent.
 
 The adapter reads stdout until the first JSON line, which is the
 `system`/`init` event, then returns:
 
 - **`init` arrives:** the attempt is `delivered`, with the receipt below.
 - **Claude exits first:** the attempt is `failed`, with the exit code and
-  stderr as evidence. A bad flag or a session ID that is in use in that
-  directory ends this way, with exit code 1 and no session.
+  the end of stderr, cleaned of paths, as its message. A bad flag or a
+  session ID that is in use in that directory ends this way, with exit code
+  1 and no session. The adapter then removes the empty worktree and its
+  branch, since no tool ran.
 - **Neither within 30 seconds:** the adapter runs the lookup and returns
-  what it finds, `delivered` or `unknown`.
+  what it finds, `delivered` or `unknown`. A first line that is not the
+  `init` event is handled the same way.
 
 The local record stores the account's config directory and the worktree
 path, and neither ever leaves the machine.
@@ -123,9 +151,12 @@ So the lookup does not build the name. It is read-only:
   `delivered`. Claude writes the file's header records first, and no other
   launch has this ID.
 - **Only matches with another `cwd`, or none:** the attempt is `unknown`,
-  with what was found as evidence. That is not proof that nothing started:
-  the file appears about a second after the process starts, and a process
-  killed before then leaves none (probe 5).
+  with what was found as evidence, and whether the started process is
+  still running when its ID was recorded. That is not proof that nothing
+  started: the file appears about a second after the process starts, and a
+  process killed before then leaves none (probe 5).
+- **No launch data in the record:** the attempt is `unknown`. This is a
+  crash between the record and the call, and nothing was started.
 
 Claude refuses a `--session-id` that already has a file in the same
 project directory, and accepts it in any other directory, where it starts
@@ -142,8 +173,8 @@ whose main checkout was not trusted (probe 4):
 |---|---|---|
 | `dontAsk` | Reading files and read-only commands, such as `ls` or `git status`. Every other tool call is refused unless an allow rule names it, so with no rules it cannot edit files or commit. | Offered, for read-only work. |
 | `acceptEdits` | Also file edits inside the worktree and simple file commands there, such as `touch`. Edits outside the worktree are refused. | The default. |
-| `auto` | A classifier decides each call. It allowed edits inside the worktree and a write outside it. | Needs a separate opt-in for the machine. |
-| `bypassPermissions` | Every tool call runs without a check, including writes outside the worktree. | Needs a separate opt-in for the machine. |
+| `auto` | A classifier decides each call. It allowed edits inside the worktree and a write outside it. | Not offered yet. It needs a separate opt-in for the machine, which does not exist yet. |
+| `bypassPermissions` | Every tool call runs without a check, including writes outside the worktree. | Not offered yet, for the same reason. |
 | `manual`, `plan` | Not offered. One needs a person to answer, and the other does no work. | — |
 
 In every mode a hook that answers `deny` refuses the call, and so does a
@@ -163,17 +194,33 @@ that the machine's allow rules do not name.
 
 The adapter reads the effective mode from `permissionMode` in the `init`
 event. In every probe it matched the requested mode. If the event lacks
-the field, the adapter reports the mode as unconfirmed.
+the field, the receipt's mode is `null`, and the host flags the attempt
+`mode not confirmed`, as it does for a mode that differs.
+
+The adapter lists `acceptEdits` first, because the Start sheet picks the
+first mode as its default. LLP 0023 says the default is an adapter's
+narrowest mode, and `dontAsk` is narrower, so this is the one place where
+the operator's choice on 2026-12-25 overrides it.
 
 ### Receipt and availability
 
 The receipt is the session ID, the effective mode, the account label and
-the log ID.
+the log ID. It never holds a path. The account label is the account's name
+from `subscriptions suggest`, or `claude-` and the start of its
+fingerprint when the name looks like a path.
 
 The adapter is available when all of these hold:
 
 - `subscriptions suggest claude` names a usable account;
-- the installed Claude version is one this LLP's qualification passed for.
+- `claude --version`, run with that account's environment, prints a
+  version this LLP's qualification passed for. The list is in the adapter,
+  as `qualifiedVersions`, and holds only 2.1.358.
+
+When it is not available it offers nothing, so the Start sheet does not
+list it and check 4 refuses it. The dispatcher checks again at most every
+5 minutes, and only on a machine where a served repository uses the
+adapter. Every launch checks again first. The operator chooses it per
+repository with `machine dispatch add owner/name PATH --adapter cli`.
 
 ## Probes
 
@@ -261,3 +308,69 @@ The adapter is offered for a Claude version only after these pass on it:
 - after a crash between the spawn and the `init` event, the lookup and a
   `delivered` or `unknown` that matches what is on disk, with no second
   session.
+
+## Qualification results
+
+Run on 2026-12-25 with Claude 2.1.358, together with the protocol
+qualification already in `v2/everywhere/dispatcher.test.ts` and the host's
+dispatch tests.
+
+**Against a fake `claude`** (`v2/everywhere/cli-adapter.test.ts`). The fake
+is a script on `PATH` that answers `--version`, records how it was started,
+and writes an `init` line and a session file the way 2.1.358 does, or
+exits first, or hangs, as each test asks. It covers:
+
+- the offer: Claude only, `acceptEdits` then `dontAsk`, and nothing before
+  the check, for an unqualified version, without a usable account or
+  without Claude; a launch on an unqualified version starts nothing;
+- one launch in a new worktree on `ledger/<action>.<attempt>` from the
+  base, its own process group, the preset session ID, the flags, the
+  prompt on stdin, the built environment with none of a calling session's
+  variables, stdout and stderr in separate local files, and a call that
+  returns while Claude keeps running;
+- what is not offered (another provider, `auto`, `bypassPermissions`,
+  another model, a missing base) and a second launch for the same key,
+  each refused without starting anything;
+- the mode read back from `init`, and `null` when it is missing;
+- Claude exiting first, and a session ID already in use in the directory,
+  each `failed` with the exit code and stderr, with the empty worktree and
+  branch removed;
+- no `init` within the timeout, with and without a session file, and a
+  first line that is not `init`;
+- the lookup: by glob and `cwd`, a cut directory name it could not build,
+  the same ID in another directory, a symlinked worktree, a file with only
+  header records, no launch data, and that it starts nothing;
+- through the dispatcher and a test host: the offer and check 4, one
+  delivered session with the receipt and no path in any request, a mode
+  that does not read back flagged `mode not confirmed`, and Claude exiting
+  first as `failed`;
+- a dispatcher killed between its record and the call: the restart looks
+  up, reports `unknown` with "no launch data on this machine", and no
+  Claude starts;
+- a dispatcher killed between the spawn and `init`: Claude keeps running
+  and finishes; when its session file is on disk the restart reports
+  `delivered` with the receipt, and when there is none it reports
+  `unknown` with "no session file with this ID" and "the started process
+  is still running". No second Claude starts in either case.
+
+**One real dispatch.** A fixture host, the dispatcher and the adapter as
+shipped, with the real account command (account Main, default config
+directory) and the real `claude` 2.1.358, model `haiku`, mode
+`acceptEdits`, on a throwaway repository under a temporary directory. It
+was started from inside a Claude session, so it also checked the built
+environment. The call returned `delivered` 0.33 s after the claim. The
+`init` event's session ID was the preset one, its `permissionMode` was
+`acceptEdits` and its `cwd` was the new worktree. There was exactly one
+session file with that ID, in the worktree's project directory, and the
+lookup found it. The agent wrote `hello.txt` in the worktree, and its
+Write to a file outside the worktree was refused (one permission denial,
+no file). The run took 3 turns and cost $0.0102. No request to the host
+carried a path. The session file, its file-history and session-env
+entries, the project directories, the worktree and the throwaway
+repository were removed afterwards.
+
+**Not run against the real CLI:** the two crash cases ran against the fake
+only. Probe 5 showed with the real CLI that a detached Claude outlives the
+dispatcher and that one killed in its first second leaves no file, which
+is what the fake reproduces. Stage 3 of the protocol qualification, real
+machines with a real canvas host, has not run.

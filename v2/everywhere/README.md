@@ -1,4 +1,4 @@
-# Ledger Everywhere 0.50.0
+# Ledger Everywhere 0.51.0
 
 Run `ledger-v2 subscriptions` to see which Claude and Codex accounts are
 signed in on this machine, how much is used and when each login ends. It works
@@ -370,12 +370,16 @@ rolling back to a version older than 0.43.0.
 
 A dispatcher lets the canvas start agents here when the operator presses
 Start ([LLP 0023](../../llp/0023-dispatched-actions.decision.md#the-dispatcher)).
-Only the recording adapter exists yet. It writes each call to a local file
-and starts nothing.
+There are two adapters. `record`, the default, writes each call to a local
+file and starts nothing. `cli` ([LLP 0025](../../llp/0025-cli-dispatch-adapter.decision.md))
+starts Claude in the background in a new worktree on the attempt's branch,
+with the account that `subscriptions suggest claude` names. It offers the
+modes `acceptEdits`, the default, and `dontAsk`, and it is offered only for
+a Claude version that passed its qualification (2.1.358).
 
 ```sh
 ledger-v2 machine install --dispatch [--space SPACE] [--days 90]
-ledger-v2 machine dispatch add owner/name /path/to/checkout
+ledger-v2 machine dispatch add owner/name /path/to/checkout [--adapter record|cli]
 ledger-v2 machine dispatch forget owner/name
 ledger-v2 machine status
 ledger-v2 machine remove
@@ -406,14 +410,22 @@ for its adapter call and exits, and launchd starts the new version.
 `remove` stops both jobs and deletes their keys and files, but keeps the
 local attempt records.
 
+With `cli`, the worktree goes under `dispatch/cli/worktrees/` and Claude's
+stdout and stderr under `dispatch/cli/logs/`, named by an opaque log ID. The
+receipt is the session ID, the mode Claude reports in its `init` event, the
+account label and that log ID. If Claude does not answer within 30 seconds,
+or the dispatcher stops before it does, the adapter looks for the session
+file under the account's `projects/` and matches its working directory. It
+never starts Claude a second time for an attempt.
+
 ## Prepare and install
 
 Use Node 22+ on a trusted operator account with Tailscale access to the
 canvas. From this directory, package the release with
 
 ```sh
-COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.50.0.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs subscriptions.mjs machine.mjs agent-rules.mjs guides.mjs dispatcher.mjs record-adapter.mjs skill/SKILL.md README.md PILOT.md
-shasum -a 256 ledger-everywhere-0.50.0.tgz
+COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.51.0.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs subscriptions.mjs machine.mjs agent-rules.mjs guides.mjs dispatcher.mjs record-adapter.mjs cli-adapter.mjs skill/SKILL.md README.md PILOT.md
+shasum -a 256 ledger-everywhere-0.51.0.tgz
 ```
 
 Transfer the archive privately. Compare its SHA-256 with the approved

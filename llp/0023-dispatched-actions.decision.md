@@ -317,7 +317,8 @@ Start opens a sheet that shows, in order:
    reached the host in the last 2 minutes and serves the repository.
 2. **What that machine will use.** The adapter it offers for that
    repository, with that adapter's providers, models and runtime modes.
-   The default mode is the narrowest one. The adapter's LLP says what each
+   The default mode is the narrowest one, unless the adapter's LLP names
+   another (see [Runtime mode](#runtime-mode)). The adapter's LLP says what each
    mode allows, and the sheet shows that text.
 3. **The base** for the worktree. It defaults to the repository's default
    branch.
@@ -624,7 +625,11 @@ its qualification shows it:
 A dispatched agent runs with nobody watching it, and its prompt contains
 text that other people wrote. So the mode is chosen for each dispatch:
 
-- The default is each adapter's narrowest mode.
+- The default is each adapter's narrowest mode, unless the operator
+  chose another default in that adapter's LLP. The CLI adapter defaults to
+  `acceptEdits`, which edits only inside the new worktree, because its
+  narrowest mode, `dontAsk`, cannot edit or commit with the account's
+  rules ([LLP 0025](0025-cli-dispatch-adapter.decision.md)).
 - Wider modes each need a separate opt-in for the machine.
 - The Start sheet shows what the chosen mode allows, in the adapter's own
   words.
