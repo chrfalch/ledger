@@ -63,3 +63,12 @@
 .attempt-thread { display: grid; gap: 4px; }
 .attempt-note, .attempts-note { color: var(--muted); font-size: 12px; }
 .attempt-error { color: var(--red); margin: 0; font-size: 12px; }
+.attempt-not-started { display: grid; gap: 6px; }
+.attempt-findings { margin: 0; padding-left: 18px; font-size: 12px; overflow-wrap: anywhere; }
+.attempt-warning { color: var(--amber); font-size: 12px; }
+.attempt-answer label:not(.attempt-thread) { display: flex; align-items: center; gap: 6px; }
+.attempt-events li > span { min-width: 0; }
+.attempt-events li > button.ago { flex: none; white-space: nowrap; }
+@media (max-width: 680px) {
+  .attempt-answer button:not(.ago), .attempt-answer label { min-height: 44px; }
+}

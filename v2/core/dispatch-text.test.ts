@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { eventSaid, failReason, flagRow, inboxText, needsOrder, refusal, stateRow, type AttemptView } from './dispatch-text.js';
+import { eventSaid, failReason, findingsText, flagRow, inboxText, lookupWait, needsOrder, notStarted, notStartedRefusal, notStartedStep, refusal, stateRow,
+  type AttemptView } from './dispatch-text.js';
 
 // @ref LLP 0026#what-the-operator-sees-of-an-attempt
 const at = Date.parse('2026-12-25T10:00:00Z');
@@ -62,4 +63,32 @@ test('each event and answer has one Activity sentence, and an undone Done has no
     'You | dismissed the second result | plain', 'You | marked the missing report as done | plain', undefined,
   ]);
   assert.equal(eventSaid({ kind: 'no result', at }, a, () => false)!.mark, 'plain');
+});
+
+test('Not started: ask, wait, silence, in flight, and confirm, from the latest lookup', () => {
+  assert.deepEqual(notStartedStep(undefined, at), { step: 'ask' });
+  const asked = { request: 7, at, by: 'operator' };
+  assert.deepEqual(notStartedStep(asked, at + lookupWait - 1), { step: 'waiting', request: 7, since: at });
+  assert.deepEqual(notStartedStep(asked, at + lookupWait), { step: 'silent', request: 7, since: at });
+  assert.deepEqual(notStartedStep({ ...asked, answer: { at: at + 5, inFlight: true, findings: [] } }, at + lookupWait * 9),
+    { step: 'in flight', request: 7, at: at + 5 });
+  const findings = [{ attempt: 1, findings: ['no thread found', 'no session'] }, { attempt: 2, findings: [] }];
+  assert.deepEqual(notStartedStep({ ...asked, answer: { at: at + 5, inFlight: false, findings } }, at),
+    { step: 'confirm', request: 7, at: at + 5, findings });
+  assert.deepEqual(findingsText(findings), ['Attempt 1: no thread found; no session', 'Attempt 2: found nothing']);
+  assert.deepEqual(findingsText([]), ['It found nothing']);
+});
+
+test('Not started: refusals in plain words, and the lookup events in Activity', () => {
+  assert.equal(notStartedRefusal('Stale lookup: a newer request exists', 'mac'), notStarted.stale);
+  assert.equal(notStartedRefusal('An adapter call is still in flight', 'mac'), notStarted.inFlight('mac'));
+  assert.equal(notStartedRefusal('The dispatcher has not confirmed that nothing is in flight', 'mac'), 'mac has not answered yet, so Not started cannot be recorded.');
+  assert.equal(notStartedRefusal('Only an unknown attempt can be answered', 'mac'), 'Only an unknown attempt can be answered.');
+  assert.match(notStarted.warning, /^A lookup that finds nothing is not proof that nothing started\./);
+  const a = { machine: 'mac', adapter: 'cli', mode: 'acceptEdits' };
+  const said = (e: Record<string, unknown>) => { const s = eventSaid({ at, kind: '', ...e }, a, () => true)!; return [s.by, s.text, s.detail]; };
+  assert.deepEqual(said({ kind: 'lookup requested' }), ['You', 'asked mac whether the start is still running', undefined]);
+  assert.deepEqual(said({ kind: 'lookup', inFlight: true, findings: [] }), ['mac', 'answered that the start is still running', undefined]);
+  assert.deepEqual(said({ kind: 'lookup', inFlight: false, findings: [{ attempt: 1, findings: [] }] }),
+    ['mac', 'answered that nothing is still running', 'Attempt 1: found nothing']);
 });
