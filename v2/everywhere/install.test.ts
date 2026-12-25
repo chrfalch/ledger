@@ -94,9 +94,9 @@ test('all-space planning is explicit and rollback restores the prior profile', t
   assert.equal(run(cli, 'doctor').profile, 'selected-planning');
 });
 
-test('0.48.0 ships the complete planning reference offline on read-only installations', t => {
+test('0.49.0 ships the complete planning reference offline on read-only installations', t => {
   const { cli, run, install } = fixture(t);
-  assert.equal(install().version, '0.48.0');
+  assert.equal(install().version, '0.49.0');
   assert.match(run(cli, 'schema', 'subscriptions').usage, /--claude DIR/);
   assert.match(run(cli, 'schema', 'machine').report, /every 30 minutes/);
   assert.equal(run(cli, 'schema', 'stage-v1').example.roots[0].slug, 'root-task');
@@ -190,16 +190,33 @@ test('0.48.0 ships the complete planning reference offline on read-only installa
   assert.throws(() => run(cli, 'report', '--dry-run', '{}'), /Requires all-spaces/);
 });
 
-test('installed guidance matches planning and orchestration on task modelling', t => {
-  const { install, home } = fixture(t);
+test('installed guidance matches orchestration on task modelling', t => {
+  const { install, home, cli } = fixture(t);
   install();
-  const guide = (path: string) => {
-    const text = readFileSync(path, 'utf8');
+  const read = (...args: string[]) => spawnSync(process.execPath, [cli, ...args], { cwd: home, env: { HOME: home }, encoding: 'utf8' }).stdout;
+  const guide = (text: string, path: string) => {
     const section = text.match(/\*\*Model the outcome first[^]*?Preserve existing task IDs when reorganising\./)?.[0];
     assert.ok(section, path);
     return section;
   };
-  const installed = guide(join(home, '.agents/skills/ledger-everywhere/SKILL.md'));
-  for (const role of ['planning', 'orchestrator'])
-    assert.equal(guide(join(import.meta.dirname, '../skills/ledger-v2-' + role, 'SKILL.md')), installed);
+  const path = join(import.meta.dirname, '../skills/ledger-v2-orchestrator/SKILL.md');
+  assert.equal(guide(readFileSync(path, 'utf8'), path), guide(read('schema', 'guide', 'planning'), 'schema guide planning'));
+});
+
+test('skills stay short enough to survive a compaction and name every guide', t => {
+  const { run, cli, install } = fixture(t);
+  install();
+  const topics = Object.keys(run(cli, 'schema', 'guide').topics).sort();
+  assert.deepEqual(Object.keys(run(cli, 'schema').guides).sort(), topics);
+  assert.throws(() => run(cli, 'schema', 'guide', 'constructor'), /Expected schema guide TOPIC\. Topics: /);
+  for (const folder of ['skill', '../skills/ledger-v2-planning', '../skills/ledger-v2-orchestrator']) {
+    const root = join(import.meta.dirname, folder);
+    const text = readFileSync(join(root, 'SKILL.md'), 'utf8');
+    // Claude Code documents that it keeps about 5,000 tokens of each skill.
+    assert.ok(text.length < 15_000, folder + ' is too long. Move details to guides.mjs');
+    for (const [, path] of text.matchAll(/\]\((references\/[^)]+)\)/g)) assert.ok(existsSync(join(root, path)), path);
+    if (folder.endsWith('orchestrator')) continue;
+    assert.deepEqual([...text.matchAll(/^\| .* \| `([a-z-]+)` \|$/gm)].map(match => match[1]).filter(name => topics.includes(name)).sort(), topics);
+    assert.match(text.slice(0, 2_000), /After a compaction, load this skill again/);
+  }
 });

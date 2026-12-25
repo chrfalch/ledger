@@ -1,4 +1,4 @@
-# Ledger Everywhere 0.48.0
+# Ledger Everywhere 0.49.0
 
 Run `ledger-v2 subscriptions` to see which Claude and Codex accounts are
 signed in on this machine, how much is used and when each login ends. It works
@@ -223,7 +223,7 @@ before removing a space and restore removed ancestors first.
 ## Operator preferences (experimental)
 
 Use `ledger-v2 schema prefs` for supported choices and the
-[confirmation protocol](skill/SKILL.md#operator-preferences). All-spaces
+[confirmation protocol](guides.mjs). All-spaces
 planners share an operator-private library through the authenticated host.
 For global commands the configured space supplies the signed transport.
 For repository-specific changes, supply the space and registered repository.
@@ -372,8 +372,8 @@ Use Node 22+ on a trusted operator account with Tailscale access to the
 canvas. From this directory, package the release with
 
 ```sh
-COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.48.0.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs subscriptions.mjs machine.mjs agent-rules.mjs skill/SKILL.md README.md PILOT.md
-shasum -a 256 ledger-everywhere-0.48.0.tgz
+COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.49.0.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs subscriptions.mjs machine.mjs agent-rules.mjs guides.mjs skill/SKILL.md README.md PILOT.md
+shasum -a 256 ledger-everywhere-0.49.0.tgz
 ```
 
 Transfer the archive privately. Compare its SHA-256 with the approved
@@ -391,6 +391,16 @@ The command and both skill links follow a shared current pointer under
 ~/.local/share/ledger-everywhere. The installer refuses conflicting files.
 It leaves earlier local planning skills and Quick Work alone. Check for
 overlapping instructions when qualifying each harness.
+
+## Short skill, detailed guides
+
+A chat keeps the copy of a skill that it loaded first, also after an update.
+A compaction can bring that old copy back, keep only the start of it or drop
+it. The skill is therefore short and points to `ledger-v2 schema guide TOPIC`,
+which works offline and always matches the installed version. The texts are in
+[guides.mjs](guides.mjs). The rule below asks agents to load the skill again
+after a compaction. Put new details in a guide and keep each skill under
+15,000 characters.
 
 ## Keep tasks updated
 
