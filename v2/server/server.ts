@@ -27,6 +27,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { resolve, dirname, join } from 'node:path';
 import { editTaskImage, imageRoute, readTaskImages, receiveImage, serveImage } from './images.js';
 import { RequestError } from './request-error.js';
+import { assetSender, digest, sendJson } from './reply.js';
 import { preference } from '../preferences/store.js';
 import { repeat, markRuns, markTemplates } from '../procedures/repeat.js';
 import { PlanningGraphError, type ActivityQuery, type PlanningStore, type SpaceView } from '../core/planning.js';
@@ -74,12 +75,11 @@ function activityQuery(search?: string) {
 
 // The space revision alone doesn't change when a card is folded or removed.
 function viewTag(view: SpaceView) {
-  return createHash('sha256').update(JSON.stringify(view)).digest('hex');
+  return digest(JSON.stringify(view));
 }
 
 function json(response: ServerResponse, status: number, data: unknown) {
-  response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
-  response.end(JSON.stringify(data));
+  return sendJson(response, status, JSON.stringify(data) ?? '');
 }
 
 async function readCommand(request: IncomingMessage, arrangement: boolean): Promise<FixtureCommand> {
@@ -105,7 +105,7 @@ async function readCommand(request: IncomingMessage, arrangement: boolean): Prom
   }
 }
 
-async function serveStatic(path: string, root: string, response: ServerResponse) {
+async function serveStatic(path: string, root: string, response: ServerResponse, send: ReturnType<typeof assetSender>) {
   const asset = /^\/assets\/([a-zA-Z0-9_-]+\.([a-z0-9]+))$/.exec(path);
   const index = path === '/' || path === '/index.html';
   const type = index ? 'text/html; charset=utf-8' : asset && assetTypes.get(asset[2]);
@@ -122,8 +122,7 @@ async function serveStatic(path: string, root: string, response: ServerResponse)
     }
     throw error;
   }
-  response.writeHead(200, { 'Content-Type': type });
-  response.end(data);
+  return send(response, path, type, data);
 }
 
 // Meter trees can span spaces. Expose totals without descendant or attempt identifiers.
@@ -203,6 +202,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       return indexView(view);
     }));
   }
+  const sendAsset = assetSender();
   // An image can take longer than any fixed limit, so the body deadline is set
   // per request. Uploads replace it with a limit on silence.
   const server = createServer({ requestTimeout: 0, headersTimeout: 5_000 }, (request, response) => {
@@ -379,10 +379,12 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       if (space) {
         const view = canvasView(space[1]);
         if (!view) throw new RequestError(404, 'Unknown space');
-        response.setHeader('X-Ledger-View', viewTag(view));
+        const text = JSON.stringify(view);
+        const tag = digest(text);
+        response.setHeader('X-Ledger-View', tag);
         // Keep transient run data outside the planning tag used for optimistic edits.
-        if (timelines) view.workers = await workerActivity(timelines, view);
-        return json(response, 200, view);
+        const workers = timelines && await workerActivity(timelines, view);
+        return workers ? json(response, 200, { ...view, workers }) : sendJson(response, 200, text, tag);
       }
       const activity = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/activity(?:\?(.*))?$/.exec(path);
       if (activity) {
@@ -480,7 +482,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
         return json(response, 200, entries.map(({ revision, kind, title }) =>
           ({ revision, kind, title, ...(typing.has(revision) && { typing: typing.get(revision) }) })));
       }
-      return serveStatic(path, staticRoot, response);
+      return serveStatic(path, staticRoot, response, sendAsset);
     }
     if (request.method !== 'POST' || (path !== '/api/removed-spaces' && path !== '/api/changes/seen' && path !== '/api/inbox' && path !== '/api/commands' && path !== '/api/arrange' && path !== '/api/work-inbox/read' && path !== '/api/pr-inbox/read' && !canvas && !preferences && !proposals && !prLinks && !order && !npmLinks && !refresh && !hostEdit && !workflowRoute && !operatorRoute && !images && !(start && start[3] !== 'actions') && !dispatcher)) throw new RequestError(404, 'Not found');
     const upload = images && !images.id;

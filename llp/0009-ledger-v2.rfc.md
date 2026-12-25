@@ -470,6 +470,25 @@ catch mistakes. Run with hooks disabled to prove that Ledger itself
 rejects invalid transitions. Avoid a second scheduler, a new chat
 surface or a T3-specific task schema.
 
+## What an open canvas downloads
+
+An open canvas asks for its space every 2 seconds, often from a phone. Send
+only what changed.
+
+- Every successful JSON `GET` carries an `ETag` over its exact bytes,
+  including worker activity. A poll sends it back in `If-None-Match`. The same
+  bytes give an empty `304`, also after a server restart.
+- `X-Ledger-View` still covers only the plan and guards writes. A `304`
+  carries it too. It is not a cache validator, because it leaves out workers.
+- Plan data stays `no-store`. The page keeps the last complete body in memory
+  and never in the browser cache. An aborted or half-received body is not kept.
+- The server compresses a `GET` of 1 KB or more with Brotli or gzip, only when
+  the client names one in `Accept-Encoding`. zlib runs on its own threads.
+  A client without that header gets plain bytes.
+- Files in `/assets/` with a content hash in their name are cached for a year.
+  They hold no plan data. `index.html` stays `no-store`, so a new build shows
+  at the next load.
+
 ## What counts as success
 
 **Ship v2 when people can complete work more reliably and with less
