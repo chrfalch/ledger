@@ -35,3 +35,8 @@ test('a moved, added or removed card gives a new list in the new order', () => {
   assert.deepEqual(reuse(old, [card('a'), card('b'), card('c')]).map(c => c.id), ['a', 'b', 'c']);
   assert.notEqual(reuse(old, [{ ...card('a'), position: { x: 0, y: 9 } }, card('b')])[0], old[0]);
 });
+
+test('the switch gives every new object back', () => {
+  const old = [card('a')], next = [card('a')];
+  assert.equal(reuse(old, next, false), next);
+});

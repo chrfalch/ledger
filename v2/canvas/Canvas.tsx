@@ -26,7 +26,7 @@ import { LlpLink } from './Llp';
 import { cardLlps, cardRepository, externalId, externalNodes, flowLayout, flowSummary, runLabel } from './flow';
 import { installTouchNavigation } from './touch-navigation';
 import { useAttention } from './attention';
-import { useKept, useReused } from './reuse';
+import { reusing, useKept, useReused } from './reuse';
 import { Icon } from './icons';
 
 type Entry = SpaceView['entries'][number];
@@ -255,7 +255,7 @@ const CardBody = memo(function CardBody({ data, id, height, width: cardWidth, ag
       </div>
     </article>
   );
-});
+}, reusing ? undefined : () => false);
 
 const nodeTypes = { card: Card, pull: PullRequest };
 
@@ -617,7 +617,7 @@ export function Canvas({ dockedTask, workers, prNodes, issueNodes, camera, recor
     // Only the names this card shows, so a new title elsewhere leaves it alone.
     const named = [...rows?.map(row => row.childId) ?? [], ...entry.dependencyIds ?? [], ...marked.get(id) ?? []];
     return {
-      id, className: id === related ? 'focus-root' : undefined, type: 'card', data: { ...entry, ...callbacks, busy, titles: new Map(named.flatMap(task => task && titles.has(task) ? [[task, titles.get(task)!]] : [])), lane: vertical.lanes.has(id), stacked: vertical.geometry.get(id)?.stacked, resourceSummary: vertical.summaries.get(id), reason: cardReason(entry, byId), worker: active.get(id), parallel: summaries.get(id), focused: !!focus, group: frame?.count, hiddenChildren: hidden.parents.get(id)?.badge,
+      id, className: id === related ? 'focus-root' : undefined, type: 'card', data: { ...entry, ...callbacks, busy, titles: !reusing ? titles : new Map(named.flatMap(task => task && titles.has(task) ? [[task, titles.get(task)!]] : [])), lane: vertical.lanes.has(id), stacked: vertical.geometry.get(id)?.stacked, resourceSummary: vertical.summaries.get(id), reason: cardReason(entry, byId), worker: active.get(id), parallel: summaries.get(id), focused: !!focus, group: frame?.count, hiddenChildren: hidden.parents.get(id)?.badge,
         rollup: frame ? rolledUp(entry, byId, shown) : undefined,
         autoFolded: autoFold(entry),
         active: entry.runs && new Set(active.keys()),
