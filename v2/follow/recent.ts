@@ -76,8 +76,8 @@ function candidates(s: HistorySources, space: string, task: string, limit: numbe
   const pr = ids('pr');
   if (s.inboxFile && (!journal || journal === 'pr') && (!pr || pr.length)) database(s.inboxFile, false, db => {
     const { links } = s.store.readPrRequirements(space, task);
-    routePulls(db, links);
-    const quiet = quietEvents(db, s.store, links);
+    const { journal } = routePulls(db, links);
+    const quiet = quietEvents(db, s.store, links, journal);
     const sql = `SELECT c.cursor,c.kind,c.body, EXISTS(SELECT 1 FROM github_reads r
         WHERE r.cursor=c.cursor AND r.reader IN ('operator',?)) AS seen
       FROM github_changes c WHERE c.kind IN ('observe','gap','reconnect')

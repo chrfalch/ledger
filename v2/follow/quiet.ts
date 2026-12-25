@@ -38,8 +38,7 @@ type Row = Record<string, SQLOutputValue>;
 // own activity, check reruns without a new result, and events that a report, an
 // observed end or a round decision already covers. All of it is derived, so
 // later events stay unread and a corrected report brings its events back.
-export function quietEvents(db: DatabaseSync, store: PlanningStore, links: PrLink[]): (n: Row) => boolean {
-  const journal = readJournal(db);
+export function quietEvents(db: DatabaseSync, store: PlanningStore, links: PrLink[], journal = readJournal(db)): (n: Row) => boolean {
   const byPull = new Map<string, PrLink[]>();
   for (const link of links) {
     const key = link.pr.repoId + '#' + link.pr.number;

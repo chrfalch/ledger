@@ -258,11 +258,12 @@ independent follows remain intact. Linking makes an active task eligible for the
 ### Reading the journal
 
 `journal.ts` keeps what these rules need from each journal row in the memory of
-the process, one entry per database file. A read parses only the rows that
-arrived since the last one. This works because rows are only appended: never
-update or delete a row of `github_changes`. A replaced, restored or shortened
-file is read again from the start. Links, receipts and handled decisions are not
-kept, so they always apply at once.
+the process, one entry per database file. It uses that memory only while the
+file is exactly the same: same file, size and times, and the same last row.
+After any write, by any process, it parses all rows again. It also does so when
+it cannot be sure: inside a write that is not committed, with a write-ahead log,
+or within 100 ms of a write. So an edited, removed or restored row counts at
+once. Links, receipts and handled decisions are never kept.
 
 ### What stays quiet
 

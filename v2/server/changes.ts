@@ -124,7 +124,7 @@ export function changes({ store, inboxFile, workFile, handledFile }: Sources, ta
   pulls(inboxFile, false, db => {
     const links = [...requirements.values()].flatMap(r => r.links);
     const routes = routeChanges(db, links);
-    const quiet = quietEvents(db, store, links);
+    const quiet = quietEvents(db, store, links, routes.journal);
     const body = db.prepare('SELECT body FROM github_changes WHERE cursor=?');
     for (const n of unseenRows(db, routes)) {
       const { task, cursor } = n;
@@ -215,7 +215,7 @@ export function clearChanges({ store, inboxFile, workFile }: Sources, input: unk
     pulls(inboxFile, true, db => {
       const { links } = store.readPrRequirements(space);
       const routes = routeChanges(db, links);
-      const quiet = quietEvents(db, store, links);
+      const quiet = quietEvents(db, store, links, routes.journal);
       const mark = db.prepare('INSERT OR IGNORE INTO github_reads(reader,cursor) VALUES (?,?)');
       for (const n of unseenRows(db, routes)) {
         const r = limits.get(n.task);

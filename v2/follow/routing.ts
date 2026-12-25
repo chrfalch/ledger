@@ -23,12 +23,13 @@ export function routePulls(db: DatabaseSync, links: PrLink[]) {
   }
   const matching = (record: Key, cursor: number) => linked(key(record), cursor);
   const tasks = (record: Followed, cursor = Infinity) => [...new Set(merged(record.tasks, key(record), cursor))];
-  const { facts } = readJournal(db);
+  const journal = readJournal(db);
+  const { facts } = journal;
   // The tasks of one journal row, without reading its body again.
   const routed = (fact: Fact) => merged(fact.tasks, fact.subject.pull, fact.cursor);
   db.function('ledger_tasks', cursor => {
     const fact = facts.get(Number(cursor));
     return fact ? JSON.stringify(routed(fact)) : '[]';
   });
-  return { tasks, matching, facts, routed };
+  return { tasks, matching, journal, facts, routed };
 }
