@@ -17,7 +17,7 @@ export const machineSchema = {
   install: 'machine install. Operator approval required. Creates a report-only key and a background job here, and prints the public key for the canvas host. Reports are refused until the host allows that key.',
   remove: 'machine remove. Stops the report job and the dispatcher, and deletes their files, keys, saved readings and repository list. Local attempt records stay.',
   dispatch: 'machine install --dispatch [--space SPACE] [--days N]. Operator approval required for each machine. Creates a dispatch key and a launchd job that polls the canvas host every 15 seconds, and prints the grant entry for the host. Run it again to renew: it prints a new entry with a new expiresAt.',
-  'dispatch add': 'machine dispatch add owner/name PATH. Serves a repository from the checkout at PATH. The path stays on this machine. Only the recording adapter exists yet: it records each call and starts nothing.',
+  'dispatch add': 'machine dispatch add owner/name PATH [--adapter record|cli]. Serves a repository from the checkout at PATH. The path stays on this machine. The default, record, records each call and starts nothing. cli starts Claude in the background in a new worktree, with the account subscriptions suggest names, and is offered only for a Claude version that passed LLP 0025 qualification.',
   'dispatch forget': 'machine dispatch forget owner/name. Stops serving a repository.',
   'dispatch run': 'machine dispatch run. What the launchd job runs. Never run it by hand.',
   sends: 'Ledger version, number of T3 runs, and per login the provider, label, T3 instance names, plan, account fingerprint, limits, reset times and when they were read.',

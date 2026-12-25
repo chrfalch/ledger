@@ -10,6 +10,8 @@ export type Adapter = {
   describe(): ProviderOffer[];
   launch(call: LaunchCall): Promise<{ receipt: Receipt } | { findings: string[] }>;
   lookup(input: { key: string; data: unknown }): Promise<{ found: boolean; receipt?: Receipt; findings: string[] }>;
+  /** Checks again what the adapter can offer on this machine; describe() reads the result. */
+  refresh?(): Promise<unknown>;
 };
 export type DispatcherDeps = {
   adapters?: Record<string, Adapter>;
@@ -40,6 +42,7 @@ export const dispatchLabel: string;
 export const dispatchKeyName: string;
 export const grantWarning: number;
 export const defaultAdapters: string[];
+export const adapterNames: string[];
 export function recordsDir(root: string): string;
 export function readConfig(root: string): Config;
 export function saveConfig(root: string, data: Config): void;

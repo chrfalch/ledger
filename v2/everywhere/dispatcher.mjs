@@ -8,6 +8,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createConnection, createServer } from 'node:net';
 import { isAbsolute, join } from 'node:path';
+import { cliAdapter } from './cli-adapter.mjs';
 import { recordingAdapter } from './record-adapter.mjs';
 
 export const pollEvery = 15_000;
@@ -50,13 +51,15 @@ export function installation(root) {
 }
 
 export const defaultAdapters = ['record'];
+// The adapters a repository can be served with. `cli` is LLP 0025's.
+export const adapterNames = ['record', 'cli'];
 
 // `machine dispatch add owner/name PATH`. The path stays on this machine.
 export function addRepository(root, repository, path, adapters = defaultAdapters) {
   if (!repositoryPattern.test(repository ?? '')) throw Error('Expected owner/name');
   if (!isAbsolute(path ?? '') || !statSync(path, { throwIfNoEntry: false })?.isDirectory() || !existsSync(join(path, '.git')))
     throw Error('Expected the absolute path of a checkout');
-  if (!adapters.length || adapters.some(name => !defaultAdapters.includes(name))) throw Error('Expected adapter ' + defaultAdapters.join(' or '));
+  if (!adapters.length || adapters.some(name => !adapterNames.includes(name))) throw Error('Expected adapter ' + adapterNames.join(' or '));
   const config = readConfig(root);
   saveConfig(root, { ...config, repositories: { ...config.repositories, [repository.toLowerCase()]: { path, adapters } } });
   return { repository: repository.toLowerCase(), adapters };
@@ -179,7 +182,8 @@ async function post(origin, root, signer, fetcher, command) {
 export function createDispatcher(context, deps = {}) {
   const { root, origin, signer } = context;
   mkdirSync(recordsDir(root), { recursive: true, mode: 0o700 });
-  const adapters = deps.adapters ?? { record: recordingAdapter(join(recordsDir(root), 'recording.jsonl')) };
+  const adapters = deps.adapters ?? { record: recordingAdapter(join(recordsDir(root), 'recording.jsonl')),
+    cli: cliAdapter({ dir: join(recordsDir(root), 'cli') }) };
   const now = deps.now ?? Date.now;
   const hooks = deps.hooks ?? {};
   const branchExists = deps.branchExists ?? gitBranchExists;
@@ -311,6 +315,10 @@ export function createDispatcher(context, deps = {}) {
     for (const r of await localRecords(root)) if (r.state === 'done' && !r.sent) await sendResult(r.id);
     const answers = [];
     for (const request of lookups) answers.push(await answer(request));
+    // An adapter whose offer depends on the machine checks it again, only if a
+    // served repository uses it. @ref LLP 0025#receipt-and-availability
+    const used = new Set(Object.values(config().repositories ?? {}).flatMap(entry => entry.adapters ?? []));
+    for (const name of used) await adapters[name]?.refresh?.().catch(() => null);
     const reply = await send({ verb: 'poll', offer: offer(config(), adapters, await inFlight()), ...(answers.length && { lookups: answers }) });
     const saved = readState(root);
     if (reply.status !== 200) {

@@ -1,0 +1,26 @@
+import type { Adapter, ModeOffer, Receipt } from './dispatcher.mjs';
+export type CliAccount = { label: string; directory: string; config: string };
+export type LaunchData = { session: string; config: string; worktree: string; account: string; log: string; version: string; mode: string;
+  pid?: number; spawnedAt?: number };
+export type CliState = { available: boolean; reason?: string; version?: string; account?: CliAccount; checkedAt: number };
+export const qualifiedVersions: string[];
+export const initTimeout: number;
+export const cliModes: ModeOffer[];
+export const cliModels: string[];
+export function sessionId(key: string): string;
+export function baseEnv(env: Record<string, string | undefined>): Record<string, string>;
+export function childEnv(env: Record<string, string | undefined>, account: Pick<CliAccount, 'directory'>): Record<string, string>;
+export function accountFrom(view: unknown, home: string): CliAccount;
+export function parseVersion(text: string): string | null;
+export function findSession(data: unknown): { found: boolean; receipt?: Receipt; findings: string[] };
+export function cliAdapter(options: {
+  dir: string;
+  env?: Record<string, string | undefined>;
+  home?: string;
+  claude?: string;
+  qualified?: string[];
+  timeout?: number;
+  now?: () => number;
+  account?: (env: Record<string, string>) => Promise<unknown>;
+  hooks?: { afterSpawn?: (key: string) => unknown };
+}): Adapter & { refresh(force?: boolean): Promise<CliState>; status(): { available: boolean; reason?: string; version: string | null } };
