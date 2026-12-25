@@ -21,41 +21,34 @@ export function encodingFor(header: string | string[] | undefined): Encoding | u
 }
 
 // Both run on zlib's own threads, so other requests continue meanwhile.
-const compress = (body: Buffer, encoding: Encoding, quality: number): Promise<Buffer> => encoding === 'gzip' ? zip(body)
-  : brotli(body, { params: { [constants.BROTLI_PARAM_QUALITY]: quality, [constants.BROTLI_PARAM_SIZE_HINT]: body.length } });
+const compress = (body: Buffer, encoding: Encoding): Promise<Buffer> => encoding === 'gzip' ? zip(body)
+  : brotli(body, { params: { [constants.BROTLI_PARAM_QUALITY]: 5, [constants.BROTLI_PARAM_SIZE_HINT]: body.length } });
 
 function matches(request: IncomingMessage, tag: string) {
   return !!request.headers['if-none-match']?.split(',').some(value => value.trim().replace(/^W\//, '') === tag);
 }
 
 /**
- * JSON for one request. A successful GET names its exact bytes, so a poll that
- * already holds them gets an empty 304. Only GETs are compressed.
+ * JSON for one polled address. It names its exact bytes, so a poll that already
+ * holds them gets an empty 304. A request without If-None-Match always gets the
+ * full body. Plan text is never compressed, so its size cannot leak its content.
  * @ref LLP 0009#what-an-open-canvas-downloads [implements]
  */
-export function sendJson(response: ServerResponse, status: number, text: string, hash?: string): void | Promise<void> {
-  const { req: request } = response;
-  const body = Buffer.from(text);
-  const headers = { 'Content-Type': 'application/json; charset=utf-8' };
-  const send = (data: Buffer, encoding?: Encoding) => {
-    if (response.destroyed) return;
-    response.writeHead(status, { ...headers, 'Content-Length': data.length, ...(encoding && { 'Content-Encoding': encoding }) });
-    response.end(data);
-  };
-  if (request.method !== 'GET' || status !== 200) return send(body);
-  // Weak, because the compressed and the plain body share it.
-  const tag = '"' + (hash ?? digest(body)) + '"';
-  response.setHeader('ETag', 'W/' + tag);
-  response.setHeader('Vary', 'Accept-Encoding');
-  if (matches(request, tag)) {
+export function sendPolled(response: ServerResponse, text: string, hash = digest(text)) {
+  const tag = '"' + hash + '"';
+  response.setHeader('ETag', tag);
+  if (matches(response.req, tag)) {
     response.writeHead(304).end();
     return;
   }
-  const encoding = body.length >= threshold ? encodingFor(request.headers['accept-encoding']) : undefined;
-  return encoding ? compress(body, encoding, 4).then(data => send(data, encoding)) : send(body);
+  response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+  response.end(text);
 }
 
-/** Compresses each built file once per encoding and keeps the result while the file stays the same. */
+/**
+ * Built files hold no plan data, so they may be compressed. Compresses each one
+ * once per encoding and keeps the result while the file stays the same.
+ */
 export function assetSender() {
   const kept = new Map<string, { raw: Buffer; packed: Partial<Record<Encoding, Promise<Buffer>>> }>();
   return async (response: ServerResponse, path: string, type: string, raw: Buffer) => {
@@ -67,7 +60,7 @@ export function assetSender() {
     if (encoding) {
       let entry = kept.get(path);
       if (!entry?.raw.equals(raw)) kept.set(path, entry = { raw, packed: {} });
-      data = await (entry.packed[encoding] ??= compress(raw, encoding, 5));
+      data = await (entry.packed[encoding] ??= compress(raw, encoding));
       if (response.destroyed) return;
     }
     if (hashed) response.setHeader('Cache-Control', 'private, max-age=31536000, immutable');

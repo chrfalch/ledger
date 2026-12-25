@@ -27,7 +27,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { resolve, dirname, join } from 'node:path';
 import { editTaskImage, imageRoute, readTaskImages, receiveImage, serveImage } from './images.js';
 import { RequestError } from './request-error.js';
-import { assetSender, digest, sendJson } from './reply.js';
+import { assetSender, digest, sendPolled } from './reply.js';
 import { preference } from '../preferences/store.js';
 import { repeat, markRuns, markTemplates } from '../procedures/repeat.js';
 import { PlanningGraphError, type ActivityQuery, type PlanningStore, type SpaceView } from '../core/planning.js';
@@ -79,7 +79,8 @@ function viewTag(view: SpaceView) {
 }
 
 function json(response: ServerResponse, status: number, data: unknown) {
-  return sendJson(response, status, JSON.stringify(data) ?? '');
+  response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+  response.end(JSON.stringify(data));
 }
 
 async function readCommand(request: IncomingMessage, arrangement: boolean): Promise<FixtureCommand> {
@@ -299,7 +300,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       if (log) {
         const result = diagnostics({ store, inboxFile, workFile }, log[1]);
         if (!result) throw new RequestError(404, 'Unknown space');
-        return json(response, 200, { ...result, observer: observerHealth(inboxFile) });
+        return sendPolled(response, JSON.stringify({ ...result, observer: observerHealth(inboxFile) }));
       }
       const updates = /^\/api\/spaces\/([A-Za-z0-9_-]{1,128})\/items\/([A-Za-z0-9_-]{1,128})\/updates\/(work|pr|questions|conversations|tree)(?:\?before=([1-9][0-9]*))?$/.exec(path);
       if (updates) {
@@ -330,7 +331,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
           if (!getsStart.has(row.space)) getsStart.set(row.space, store.tasksGettingStart(row.space, startPrepare));
           if (getsStart.get(row.space)!.has(row.task)) row.start = true;
         }
-        return json(response, 200, feed);
+        return sendPolled(response, JSON.stringify(feed));
       }
       // Only the verified operator or the local fixture reads across spaces.
       const feed = /^\/api\/activity(?:\/([A-Za-z0-9_-]{1,128}))?(?:\?before=([1-9][0-9]*))?$/.exec(path);
@@ -338,12 +339,12 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
         if (request.headersDistinct['x-ledger-key'] || request.headersDistinct['x-ledger-signature'])
           throw new RequestError(403, 'Operator view only');
         if (path === '/api/search') return json(response, 200, searchIndex());
-        if (!feed) return json(response, 200, { ...allDiagnostics({ store, inboxFile, workFile }), observer: observerHealth(inboxFile) });
+        if (!feed) return sendPolled(response, JSON.stringify({ ...allDiagnostics({ store, inboxFile, workFile }), observer: observerHealth(inboxFile) }));
         const before = feed[2] ? Number(feed[2]) : undefined;
         if (feed[2] && !Number.isSafeInteger(before)) throw new RequestError(400, 'Invalid activity cursor');
         const page = activityFeed({ store, inboxFile, workFile, dispatchers }, feed[1], before);
         if (!page) throw new RequestError(404, 'Unknown space');
-        return json(response, 200, page);
+        return sendPolled(response, JSON.stringify(page));
       }
       const notices = /^\/api\/work-inbox(?:\?after=(0|[1-9][0-9]*))?$/.exec(path);
       if (notices) {
@@ -367,13 +368,13 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       if (path === '/api/machines') return json(response, 200, { ...machinesView(grantFile, Date.now()), dispatchers: dispatchers() });
       if (path === '/api/fleet') {
         const fleet = await readFleet(fleetFile).catch(() => { throw new RequestError(503, 'Machine feed unavailable'); });
-        return json(response, 200, fleet);
+        return sendPolled(response, JSON.stringify(fleet));
       }
       if (path === '/api/removed-spaces') return json(response, 200, store.removedSpaces());
       if (path === '/api/spaces') {
         // Only the live board is served to a login from a directory that was named.
         if (!serve || serve.trial) response.setHeader('X-Ledger-Trial', '1');
-        return json(response, 200, store.listSpaces());
+        return sendPolled(response, JSON.stringify(store.listSpaces()));
       }
       const space = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})$/.exec(path);
       if (space) {
@@ -384,7 +385,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
         response.setHeader('X-Ledger-View', tag);
         // Keep transient run data outside the planning tag used for optimistic edits.
         const workers = timelines && await workerActivity(timelines, view);
-        return workers ? json(response, 200, { ...view, workers }) : sendJson(response, 200, text, tag);
+        return workers ? sendPolled(response, JSON.stringify({ ...view, workers })) : sendPolled(response, text, tag);
       }
       const activity = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/activity(?:\?(.*))?$/.exec(path);
       if (activity) {

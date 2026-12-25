@@ -5,7 +5,7 @@ import { request, type IncomingMessage } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { brotliDecompressSync, gunzipSync } from 'node:zlib';
+import { brotliDecompressSync } from 'node:zlib';
 import { PlanningStore } from '../core/planning.js';
 import { encodingFor } from './reply.js';
 import { startFixtureServer } from './server.js';
@@ -80,6 +80,7 @@ test('a change of only the workers is sent, although the plan tag stays', async 
     { sequence: 1, at, source: 'worker', action: 'claim', state: 'claimed' }] }));
   const next = await get(view, { 'If-None-Match': first.headers.etag! });
   assert.equal(next.status, 200);
+  assert.equal(next.headers.etag, '"' + sha(next.body) + '"');
   assert.equal(JSON.parse(next.body.toString()).workers?.length, 1, next.body.toString().slice(-200));
   assert.notEqual(next.headers.etag, first.headers.etag);
   assert.equal(next.headers['x-ledger-view'], first.headers['x-ledger-view']);
@@ -87,25 +88,36 @@ test('a change of only the workers is sent, although the plan tag stays', async 
   assert.equal((await get(view, { 'If-None-Match': next.headers.etag! })).status, 200);
 });
 
-test('compresses only for a client that asks, with the same bytes and tag inside', async t => {
-  const { get, store } = await setup(t);
+test('plan text is never compressed, whatever the client accepts', async t => {
+  const { get } = await setup(t);
   const plain = await get(view);
-  assert.equal(plain.headers['content-encoding'], undefined);
-  assert.equal(plain.headers.vary, 'Accept-Encoding');
-  assert.deepEqual(JSON.parse(plain.body.toString()), JSON.parse(JSON.stringify(store.view('one'))));
-  for (const [accept, encoding, open] of [['gzip, deflate', 'gzip', gunzipSync], ['gzip, deflate, br, zstd', 'br', brotliDecompressSync]] as const) {
-    const packed = await get(view, { 'Accept-Encoding': accept });
-    assert.equal(packed.headers['content-encoding'], encoding);
-    assert.equal(packed.headers.vary, 'Accept-Encoding');
-    assert.equal(Number(packed.headers['content-length']), packed.body.length);
-    assert.ok(packed.body.length * 3 < plain.body.length);
-    assert.deepEqual(open(packed.body), plain.body);
-    assert.equal(packed.headers.etag, plain.headers.etag);
-    assert.equal((await get(view, { 'Accept-Encoding': accept, 'If-None-Match': packed.headers.etag! })).status, 304);
+  assert.ok(plain.body.length > 1024);
+  for (const path of [view, '/api/spaces', '/api/search', '/api/activity', '/api/inbox', '/api/changes', '/api/diagnostics', '/api/spaces/one/items/t1/history']) {
+    const packed = await get(path, { 'Accept-Encoding': 'gzip, deflate, br, zstd' });
+    assert.equal(packed.status, 200, path);
+    assert.equal(packed.headers['content-encoding'], undefined, path);
+    JSON.parse(packed.body.toString());
   }
-  assert.equal((await get(view, { 'Accept-Encoding': 'identity' })).headers['content-encoding'], undefined);
-  assert.equal((await get('/api/spaces', { 'Accept-Encoding': 'gzip' })).headers['content-encoding'], undefined, 'small body');
-  assert.deepEqual(['br;q=0, gzip', 'gzip;q=0', 'GZIP;q=0.5', '*', undefined].map(encodingFor), ['gzip', undefined, 'gzip', undefined, undefined]);
+  assert.deepEqual((await get(view, { 'Accept-Encoding': 'br' })).body, plain.body);
+});
+
+test('only polled addresses carry a tag, it names the exact bytes, and leaving out If-None-Match gives the full body', async t => {
+  const { get } = await setup(t);
+  for (const path of [view, '/api/spaces', '/api/inbox', '/api/activity', '/api/activity/one', '/api/diagnostics', '/api/spaces/one/diagnostics']) {
+    const first = await get(path);
+    assert.equal(first.headers.etag, '"' + sha(first.body) + '"', path);
+    assert.equal((await get(path)).status, 200, path);
+    assert.equal((await get(path, { 'If-None-Match': '"other"' })).status, 200, path);
+    assert.equal((await get(path, { 'If-None-Match': 'W/' + first.headers.etag })).status, 304, path);
+  }
+  for (const path of ['/api/search', '/api/machines', '/api/changes', '/api/removed-spaces', '/api/spaces/one/activity', '/api/spaces/one/items/t1/history']) {
+    const answer = await get(path, { 'If-None-Match': '*' });
+    assert.deepEqual([answer.status, answer.headers.etag], [200, undefined], path);
+  }
+});
+
+test('reads the encodings that a client names', () => {
+  assert.deepEqual(['br;q=0, gzip', 'gzip;q=0', 'GZIP;q=0.5', '*', undefined, 'gzip, br'].map(encodingFor), ['gzip', undefined, 'gzip', undefined, undefined, 'br']);
 });
 
 test('errors, HEAD and Range behave as before', async t => {
