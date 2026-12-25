@@ -1,12 +1,14 @@
 import type { DispatcherDeps } from './dispatcher.mjs';
 import type { Inventory } from './subscriptions.mjs';
+import type { T3Deps } from './t3-adapter.mjs';
 type Limit = { kind: string; model?: string; usedPercent: number | null; resetsAt: string | null };
 export type ReportedProfile = { provider: string; label?: string; t3?: string[]; status: string; reason?: string; account?: string;
   plan?: string; loginExpiresAt?: string; held?: true; checkedAt?: string; limits?: Limit[]; lastKnown?: { checkedAt: string; limits: Limit[] } };
 export type MachineReport = { version: string; runs: number | null; profiles: ReportedProfile[] };
 type Signer = (root: string, name: string) => Promise<{ keyId: string; publicKey: string; signature(body: string): string }>;
 type Context = { origin: string; space: string; root: string; env: NodeJS.ProcessEnv; signer: Signer;
-  home?: string; version?: string; control?: (args: string[]) => Promise<boolean>; now?: () => number; dispatcher?: DispatcherDeps };
+  home?: string; version?: string; control?: (args: string[]) => Promise<boolean>; now?: () => number; dispatcher?: DispatcherDeps;
+  print?: (text: string) => void; t3?: Omit<T3Deps, 'env' | 'home'> & { url?: string; wait?: number } };
 export const machineSchema: Record<string, string>;
 export function describe(profiles: Inventory['profiles']): ReportedProfile[];
 export function countRuns(row: unknown, now: number): number | null;

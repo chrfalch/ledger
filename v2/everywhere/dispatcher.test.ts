@@ -342,7 +342,7 @@ test('machine dispatch add keeps the path on the machine and checks it', async t
   await assert.rejects(machine(['dispatch', 'add', 'owner', w.checkout], context), /owner\/name/);
   await assert.rejects(machine(['dispatch', 'add', 'owner/x', 'relative'], context), /absolute path of a checkout/);
   await assert.rejects(machine(['dispatch', 'add', 'owner/x', w.dir + '/missing'], context), /absolute path of a checkout/);
-  await assert.rejects(machine(['dispatch', 'add', 'owner/x', w.checkout, '--adapter', 't3'], context), /Expected adapter record or cli/);
+  await assert.rejects(machine(['dispatch', 'add', 'owner/x', w.checkout, '--adapter', 'codex'], context), /Expected adapter record or cli or t3/);
   assert.deepEqual(await machine(['dispatch', 'add', 'owner/y', w.checkout, '--adapter', 'cli'], context), { repository: 'owner/y', adapters: ['cli'] });
   assert.deepEqual(await machine(['dispatch', 'forget', 'owner/y'], context), { forgotten: true });
   assert.deepEqual(await machine(['dispatch', 'add', 'Owner/X', w.checkout], context), { repository: 'owner/x', adapters: ['record'] });

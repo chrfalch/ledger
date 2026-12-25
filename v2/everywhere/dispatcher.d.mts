@@ -44,6 +44,7 @@ export const grantWarning: number;
 export const defaultAdapters: string[];
 export const adapterNames: string[];
 export function recordsDir(root: string): string;
+export function t3Dir(root: string): string;
 export function readConfig(root: string): Config;
 export function saveConfig(root: string, data: Config): void;
 export function readState(root: string): Record<string, unknown>;
