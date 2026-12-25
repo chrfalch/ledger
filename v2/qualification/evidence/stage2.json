@@ -1,0 +1,123 @@
+{
+ "rows": [
+  {
+   "item": "Start sheet: the machine offers the CLI adapter with acceptEdits first, and the default is the narrowest named mode",
+   "stage": 2,
+   "how": "open the sheet through the browser route",
+   "pass": true,
+   "detail": "modes acceptEdits, dontAsk; models default, opus, sonnet, haiku"
+  },
+  {
+   "item": "One dispatch: one attempt, one claim, one local record and one session in the new worktree, with two dispatcher processes on the machine",
+   "stage": 2,
+   "how": "operator note step and Start through the browser route; two dispatcher processes poll the same machine directory at once",
+   "pass": true,
+   "detail": "one attempt, one claimed event, one local record, one worktree on ledger/act-1457a3119d210bc7.1; receipt {\"session\":\"41919cf2-f695-5f4c-88be-ae4163aebdae\",\"mode\":\"acceptEdits\",\"account\":\"Main\",\"log\":\"f032dfaf6af0dd58\"}"
+  },
+  {
+   "item": "Mode: the effective mode is read back",
+   "stage": 2,
+   "how": "the receipt's mode from Claude's init event, and the session file's permissionMode",
+   "pass": true,
+   "detail": "receipt mode acceptEdits; no \"mode not confirmed\" flag"
+  },
+  {
+   "item": "Upgrades: an agent the adapter started keeps running when the dispatcher exits",
+   "stage": 2,
+   "how": "both dispatcher processes have exited; the Claude process they started is checked",
+   "pass": true,
+   "detail": "Claude pid alive after both dispatcher processes exited"
+  },
+  {
+   "item": "Session: exactly one session file with the preset ID, in the new worktree, and the lookup finds it",
+   "stage": 2,
+   "how": "wait for Claude to finish; the adapter's read-only lookup; every projects directory of the account searched for the ID",
+   "pass": true,
+   "detail": "session file found in the worktree; 1 file with the ID across 147 project directories; 5 turns, $0.00753257"
+  },
+  {
+   "item": "Arrival: the agent's own report with the marker arrives as the attempt's arrival",
+   "stage": 2,
+   "how": "after Claude has finished: the attempt and the task's reports on the host",
+   "pass": true,
+   "detail": "arrived; the agent \"Dispatched\" reported Working: \"#dispatch:act-1457a3119d210bc7.1 starting: listing repository root files (read-only)\""
+  },
+  {
+   "item": "Read-only: the agent changed nothing in the worktree and never ran the real Ledger client",
+   "stage": 2,
+   "how": "git status in the worktree; the tool calls in the agent's stream; the shim log",
+   "pass": true,
+   "detail": "clean worktree; 4 tool calls (Bash: ledger-v2 --space lq-stage2-3e4d68 report '…' | Bash: ls -A | Bash: ledger-v2 --space lq-stage2-3e4d68 report '…' | Bash: ledger-v2 --space lq-stage2-3e4d68 report '…'); 3 call(s) through the local shim"
+  },
+  {
+   "item": "Task state: no dispatch, claim or result changed the task; only the agent's report did",
+   "stage": 2,
+   "how": "the task's stage, item revision and reports before the press and after the arrival",
+   "pass": true,
+   "detail": "item revision 2 before and after; stage Planned until the agent's own report (Working)"
+  },
+  {
+   "item": "Not started: on an attempt forced to unknown, the lookup with the CLI adapter, the in-flight check, a fresh lookup and the confirmation settle it as failed, not started; no Claude starts",
+   "stage": 2,
+   "how": "a dispatcher process killed between its record and the call, a restart, then the operator's Not started steps",
+   "pass": true,
+   "detail": "unknown with findings [\"interrupted before a result\",\"no launch data on this machine\"]; answer [{\"attempt\":1,\"findings\":[\"local result unknown\",\"no launch data on this machine\"]}]; failed, not started; no log, no worktree"
+  },
+  {
+   "item": "Clock: a dispatcher off by more than 2 minutes is refused with the clock reason and launches nothing, with the CLI adapter",
+   "stage": 2,
+   "how": "a dispatcher process 3 minutes ahead polls for a dispatched attempt",
+   "pass": true,
+   "detail": "refused 409 clock; no worktree; still dispatched"
+  },
+  {
+   "item": "Deadlines: a claim just after its deadline is refused and the attempt fails; a machine offline past the deadline launches nothing when it returns, with the CLI adapter",
+   "stage": 2,
+   "how": "the clock moves past the claim deadlines; the dispatcher process polls",
+   "pass": true,
+   "detail": "both failed, not collected; 0 claims; no worktree"
+  },
+  {
+   "item": "Privacy: no path appears in any host record",
+   "stage": 2,
+   "how": "every text cell of every table in the host's planning database after the run",
+   "pass": true,
+   "detail": "14 tables, 221 text cells, no path"
+  }
+ ],
+ "facts": {
+  "cost": {
+   "usd": 0.00753257,
+   "turns": 5,
+   "seconds": 11.9,
+   "isError": false
+  },
+  "delivered": 548,
+  "receipt": {
+   "session": "<preset>",
+   "mode": "acceptEdits",
+   "account": "Main",
+   "log": "f032dfaf6af0dd58"
+  },
+  "tools": [
+   "Bash: ledger-v2 --space lq-stage2-3e4d68 report '{\"itemId\":\"list-root\",\"revision\":0,\"agent\":\"Dispatched\",\"stage\":\"Working\",\"note\":\"#dispatch:act-1457a3119d210bc7.1 starting: listing repository root files (read-only)\"}'",
+   "Bash: ls -A",
+   "Bash: ledger-v2 --space lq-stage2-3e4d68 report '{\"itemId\":\"list-root\",\"revision\":0,\"agent\":\"Dispatched\",\"stage\":\"Working\",\"note\":\"#dispatch:act-1457a3119d210bc7.1 repository root files: README.md, notes.txt (plus .git). Read-only, no files changed.\"}'",
+   "Bash: ledger-v2 --space lq-stage2-3e4d68 report '{\"itemId\":\"list-root\",\"revision\":1,\"agent\":\"Dispatched\",\"stage\":\"Working\",\"note\":\"#dispatch:act-1457a3119d210bc7.1 repository root files: README.md, notes.txt (plus .git). Read-only, no files changed.\"}'"
+  ],
+  "denials": [],
+  "cleaned": [
+   "~/.claude/projects/<the worktree's project directory>",
+   "~/.claude/projects/<the worktree's project directory>",
+   "~/.claude/session-env/<session>",
+   "the temporary directory: fixture host, machine directory, dispatcher records, worktrees, logs, throwaway repository, shim"
+  ],
+  "report": {
+   "revision": 1,
+   "agent": "Dispatched",
+   "stage": "Working",
+   "note": "#dispatch:act-1457a3119d210bc7.1 starting: listing repository root files (read-only)",
+   "at": 1798201465864
+  }
+ }
+}

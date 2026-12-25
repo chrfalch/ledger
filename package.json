@@ -18,6 +18,7 @@
     "typecheck": "tsc --noEmit && tsc -p web --noEmit",
     "test:v2": "tsx --test \"v2/**/*.test.ts\"",
     "test:v2:fast": "tsx --test --test-skip-pattern='^captures full B1 baseline' \"v2/**/*.test.ts\"",
+    "qualify:dispatch": "tsx v2/qualification/dispatch-stage1.ts",
     "typecheck:v2": "tsc -p v2 --noEmit && tsc -p v2/canvas --noEmit",
     "build:v2": "vite build v2/canvas",
     "graphs:compare": "tsx v2/canvas/compareLayouts.ts",

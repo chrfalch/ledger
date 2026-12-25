@@ -254,7 +254,7 @@ export function createDispatcher(context, deps = {}) {
     await hooks.beforeCall?.(id);
     const { repository, base, provider, model, mode } = record.choice;
     try {
-      const out = await adapter.launch({ key: id, marker: '#dispatch:' + id, prompt, digest: record.digest, repository, path: repo.path,
+      const out = await adapter.launch({ key: id, marker: '#dispatch:' + id, prompt, digest: record.digest, space: record.space, repository, path: repo.path,
         base, branch: record.branch, provider, model, mode, remember: data => writeJson(files(root, id).adapter, data) });
       if (out?.receipt) return { state: 'delivered', receipt: out.receipt };
       return { state: 'unknown', findings: (out?.findings ?? ['the adapter returned no receipt']).map(text => clean(text)).slice(0, 20) };

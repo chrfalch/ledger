@@ -20,8 +20,8 @@ const refreshEvery = 5 * 60_000;
 // acceptEdits first: it is the default the Start sheet picks.
 // @ref LLP 0025#runtime-mode
 export const cliModes = [
-  { mode: 'acceptEdits', allows: 'Edits files and runs simple file commands inside its new worktree only. Edits outside it are refused, and the machine\'s hooks still apply.' },
-  { mode: 'dontAsk', allows: 'Reads files and runs read-only commands. It can change nothing that the machine\'s allow rules do not name.' },
+  { mode: 'acceptEdits', allows: 'Edits files and runs simple file commands inside its new worktree only, and sends its report with ledger-v2. Edits outside the worktree are refused, and the machine\'s hooks still apply.' },
+  { mode: 'dontAsk', allows: 'Reads files, runs read-only commands and sends its report with ledger-v2. It can change nothing else that the machine\'s allow rules do not name.' },
 ];
 // `default` passes no --model, so the account's own default applies.
 export const cliModels = ['default', 'opus', 'sonnet', 'haiku'];
@@ -36,6 +36,20 @@ export function sessionId(key) {
   bytes[8] = (bytes[8] & 0x3f) | 0x80;
   const hex = bytes.toString('hex');
   return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+}
+
+// The one Bash command the agent may run beyond what its mode allows: the
+// Ledger client's report for the task's space, in the form `ledger-v2
+// --space SPACE report ...`. In -p mode nobody can approve a command, so
+// without it the agent's marker report is refused in both modes. Claude
+// matches the rule as a prefix of the whole command, at a word boundary, and
+// refuses a command chained with &&, ;, |, &, $(...), backticks or an
+// environment prefix, so this allows the report and nothing else. The
+// space is an ID, never free text.
+// @ref LLP 0025#launch
+export function reportRule(space) {
+  if (typeof space !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(space)) throw Error('Expected the task\'s space ID');
+  return 'Bash(ledger-v2 --space ' + space + ' report:*)';
 }
 
 // The child's environment is built, never inherited: a Claude started from
@@ -197,6 +211,7 @@ export function cliAdapter({ dir, ...deps }) {
     if (call.provider !== 'claude') throw Error('This adapter offers Claude only');
     if (!cliModes.some(m => m.mode === call.mode)) throw Error('Mode ' + call.mode + ' is not offered by this adapter');
     if (!cliModels.includes(call.model)) throw Error('Model ' + call.model + ' is not offered by this adapter');
+    const rule = reportRule(call.space);
     const ready = await refresh(true);
     if (!ready.available) throw Error(ready.reason);
     const chosen = ready.account;
@@ -213,7 +228,7 @@ export function cliAdapter({ dir, ...deps }) {
     call.remember(data);
     try { await git(call.path, ['worktree', 'add', '--quiet', '-b', call.branch, worktree, commit]); }
     catch (error) { throw Error('git worktree add failed: ' + (error.stderr || error.message).trim()); }
-    const args = ['-p', '--session-id', session, '--permission-mode', call.mode, '--output-format', 'stream-json', '--verbose',
+    const args = ['-p', '--session-id', session, '--permission-mode', call.mode, '--allowedTools', rule, '--output-format', 'stream-json', '--verbose',
       ...(call.model !== 'default' ? ['--model', call.model] : [])];
     const outFd = openSync(out, 'wx', 0o600), errFd = openSync(err, 'wx', 0o600);
     let child;

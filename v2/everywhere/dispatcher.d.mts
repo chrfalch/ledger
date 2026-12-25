@@ -3,7 +3,7 @@ export type ProviderOffer = { provider: string; models: string[]; modes: ModeOff
 export type Offer = { repositories: { repository: string; adapters: { adapter: string; providers: ProviderOffer[] }[] }[]; inFlight: boolean };
 export type Receipt = { thread?: string; session?: string; mode?: string | null; account?: string; log?: string; link?: string };
 // What the dispatcher gives an adapter for its one launch call.
-export type LaunchCall = { key: string; marker: string; prompt: string; digest: string; repository: string; path: string; base: string;
+export type LaunchCall = { key: string; marker: string; prompt: string; digest: string; space: string; repository: string; path: string; base: string;
   branch: string; provider: string; model: string; mode: string; remember(data: unknown): void };
 export type Adapter = {
   name: string;
