@@ -35,7 +35,7 @@ try {
   const result = argv[2] === '--space' && argv[4] === 'on-call-round'
     ? await localPreview(argv) : runLocal(argv, process.env);
   if ('help' in result) console.log(result.help);
-  else console.log(JSON.stringify(result.data, null, 2));
+  else console.log(typeof result.data === 'string' ? result.data : JSON.stringify(result.data, null, 2));
 } catch (error) {
   console.error(JSON.stringify({
     error: error instanceof Error ? error.message : String(error),

@@ -139,6 +139,11 @@ adds one short rule to each agent's global instructions. It uses a separate
 file where the agent supports one and a marked section otherwise. It never
 changes the operator's own text, and the operator can decline it.
 
+A compaction can also bring back the copy of a skill that the chat loaded
+before an update. The rule therefore asks the agent to load the skill again
+after one. The skill stays short, and the details are read on demand from the
+installed client, so they cannot be cut off or out of date.
+
 ## Keep unfinished delivery visible
 
 At each handoff and before stopping, check the current report, delivery

@@ -10,6 +10,7 @@ import { pipeline } from 'node:stream/promises';
 import { resolveArgs, resolveSpace } from './spaces.mjs';
 import { subscriptionSchema, subscriptions } from './subscriptions.mjs';
 import { machine, machineSchema } from './machine.mjs';
+import { guides } from './guides.mjs';
 
 // Dependency-free pilot client. Configuration is validated by the launcher.
 function check(ok) {
@@ -1345,10 +1346,17 @@ const llpGuidance = {
   rules: 'Preserve other description fields and links. Use canonical Ledger document URLs in description.links, optionally with a section. Read llps for effective references and sourceId. The nearest placed task wins per document. Check missingLlps for uncited numbers. References grant no authority.',
 };
 
+const guideTopics = () => Object.fromEntries(Object.entries(guides).map(([topic, { when }]) => [topic, when]));
+
 export function schema(args = []) {
   args = args.flatMap(arg => arg.trim().split(/\s+/));
   const [command, name] = args;
-  const usage = 'schema [images | subscriptions | machine | prefs | workflow | on-call-round | apply|update-tree [ACTION] | create-tree | report | pr-links | npm-links | reconcile | stage-v1 | import-v1 | v1-history]';
+  const usage = 'schema [guide [TOPIC] | images | subscriptions | machine | prefs | workflow | on-call-round | apply|update-tree [ACTION] | create-tree | report | pr-links | npm-links | reconcile | stage-v1 | import-v1 | v1-history]';
+  if (command === 'guide') {
+    if (args.length === 1) return { usage: 'schema guide TOPIC', topics: guideTopics() };
+    if (args.length === 2 && Object.hasOwn(guides, name)) return guides[name].text;
+    throw Error('Expected schema guide TOPIC. Topics: ' + Object.keys(guides).join(', '));
+  }
   if (args.length === 1 && command === 'subscriptions') return subscriptionSchema;
   if (args.length === 1 && command === 'machine') return machineSchema;
   if (args.length === 1 && command === 'prefs') return preferenceSchema;
@@ -1386,7 +1394,7 @@ export function schema(args = []) {
     usage:'--space SPACE import-v1 --dry-run | --commit DIGEST',
     source:'Preview a selection for this space only. Use stage-v1 if missing. Review gaps and changes before committing. Requires all-spaces planning.' };
   if (args.length === 1 && command === 'v1-history') return {usage:'--space SPACE v1-history TASK_ID'};
-  if (!args.length) return { usage, commands, apply: Object.keys(applyShapes), 'update-tree': Object.keys(updateShapes),
+  if (!args.length) return { usage, guides: guideTopics(), commands, apply: Object.keys(applyShapes), 'update-tree': Object.keys(updateShapes),
     preview: '[--space SPACE] COMMAND --dry-run JSON|- (all-spaces-planning)' };
   const shapes = command === 'apply' ? applyShapes : command === 'update-tree' ? updateShapes : null;
   if (!commands.includes(command) || args.length > 2 || (args.length === 2 && (!shapes || !Object.hasOwn(shapes, name))))

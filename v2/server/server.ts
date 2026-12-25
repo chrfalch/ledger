@@ -39,7 +39,7 @@ import { applyFixtureCommand, type FixtureCommand } from './commands.js';
 import { createTree } from '../client/tree.js';
 import { indexView, mergeIndexes } from '../search/index.js';
 import { withholdTemplates } from '../core/dispatch.js';
-import { markStarts, namedActions, noDispatchers, offersFrom, startStep, type Dispatchers, type Offers } from './dispatch.js';
+import { dispatcherRequest, markStarts, namedActions, noDispatchers, offersFrom, startStep, type Dispatchers, type Offers } from './dispatch.js';
 
 export type NewTask = { id: string; title: string; description?: Description; dependsOn?: string[] };
 export type TreeCommand = { action: 'create-tree'; operation: string; spaceId: string } & (
@@ -260,6 +260,8 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       return json(response,200,github({store,inboxFile},issues[1],'canvas',{action:'issue-links',taskId:issues[2]}));
     }
     const refresh = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/items\/([a-zA-Z0-9_-]{1,128})\/pr-refresh$/.exec(path);
+    // The dispatcher's signed poll and result. The host never contacts a machine.
+    const dispatcher = path === '/api/dispatch';
     const start = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/items\/([a-zA-Z0-9_-]{1,128})\/(start|actions|copies)$/.exec(path);
     if (start && (!visible({ space: start[1], task: start[2] }) || !store.listSpaces().some(s => s.id === start[1])))
       throw new RequestError(404, 'Unknown task');
@@ -478,9 +480,9 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       }
       return serveStatic(path, staticRoot, response);
     }
-    if (request.method !== 'POST' || (path !== '/api/removed-spaces' && path !== '/api/changes/seen' && path !== '/api/inbox' && path !== '/api/commands' && path !== '/api/arrange' && path !== '/api/work-inbox/read' && path !== '/api/pr-inbox/read' && !canvas && !preferences && !proposals && !prLinks && !order && !npmLinks && !refresh && !hostEdit && !workflowRoute && !operatorRoute && !images && !(start && start[3] !== 'actions'))) throw new RequestError(404, 'Not found');
+    if (request.method !== 'POST' || (path !== '/api/removed-spaces' && path !== '/api/changes/seen' && path !== '/api/inbox' && path !== '/api/commands' && path !== '/api/arrange' && path !== '/api/work-inbox/read' && path !== '/api/pr-inbox/read' && !canvas && !preferences && !proposals && !prLinks && !order && !npmLinks && !refresh && !hostEdit && !workflowRoute && !operatorRoute && !images && !(start && start[3] !== 'actions') && !dispatcher)) throw new RequestError(404, 'Not found');
     const upload = images && !images.id;
-    if (!proposals && !upload && (request.headersDistinct['x-ledger-key'] || request.headersDistinct['x-ledger-signature'])) {
+    if (!proposals && !upload && !dispatcher && (request.headersDistinct['x-ledger-key'] || request.headersDistinct['x-ledger-signature'])) {
       throw new RequestError(403, 'Expected signed proposal route');
     }
     const fixture = request.headersDistinct['x-ledger-fixture'];
@@ -496,6 +498,10 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
     const arrangement = path === '/api/arrange';
     const command = await readCommand(request, arrangement || !!workflowRoute || !!preferences || path === '/api/changes/seen' || path === '/api/inbox');
     if (images) return json(response, 200, editTaskImage(store, images, command));
+    if (dispatcher) {
+      const reply = dispatcherRequest(store, grantFile, request, origin, command, startPrepare);
+      return json(response, reply.status, reply.body);
+    }
     if (start?.[3] === 'start') {
       const reply = startStep(store, start[1], start[2], command as unknown as Record<string, unknown>,
         { by: operator, offers, prepare: startPrepare, dispatchers });
