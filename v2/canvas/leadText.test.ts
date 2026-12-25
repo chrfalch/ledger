@@ -241,7 +241,8 @@ test('ends, ideas and templates agree with the rules page', () => {
   task('thought', 'thought', 'idea');
   assert.equal(say('thought').state, 'idea');
   task('fresh');
-  assert.deepEqual([say('fresh').state, say('fresh').action], ['new', undefined]);
+  // A startable task's one button opens the Start sheet. @ref LLP 0026#where-start-appears
+  assert.deepEqual([say('fresh').state, say('fresh').action], ['new', { label: 'Start…', start: true }]);
   assert.match(say('fresh').meaning, /No other task has to come first/);
   assert.equal(say('fresh', at, entry => { entry.template = 'root'; }).state, 'template');
   for (const [stage, state, words] of [['Verified', 'done', 'done'], ['Abandoned', 'stopped', 'stopped'], ['Archived', 'archived', 'archived'], ['Deferred', 'deferred', 'put off']] as const) {
@@ -283,4 +284,56 @@ test('a folded task shows its real state, and its parent makes no promise for it
   assert.deepEqual([lost.state, lost.title], ['folded-unknown', 'State not known']);
   assert.doesNotMatch(say('root').text, nothing);
   assert.ok(!JSON.stringify(view()).includes('Secret question'));
+});
+
+// @ref LLP 0026#what-the-operator-sees-of-an-attempt
+test('attempt rows lie over the base lead, needs rows first and in their order', () => {
+  const { task, child, after, report, fold, say } = garden();
+  type Start = NonNullable<SpaceView['entries'][number]['start']>;
+  const attempt = (state: NonNullable<Start['attempt']>['state'], extra: Partial<NonNullable<Start['attempt']>> = {}): Start['attempt'] =>
+    ({ action: 'act-0000000000000001', number: 1, state, open: state !== 'failed', machine: 'mac', adapter: 'cli', mode: 'acceptEdits', at, ...extra });
+  const need = (reason: Start['needs'][number]['reason'], extra: Partial<Start['needs'][number]> = {}) =>
+    ({ reason, action: 'act-0000000000000001', number: 1, at, machine: 'mac', ...extra });
+  const on = (start: Start) => (entry: SpaceView['entries'][number]) => { entry.start = start; };
+  task('t');
+  const row = (start: Start, now = at) => { const s = say('t', now, on(start)); return [s.state, s.tone, s.title, s.action?.label]; };
+  assert.deepEqual(row({ attempt: attempt('dispatched'), needs: [] }), ['start-dispatched', 'working', 'Starting on mac', undefined]);
+  assert.deepEqual(row({ attempt: attempt('claimed'), needs: [] }), ['start-claimed', 'working', 'mac is starting the agent', undefined]);
+  assert.deepEqual(row({ attempt: attempt('claimed', { candidate: 'Claude' }), needs: [] })[2], 'The agent reported. Waiting for mac to confirm the start');
+  const delivered = attempt('delivered', { deliveredAt: at, link: 'https://example.test/t/1', noArrivalAt: at + 10 * minute });
+  assert.deepEqual(row({ attempt: delivered, needs: [] }), ['start-delivered', 'waiting', "Waiting for the agent's first report", 'Open thread']);
+  // At ten minutes the lead changes by the clock, without a new read.
+  assert.deepEqual(row({ attempt: delivered, needs: [] }, at + 10 * minute), ['start-no-arrival', 'needs', 'No first report from the agent', 'Open thread']);
+  assert.deepEqual(row({ attempt: attempt('failed', { reason: { kind: 'not collected' } }), needs: [] }),
+    ['start-failed', 'blocked', 'The start failed', 'Start…']);
+  assert.match(say('t', at, on({ attempt: attempt('failed', { reason: { kind: 'not collected' } }), needs: [] })).text, /mac did not pick up the start in time/);
+  assert.equal(row({ attempt: attempt('failed', { reason: { kind: 'not started' } }), needs: [] })[2], 'You said it did not start');
+  // A failed attempt offers Start only while the task gets Start.
+  assert.equal(say('t', at, entry => { entry.getsStart = false; entry.start = { attempt: attempt('failed', { reason: { kind: 'adapter', message: 'no' } }), needs: [] }; }).action, undefined);
+  assert.deepEqual(row({ needs: [need('unknown')] }), ['start-unknown', 'needs', 'Did the agent start?', 'Started or not…']);
+  assert.deepEqual(row({ needs: [need('unknown', { candidate: 'Claude' })] })[2], 'The agent reported. Confirm it started');
+  assert.deepEqual(row({ needs: [need('conflicting results')] }), ['start-conflict', 'needs', 'Two results for one start', 'Open the attempt']);
+  assert.deepEqual(row({ needs: [need('mode not confirmed')] }), ['start-mode', 'needs', "Check the agent's mode", 'Open the attempt']);
+  const several = say('t', at, on({ needs: [need('unknown'), need('no arrival')] }));
+  assert.deepEqual([several.state, several.text.endsWith('Also: No first report from the agent.')], ['start-unknown', true]);
+  // A finished task can still have an unknown attempt; the agent's own request comes first.
+  task('done');
+  report('done', 'Archived');
+  assert.equal(say('done', at, on({ needs: [need('unknown')] })).state, 'start-unknown');
+  task('asks');
+  report('asks', 'Waiting', { needs: 'Pick a colour' });
+  assert.equal(say('asks', at, on({ needs: [need('unknown')] })).state, 'needs');
+  // A parent says that a subtask needs you, and "can start now" reads the base lead.
+  task('p');
+  child('p', 'c1');
+  child('p', 'c2');
+  after('c2', 'c1');
+  const parent = (start: Start) => say('p', at, (_entry, view) => { view.entries.find(e => e.item.id === 'c1')!.start = start; });
+  assert.deepEqual([parent({ needs: [need('unknown')] }).state, parent({ needs: [need('unknown')] }).title], ['subtask-needs', 'A subtask needs you']);
+  assert.match(parent({ attempt: attempt('dispatched'), needs: [] }).text, /“c1” can start now/);
+  // Folded: needs rows after a pending approval, the other rows hidden.
+  fold('p');
+  assert.equal(say('c1', at, on({ attempt: attempt('dispatched'), needs: [] })).state, 'folded');
+  assert.equal(say('c1', at, on({ needs: [need('mode not confirmed')] })).state, 'start-mode');
+  assert.equal(say('c1', at).action, undefined);
 });

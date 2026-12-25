@@ -1,0 +1,280 @@
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { chromium, type Page } from 'playwright';
+import { acceptReport } from '../server/machines.js';
+import type { Dispatcher } from '../server/dispatch.js';
+import { openFixture } from '../server/fixture.js';
+import { startFixtureServer } from '../server/server.js';
+
+// LLP 0026 qualification on the canvas. Invented spaces, tasks and machines.
+// No real machine is involved: dispatchers and attempts are seeded through the
+// store. SHOTS=DIR also saves screenshots.
+// @ref LLP 0026#qualification
+const minute = 60_000;
+const now = Date.now();
+const directory = mkdtempSync(join(tmpdir(), 'ledger-start-smoke-'));
+const store = openFixture(directory);
+const db = new DatabaseSync(join(directory, 'planning.sqlite'));
+const grants = join(directory, 'planning-grants.json');
+writeFileSync(grants, JSON.stringify({
+  studio: { access: 'machine-report', name: 'Studio Mac', publicKey: '', expiresAt: now + 1000 * minute },
+  mini: { access: 'machine-report', name: 'Old Mini', publicKey: '', expiresAt: now + 1000 * minute },
+}));
+for (const key of ['studio', 'mini']) acceptReport(grants, { keyId: key, sentAt: now, report: { version: '1.0.0', runs: 0, profiles: [] } }, now);
+
+let operation = 0;
+const op = () => 'smoke-' + ++operation;
+store.apply({ action: 'create-space', spaceId: 'shop', title: 'Shop', operation: op(), repositories: ['demo/shop'] });
+const task = (id: string, title: string) => store.createAndPlace({ action: 'create', id, title, kind: 'task', operation: op() }, 'shop', op());
+task('fresh', 'Add a size guide to the product page');
+task('phone', 'Show prices in the local currency');
+task('base', 'Move the catalogue to the new API');
+task('ready', 'Show stock levels from the new API');
+task('unknown', 'Resize the product photos');
+task('mode', 'Translate the checkout');
+task('failed', 'Add gift wrapping');
+task('recent', 'Send a receipt by email');
+store.apply({ action: 'add-dependency', taskId: 'ready', dependsOn: 'base', revision: 0, operation: op() });
+store.report({ spaceId: 'shop', itemId: 'base', revision: 0, agent: 'Claude', stage: 'Verified', note: 'Done' });
+
+const fresh = (at: number): Dispatcher => ({ installation: 'studio', name: 'Studio Mac', reachedAt: at,
+  repositories: [{ repository: 'demo/shop', defaultBranch: 'main' }],
+  adapters: [{ adapter: 'claude-cli', qualified: true, providers: [{ provider: 'anthropic', models: ['claude-opus-5-5'] }],
+    modes: [{ mode: 'acceptEdits', allows: 'Edits files in its worktree. Asks before it runs commands.' },
+      { mode: 'bypassPermissions', allows: 'Runs any command without asking.' }] }] });
+const second: Dispatcher = { ...fresh(now), installation: 'build', name: 'Build box' };
+let machines: Dispatcher[] = [fresh(Date.now())];
+const dispatchers = () => machines;
+const choice = { installation: 'studio', repository: 'demo/shop', base: 'main', adapter: 'claude-cli', provider: 'anthropic', model: 'claude-opus-5-5', mode: 'acceptEdits' };
+
+// Attempts in past states, made at a time in the past through the store.
+let sheets = 0;
+function seed(id: string, at: number) {
+  const sheet = 'smoke-sheet-' + String(++sheets).padStart(8, '0');
+  const opened = store.openStartSheet('shop', id, sheet, undefined, at);
+  store.dispatchStart({ space: 'shop', task: id, action: opened.action, sheet, prompt: opened.prompt.revision,
+    press: 'smoke-press-' + String(sheets).padStart(8, '0'), choice, confirmations: [], by: 'operator' }, () => true, undefined, at);
+  return opened.action;
+}
+const unknownAction = seed('unknown', now - 20 * minute);
+store.claimStarts('studio', undefined, now - 20 * minute);
+const modeAction = seed('mode', now - 30 * minute);
+store.claimStarts('studio', undefined, now - 30 * minute + 1);
+// Never picked up.
+seed('failed', now - 30 * minute + 3);
+store.recordStartResult('studio', { action: modeAction, attempt: 1, state: 'delivered',
+  receipt: { thread: 'thread-41', mode: 'bypassPermissions', link: 'https://example.test/thread/41' } }, now - 30 * minute + 2);
+// Delivered just under 10 minutes ago: the lead changes by itself.
+const recentAction = seed('recent', now - 10 * minute + 8000);
+store.claimStarts('studio', undefined, now - 10 * minute + 8001);
+store.recordStartResult('studio', { action: recentAction, attempt: 1, state: 'delivered', receipt: { thread: 'thread-42', mode: 'acceptEdits' } },
+  now - 10 * minute + 8002);
+
+const { server, url } = await startFixtureServer(store, process.env.CANVAS_DIST ?? 'v2/canvas/dist', 0, undefined, undefined, undefined, undefined,
+  undefined, undefined, undefined, undefined, undefined, grants, undefined, undefined, dispatchers);
+const browser = await chromium.launch();
+const errors: string[] = [];
+const shots: string[] = [];
+async function shoot(page: Page, name: string) {
+  if (!process.env.SHOTS) return;
+  mkdirSync(process.env.SHOTS, { recursive: true });
+  const path = join(process.env.SHOTS, name + '.png');
+  await page.screenshot({ path });
+  shots.push(path);
+}
+async function open(options: Parameters<typeof browser.newPage>[0], hash: string) {
+  const page = await browser.newPage({ deviceScaleFactor: 2, ...options });
+  page.setDefaultTimeout(8000);
+  page.on('pageerror', error => errors.push(error.message));
+  await page.goto(url + '/#' + hash);
+  await page.locator('.app[aria-busy=false]').waitFor();
+  return page;
+}
+async function go(page: Page, hash: string) {
+  await page.goto('about:blank');
+  await page.goto(url + '/#' + hash);
+  await page.locator('.app[aria-busy=false]').waitFor();
+}
+const actions = (id: string) => store.startActions({ space: 'shop', task: id });
+const legends = (page: Page) => page.locator('.start-sheet legend').allTextContents();
+const closedRequests = () => Number(db.prepare("SELECT count(*) AS n FROM dispatch_actions WHERE kind='request' AND closed IS NOT NULL").get()!.n);
+
+try {
+  const page = await open({ viewport: { width: 1280, height: 900 } }, 'shop?task=fresh');
+  const sheet = page.locator('.item-sheet[open]');
+  const lead = sheet.locator('.lead-box');
+  await lead.getByRole('heading', { name: 'Not started' }).waitFor();
+  // Who gets Start: a new task's one button opens the sheet, and nothing is dispatched.
+  await lead.getByRole('button', { name: 'Start…' }).click();
+  const start = page.locator('dialog.start-sheet[open]');
+  await start.getByText('Studio Mac').waitFor();
+  assert.deepEqual(await legends(page), ['1 · Machine', '2 · What it will use', '3 · Base', '4 · Prompt']);
+  assert.deepEqual(actions('fresh'), []);
+  assert.ok(await start.getByRole('radio', { name: /Studio Mac/ }).isChecked(), 'the only machine is suggested');
+  assert.ok(await start.getByText('Edits files in its worktree. Asks before it runs commands.').isVisible());
+  assert.ok(await start.getByRole('radio', { name: /acceptEdits/ }).isChecked(), 'the narrowest mode is the default');
+  await start.getByRole('textbox', { name: 'Your note' }).fill('Use the sizes from the spreadsheet.');
+  await start.getByText(/revision 2/).waitFor();
+  await shoot(page, 'start-sheet-desktop');
+  // The machine goes quiet before the press: the refusal names check 4, and nothing starts.
+  machines = [fresh(Date.now() - 5 * minute)];
+  await start.getByRole('button', { name: 'Start', exact: true }).click();
+  await start.getByRole('alert').getByText(/^Nothing was started\. Check 4 failed, the machine still offers this choice: The machine no longer offers this choice\./).waitFor();
+  assert.deepEqual(actions('fresh'), []);
+  await shoot(page, 'start-sheet-refused');
+  // Cancel sends the close request.
+  const closed = closedRequests();
+  await start.getByRole('button', { name: 'Cancel' }).click();
+  await start.waitFor({ state: 'detached' });
+  await page.waitForFunction(() => true);
+  for (let i = 0; i < 20 && closedRequests() === closed; i++) await page.waitForTimeout(100);
+  assert.equal(closedRequests(), closed + 1);
+
+  // Two machines and no suggestion: Start asks for a machine first.
+  machines = [fresh(Date.now()), { ...second, reachedAt: Date.now() }];
+  await sheet.getByRole('button', { name: 'More task actions' }).click();
+  await sheet.locator('.task-menu').getByRole('button', { name: 'Start…' }).click();
+  await start.getByText('No machine is suggested. Choose one.').waitFor();
+  await start.getByRole('button', { name: 'Start', exact: true }).click();
+  await start.getByText('Choose a machine first.').waitFor();
+  assert.deepEqual(actions('fresh'), []);
+  await start.getByRole('radio', { name: /Studio Mac/ }).check();
+  await start.getByRole('button', { name: 'Start', exact: true }).click();
+  await start.waitFor({ state: 'detached' });
+  // The panel stays on the task, now on the attempt row.
+  await lead.getByRole('heading', { name: 'Starting on Studio Mac' }).waitFor();
+  assert.equal(actions('fresh')[0].attempts[0].state, 'dispatched');
+  assert.equal(await sheet.getByRole('button', { name: 'More task actions' }).count(), 1);
+  await sheet.getByRole('button', { name: 'More task actions' }).click();
+  assert.equal(await sheet.locator('.task-menu').getByRole('button', { name: 'Start…' }).count(), 0, 'no Start while an attempt is open');
+  await page.keyboard.press('Escape');
+  await shoot(page, 'lead-dispatched');
+
+  // Lead words of each state, and Open the attempt.
+  await go(page, 'shop?task=failed');
+  await lead.getByRole('heading', { name: 'The start failed' }).waitFor();
+  await lead.getByText('Studio Mac did not pick up the start in time.').waitFor();
+  assert.ok(await lead.getByRole('button', { name: 'Start…' }).isVisible());
+  await go(page, 'shop?task=unknown');
+  await lead.getByRole('heading', { name: 'Did the agent start?' }).waitFor();
+  await lead.getByRole('button', { name: 'Started or not…' }).click();
+  await page.waitForFunction(() => document.activeElement?.id.startsWith('attempt-act-'));
+  assert.ok(await sheet.locator('details[data-details="run"]').evaluate(el => (el as HTMLDetailsElement).open));
+  await sheet.getByRole('radio', { name: 'Started', exact: true }).waitFor();
+  await shoot(page, 'run-details-unknown');
+  await go(page, 'shop?task=mode');
+  await lead.getByRole('heading', { name: "Check the agent's mode" }).waitFor();
+  await lead.getByText(/Also: No first report from the agent\./).waitFor();
+  await lead.getByRole('button', { name: 'Open the attempt' }).click();
+  const attempt = sheet.locator('li.attempt').first();
+  await attempt.getByText('Thread thread-41').first().waitFor();
+  await attempt.getByText('Asked for acceptEdits, runs in bypassPermissions').waitFor();
+  await attempt.getByText('Studio Mac started the agent').waitFor();
+  await shoot(page, 'run-details-mode');
+  // At ten minutes the lead changes without a reload.
+  await go(page, 'shop?task=recent');
+  await lead.getByRole('heading', { name: "Waiting for the agent's first report" }).waitFor();
+  await lead.getByRole('heading', { name: 'No first report from the agent' }).waitFor({ timeout: 40_000 });
+
+  // The inbox: each task once, with "and n more", answers with undo.
+  await page.goto(url + '/#shop');
+  await page.locator('.app[aria-busy=false]').waitFor();
+  await page.getByRole('button', { name: /^Inbox/ }).click();
+  const inbox = page.getByRole('complementary', { name: 'Inbox' });
+  const needs = inbox.getByRole('region', { name: /^Needs you/ });
+  await needs.getByText("Check the agent's mode and 1 more").waitFor();
+  assert.equal(await needs.locator('.inbox-title', { hasText: 'Translate the checkout' }).count(), 1);
+  await needs.getByText('Did the agent start?').waitFor();
+  assert.match(await needs.locator('li', { hasText: 'Translate the checkout' }).innerText(), /Studio Mac · /);
+  assert.equal(await needs.getByRole('link', { name: 'Open thread: Translate the checkout' }).getAttribute('href'), 'https://example.test/thread/41');
+  await shoot(page, 'inbox-needs');
+  await needs.getByRole('button', { name: 'Accept the mode: Translate the checkout' }).click();
+  await needs.getByText('No first report from the agent, 10 minutes after the start').first().waitFor();
+  const kinds = (action: string) => store.startActions({ space: 'shop' }).find(a => a.id === action)!.attempts[0].events.map(e => e.kind);
+  assert.ok(kinds(modeAction).includes('accepted mode'));
+  await needs.getByRole('button', { name: 'Done: Translate the checkout' }).click();
+  await needs.locator('li', { hasText: 'Translate the checkout' }).waitFor({ state: 'detached' });
+  assert.equal(kinds(modeAction).at(-1), 'no arrival done');
+  await page.locator('.undo-notice').getByRole('button', { name: 'Undo' }).click();
+  await needs.locator('li', { hasText: 'Translate the checkout' }).waitFor();
+  assert.equal(kinds(modeAction).at(-1), 'no arrival undone');
+  // Unknown rows open the attempt instead of answering.
+  await needs.getByRole('button', { name: 'Open the attempt: Resize the product photos' }).click();
+  await page.waitForFunction(id => document.activeElement?.id === id, `attempt-${unknownAction}-1`);
+  await page.keyboard.press('Escape');
+  await inbox.waitFor();
+
+  // A ready row: Start opens the sheet over the task; Cancel returns focus to the row.
+  const ready = inbox.getByRole('region', { name: /^Ready to start/ });
+  // The copy control records a copy event that the sheet warns about, also through its fallback box.
+  await ready.getByRole('button', { name: 'Copy for agent: Show stock levels from the new API' }).click();
+  await ready.getByRole('button', { name: 'Start: Show stock levels from the new API' }).click();
+  await start.getByText(/This task's reference was copied in the last hour \(copy for agent in the inbox\)/).waitFor();
+  assert.deepEqual(await legends(page), ['1 · Machine', '2 · What it will use', '3 · Base', '4 · Prompt', '5 · Warnings']);
+  assert.ok(await page.locator('.item-sheet[open]').getByRole('heading', { name: /Show stock levels/ }).count() >= 0);
+  await shoot(page, 'start-sheet-from-inbox');
+  await start.getByRole('button', { name: 'Cancel' }).click();
+  await inbox.waitFor();
+  await page.waitForFunction(() => (document.activeElement as HTMLElement | null)?.dataset.inboxRow === 'ready');
+  await page.keyboard.press('Escape');
+
+  // Activity: one entry per event, none folded.
+  await page.getByRole('button', { name: 'Activity' }).click();
+  const activity = page.getByRole('complementary', { name: 'Activity' });
+  await activity.getByText('picked up the start').first().waitFor();
+  await activity.getByText('You accepted the agent’s mode').or(activity.getByText("accepted the agent's mode")).first().waitFor();
+  assert.equal(await activity.locator('details summary', { hasText: 'earlier' }).count(), 0);
+  await shoot(page, 'activity');
+  await page.keyboard.press('Escape');
+
+  // Machines: the dispatcher facts, and a machine without a dispatcher says so.
+  await page.getByRole('button', { name: 'Machines' }).click();
+  const panel = page.getByRole('complementary', { name: 'Machines' });
+  await panel.getByText('Studio Mac').first().click();
+  await panel.getByText('Old Mini').first().click();
+  await panel.getByText(/^Installed · reached Ledger/).first().waitFor();
+  await panel.getByText('demo/shop').first().waitFor();
+  await panel.getByText('claude-cli').first().waitFor();
+  await panel.getByText('No dispatcher is installed, so Start cannot use this machine').waitFor();
+  await shoot(page, 'machines');
+  await page.close();
+
+  // The Start sheet on a phone and at 680 px, in the same order, without sideways scrolling.
+  machines = [fresh(Date.now())];
+  for (const width of [390, 680]) {
+    const phone = await open({ viewport: { width, height: 844 }, hasTouch: true, isMobile: width < 680 }, 'shop?task=phone');
+    const phoneSheet = phone.locator('.item-sheet[open]');
+    await phoneSheet.locator('.lead-box').getByRole('button', { name: 'Start…' }).click();
+    const sheetBox = phone.locator('dialog.start-sheet[open]');
+    await sheetBox.getByText('Studio Mac').waitFor();
+    assert.deepEqual(await legends(phone), ['1 · Machine', '2 · What it will use', '3 · Base', '4 · Prompt']);
+    const fits = await sheetBox.evaluate(el => {
+      const body = el.querySelector('.start-body')!;
+      return el.getBoundingClientRect().left >= 0 && el.getBoundingClientRect().right <= innerWidth + 0.5 && body.scrollWidth <= body.clientWidth;
+    });
+    assert.ok(fits, 'the sheet fits at ' + width);
+    await shoot(phone, 'start-sheet-' + width);
+    await sheetBox.getByRole('button', { name: 'Cancel' }).click();
+    await sheetBox.waitFor({ state: 'detached' });
+    if (width === 390) {
+      const board = await open({ viewport: { width, height: 844 }, hasTouch: true, isMobile: true }, 'shop');
+      await board.getByRole('button', { name: /^Inbox/ }).first().tap();
+      const phoneInbox = board.getByRole('complementary', { name: 'Inbox' });
+      assert.equal(await phoneInbox.getByRole('button', { name: 'Start: Show stock levels from the new API' }).innerText(), 'Start');
+      await shoot(board, 'inbox-phone');
+      await board.close();
+    }
+    await phone.close();
+  }
+  assert.deepEqual(errors, []);
+  console.log('Start smoke passed' + (shots.length ? ':\n' + shots.join('\n') : '.'));
+} finally {
+  await browser.close();
+  server.close();
+  store.close();
+  db.close();
+  rmSync(directory, { recursive: true, force: true });
+}

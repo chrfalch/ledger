@@ -1,7 +1,7 @@
 # LLP 0026: Dispatched actions on the canvas
 
 **Type:** Decision
-**Status:** Draft
+**Status:** Accepted
 **Date:** 2026-12-24
 **Related:** LLP 0014, LLP 0023
 
@@ -43,9 +43,15 @@ The lead box computes a task's lead without any attempt first. That is the
 for a lead's state, such as "can start now" on a parent, reads the base
 lead, so an attempt on a subtask never changes its parent's wording.
 
-The lead code reads the host's `startable` and "gets Start" fields from
+The lead code reads the host's `startable` and `getsStart` fields from
 LLP 0023 on each entry, made by the same function as the host's check, so
-the two cannot disagree about Start. It never works them out itself.
+the two cannot disagree about Start. It never works them out itself. The
+attempt rows come the same way: the host adds `start` to each entry that has
+an attempt, with the attempt whose state row applies and every open reason
+in the order below (`v2/server/dispatch.ts`, `startStates`). For an open
+`delivered` attempt that nobody answered it also sends `noArrivalAt`, the
+time the `no arrival` flag begins, so the lead changes at 10 minutes by the
+page clock without a new read.
 Every visible [startable](0023-dispatched-actions.decision.md#which-tasks-get-start)
 task has the base lead `ready`, `new` or `unreported`. A step of a workflow
 run can also have such a lead, for example "You approved it", and shows no
@@ -66,7 +72,8 @@ opens the Start sheet, and only the Start button on that sheet dispatches.
 - **More task actions (•••) of the task panel**, next to "Copy for T3", for
   every task that gets Start, including `unreported` ones.
 - **A "Ready to start" row in the inbox**, next to "Copy for agent", only
-  when that task gets Start. Ready rows also exist for some run steps, for
+  when that task gets Start. The host marks such a row with `start`, from
+  the same check as the Start sheet. Ready rows also exist for some run steps, for
   parents and for Waiting tasks, and those get no Start. On a phone the
   button says "Start", as "Copy" does there.
 
@@ -82,7 +89,8 @@ attempt in it.
 ## What the operator sees of an attempt
 
 The lead box, the inbox and Activity take their words from the tables
-below, in one module. "none" means that place says nothing.
+below, in one module, `v2/core/dispatch-text.ts`. Run & details uses it
+too. "none" means that place says nothing.
 
 ### States
 
@@ -153,6 +161,8 @@ agent reported. Confirm it started" when there is a candidate.
 - The other state rows cover the base lead.
 - A parent shows a subtask's needs row as "A subtask needs you", as it does
   for other requests.
+- When a task has several needs rows, the lead shows the first and lists
+  the titles of the others after "Also:".
 - A task inside a folded one shows its needs rows after a pending approval,
   and hides its other rows. **Needs me** marks the folded card.
 
@@ -172,7 +182,11 @@ Each attempt row has:
 - `at`: when the reason began, from LLP 0023's event stamp;
 - `thread`: the receipt's link, when it has one. The existing `link` field
   in `ledger inbox` stays the task's canvas link;
-- `attempt`: the action ID, the attempt number and the reason.
+- `attempt`: the action ID, the attempt number and the reason;
+- `more`: how many other reasons the task has, when it has some.
+
+A row with `thread` offers **Open thread**. A row without one offers **Open
+the attempt**, which opens the task panel on the attempt in Run & details.
 
 The inbox sends the answers that need no choice as new inbox actions named
 after their LLP 0023 events: `accepted-mode` and `no-arrival-done`, each
@@ -188,6 +202,29 @@ The sheet keeps the order of [LLP 0023](0023-dispatched-actions.decision.md#the-
 Each machine shows its last contact as an age, such as *just now* or *1 min
 ago*, with the exact time one tap away, like every other time on the
 canvas. The sheet fits a phone, up to 680 px wide, with the same order.
+
+- The machines and the suggestion come with the reply to opening the sheet,
+  as `targets`: the space's repositories, the dispatchers that reached the
+  host in the last 2 minutes with only their qualified adapters, and the
+  suggestion for each repository. Check 4 reads the same dispatcher facts,
+  so the sheet never lists a choice that check 4 would refuse at that
+  moment.
+- The suggestion is chosen without a click, and only Start uses it. Without
+  one, no machine is chosen, and Start says "Choose a machine first."
+- When no machine is listed, the sheet says why: no dispatcher reached the
+  host in the last 2 minutes and serves the repository. A space without a
+  repository says that instead.
+- The base defaults to the default branch that the dispatcher reports for
+  the repository, or `main` when it reports none.
+- Editing the note makes a new prompt revision after a short pause. Start
+  waits until it is saved. The whole prompt is one tap away.
+- A refusal says "Nothing was started", the number of the check that failed
+  and what that check makes sure of, then the host's message, for example
+  "Nothing was started. Check 4 failed, the machine still offers this
+  choice: The machine no longer offers this choice."
+- Until a dispatcher reports, no machine is listed, so no Start reaches
+  check 4 from the canvas; a machine that goes quiet between opening and
+  pressing is refused at check 4.
 
 ## Activity
 
@@ -209,8 +246,16 @@ The **Activity** panel in the top bar adds the sentences above to its
   still on the first page and still shows as new. Other events get
   `recordedAt` equal to their time, so their order does not change.
 
-The feed reads attempt events only. It never records anything. The **Raw
-log** has the same events with exact times. Reading either one marks
+The feed reads attempt events only. It never records anything. A deadline
+event that the host has not recorded yet shows at its `at`, with
+`recordedAt` equal to it. The **Raw log** has the same events with exact
+times, under the source **Start**, and says which ones are not recorded
+yet.
+
+Entries that come from a flag or a report rather than one event, such as
+"The agent's mode could not be confirmed", "*machine* sent a second,
+different result", "*agent* reported with this start's marker" and the
+arrival, take the time the flag began or the report came. Reading either one marks
 nothing as seen. The task panel's own Activity section is unchanged.
 
 ## Copy events
@@ -225,7 +270,10 @@ Start sheet. The controls are:
 
 When the clipboard fails, each of these shows the reference in a text box
 instead. The event is recorded when that box is shown, since focusing it
-selects the text.
+selects the text. In practice each control records its event when it is
+used, before the clipboard answers, so both paths record exactly one. The
+control names, which the Start sheet's warning shows, are `copy for agent in
+the inbox`, `copy for t3`, `copy for agent in search` and `search shortcut`.
 
 ## Machines and Run & details
 
@@ -235,9 +283,23 @@ reached the host, which repositories it serves and which adapters have
 passed qualification there. A machine without a dispatcher says so. Like
 the account suggestion there, it starts and reserves nothing.
 
+The facts come from what each dispatcher reports, which the dispatcher's own
+routes record (LLP 0023). The canvas host reads them through one seam and
+adds them to the Machines view as `dispatchers`. A machine is matched to
+its dispatcher by name. A dispatcher with no machine report is listed on
+its own.
+
 **Run & details** in the task panel lists each attempt: who dispatched it,
 when, which machine claimed it, the adapter, the effective mode, the
-receipt and its events.
+receipt and its events. It also holds the answers that need a choice:
+
+- **Started or not…** for an `unknown` attempt. Started asks for the
+  thread or session, and is filled in when the agent reported with the
+  marker. Not started needs the dispatcher's in-flight confirmation, which
+  has no route yet, so the canvas explains this and cannot record it.
+- **Keep one result** for conflicting results, which lists the results and
+  the candidate, or **Dismiss** when the attempt is not the latest.
+- **Accept the mode**, **Mark as done** and its undo, as in the inbox.
 
 ## Qualification
 
@@ -285,3 +347,20 @@ receipt and its events.
 - **Machines:** it shows the dispatcher facts, and a machine without a
   dispatcher says so.
 - **Run & details:** each attempt is listed with its receipt and events.
+
+`v2/canvas/start-smoke.ts` runs these on the canvas against a fixture host,
+with dispatchers and attempts seeded through the store and never a real
+machine. `v2/canvas/leadText.test.ts`, `v2/core/dispatch-text.test.ts` and
+`v2/server/dispatch.test.ts` cover the words, the order, the inbox actions,
+paging by `recordedAt` and the arrival rule.
+
+## Open questions
+
+- **Several machines and no earlier attempt.** LLP 0023 picks the machine
+  with the most allowance left for the default provider. The dispatcher
+  facts do not carry the provider's allowance yet, so the sheet suggests
+  nothing in that case and asks for a machine.
+- **Not started.** It needs the dispatcher's confirmation that no call is in
+  flight. The signed route for that exists since #412 (`step: 'lookup'`),
+  but the canvas does not send it yet, so it records only Started. Wiring
+  it is a follow-up on the canvas task.

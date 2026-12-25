@@ -65,7 +65,7 @@ export async function loadFleet(signal: AbortSignal) {
 }
 
 export async function loadMachines(signal: AbortSignal) {
-  return (await request<MachinesView>('/api/machines', { signal })).data;
+  return (await request<MachinesView & { dispatchers?: import('../server/dispatch.js').Dispatcher[] }>('/api/machines', { signal })).data;
 }
 
 export async function loadInbox(signal: AbortSignal) {
@@ -270,3 +270,25 @@ export const loadNpm = async (space: string, task: string) =>
   (await request<import('../core/npm-requirements.js').NpmEvidence[]>(prPath(space, task, 'npm-links'))).data;
 export const sendNpm = (space: string, command: NpmEdit) =>
   request(prPath(space, command.taskId, 'npm-links'), { command });
+
+// Dispatched starts. A refusal keeps the number of the check that failed. @ref LLP 0026#the-start-sheet
+export type StartReply<T> = { ok: true; data: T } | { ok: false; error: string; check?: number };
+export async function startStep<T>(space: string, task: string, body: Record<string, unknown>, keepalive = false): Promise<StartReply<T>> {
+  const response = await fetch(`/api/spaces/${encodeURIComponent(space)}/items/${encodeURIComponent(task)}/start`, {
+    method: 'POST', cache: 'no-store', keepalive, signal: AbortSignal.timeout(15_000),
+    headers: { 'Content-Type': 'application/json', 'X-Ledger-Fixture': '1' }, body: JSON.stringify(body),
+  });
+  const data = await response.json().catch(() => ({ error: `Unexpected canvas response (HTTP ${response.status}).` }));
+  if (response.ok) return { ok: true, data: data as T };
+  return { ok: false, error: data.error ?? `Request failed (${response.status})`, ...(typeof data.check === 'number' && { check: data.check }) };
+}
+export async function loadActions(space: string, task: string, signal: AbortSignal) {
+  return (await request<(import('../core/dispatch.js').Action & { attempts: (import('../core/dispatch.js').Attempt & { machine?: string })[] })[]>(`/api/spaces/${encodeURIComponent(space)}/items/${encodeURIComponent(task)}/actions`, { signal })).data;
+}
+/** Each control that copies a task reference records it. A failed record never stops the copy. @ref LLP 0026#copy-events */
+export function recordCopy(space: string, task: string, control: string) {
+  void fetch(`/api/spaces/${encodeURIComponent(space)}/items/${encodeURIComponent(task)}/copies`, {
+    method: 'POST', cache: 'no-store', keepalive: true, headers: { 'Content-Type': 'application/json', 'X-Ledger-Fixture': '1' },
+    body: JSON.stringify({ control }),
+  }).catch(() => undefined);
+}

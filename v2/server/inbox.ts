@@ -6,6 +6,8 @@ import { pullFor } from '../follow/reference.js';
 import { changes, clearChanges, restoreChanges, type Receipt, type SeenUndo, type Sources } from './changes.js';
 import { observedPrs } from './pr-inbox.js';
 import { pullReasons } from '../rounds/reasons.js';
+import { inboxText, type NeedsReason } from '../core/dispatch-text.js';
+import { startStates } from './dispatch.js';
 
 export type InboxRow = {
   space: string; task: string; title: string; revision: number; why: string;
@@ -17,6 +19,13 @@ export type InboxRow = {
   observed?: true;
   // Present when the operator can mark this exact entry as done.
   done?: { kind: InboxKey['kind']; key: number | string };
+  // The task's other reasons under "Needs you". @ref LLP 0026#the-inbox
+  more?: number;
+  // A dispatched start: its receipt's link, and which attempt and reason this is.
+  thread?: string;
+  attempt?: { action: string; number: number; reason: NeedsReason };
+  // A ready row whose task gets Start, from the host's own check.
+  start?: true;
 };
 export type InboxUpdate = { space: string; task: string; title: string; at?: number; lines: { text: string; at?: number; url?: string }[] };
 export type Inbox = {
@@ -59,12 +68,9 @@ export function sentences(d: Detail): [key: string, text: string][] {
   return said.length ? said : [['state', number + ' reopened']];
 }
 
-const startWhy = { unknown: 'did it start?', 'no arrival': 'the agent has not reported', 'mode not confirmed': 'check the runtime mode',
-  'conflicting results': 'keep one result' } as const;
-
 // A read of current state for every space. It never contacts GitHub.
 // @ref LLP 0014#operator-inbox
-function sections(store: PlanningStore, inboxFile?: string) {
+function sections({ store, inboxFile, dispatchers }: Sources) {
   const { spaces, steps, reports, ready, signals } = store.inbox(links => observedPrs(inboxFile, links));
   const links = new Map<string, PrLink[]>();
   const row = (r: { space: string; task: string; title: string }, why: string, rest: Partial<InboxRow>): InboxRow => {
@@ -73,8 +79,20 @@ function sections(store: PlanningStore, inboxFile?: string) {
     return { space: r.space, task: r.task, title: r.title, revision: store.get(r.task)!.revision, why, ...rest, ...(pull && { pull }) };
   };
   const taken = new Set<string>();
-  const once = (rows: InboxRow[]) => rows.sort((a, b) => (a.at ?? 0) - (b.at ?? 0) || a.task.localeCompare(b.task))
-    .filter(r => !taken.has(r.task) && taken.add(r.task));
+  // Each task once, with its oldest reason. The others are counted.
+  const once = (rows: InboxRow[]) => {
+    const sorted = rows.sort((a, b) => (a.at ?? 0) - (b.at ?? 0) || a.task.localeCompare(b.task));
+    const kept = sorted.filter(r => !taken.has(r.task) && taken.add(r.task));
+    for (const r of kept) {
+      const more = sorted.filter(other => other.task === r.task).length - 1;
+      if (more > 0) r.more = more;
+    }
+    return kept;
+  };
+  const ids = new Set(spaces.map(s => s.id));
+  const starts = [...startStates(store.startActions({}), dispatchers?.() ?? [])]
+    .flatMap(([task, state]) => store.startActions({ task }).filter(a => ids.has(a.space)).slice(0, 1).flatMap(({ space }) =>
+      state.needs.map(n => ({ space, task, n }))));
   const needs = once([
     ...steps.map(s => row(s, s.needs === 'Decision' ? 'Decide: ' + (s.text ?? 'does this step apply?') :
       'Approve: ' + (s.text ?? 'this step'), { by: 'Workflow', at: s.at })),
@@ -83,9 +101,9 @@ function sections(store: PlanningStore, inboxFile?: string) {
         at: report.needsSince ?? report.review?.since ?? report.at, done: { kind: 'report', key: report.revision } })),
     // Each source of reasons adds its own here.
     // Start reasons end by their own rules, so they have no Done. @ref LLP 0023#what-needs-the-operator
-    ...store.startReasons(spaces.map(s => s.id)).map(r => row(
-      { space: r.space, task: r.task, title: store.get(r.task)!.title },
-      'Start attempt ' + r.attempt + ': ' + startWhy[r.reason], { by: 'Ledger', at: r.at, observed: true })),
+    ...starts.map(({ space, task, n }) => row({ space, task, title: store.get(task)!.title }, inboxText(n),
+      { by: n.machine, at: n.at, observed: true, ...(n.link && { thread: n.link }),
+        attempt: { action: n.action, number: n.number, reason: n.reason } })),
     ...pullReasons(store, inboxFile).map(({ key, by, at, pull, ...r }) =>
       row(r, r.why, { ...(by && { by }), at, ...(pull && { pull }), observed: true, done: { kind: 'reason', key } })),
   ]);
@@ -100,14 +118,14 @@ function sections(store: PlanningStore, inboxFile?: string) {
 
 // The same rows for an agent, with links it can give to the operator.
 export function inboxSummary(store: PlanningStore, inboxFile: string | undefined, link: (row: InboxRow) => string) {
-  const { needs, ready, stuck } = sections(store, inboxFile);
+  const { needs, ready, stuck } = sections({ store, inboxFile });
   const list = (rows: InboxRow[]) => rows.map(({ done, at, observed, ...row }) => ({ ...row, ...(at && { at: new Date(at).toISOString() }), link: link(row) }));
   return { needs: list(needs), ready: list(ready), stuck: list(stuck) };
 }
 
 export function inbox(sources: Sources): Inbox {
-  const { store, inboxFile } = sources;
-  const { spaces, needs, ready, stuck, signals } = sections(store, inboxFile);
+  const { store } = sources;
+  const { spaces, needs, ready, stuck, signals } = sections(sources);
   // Rows above already show their own signal. Everything else unread is here.
   const shown = new Set([...needs, ...ready, ...stuck].map(r => r.space + ':' + r.task));
   const found = new Map<string, Group>();
@@ -149,7 +167,11 @@ export type InboxAction =
   | ({ action: 'done' } & InboxKey)
   | ({ action: 'undo-done'; attention: number[] } & InboxKey)
   | { action: 'seen'; spaces: Inbox['receipts'] }
-  | { action: 'undo-seen'; undo: SeenUndo };
+  | { action: 'undo-seen'; undo: SeenUndo }
+  // The answers that need no choice, named after their LLP 0023 events. @ref LLP 0026#the-inbox
+  | { action: 'accepted-mode' | 'no-arrival-done' | 'undo-no-arrival-done'; space: string; task: string; attempt: { action: string; number: number } };
+
+const answers = { 'accepted-mode': 'accepted mode', 'no-arrival-done': 'no arrival done', 'undo-no-arrival-done': 'no arrival undone' } as const;
 
 const id = (v: unknown) => typeof v === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(v);
 const positive = (v: unknown) => Number.isSafeInteger(v) && Number(v) > 0;
@@ -159,6 +181,14 @@ export function changeInbox(sources: Sources, input: unknown): { undo?: InboxAct
   const { store } = sources;
   const command = input as InboxAction;
   const fields = Object.keys(command).length;
+  if (command.action === 'accepted-mode' || command.action === 'no-arrival-done' || command.action === 'undo-no-arrival-done') {
+    const { space, task, attempt } = command;
+    if (![space, task].every(id) || fields !== 4 || !attempt || typeof attempt !== 'object' || Object.keys(attempt).length !== 2 ||
+        typeof attempt.action !== 'string' || !/^act-[0-9a-f]{16}$/.test(attempt.action) || !positive(attempt.number)) throw Error('Invalid receipt');
+    if (!store.startActions({ space, task }).some(a => a.id === attempt.action)) throw Error('Inbox entry changed');
+    store.answerStart(attempt.action, attempt.number, { kind: answers[command.action] }, sources.operator ?? 'operator');
+    return command.action === 'no-arrival-done' ? { undo: { action: 'undo-no-arrival-done', space, task, attempt } } : {};
+  }
   if (command.action === 'done' || command.action === 'undo-done') {
     const { space, task, kind, key } = command;
     if (![space, task].every(id) || !(kind === 'reason' ? typeof key === 'string' && /^[\w:-]{1,200}$/.test(key) :

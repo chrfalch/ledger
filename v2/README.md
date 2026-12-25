@@ -63,8 +63,9 @@ Closing it, or Back, returns to the same place in the list.
 
 **Summary** has plain sentences, newest first, under a heading for each local
 day and grouped by task. It covers agent reports, subtasks that were checked
-off, workflow requests and decisions, what Ledger raised itself, notices and
-changes of pull requests and issues. A second line is the agent's own note or
+off, workflow requests and decisions, what Ledger raised itself, notices,
+changes of pull requests and issues, and each event of a dispatched start:
+the press, the claim, the result, the arrival and the operator's answers. A second line is the agent's own note or
 a recorded fact. Comment changes, new commits and progress of the same kind on
 one task and day share an entry with a count. Failures, requests to the
 operator and finished work always have their own. “Failed again” needs a
@@ -142,7 +143,8 @@ first reads whether it is there, so nothing is added twice.
 A task opens with one line on what it waits for or who acts next, one
 sentence and at most one button. What only you can do comes first, then what
 blocks the task, then what it waits for. The button opens a PR, a release,
-another task or the control below. It never approves, merges or publishes. The
+another task, the control below, the Start sheet or the attempt in **Run &
+details**. It never approves, merges, publishes or dispatches. The
 words come from the same code as **Waiting and approval**. Old or missing
 evidence is called unknown, with the time of the last check. Each PR has one
 card with its state, failed checks by name, how many passed, reviews and the time of its last

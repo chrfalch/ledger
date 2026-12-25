@@ -86,6 +86,8 @@ type SpaceEntry = {
   startable?: boolean;
   getsStart?: boolean;
   unmetPrerequisites?: number;
+  /** Attempts of dispatched starts on this task, from the host. @ref LLP 0026#the-base-lead */
+  start?: import('./dispatch-text.js').StartState;
   childrenProgress?: { templates?: number; ready?: boolean; verified: number; skipped?: number; total: number; incomplete?: boolean; inherited?: Update['stage'] | 'Skipped' };
   item: Item;
   placement: Placement;
@@ -1888,6 +1890,14 @@ export class PlanningStore {
 
   startActions(filter: { space?: string; task?: string }, now = Date.now()) {
     return this.#transaction(() => dispatch.listActions(this.#db, filter, now), 'read');
+  }
+
+  /** The tasks of a space that get Start, by the same check as the Start sheet. */
+  tasksGettingStart(space: string, prepare?: StartPrepare) {
+    return this.#transaction(() => {
+      if (this.#archived(space)) return new Set<string>();
+      return new Set([...this.#startView(space, prepare?.observe, prepare)].filter(([, e]) => e.getsStart).map(([id]) => id));
+    }, 'read');
   }
 
   startBusyTasks(now = Date.now()) {
