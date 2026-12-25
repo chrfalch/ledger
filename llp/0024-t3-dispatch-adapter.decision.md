@@ -1,8 +1,10 @@
 # LLP 0024: The T3 dispatch adapter
 
 **Type:** Decision
-**Status:** Draft. The probes below have to pass before acceptance.
-**Date:** 2026-12-24
+**Status:** Draft. Probes 2 to 7 ran on 2026-12-25. The outside caller
+and the dispatch to another machine are still open (see
+[Qualification](#qualification)).
+**Date:** 2026-12-25
 **Related:** LLP 0004, LLP 0011, LLP 0023
 
 ## Decision
@@ -13,20 +15,26 @@ It is the preferred adapter in [LLP 0023](0023-dispatched-actions.decision.md),
 on every machine where it has passed qualification for the installed T3
 version.
 
-This LLP states what is known about T3 today, the method that follows from
-it, and the probes that must settle what is not known. The task that builds
-the adapter runs the probes. It then rewrites the method sections to match
-what they showed, before this LLP is accepted.
+This LLP states what is known about T3, the method that follows from it,
+and what the probes showed. The method sections below have been rewritten
+from the [probe results](#probe-results).
 
 ## What is known
 
-Read on 2026-12-24 from T3 v0.1.17, and from the W1a notes on v0.1.16 in
-[`v2/arrival/README.md`](../v2/arrival/README.md):
+Read on 2026-12-24 from T3 v0.1.17, from the W1a notes on v0.1.16 in
+[`v2/arrival/README.md`](../v2/arrival/README.md), and from the probes on
+2026-12-25:
 
+- **Versions.** The `t3` CLI on the probe machine was v0.1.17. The
+  background service that answers MCP was v0.1.16. `t3 --version` reports
+  the CLI only. A CLI command that opens the data directory, such as
+  `t3 auth session`, refuses to run against a server of another version.
 - **`t3 thread start`** takes a project, a message (or `-` for stdin),
   `--provider`, `--model`, `--option`, `--worktree` and `--branch`. It has
   no request ID and no runtime mode. The adapter does not use it.
-- **`t3 mcp url`** prints the MCP URL of the running server on this machine.
+- **`t3 mcp url`** prints the MCP URL of the running server on this
+  machine. It is `http://127.0.0.1:3773/mcp`, loopback only, with
+  `connect: false` in its `--json` output when T3 Connect is off.
 - **`t3_thread_launch`** takes:
   - `title`, the one required field;
   - `projectId`;
@@ -40,6 +48,12 @@ Read on 2026-12-24 from T3 v0.1.17, and from the W1a notes on v0.1.16 in
 
   Its description says to reuse `clientRequestId` after an error or a lost
   reply, and that modes cannot exceed the caller's own.
+- **Thread IDs.** A launch with a `clientRequestId` gets the thread ID
+  `mcp:launch:` followed by the hex SHA-256 of the JSON array
+  `[requestNamespace, clientRequestId]`. The namespace belongs to the
+  caller's MCP session. For an outside client it is `client:` followed by
+  the session ID. For an agent inside a thread it is a random ID for that
+  agent's session.
 - **W1a, on v0.1.16:**
   - no read tool mapped a thread to its `clientRequestId`;
   - repeating a launch is an effect;
@@ -48,6 +62,23 @@ Read on 2026-12-24 from T3 v0.1.17, and from the W1a notes on v0.1.16 in
     and recent runs.
 
 ## Method
+
+### Caller
+
+The dispatcher runs outside any thread, so it calls T3 as an outside MCP
+client. The `/mcp` endpoint takes only a bearer token from an MCP client
+session. T3 issues that session through OAuth with PKCE, after the
+operator approves the client in T3 with an approval code. A bearer token
+from `t3 auth session issue` is refused there.
+
+So the operator approves the dispatcher once on each machine. The approval
+sets the session's mode ceiling. T3 also caps it with the managed policy's
+highest mode, if there is one. The session has a fixed lifetime and no
+refresh grant, so it has to be approved again when it ends. The adapter
+keeps the token in the dispatcher's own store, never in a host record.
+
+At setup the adapter records its session ID, found by its client label in
+`t3 auth session list`. It needs the ID for the lookup.
 
 ### Launch
 
@@ -62,53 +93,110 @@ The adapter calls `t3_thread_launch` on the URL from `t3 mcp url` with:
 - `clientRequestId`: the attempt's marker without the leading `#`;
 - `message`: the prompt.
 
+Before the call it checks that the branch exists neither locally nor on
+the remote. T3 refuses a branch that exists locally, and starts no thread.
+A branch that exists only on the remote is accepted, and T3 creates a new
+local branch of the same name from `baseRef` without tracking the remote
+one. The adapter ends the attempt as `failed` in both cases.
+
 It calls this once per local record and never repeats it. That includes
-a lost reply: the repeat that T3 advises would be a second launch, which
-LLP 0023 forbids.
+a lost reply. Within one session, T3 answers a repeated `clientRequestId`
+with the first thread and creates no second one. It does so even when the
+title or message differ. The adapter still does not repeat, because LLP
+0023 allows only one launch call per record. A session that has changed
+would give a new thread.
+
+After a successful launch the adapter checks that the returned thread ID
+equals the ID it derives from its session ID and the key. If they differ,
+it marks the derived lookup as unusable on this machine and uses only the
+marker lookup until the session is approved again.
 
 ### Correlation and lookup
 
-T3 records the `clientRequestId`, but no read is known to return it. So
-until a probe finds one, the lookup is read-only and uses the marker:
+T3 does not return the `clientRequestId` in any read. It does build the
+thread ID from it, so the key is recorded by T3 apart from the prompt.
+The lookup has two steps and uses only reads.
 
-1. List the threads of the project created since 5 minutes before the
-   attempt began. The margin allows for clocks that differ, as in LLP 0004.
-2. Read each thread's first message.
-3. Take the thread whose first message starts with the attempt's header and
-   marker.
+1. **By key.** Derive the thread ID from the recorded session ID and the
+   key, then call `t3_thread_read` with it. A thread that exists, in the
+   right project, whose first item has the thread's ID as its message ID,
+   is the launch.
+2. **By marker**, only if step 1 cannot run because the session has
+   changed since the launch, or the derived lookup is marked unusable:
+   1. List the threads of the project with `t3_thread_list`, and take
+      those created since 5 minutes before the attempt began. The margin
+      allows for clocks that differ, as in LLP 0004.
+   2. Read each thread's first item, with `afterPosition: -1` and
+      `limit: 1`.
+   3. Take the thread whose first item is its launch message, with the
+      thread's ID as message ID and `creationSource` `mcp`, and whose text
+      starts with the attempt's header and marker.
 
 A thread that has the marker only in a later message is recorded as
-evidence, never as the receipt. This matches on prompt text, so it weakens
-the W1a requirement for correlation independent of prompt text. LLP 0023's
-table says each adapter's LLP states whether it meets that requirement.
-This LLP states that it does not, so it weakens it. If a probe finds a read that returns the
-`clientRequestId`, the lookup uses that instead and the weakening goes.
+evidence, never as the receipt. The lookup never uses `t3_thread_search`,
+which did not find a launched thread by the marker in its message.
+
+Step 1 meets the W1a requirement for correlation independent of prompt
+text. Step 2 matches on prompt text, so it weakens it. LLP 0023's table
+says each adapter's LLP states whether it meets that requirement. This LLP
+states that it meets it while the session lasts, and weakens it after.
+An attempt found by step 2 records that it was found by marker.
+
+The thread ID formula is not documented by T3. Each version's
+qualification checks it again.
+
+A new thread was listed by the next call after the launch. T3 creates the
+thread record before it prepares the worktree, so the lookup can run as
+soon as the interrupted call is gone. It waits 60 seconds after the
+call began, so that a call the server is still handling can finish. If it
+finds nothing, it reports `unknown` as LLP 0023 says.
 
 ### Runtime mode
 
+T3 maps each mode to the provider's own permission setting. The table
+gives the Claude and Codex mapping read from T3 v0.1.16, and what a thread
+did in the probe.
+
 | Mode | What it allows | Here |
 |---|---|---|
-| `approval-required` | The thread waits in T3 for the operator to approve each step that needs it. | The default. |
-| `auto-accept-edits` | To be filled in from the probes. | Needs a separate opt-in for the machine. |
-| `auto` | To be filled in from the probes. | Needs a separate opt-in for the machine. |
-| `full-access` | To be filled in from the probes. | Needs a separate opt-in for the machine. |
+| `approval-required` | The agent asks in T3 before each file edit or command that needs it, and waits for the operator. Claude runs with `default` permissions. Codex runs in a read-only sandbox that asks for anything outside it. | The default. |
+| `auto-accept-edits` | The agent edits files in its worktree without asking. Claude asks before other commands. Codex runs in a sandbox that can write only to the workspace, and asks the operator for anything outside it. | Needs a separate opt-in for the machine. |
+| `auto` | A reviewer in the provider, not a person, approves or refuses each action. Claude uses its `auto` mode. Codex uses the workspace-write sandbox with its automatic reviewer. | Needs a separate opt-in for the machine. |
+| `full-access` | The agent runs any command and edits any file the user account can reach, without asking. Claude bypasses permissions. Codex runs with no sandbox. | Needs a separate opt-in for the machine. |
+
+A mode above the caller's ceiling is refused with
+`runtime_mode_escalation_denied`, and no thread starts. A mode the
+provider does not offer is refused too. Neither is lowered without notice.
 
 After the launch, the adapter reads the thread with `t3_thread_read` and
-records the mode the thread reports. It does not take that as proof of
+records the `runtimeMode` it reports. In the probe it matched the request
+for all four modes. It is T3's record, not the provider's. When an
+administrator has turned off Claude's bypass mode, T3 runs a `full-access`
+thread as `auto` or `default`, and still reports `full-access`. The
+effective permission can then be narrower than the reported mode, never
+wider. The adapter does not take the reported mode as proof of
 enforcement, which W1a found the thread mode cannot establish.
 
 ### Receipt and availability
 
 The receipt is the thread ID, the reported mode, and the provider instance
-label as the account label. It has no log ID. Its `link` is the thread's
-URL, but only if probe 2 shows that T3 returns one the canvas can open.
-Otherwise the receipt has no link.
+label as the account label. It has no log ID.
+
+Its `link` is the thread's `https://app.t3.codes/threads/...` link, only
+when the launch reply carries one and `t3 mcp url --json` reports
+`connect: true`. T3 gives outside clients that hosted link. It opens in a
+browser on another machine only when that machine reaches this
+environment through T3 Connect. Otherwise the receipt has no link. A
+`t3-thread://` link, which T3 gives callers inside threads, opens only in
+the T3 app, so it is never used.
 
 The adapter is available when all of these hold:
 
 - `t3 mcp url` answers;
+- the dispatcher has an approved MCP client session that has not ended;
 - a project matches the checkout;
-- the installed T3 version is one this LLP's qualification passed for.
+- the version of the running T3 server, not of the CLI, is one this LLP's
+  qualification passed for.
 
 ## Probes
 
@@ -136,11 +224,77 @@ board. Record the T3 version with each result.
 7. **Worktree.** Do `baseRef`, `branch` and `startFromOrigin` give the
    expected checkout? What happens when the branch already exists?
 
+## Probe results
+
+Run on 2026-12-25 on one machine. The T3 server was v0.1.16; the CLI on
+`PATH` was v0.1.17. All calls went to a throwaway git repository with a
+local bare `origin`, registered as a throwaway T3 project. The caller was
+an agent thread, except where probe 2 says otherwise. Every thread,
+worktree, project and session was removed afterwards.
+
+1. **Key on read.** No read returns the key. `t3_thread_list` refuses a
+   `clientRequestId` argument, although its server code reads one. The
+   thread ID is derived from the key, as stated under
+   [What is known](#what-is-known). Three launched threads matched the
+   formula, with the namespace taken from a message ID that T3 returned.
+   The lookup uses that ID first.
+2. **Outside caller.** A request to the MCP URL with no token gets 401
+   and an OAuth resource description. A bearer token from
+   `t3 auth session issue` with the orchestration scopes is refused too,
+   because `/mcp` accepts only MCP client sessions. Those come from the
+   OAuth flow and need the operator's approval in T3, so the probe did
+   not finish it. The server code sets the ceiling to the approved level,
+   `approval-required` by default, and refuses a mode above it. From the
+   code, outside clients get `https://app.t3.codes/threads/...` links.
+   Agent threads got `t3-thread://v2/...` links. T3 Connect was off, so
+   no link could open from another machine. Still open: a live launch
+   from an approved outside session, its ceiling, its link and the
+   session ID check.
+3. **Mode read-back.** Four threads asked to write a file and run `ls`.
+   Each reported the requested mode. The `approval-required` thread
+   waited for approval of the file write. The other three wrote the file
+   and ran `ls` without asking. The table's wording also uses the mode
+   mapping read from the server code.
+4. **Lost reply.** The lookup by derived ID and the lookup by marker each
+   found exactly one thread. A repeated launch with the same key returned
+   the same thread and run, and created no second thread. It did so even
+   with a different title and message. A launch refused for an existing
+   branch did not use up its key: a later launch with that key started a
+   thread.
+5. **Delayed visibility.** The thread was in the list on the next call
+   after the launch reply. Its creation time came before its worktree was
+   prepared.
+6. **Decoy.** A thread whose first message had no marker, and whose
+   second message quoted another attempt's marker, was not chosen. The
+   real thread's first item had its own thread ID as message ID.
+   `t3_thread_search` found neither thread by the marker.
+7. **Worktree.** `baseRef` set the starting commit. With
+   `startFromOrigin: true`, T3 fetched first: the worktree got a commit
+   pushed to `origin` after the last local fetch. The new branch had no
+   upstream. A branch that existed locally, or was checked out in another
+   worktree, was refused with "No thread was created". A branch that
+   existed only on `origin` was accepted and created from `baseRef`.
+   Worktrees went under `~/.t3/worktrees/`.
+
+Nothing here shows that T3 cannot meet the LLP 0023 contract. Two
+conditions remain:
+
+- the key holds only for the dispatcher's current MCP session;
+- the dispatcher needs the operator's approval before it can call T3 at
+  all.
+
 ## Qualification
 
 The adapter is offered for a T3 version only after these pass on it:
 
 - the [protocol qualification](0023-dispatched-actions.decision.md#qualification);
 - probes 2 to 7, with probe 1's answer recorded and the lookup set from it;
+- probe 2 from an approved outside session: a launch, its ceiling, the
+  `link` it returns, and the derived thread ID matching the returned one;
+- the derived thread ID formula, checked again on that version;
 - one dispatch to another machine that gives exactly one thread, in the
   right project and worktree, with the requested mode read back.
+
+Probes 2 to 7 passed on T3 server v0.1.16 from an agent thread. The
+outside session part of probe 2 and the dispatch to another machine have
+not run.
