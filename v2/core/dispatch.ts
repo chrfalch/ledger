@@ -15,6 +15,7 @@ export const arrivalWindow = 10 * 60_000;
 export const requestLife = 60 * 60_000;
 export const copyWindow = 60 * 60_000;
 export const promptLimit = 16 * 1024;
+export const clockSkew = 2 * 60_000;
 
 export type ActionState = 'unknown' | 'superseded' | 'active' | 'arrived' | 'failed' | 'dismissed' | 'proposed' | 'lapsed';
 export type AttemptState = 'dispatched' | 'claimed' | 'delivered' | 'failed' | 'unknown';
@@ -34,7 +35,11 @@ export type Attempt = Choice & {
   reason?: { kind: FailReason; check?: number; message?: string };
   flags: Flag[]; receipt?: Receipt; arrival?: MarkerReport; candidate?: MarkerReport;
   evidence: Evidence[]; events: AttemptEvent[]; claimDeadline: number; resultDeadline?: number; claimedBy?: string;
+  // The operator's latest "Not started" check, and the dispatcher's answer to it.
+  lookup?: { request: number; at: number; by: string; answer?: LookupAnswer & { at: number } };
 };
+export type LookupFinding = { attempt: number; findings: string[] };
+export type LookupAnswer = { inFlight: boolean; findings: LookupFinding[] };
 export type Action = {
   id: string; space: string; task: string; verb: 'start'; trigger: Trigger; at: number;
   state: ActionState; attempts: Attempt[]; superseded?: { at: number; by: 'report' | 'revision' }; dropped?: number;
@@ -48,6 +53,9 @@ export type StartFacts = {
 export class DispatchRefusal extends Error {
   constructor(readonly check: number | undefined, message: string) { super(message); }
 }
+
+// A signed dispatcher request whose `sentAt` is outside the window.
+export class ClockRefusal extends Error {}
 
 // @ref LLP 0023#which-tasks-get-start
 export function startable(facts: StartFacts) {
@@ -100,6 +108,7 @@ export function ensureTables(db: DatabaseSync) {
       body TEXT NOT NULL, at INTEGER NOT NULL, recordedAt INTEGER NOT NULL, seen INTEGER NOT NULL,
       FOREIGN KEY (action, number) REFERENCES dispatch_attempts(action, number)
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS dispatch_keys (key TEXT PRIMARY KEY, sentAt INTEGER NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS dispatch_copies (
       sequence INTEGER PRIMARY KEY, space TEXT NOT NULL, task TEXT NOT NULL, control TEXT NOT NULL, at INTEGER NOT NULL
     ) STRICT;
@@ -318,6 +327,13 @@ export function deriveAction(db: DatabaseSync, row: ActionRow, now: number): Act
           }
           return;
         }
+        case 'lookup requested':
+          a.lookup = { request: e.sequence, at: e.at, by: String(body.by) };
+          return;
+        case 'lookup':
+          if (a.lookup && a.lookup.request === body.request && !a.lookup.answer)
+            a.lookup.answer = { at: e.at, inFlight: body.inFlight === true, findings: body.findings as LookupFinding[] };
+          return;
         case 'accepted mode': end(a, 'mode not confirmed', e.at); return;
         case 'no arrival done': end(a, 'no arrival', e.at); return;
         case 'no arrival undone':
@@ -730,12 +746,12 @@ export type Claim = { action: string; attempt: number; space: string; task: stri
 // The host side of a claim, after the signed route has checked the request.
 // Dispatch checks 2 and 3 run again for a dispatched attempt, leaving it out.
 // @ref LLP 0023#delivery
-export function claim(db: DatabaseSync, installation: string, now: number, startable: (task: string) => boolean): Claim[] {
+export function claim(db: DatabaseSync, installation: string, now: number, startable: (task: string) => boolean, space?: string): Claim[] {
   recordDeadlines(db, now);
   if (!exists(db)) return [];
   const claims: Claim[] = [];
   const mine = db.prepare(`SELECT DISTINCT a.* FROM dispatch_actions a JOIN dispatch_attempts t ON t.action=a.id
-    WHERE t.installation=?`).all(installation) as unknown as ActionRow[];
+    WHERE t.installation=? AND (? IS NULL OR a.space=?)`).all(installation, space ?? null, space ?? null) as unknown as ActionRow[];
   for (const row of mine) {
     const action = deriveAction(db, row, now);
     for (const a of action.attempts) {
@@ -784,11 +800,11 @@ export type ResultInput = { action: string; attempt: number; state: 'delivered' 
 
 // Accepted only for the claimed attempt, and only from the installation that
 // claimed it. The signed route checks the key before calling this.
-export function recordResult(db: DatabaseSync, installation: string, input: ResultInput, now: number) {
-  if (!exists(db)) throw Error('Unknown attempt');
+export function recordResult(db: DatabaseSync, installation: string, input: ResultInput, now: number, space?: string) {
+  if (!exists(db) || typeof input?.action !== 'string') throw Error('Unknown attempt');
   const action = readAction(db, input.action, now);
   const a = action?.attempts.find(x => x.number === input.attempt);
-  if (!action || !a || a.claimedBy === undefined) throw Error('Unknown attempt');
+  if (!action || !a || a.claimedBy === undefined || (space !== undefined && action.space !== space)) throw Error('Unknown attempt');
   if (a.claimedBy !== installation) throw Error('Another installation claimed this attempt');
   if (!['delivered', 'failed', 'unknown'].includes(input.state)) throw Error('Invalid result');
   if (input.state === 'delivered' && !validReceipt(input.receipt)) throw Error('Invalid receipt');
@@ -810,7 +826,7 @@ export function recordResult(db: DatabaseSync, installation: string, input: Resu
 
 export type Answer =
   | { kind: 'answered started'; thread: string }
-  | { kind: 'answered not started'; confirmed: true; dispatcher?: { inFlight: boolean; findings: string[] } }
+  | { kind: 'answered not started'; confirmed: true }
   | { kind: 'kept result'; result: number | 'candidate' }
   | { kind: 'kept result'; dismiss: true }
   | { kind: 'accepted mode' }
@@ -835,13 +851,14 @@ export function answer(db: DatabaseSync, actionId: string, number: number, input
       break;
     case 'answered not started':
       if (a.state !== 'unknown') throw Error('Only an unknown attempt can be answered');
-      // The dispatcher confirms that no call is in flight and repeats its
-      // lookups. Until that route exists, nothing can confirm it.
-      if (!input.dispatcher) throw Error('The dispatcher has not confirmed that nothing is in flight');
-      if (input.dispatcher.inFlight) throw Error('An adapter call is still in flight');
+      // The dispatcher's answer to the operator's latest check: no call in
+      // flight, and a fresh lookup for each of the action's attempts. Only
+      // the signed poll records it, never the browser.
+      if (!a.lookup?.answer) throw Error('The dispatcher has not confirmed that nothing is in flight');
+      if (a.lookup.answer.inFlight) throw Error('An adapter call is still in flight');
       if (input.confirmed !== true) throw Error('Confirm that a lookup that finds nothing is not proof');
-      assertNoPath(input.dispatcher.findings);
-      body.findings = input.dispatcher.findings;
+      body.lookup = a.lookup.request;
+      body.findings = a.lookup.answer.findings.flatMap(f => f.findings.map(text => `attempt ${f.attempt}: ${text}`));
       break;
     case 'kept result': {
       if (!on('conflicting results')) throw Error('No conflicting results');
@@ -871,4 +888,84 @@ export function answer(db: DatabaseSync, actionId: string, number: number, input
   }
   addEvent(db, action.id, number, input.kind, body, now, now);
   return attemptOf(db, action.id, number, now);
+}
+
+// ---------------------------------------------------------------------------
+// The signed dispatcher routes. The server checks the signature and grant
+// first; everything below runs in the same planning transaction.
+// @ref LLP 0023#delivery
+
+// `sentAt` is within 2 minutes of the host's clock and later than the last
+// accepted request from the same key. A refusal records nothing.
+export function acceptSentAt(db: DatabaseSync, key: string, sentAt: unknown, now: number) {
+  const reason = 'Machine clock differs from the canvas host';
+  if (typeof sentAt !== 'number' || !Number.isSafeInteger(sentAt) || Math.abs(now - sentAt) > clockSkew) throw new ClockRefusal(reason);
+  ensureTables(db);
+  const last = db.prepare('SELECT sentAt FROM dispatch_keys WHERE key=?').get(key);
+  if (last && sentAt <= Number(last.sentAt)) throw new ClockRefusal(reason + ': not later than the last request from this key');
+  db.prepare('INSERT INTO dispatch_keys VALUES (?,?) ON CONFLICT(key) DO UPDATE SET sentAt=excluded.sentAt').run(key, sentAt);
+}
+
+// "Not started" first asks the claiming dispatcher to confirm that no call is
+// in flight and to repeat its lookups. Its next poll carries the request.
+// @ref LLP 0023#unknown-attempts
+export function requestLookup(db: DatabaseSync, actionId: string, number: number, by: string, now: number) {
+  if (!exists(db)) throw Error('Unknown attempt');
+  const action = readAction(db, actionId, now);
+  const a = action?.attempts.find(x => x.number === number);
+  if (!action || !a) throw Error('Unknown attempt');
+  if (a.state !== 'unknown') throw Error('Only an unknown attempt can be answered');
+  addEvent(db, action.id, number, 'lookup requested', { by, installation: a.claimedBy }, now, now);
+  return attemptOf(db, action.id, number, now);
+}
+
+export type LookupRequest = { action: string; attempt: number; request: number; attempts: number[] };
+export type LookupReply = LookupAnswer & { action: string; attempt: number; request: number };
+
+const claimedHere = (action: Action, installation: string) =>
+  action.attempts.filter(x => x.claimedBy === installation).map(x => x.number);
+
+function pendingLookups(db: DatabaseSync, installation: string, now: number, space?: string): LookupRequest[] {
+  const found = db.prepare(`SELECT DISTINCT a.* FROM dispatch_actions a JOIN dispatch_attempts t ON t.action=a.id
+    WHERE t.installation=? AND (? IS NULL OR a.space=?)`).all(installation, space ?? null, space ?? null) as unknown as ActionRow[];
+  return found.flatMap(row => {
+    const action = deriveAction(db, row, now);
+    return action.attempts.filter(a => a.state === 'unknown' && a.claimedBy === installation && a.lookup && !a.lookup.answer)
+      .map(a => ({ action: action.id, attempt: a.number, request: a.lookup!.request, attempts: claimedHere(action, installation) }));
+  });
+}
+
+// An answer to a request that is no longer pending, such as one sent again
+// after a lost reply, is ignored rather than refusing the whole poll.
+function recordLookup(db: DatabaseSync, installation: string, input: LookupReply, now: number, space?: string) {
+  if (!input || typeof input !== 'object' || Object.keys(input).some(k => !['action', 'attempt', 'request', 'inFlight', 'findings'].includes(k)) ||
+      typeof input.action !== 'string' || !Number.isSafeInteger(input.attempt) || !Number.isSafeInteger(input.request) ||
+      typeof input.inFlight !== 'boolean' || !Array.isArray(input.findings) || input.findings.length > 999 ||
+      !input.findings.every(f => f && typeof f === 'object' && Object.keys(f).every(k => k === 'attempt' || k === 'findings') &&
+        Number.isSafeInteger(f.attempt) && Array.isArray(f.findings) && f.findings.length <= 20 &&
+        f.findings.every(x => typeof x === 'string' && x.length <= 240)))
+    throw Error('Invalid lookup');
+  assertNoPath(input.findings);
+  const action = readAction(db, input.action, now);
+  const a = action?.attempts.find(x => x.number === input.attempt);
+  if (!action || !a || (space !== undefined && action.space !== space)) throw Error('Unknown attempt');
+  if (a.claimedBy !== installation) throw Error('Another installation claimed this attempt');
+  const mine = claimedHere(action, installation);
+  if (!input.findings.every(f => mine.includes(f.attempt))) throw Error('Invalid lookup');
+  if (a.state !== 'unknown' || a.lookup?.request !== input.request || a.lookup.answer) return false;
+  addEvent(db, action.id, a.number, 'lookup', { installation, request: input.request, inFlight: input.inFlight, findings: input.findings }, now, now);
+  return true;
+}
+
+export type Poll = { claims: Claim[]; lookups: LookupRequest[] };
+
+// One poll, in one transaction: deadline events first, for every space, then
+// the dispatcher's lookup answers, then the claim.
+export function poll(db: DatabaseSync, installation: string, input: { lookups?: LookupReply[]; space?: string },
+  now: number, startable: (task: string) => boolean): Poll {
+  recordDeadlines(db, now);
+  if (input.lookups !== undefined && (!Array.isArray(input.lookups) || input.lookups.length > 100)) throw Error('Invalid lookup');
+  for (const answer of input.lookups ?? []) recordLookup(db, installation, answer, now, input.space);
+  const claims = claim(db, installation, now, startable, input.space);
+  return { claims, lookups: exists(db) ? pendingLookups(db, installation, now, input.space) : [] };
 }

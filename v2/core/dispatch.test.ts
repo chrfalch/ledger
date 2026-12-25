@@ -429,10 +429,19 @@ test('States: Not started needs the dispatcher check, and a candidate makes it c
   w.tick(5 * 60_000);
   const answer = { kind: 'answered not started' as const, confirmed: true as const };
   assert.throws(() => w.store.answerStart(proposal.id, 1, answer, 'operator'), /dispatcher/);
-  assert.throws(() => w.store.answerStart(proposal.id, 1, { ...answer, dispatcher: { inFlight: true, findings: [] } }, 'operator'), /in flight/);
+  // The dispatcher answers the operator's check on its next poll.
+  const lookup = (inFlight: boolean, findings: string[]) => {
+    const request = w.store.requestStartLookup(proposal.id, 1, 'operator').lookup!.request;
+    w.tick(1);
+    w.store.pollStarts('key', Date.now(), 'mac', { lookups: [{ action: proposal.id, attempt: 1, request, inFlight, findings: [{ attempt: 1, findings }] }] });
+  };
+  lookup(true, []);
+  assert.throws(() => w.store.answerStart(proposal.id, 1, answer, 'operator'), /in flight/);
   w.report('task', 'Working', 'here #dispatch:' + proposal.id + '.1');
-  const failed = w.store.answerStart(proposal.id, 1, { ...answer, dispatcher: { inFlight: false, findings: ['no thread found'] } }, 'operator');
+  lookup(false, ['no thread found']);
+  const failed = w.store.answerStart(proposal.id, 1, answer, 'operator');
   assert.deepEqual(failed.reason, { kind: 'not started' });
+  assert.deepEqual(failed.evidence.find(e => e.kind === 'findings')?.findings, ['attempt 1: no thread found']);
   assert.deepEqual(w.flags(proposal.id), ['conflicting results']);
 });
 

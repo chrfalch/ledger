@@ -1826,18 +1826,44 @@ export class PlanningStore {
     });
   }
 
-  // For the signed claim route, after its signature and clock checks.
-  claimStarts(installation: string, prepare?: StartPrepare, now = Date.now()) {
-    return this.#transaction(() => {
-      const views = new Map<string, Map<string, SpaceEntry>>();
-      return dispatch.claim(this.#db, installation, now, task => {
-        const spaces = this.#db.prepare('SELECT DISTINCT space FROM dispatch_actions WHERE task=?').all(task).map(r => String(r.space));
-        return spaces.some(space => {
-          if (!views.has(space)) views.set(space, this.#archived(space) ? new Map() : this.#startView(space, prepare?.observe, prepare));
-          return !!views.get(space)!.get(task)?.startable;
-        });
+  // Startability for claim check 2, from every space the task's actions are in.
+  #claimStartable(prepare?: StartPrepare) {
+    const views = new Map<string, Map<string, SpaceEntry>>();
+    return (task: string) => {
+      const spaces = this.#db.prepare('SELECT DISTINCT space FROM dispatch_actions WHERE task=?').all(task).map(r => String(r.space));
+      return spaces.some(space => {
+        if (!views.has(space)) views.set(space, this.#archived(space) ? new Map() : this.#startView(space, prepare?.observe, prepare));
+        return !!views.get(space)!.get(task)?.startable;
       });
+    };
+  }
+
+  // For the signed claim route, after its signature and clock checks.
+  claimStarts(installation: string, prepare?: StartPrepare, now = Date.now(), space?: string) {
+    return this.#transaction(() => dispatch.claim(this.#db, installation, now, this.#claimStartable(prepare), space));
+  }
+
+  // The signed dispatcher poll: the clock check on its key, then deadline
+  // events, lookup answers and the claim, in one transaction.
+  // @ref LLP 0023#delivery
+  pollStarts(key: string, sentAt: unknown, installation: string, input: { lookups?: dispatch.LookupReply[]; space?: string },
+    prepare?: StartPrepare, now = Date.now()) {
+    return this.#transaction(() => {
+      dispatch.acceptSentAt(this.#db, key, sentAt, now);
+      return dispatch.poll(this.#db, installation, input, now, this.#claimStartable(prepare));
     });
+  }
+
+  // The signed result route. Deadline events wait for the next claim or poll.
+  dispatcherResult(key: string, sentAt: unknown, installation: string, input: dispatch.ResultInput, space?: string, now = Date.now()) {
+    return this.#transaction(() => {
+      dispatch.acceptSentAt(this.#db, key, sentAt, now);
+      return dispatch.recordResult(this.#db, installation, input, now, space);
+    });
+  }
+
+  requestStartLookup(action: string, attempt: number, by: string, now = Date.now()) {
+    return this.#transaction(() => dispatch.requestLookup(this.#db, action, attempt, by, now));
   }
 
   recordStartDeadlines(now = Date.now()) {
