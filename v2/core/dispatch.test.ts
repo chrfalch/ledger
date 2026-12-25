@@ -526,3 +526,21 @@ test('Task state: no proposal, dispatch, claim or result changes the task', t =>
   w.store.recordStartDeadlines();
   assert.deepEqual({ item: w.store.get('task'), reports: w.store.latestReports('s', ['task']), history: w.store.history('task') }, before);
 });
+
+test('States: Not started names the lookup it saw, and a newer request makes that answer stale', t => {
+  const w = world(t);
+  const { proposal } = w.claimed();
+  w.tick(5 * 60_000);
+  const ask = () => w.store.requestStartLookup(proposal.id, 1, 'operator').lookup!.request;
+  const reply = (request: number) => { w.tick(1); w.store.pollStarts('key', Date.now(), 'mac', { lookups: [{ action: proposal.id, attempt: 1, request, inFlight: false, findings: [] }] }); };
+  const seen = ask();
+  reply(seen);
+  const newer = ask();
+  const answer = (request: number) => w.store.answerStart(proposal.id, 1, { kind: 'answered not started', confirmed: true, request }, 'operator');
+  assert.throws(() => answer(seen), /^Error: Stale lookup/);
+  reply(newer);
+  assert.throws(() => answer(seen), /^Error: Stale lookup/);
+  // A repeated answer to the old request is ignored, and the newer one counts.
+  reply(seen);
+  assert.equal(answer(newer).state, 'failed');
+});

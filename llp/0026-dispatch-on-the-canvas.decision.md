@@ -145,6 +145,8 @@ agent reported. Confirm it started" when there is a candidate.
 | Event | Activity sentence | Lead afterwards |
 |---|---|---|
 | `answered started` | *You* said the agent started, with the thread or session | the `delivered` row, or arrived if there was a candidate |
+| `lookup requested` | *You* asked *machine* whether the start is still running | the `unknown` row |
+| `lookup` | *machine* answered that the start is still running, or that nothing is still running, with its findings as a second line | the `unknown` row |
 | `answered not started` | *You* said the agent did not start | the `failed` row |
 | `accepted mode` | *You* accepted the agent's mode | the state row |
 | `kept result` | *You* kept the result from *time* | the row of the state that `kept result` sets in LLP 0023 |
@@ -195,6 +197,10 @@ returns the request that undoes it, `undo-no-arrival-done`, which records
 `no arrival undone`. Answering `unknown` and
 keeping a result both need a choice, so their rows open the attempt in the
 task panel instead.
+
+An `unknown` row keeps its text while Not started waits for the machine,
+and still opens the attempt, where the operator sees how far the question
+got. The inbox never sends the lookup request or Not started itself.
 
 ## The Start sheet
 
@@ -295,8 +301,36 @@ receipt and its events. It also holds the answers that need a choice:
 
 - **Started or not…** for an `unknown` attempt. Started asks for the
   thread or session, and is filled in when the agent reported with the
-  marker. Not started needs the dispatcher's in-flight confirmation, which
-  has no route yet, so the canvas explains this and cannot record it.
+  marker. Not started is filled in when a question to the machine is
+  already open, and goes in steps, from the attempt's latest lookup:
+  1. **Ask.** "Ledger first asks *machine* whether the start is still
+     running, and to look for the agent again", with **Ask *machine***,
+     which sends `step: 'lookup'`. Nothing is recorded as an answer.
+  2. **Waiting.** "Waiting for *machine* to answer", with the age of the
+     question. The machine gets it with its next poll and answers in the
+     one after.
+  3. **No answer.** After 2 minutes without one: "*machine* has not
+     answered in 2 minutes. It may be asleep or offline. You can ask
+     again", with **Ask again**.
+  4. **In flight.** "*machine* is still starting the agent, so Not started
+     cannot be recorded", with **Ask again**. Nothing else is offered.
+  5. **Confirm.** When nothing is in flight, the canvas shows when the
+     machine answered and its findings, one line per attempt ("found
+     nothing" when a lookup found nothing), then LLP 0023's warning: "A
+     lookup that finds nothing is not proof that nothing started. Check
+     the machine yourself if you can." **Record Not started** stays off
+     until the operator ticks "I checked, and the agent did not start".
+     It sends `answered not started` with `confirmed: true` and the
+     `request` whose answer it showed.
+
+  A newer question, sent from another place, makes the shown answer
+  stale. The canvas says "A newer question was sent to the machine, so
+  this answer is out of date. Wait for the answer to the newer one",
+  clears the tick and waits again. The host refuses an answer whose
+  `request` is not the latest with the same words, so a confirmation never
+  applies to an answer the operator did not see. The host's other
+  refusals are shown in plain words too. All of these words come from
+  `v2/core/dispatch-text.ts`.
 - **Keep one result** for conflicting results, which lists the results and
   the candidate, or **Dismiss** when the attempt is not the latest.
 - **Accept the mode**, **Mark as done** and its undo, as in the inbox.
@@ -347,12 +381,22 @@ receipt and its events. It also holds the answers that need a choice:
 - **Machines:** it shows the dispatcher facts, and a machine without a
   dispatcher says so.
 - **Run & details:** each attempt is listed with its receipt and events.
+- **Not started:** asking sends the lookup request and records no answer;
+  the canvas shows waiting, then no answer after 2 minutes with Ask again;
+  an in-flight answer is refused with Ask again and no Record; an answer
+  with nothing in flight shows its findings and the warning, and Record
+  waits for the tick; a newer request makes the shown answer stale, clears
+  the tick, and the host refuses a stale confirmation; the confirmed
+  answer records `answered not started` and the lead reads "You said it
+  did not start". Each step fits at 390 px without sideways scrolling.
 
 `v2/canvas/start-smoke.ts` runs these on the canvas against a fixture host,
-with dispatchers and attempts seeded through the store and never a real
-machine. `v2/canvas/leadText.test.ts`, `v2/core/dispatch-text.test.ts` and
-`v2/server/dispatch.test.ts` cover the words, the order, the inbox actions,
-paging by `recordedAt` and the arrival rule.
+with dispatchers, attempts and the dispatcher's lookup answers seeded
+through the store and never a real machine. `v2/canvas/leadText.test.ts`,
+`v2/core/dispatch-text.test.ts` and `v2/server/dispatch.test.ts` cover the
+words, the order, the inbox actions, paging by `recordedAt`, the arrival
+rule and the steps of Not started. `v2/core/dispatch.test.ts` covers the
+stale `request`.
 
 ## Open questions
 
@@ -360,7 +404,3 @@ paging by `recordedAt` and the arrival rule.
   with the most allowance left for the default provider. The dispatcher
   facts do not carry the provider's allowance yet, so the sheet suggests
   nothing in that case and asks for a machine.
-- **Not started.** It needs the dispatcher's confirmation that no call is in
-  flight. The signed route for that exists since #412 (`step: 'lookup'`),
-  but the canvas does not send it yet, so it records only Started. Wiring
-  it is a follow-up on the canvas task.

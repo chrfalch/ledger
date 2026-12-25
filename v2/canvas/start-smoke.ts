@@ -240,6 +240,97 @@ try {
   await panel.getByText('claude-cli').first().waitFor();
   await panel.getByText('No dispatcher is installed, so Start cannot use this machine').waitFor();
   await shoot(page, 'machines');
+
+  // Not started: the lookup request, its answer, and the refusals. The
+  // dispatcher's replies are seeded through the store's signed poll.
+  // @ref LLP 0026#machines-and-run--details
+  const attemptOf = () => actions('unknown')[0].attempts[0];
+  const lookups = () => attemptOf().events.filter(e => e.kind === 'lookup requested').length;
+  let sentAt = Date.now();
+  const reply = (inFlight: boolean, findings: string[]) => store.pollStarts('smoke-poll', sentAt = Math.max(sentAt + 1, Date.now()), 'studio', { lookups: [{ action: unknownAction,
+    attempt: 1, request: attemptOf().lookup!.request, inFlight, findings: [{ attempt: 1, findings }] }] }, undefined, sentAt);
+  const notStartedBox = sheet.locator('.attempt-not-started');
+  async function openUnknown(target: Page) {
+    await target.locator('.item-sheet[open] .lead-box').getByRole('button', { name: 'Started or not…' }).click();
+    const radio = target.locator('.item-sheet[open]').getByRole('radio', { name: 'Not started' });
+    if (!await radio.isChecked()) await radio.check();
+  }
+  async function phoneShot(name: string, text: string | RegExp) {
+    const phone = await open({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }, 'shop?task=unknown');
+    await openUnknown(phone);
+    const box = phone.locator('.item-sheet[open] .attempt-not-started');
+    await box.getByText(text).waitFor();
+    await box.scrollIntoViewIfNeeded();
+    assert.ok(await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'no sideways scroll at 390');
+    await shoot(phone, name + '-390');
+    await phone.close();
+  }
+  await go(page, 'shop?task=unknown');
+  await openUnknown(page);
+  await notStartedBox.getByText('Ledger first asks Studio Mac whether the start is still running, and to look for the agent again.').waitFor();
+  assert.equal(await sheet.getByRole('button', { name: 'Record the answer' }).count(), 0);
+  assert.equal(lookups(), 0);
+  await shoot(page, 'not-started-ask');
+  await phoneShot('not-started-ask', /^Ledger first asks Studio Mac/);
+  // A question sent elsewhere that the machine never answered.
+  store.requestStartLookup(unknownAction, 1, 'operator', Date.now() - 3 * minute);
+  await go(page, 'shop?task=unknown');
+  await openUnknown(page);
+  await notStartedBox.getByText('Studio Mac has not answered in 2 minutes. It may be asleep or offline. You can ask again.').waitFor();
+  await shoot(page, 'not-started-silent');
+  await phoneShot('not-started-silent', /has not answered in 2 minutes/);
+  await notStartedBox.getByRole('button', { name: 'Ask again' }).click();
+  await notStartedBox.getByText(/^Waiting for Studio Mac to answer\./).waitFor();
+  assert.equal(lookups(), 2);
+  await shoot(page, 'not-started-waiting');
+  await phoneShot('not-started-waiting', /^Waiting for Studio Mac to answer\./);
+  // A call still in flight: refused, and the operator can ask again later.
+  reply(true, []);
+  await notStartedBox.getByText('Studio Mac is still starting the agent, so Not started cannot be recorded. Wait for its result, or ask again later.').waitFor();
+  assert.equal(await notStartedBox.getByRole('button', { name: 'Record Not started' }).count(), 0);
+  await shoot(page, 'not-started-in-flight');
+  await phoneShot('not-started-in-flight', /is still starting the agent/);
+  await notStartedBox.getByRole('button', { name: 'Ask again' }).click();
+  await notStartedBox.getByText(/^Waiting for Studio Mac to answer\./).waitFor();
+  // Nothing in flight: the findings, the warning, and a confirmation first.
+  reply(false, ['no thread with the marker']);
+  await notStartedBox.getByText(/^Studio Mac answered .*\. Nothing is still running\. What it found:$/).waitFor();
+  await notStartedBox.getByText('Attempt 1: no thread with the marker').waitFor();
+  await notStartedBox.getByText('A lookup that finds nothing is not proof that nothing started. Check the machine yourself if you can.').waitFor();
+  const record = notStartedBox.getByRole('button', { name: 'Record Not started' });
+  assert.ok(await record.isDisabled(), 'Record waits for the confirmation');
+  await shoot(page, 'not-started-confirm');
+  await phoneShot('not-started-confirm', 'Attempt 1: no thread with the marker');
+  // A newer question from elsewhere makes the answer stale.
+  const confirm = notStartedBox.getByRole('checkbox', { name: 'I checked, and the agent did not start' });
+  await confirm.check();
+  store.requestStartLookup(unknownAction, 1, 'operator');
+  await notStartedBox.getByRole('alert').getByText('A newer question was sent to the machine, so this answer is out of date. Wait for the answer to the newer one.').waitFor();
+  await notStartedBox.getByText(/^Waiting for Studio Mac to answer\./).waitFor();
+  await shoot(page, 'not-started-stale');
+  reply(false, []);
+  await notStartedBox.getByText('Attempt 1: found nothing').waitFor();
+  assert.ok(!await confirm.isChecked(), 'the confirmation was for the stale answer');
+  // The host refuses a confirmation of an answer that a newer request made stale.
+  await confirm.check();
+  await page.route('**/actions', route => route.abort());
+  store.requestStartLookup(unknownAction, 1, 'operator');
+  await record.click();
+  await sheet.locator('li.attempt').first().getByRole('alert').getByText('A newer question was sent to the machine, so this answer is out of date.', { exact: false }).last().waitFor();
+  assert.equal(attemptOf().state, 'unknown');
+  await shoot(page, 'not-started-refused');
+  await page.unroute('**/actions');
+  await notStartedBox.getByText(/^Waiting for Studio Mac to answer\./).waitFor();
+  reply(false, []);
+  await notStartedBox.getByText('Attempt 1: found nothing').waitFor();
+  await confirm.check();
+  await record.click();
+  await lead.getByRole('heading', { name: 'You said it did not start' }).waitFor();
+  assert.equal(attemptOf().state, 'failed');
+  assert.deepEqual(attemptOf().reason, { kind: 'not started' });
+  assert.deepEqual(attemptOf().evidence.find(e => e.kind === 'findings')?.findings, []);
+  await sheet.locator('li.attempt').first().getByText('said the agent did not start').waitFor();
+  await shoot(page, 'not-started-recorded');
   await page.close();
 
   // The Start sheet on a phone and at 680 px, in the same order, without sideways scrolling.

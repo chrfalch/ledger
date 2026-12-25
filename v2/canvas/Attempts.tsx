@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { Action, Attempt } from '../core/dispatch.js';
-import { eventSaid, failReason, flagSaid, type NeedsReason } from '../core/dispatch-text.js';
+import { eventSaid, failReason, findingsText, flagSaid, notStarted, notStartedRefusal, notStartedStep, type NeedsReason } from '../core/dispatch-text.js';
 import { Ago } from './Ago';
 import { loadActions, startStep } from './api';
 
@@ -73,15 +73,21 @@ function AttemptItem({ action, attempt: a, space, task, latest, changed }: {
   lines.sort((x, y) => x.at - y.at);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
-  async function answer(body: Record<string, unknown>) {
+  async function send<T>(body: Record<string, unknown>, words = (message: string) => message) {
     setBusy(true);
-    const reply = await startStep(space, task, { step: 'answer', action: action.id, attempt: a.number, answer: body })
+    const reply = await startStep<T>(space, task, { action: action.id, attempt: a.number, ...body })
       .catch(e => ({ ok: false as const, error: e instanceof Error ? e.message : 'Request failed' }));
     setBusy(false);
-    if (!reply.ok) return setError(reply.error);
+    if (!reply.ok) { setError(words(reply.error)); return undefined; }
     setError(undefined);
     changed();
+    return reply.data;
   }
+  const answer = async (body: Record<string, unknown>) => {
+    await send({ step: 'answer', answer: body }, body.kind === 'answered not started' ? message => notStartedRefusal(message, machine) : undefined);
+  };
+  // "Not started" first asks the machine. @ref LLP 0026#machines-and-run--details
+  const ask = async () => (await send<Attempt>({ step: 'lookup' }))?.lookup;
   const done = [...a.events].reverse().find(e => e.kind === 'no arrival done' || e.kind === 'no arrival undone');
   const receipt = a.receipt;
   return <li className="attempt" id={`attempt-${action.id}-${a.number}`} tabIndex={-1} aria-labelledby={`attempt-${action.id}-${a.number}-title`}>
@@ -103,7 +109,7 @@ function AttemptItem({ action, attempt: a, space, task, latest, changed }: {
     <ul className="attempt-events" aria-label={`Events of attempt ${a.number}`}>
       {lines.map(line => <li key={line.key} data-mark={line.mark}><span>{line.by && <b>{line.by} </b>}{line.text}{line.detail && <small>{line.detail}</small>}</span><Ago at={line.at} /></li>)}
     </ul>
-    {a.state === 'unknown' && <Unknown attempt={a} busy={busy} answer={answer} />}
+    {a.state === 'unknown' && <Unknown attempt={a} machine={machine} busy={busy} answer={answer} ask={ask} />}
     {on('conflicting results') && <Conflict attempt={a} latest={latest} busy={busy} answer={answer} />}
     {on('mode not confirmed') && <div className="attempt-answer"><p>Asked for {a.mode}. {a.receipt?.mode ? `The agent runs in ${a.receipt.mode}.` : 'The mode could not be read.'}</p>
       <button type="button" disabled={busy} onClick={() => void answer({ kind: 'accepted mode' })}>Accept the mode</button></div>}
@@ -115,9 +121,13 @@ function AttemptItem({ action, attempt: a, space, task, latest, changed }: {
   </li>;
 }
 
-function Unknown({ attempt: a, busy, answer }: { attempt: Attempt; busy: boolean; answer: (body: Record<string, unknown>) => Promise<void> }) {
-  // A report with the marker fills in Started. Otherwise the operator picks.
-  const [choice, setChoice] = useState<'started' | 'not' | undefined>(a.candidate ? 'started' : undefined);
+type Lookup = Attempt['lookup'];
+
+function Unknown({ attempt: a, machine, busy, answer, ask }: {
+  attempt: Attempt; machine: string; busy: boolean; answer: (body: Record<string, unknown>) => Promise<void>; ask: () => Promise<Lookup>;
+}) {
+  // A report with the marker fills in Started. A question already sent to the machine fills in Not started.
+  const [choice, setChoice] = useState<'started' | 'not' | undefined>(a.candidate ? 'started' : a.lookup ? 'not' : undefined);
   const [thread, setThread] = useState('');
   return <form className="attempt-answer" aria-label="Did the agent start?" onSubmit={event => {
     event.preventDefault();
@@ -127,11 +137,59 @@ function Unknown({ attempt: a, busy, answer }: { attempt: Attempt; busy: boolean
     <label><input type="radio" name={'answer-' + a.number} checked={choice === 'started'} onChange={() => setChoice('started')} /> Started</label>
     {choice === 'started' && <label className="attempt-thread">Thread or session<input value={thread} required maxLength={200}
       onChange={event => setThread(event.target.value)} /></label>}
-    <label><input type="radio" name={'answer-' + a.number} checked={choice === 'not'} onChange={() => setChoice('not')} /> Not started</label>
-    {choice === 'not' && <p className="attempt-note">Ledger first asks the dispatcher that nothing is still running, and a lookup that finds
-      nothing is not proof. The dispatcher cannot answer that yet, so Not started cannot be recorded here.</p>}
-    <button type="submit" disabled={busy || choice !== 'started' || !thread.trim()}>Record the answer</button>
+    <label><input type="radio" name={'answer-' + a.number} checked={choice === 'not'} onChange={() => setChoice('not')} /> {notStarted.label}</label>
+    {choice === 'not' && <NotStarted attempt={a} machine={machine} busy={busy} answer={answer} ask={ask} />}
+    {choice !== 'not' && <button type="submit" disabled={busy || choice !== 'started' || !thread.trim()}>Record the answer</button>}
   </form>;
+}
+
+function NotStarted({ attempt: a, machine, busy, answer, ask }: {
+  attempt: Attempt; machine: string; busy: boolean; answer: (body: Record<string, unknown>) => Promise<void>; ask: () => Promise<Lookup>;
+}) {
+  // The reply to a question this view sent shows until the next load has it.
+  const [sent, setSent] = useState<Lookup>();
+  const lookup = sent && (!a.lookup || a.lookup.request < sent.request) ? sent : a.lookup;
+  const [now, setNow] = useState(() => Date.now());
+  const step = notStartedStep(lookup, now);
+  useEffect(() => {
+    if (step.step !== 'waiting') return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [step.step]);
+  // The questions this view sent, and the answer the operator last saw. A
+  // newer question from elsewhere makes that answer stale.
+  const [mine, setMine] = useState<number[]>([]);
+  const [shown, setShown] = useState<number>();
+  const [confirmed, setConfirmed] = useState<number>();
+  const request = step.step === 'ask' ? undefined : step.request;
+  useEffect(() => { if (step.step === 'confirm' || step.step === 'in flight') setShown(step.request); }, [step.step, request]);
+  const stale = shown !== undefined && request !== shown && !mine.includes(request!);
+  async function send() {
+    const next = await ask();
+    if (!next) return;
+    setSent(next);
+    setMine(list => [...list, next.request]);
+    setNow(Date.now());
+  }
+  const again = <button type="button" className="secondary" disabled={busy} onClick={() => void send()}>{busy ? notStarted.asking : notStarted.askAgain}</button>;
+  return <div className="attempt-not-started" data-step={step.step} role="group" aria-label={notStarted.label}>
+    {stale && <p className="attempt-error" role="alert">{notStarted.stale}</p>}
+    {step.step === 'ask' && <>
+      <p>{notStarted.ask(machine)}</p>
+      <button type="button" disabled={busy} onClick={() => void send()}>{busy ? notStarted.asking : notStarted.askButton(machine)}</button>
+    </>}
+    {step.step === 'waiting' && <p role="status">{notStarted.waiting(machine)} <Ago at={step.since} /></p>}
+    {step.step === 'silent' && <><p role="status">{notStarted.silent(machine)}</p>{again}</>}
+    {step.step === 'in flight' && <><p role="alert">{notStarted.inFlight(machine)}</p>{again}</>}
+    {step.step === 'confirm' && <>
+      <p role="status">{notStarted.answered(machine)} <Ago at={step.at} />. {notStarted.nothing} {notStarted.found}</p>
+      <ul className="attempt-findings">{findingsText(step.findings).map(line => <li key={line}>{line}</li>)}</ul>
+      <p className="attempt-warning">{notStarted.warning}</p>
+      <label><input type="checkbox" checked={confirmed === step.request} onChange={event => setConfirmed(event.target.checked ? step.request : undefined)} /> {notStarted.confirm}</label>
+      <button type="button" disabled={busy || confirmed !== step.request}
+        onClick={() => void answer({ kind: 'answered not started', confirmed: true, request: step.request })}>{notStarted.record}</button>
+    </>}
+  </div>;
 }
 
 function Conflict({ attempt: a, latest, busy, answer }: { attempt: Attempt; latest: boolean; busy: boolean; answer: (body: Record<string, unknown>) => Promise<void> }) {

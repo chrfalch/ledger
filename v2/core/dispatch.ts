@@ -829,7 +829,8 @@ export function recordResult(db: DatabaseSync, installation: string, input: Resu
 
 export type Answer =
   | { kind: 'answered started'; thread: string }
-  | { kind: 'answered not started'; confirmed: true }
+  /** `request` names the lookup whose answer the operator saw; a newer request makes it stale. */
+  | { kind: 'answered not started'; confirmed: true; request?: number }
   | { kind: 'kept result'; result: number | 'candidate' }
   | { kind: 'kept result'; dismiss: true }
   | { kind: 'accepted mode' }
@@ -857,6 +858,9 @@ export function answer(db: DatabaseSync, actionId: string, number: number, input
       // The dispatcher's answer to the operator's latest check: no call in
       // flight, and a fresh lookup for each of the action's attempts. Only
       // the signed poll records it, never the browser.
+      // The canvas names the request whose answer it showed. @ref LLP 0026#machines-and-run--details
+      if (input.request !== undefined && (!Number.isSafeInteger(input.request) || a.lookup?.request !== input.request))
+        throw Error('Stale lookup: a newer request exists');
       if (!a.lookup?.answer) throw Error('The dispatcher has not confirmed that nothing is in flight');
       if (a.lookup.answer.inFlight) throw Error('An adapter call is still in flight');
       if (input.confirmed !== true) throw Error('Confirm that a lookup that finds nothing is not proof');

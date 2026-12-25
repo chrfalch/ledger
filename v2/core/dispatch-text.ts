@@ -1,4 +1,4 @@
-import type { Attempt, AttemptState, FailReason } from './dispatch.js';
+import type { Attempt, AttemptState, FailReason, LookupFinding } from './dispatch.js';
 import { exactTime } from './evidence-age.js';
 
 // The words of a dispatched start: its states, flags, failure reasons and the
@@ -144,6 +144,9 @@ export function eventSaid(e: Event, a: Pick<AttemptView, 'machine' | 'adapter' |
     case 'kept result': return e.dismiss ? { by: 'You', text: 'dismissed the second result', mark: 'plain' }
       : { by: 'You', text: e.result === 'candidate' ? "kept the agent's report" : typeof e.keptAt === 'number' ? 'kept the result from ' + exactTime(e.keptAt) : 'kept one result', mark: 'plain' };
     case 'no arrival done': return { by: 'You', text: 'marked the missing report as done', mark: 'plain' };
+    case 'lookup requested': return { by: 'You', text: `asked ${a.machine} whether the start is still running`, mark: 'plain' };
+    case 'lookup': return e.inFlight === true ? { by: a.machine, text: 'answered that the start is still running', mark: 'plain' }
+      : { by: a.machine, text: 'answered that nothing is still running', detail: findingsText(e.findings as LookupFinding[] ?? []).join(' · '), mark: 'plain' };
     default: return undefined;
   }
 }
@@ -156,3 +159,57 @@ export const flagSaid = {
   candidate: (agent: string, open: boolean): Said => ({ by: agent, text: "reported with this start's marker", mark: open ? 'needs' : 'plain' }),
   arrival: (agent: string): Said => ({ by: agent, text: 'started work from this start', mark: 'good' }),
 };
+
+// "Not started" on an `unknown` attempt. The host asks the claiming machine
+// whether its call is still running and to look for the agent again; the
+// answer comes two polls later. @ref LLP 0026#machines-and-run--details
+
+/** How long the canvas waits for the machine's answer before it says so. */
+export const lookupWait = 2 * 60_000;
+
+/** Where Not started stands, from the attempt's latest lookup. */
+export type NotStartedStep =
+  | { step: 'ask' }
+  | { step: 'waiting' | 'silent'; request: number; since: number }
+  | { step: 'in flight'; request: number; at: number }
+  | { step: 'confirm'; request: number; at: number; findings: LookupFinding[] };
+
+export function notStartedStep(lookup: Attempt['lookup'], now = Date.now()): NotStartedStep {
+  if (!lookup) return { step: 'ask' };
+  const { request, answer } = lookup;
+  if (!answer) return { step: now - lookup.at >= lookupWait ? 'silent' : 'waiting', request, since: lookup.at };
+  return answer.inFlight ? { step: 'in flight', request, at: answer.at } : { step: 'confirm', request, at: answer.at, findings: answer.findings };
+}
+
+/** One line per attempt the machine looked for. */
+export function findingsText(findings: LookupFinding[]) {
+  return findings.length ? findings.map(f => `Attempt ${f.attempt}: ${f.findings.length ? f.findings.join('; ') : 'found nothing'}`) : ['It found nothing'];
+}
+
+/** The words of Not started. */
+export const notStarted = {
+  label: 'Not started',
+  ask: (machine: string) => `Ledger first asks ${machine} whether the start is still running, and to look for the agent again.`,
+  askButton: (machine: string) => `Ask ${machine}`,
+  asking: 'Asking…',
+  waiting: (machine: string) => `Waiting for ${machine} to answer. It gets the question with its next check-in and answers in the one after.`,
+  silent: (machine: string) => `${machine} has not answered in 2 minutes. It may be asleep or offline. You can ask again.`,
+  askAgain: 'Ask again',
+  inFlight: (machine: string) => `${machine} is still starting the agent, so Not started cannot be recorded. Wait for its result, or ask again later.`,
+  answered: (machine: string) => `${machine} answered`,
+  nothing: 'Nothing is still running.',
+  found: 'What it found:',
+  warning: 'A lookup that finds nothing is not proof that nothing started. Check the machine yourself if you can.',
+  confirm: 'I checked, and the agent did not start',
+  record: 'Record Not started',
+  stale: 'A newer question was sent to the machine, so this answer is out of date. Wait for the answer to the newer one.',
+  unanswered: (machine: string) => `${machine} has not answered yet, so Not started cannot be recorded.`,
+};
+
+/** A refused Not started, in plain words. */
+export function notStartedRefusal(message: string, machine: string) {
+  if (/^Stale /.test(message)) return notStarted.stale;
+  if (/has not confirmed/.test(message)) return notStarted.unanswered(machine);
+  if (/still in flight/.test(message)) return notStarted.inFlight(machine);
+  return message.replace(/\.?$/, '.');
+}
