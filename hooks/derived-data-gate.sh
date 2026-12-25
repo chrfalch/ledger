@@ -3,11 +3,17 @@
 # Denies any -derivedDataPath that points outside that one folder.
 # Exits 0 and stays silent for every other command.
 
+input=$(cat)
+# Most calls end here, before jq starts. In JSON a letter can be written otherwise only by a \u escape.
+case "$input" in
+  *derivedDataPath* | *'\u'*) ;;
+  *) exit 0 ;;
+esac
+
 self="$0"
 if [ -L "$self" ]; then self=$(readlink "$self"); fi
 repo=$(cd "$(dirname "$self")/.." 2>/dev/null; pwd)
 
-input=$(cat)
 command=$(printf '%s' "$input" | jq -r '.tool_input.command // ""')
 
 case "$command" in

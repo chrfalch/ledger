@@ -1,4 +1,7 @@
-#!/usr/bin/env node
+#!/bin/bash -p
+':' //; case "$#$1 $2" in '2hook pre-tool-use' | '2hook prompt-submit') self=$0; [ ! -L "$0" ] || self=$(/usr/bin/readlink "$0"); case $self in /* | "$0") precheck=${self%/*}/../tools/ledger/hook-precheck.sh; [ ! -f "$precheck" ] || . "$precheck" ;; esac ;; esac; exec /usr/bin/env node "$0" "$@"
+// The line above is for the shell, and a comment to Node: Node takes over 0.1 s to start, and the hooks above run before
+// every tool call and prompt, so most of them end in tools/ledger/hook-precheck.sh. -p keeps BASH_ENV out.
 // Shows the task ledgers from a terminal. CommonJS, so the version check runs before Node
 // refuses an extensionless file in a "type": "module" package.
 // Usage: ledger --help

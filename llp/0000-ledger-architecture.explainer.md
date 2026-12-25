@@ -89,8 +89,9 @@ one by one. A `- moved:` line in any other form is a note.
 ### The ledger command
 
 `tools/ledger/cli.ts` defines the commands with `commander`. `bin/ledger` runs
-it. `bin/ledger` checks for Node 20.12 or later and exits 1 on an older
-version, for `ledger hook` too. It runs `npm ci` when the dependencies are
+it. Its second line is for bash, which starts Node, and a comment to Node: for
+two hooks it first tries to answer without Node (see [Hooks](#hooks)).
+`bin/ledger` checks for Node 20.12 or later and exits 1 on an older version, for `ledger hook` too. It runs `npm ci` when the dependencies are
 missing. For `ledger hook` it installs nothing: it reports the missing
 dependencies on stderr and exits 0, so the tool call goes ahead. For `ledger
 statusline` it installs nothing either: it prints nothing and exits 0, as the
@@ -2384,6 +2385,33 @@ because its turn end does not clear the session.
   both list the same allowed calls. A Bash call that `derived-data-gate.sh`
   and one of these checks would both deny is logged by each, so it is
   listed twice.
+
+Node and the modules of `ledger` take about half a second of CPU to start,
+and `pre-tool-use` runs before every write and Bash call, `prompt-submit` at
+every prompt. So `bin/ledger` first runs `tools/ledger/hook-precheck.sh` for
+these two, in the bash it is already in. The precheck ends the hook, with exit
+0 and no output, only when it can prove that `hooks.ts` would print nothing.
+Any other call goes to Node with the same input. The precheck never denies.
+
+- For a Bash call it takes every quote and backslash out of the command. The
+  checks only ever take those out of a word, so a word they can match is then
+  still there. The precheck ends the call when no word for a command that
+  writes or hands on a script is left, no redirect but to `/dev/null` or a
+  file descriptor, and not both `ledger` and `root`. With `git` in it, each
+  folder it can run in must also lie outside `~/.claude`.
+- For a file tool the path must lie outside `~/.claude`, in a folder that is
+  there, with no symbolic link in it, and be no `.claude/ledger*`.
+- It leaves to Node any input with a `\u` escape, a key that is there twice, a
+  Bash input over 8 KB, and git and file calls while `~/.claude`, HOME or a
+  `~/.claude/ledger*` entry is a symbolic link.
+- For a prompt it ends the hook when the text cannot start with `go` and `df`
+  finds more than 11% of the disk free, with `LEDGER_DISK_WARN_GB` not set.
+
+The rule for a change: a check in `hooks.ts` that learns a new command, name or
+path needs it in the precheck too. `tests/hook-precheck.test.ts` compares the
+two on thousands of commands, with `preToolUse` as the one that is right. The
+precheck stands in the checkout beside `bin/ledger`, not in `~/.claude/hooks`:
+a checkout without it still has the full checks.
 
 When a hook fails, `tools/ledger/cli.ts` prints the error to stderr and exits
 0. Claude Code then allows the tool call, so a failing hook does not block work.
