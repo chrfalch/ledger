@@ -212,7 +212,7 @@ repository root:
    ```
 
    Verify read-only with `"$plan" --help` and `"$plan" spaces`.
-2. Sync `v2/skills/ledger-v2-planning/` (`SKILL.md` and `agents/openai.yaml`)
+2. Sync `v2/skills/ledger-v2-planning/` (`SKILL.md`, `references/` and `agents/openai.yaml`)
    into your agent runtime's installed skills directory (such as
    `~/.codex/skills/ledger-v2-planning` or `~/.claude/skills/ledger-v2-planning`).
 
