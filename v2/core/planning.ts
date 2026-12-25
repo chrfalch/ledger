@@ -30,7 +30,7 @@ import { dirname, join } from 'node:path';
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite';
 import { visibleTaskIds } from './visibility.js';
 import * as dispatch from './dispatch.js';
-import { validateGraph, type DependencyEdge } from '../graph/index.js';
+import { provesEditSafe, validateGraph, type DependencyEdge, type GraphEdit } from '../graph/index.js';
 
 export class PlanningGraphError extends Error {}
 
@@ -1015,7 +1015,7 @@ export class PlanningStore {
 
     const revision = before.revision + 1;
     this.#db.prepare('UPDATE items SET revision=? WHERE id=?').run(revision, id);
-    this.#validateGraph();
+    this.#validateGraph({ kind: 'moved', taskId: id, parentId });
     return { ...before, revision, parentId, sourceRowId: rowId, link, completed: completed === 1 };
   }
 
@@ -1131,7 +1131,7 @@ export class PlanningStore {
       const { title, link, completed } = before;
       const item = this.#applyItem({ action: 'create', operation: command.operation, id: childId, kind: 'task', title });
       this.#db.prepare('UPDATE inline_rows SET childId=?, revision=? WHERE id=?').run(childId, revision, rowId);
-      this.#validateGraph();
+      this.#validateGraph({ kind: 'new-child', taskId: childId, parentId });
       return {
         row: { ...before, revision, promoted: true, childId },
         child: { ...item, parentId, sourceRowId: rowId, link, completed },
@@ -1160,12 +1160,15 @@ export class PlanningStore {
       INSERT INTO dependencies (taskId, dependsOn, revision, removed) VALUES (?,?,?,?)
       ON CONFLICT (taskId, dependsOn) DO UPDATE SET revision=excluded.revision, removed=excluded.removed
     `).run(taskId, dependsOn, revision, Number(removed));
-    this.#validateGraph();
+    this.#validateGraph(removed ? { kind: 'dependency-removed' } : { kind: 'dependency-added', taskId, dependsOn });
     const dependency = { taskId, dependsOn, revision };
     return removed ? { ...dependency, removed: true } : dependency;
   }
 
-  #validateGraph() {
+  // Edits run one at a time, so a valid store stays valid when each edit is
+  // proven safe. The full check loads every task and words the rejection.
+  #validateGraph(edit: GraphEdit) {
+    if (provesEditSafe(this.#db, edit)) return;
     // Row completion records planning progress. Graph satisfaction needs verified completion.
     const tasks = this.#db.prepare(`
       SELECT i.id, r.parentId FROM items i
