@@ -3,6 +3,7 @@ import { hostDiscovery, previewService, PreviewError } from '../rounds/live.js';
 import { github, addIssueNodes } from './github.js';
 import { requestRefresh } from '../follow/queue.js';
 import { observerHealth } from './observer-health.js';
+import { replyReuse } from './reuse.js';
 import { stageRequest } from '../migration/stage-request.js';
 import { stagedHistory } from '../migration/history.js';
 import { previewWorkspace, workspace } from '../client/workspace.js';
@@ -165,6 +166,8 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
   // One authenticated Serve login owns this host. Installation keys authorise
   // the signed route, never a caller-supplied operator. Local fixtures are isolated.
   const operator = serve ? createHash('sha256').update(serve.login).digest('hex') : 'operator';
+  // Set LEDGER_V2_REUSE=off to do all the work again for every poll.
+  const reuse = process.env.LEDGER_V2_REUSE === 'off' ? undefined : replyReuse({ store, inboxFile, workFile, grantFile, timelines });
   function workflows(space: string, input: unknown, channel: 'agent' | 'operator') {
     if (!grantFile) throw new RequestError(503, 'Workflow store unavailable');
     const current = store.listSpaces().find(s => s.id === space);
@@ -212,6 +215,8 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
     response.setHeader('X-Content-Type-Options', 'nosniff');
     void handle(request, response, () => clearTimeout(deadline)).catch((error: unknown) => {
       response.setHeader('Connection', 'close');
+      // The page now reads again to see what changed. That must not be a kept body.
+      if (error instanceof RequestError && error.status === 409) reuse?.forget();
       if (error instanceof RequestError || error instanceof PreviewError || error instanceof CanvasError) json(response, error.status, { error: error.message });
       else json(response, 500, { error: 'Fixture server error' });
     });
@@ -277,6 +282,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       throw new RequestError(400, 'Invalid viewer');
     }
     if (request.method === 'GET') {
+      if (reuse?.answer(path, request, response)) return;
       if (start?.[3] === 'actions') return json(response, 200, namedActions(store.startActions({ space: start[1], task: start[2] }), dispatchers));
       if (images) return images.id ? serveImage(store, images, request, response)
         : json(response, 200, readTaskImages(store, images));
@@ -590,8 +596,9 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       if (typeof session !== 'string' || typeof spaceId !== 'string' ||
           (fields.length && (fields.length !== 2 || !('revision' in rest) || !('itemIds' in rest))))
         throw new RequestError(400, 'Invalid canvas registration');
-      return json(response, 200, store.canvases.sync(session, spaceId,
-        fields.length ? rest as { revision: number; itemIds: string[] } : undefined));
+      const sync = () => store.canvases.sync(session, spaceId,
+        fields.length ? rest as { revision: number; itemIds: string[] } : undefined);
+      return json(response, 200, reuse ? reuse.apart(sync) : sync());
     }
     if (path === '/api/pr-inbox/read' || path === '/api/work-inbox/read') {
       if (Object.keys(command).length !== 1 || !('cursor' in command) ||
@@ -728,6 +735,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
     return { operation, created: created.map(item => item.id) };
   }
 
+  server.once('close', () => reuse?.close());
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
     server.listen(port, loopback, () => {

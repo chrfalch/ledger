@@ -2020,5 +2020,27 @@ export class PlanningStore {
     return row.removed === 1 ? { ...dependency, removed: true } : dependency;
   }
 
+  /**
+   * Names the committed state that this connection reads. It changes with every
+   * write here and with every commit elsewhere, also when nothing visible changed.
+   * Undefined inside a transaction, where the state is not final.
+   */
+  changeMark() {
+    if (this.#db.isTransaction) return undefined;
+    // data_version counts only the commits of other connections.
+    const others = Object.values(this.#db.prepare('PRAGMA data_version').get()!)[0];
+    const schema = Object.values(this.#db.prepare('PRAGMA schema_version').get()!)[0];
+    return { own: this.#ownChanges(), others: others + '.' + schema };
+  }
+
+  #ownChanges() { return Number(this.#db.prepare('SELECT total_changes() AS n').get()!.n); }
+
+  /** Runs one write and says how many changes it made on this connection. */
+  countChanges<T>(write: () => T): { result: T; changes: number } {
+    const before = this.#ownChanges();
+    const result = write();
+    return { result, changes: this.#ownChanges() - before };
+  }
+
   close() { this.#db.close(); }
 }
