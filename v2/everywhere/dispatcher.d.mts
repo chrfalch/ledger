@@ -1,0 +1,57 @@
+export type ModeOffer = { mode: string; allows: string };
+export type ProviderOffer = { provider: string; models: string[]; modes: ModeOffer[] };
+export type Offer = { repositories: { repository: string; adapters: { adapter: string; providers: ProviderOffer[] }[] }[]; inFlight: boolean };
+export type Receipt = { thread?: string; session?: string; mode?: string | null; account?: string; log?: string; link?: string };
+// What the dispatcher gives an adapter for its one launch call.
+export type LaunchCall = { key: string; marker: string; prompt: string; digest: string; repository: string; path: string; base: string;
+  branch: string; provider: string; model: string; mode: string; remember(data: unknown): void };
+export type Adapter = {
+  name: string;
+  describe(): ProviderOffer[];
+  launch(call: LaunchCall): Promise<{ receipt: Receipt } | { findings: string[] }>;
+  lookup(input: { key: string; data: unknown }): Promise<{ found: boolean; receipt?: Receipt; findings: string[] }>;
+};
+export type DispatcherDeps = {
+  adapters?: Record<string, Adapter>;
+  now?: () => number;
+  sleep?: (ms: number) => Promise<unknown>;
+  upgraded?: () => boolean;
+  branchExists?: (path: string, branch: string) => Promise<boolean>;
+  fetch?: (url: string, init: RequestInit) => Promise<Response>;
+  hooks?: { afterRecord?: (id: string) => unknown; beforeCall?: (id: string) => unknown };
+};
+type Signer = (root: string, name: string) => Promise<{ keyId: string; signature(body: string): string }>;
+export type LocalRecord = { id: string; state: 'done' | 'in flight' | 'interrupted'; result?: string; sent: boolean };
+export type Config = { installation?: string; repositories?: Record<string, { path: string; adapters: string[] }>;
+  grant?: { expiresAt: number; spaceId?: string } };
+export type Dispatcher = {
+  cycle(): Promise<{ polled: boolean; reason?: string; status?: number; body?: unknown; claims?: number; lookups?: number }>;
+  recover(): Promise<{ id: string; state: string }[]>;
+  run(): Promise<{ exited: 'upgrade' | 'stopped'; recovered: { id: string; state: string }[] }>;
+  stop(): void;
+  idle(): Promise<void>;
+  handle(claim: unknown): Promise<unknown>;
+  answer(request: unknown): Promise<unknown>;
+  adapters: Record<string, Adapter>;
+  readonly draining: boolean;
+};
+export const pollEvery: number;
+export const dispatchLabel: string;
+export const dispatchKeyName: string;
+export const grantWarning: number;
+export const defaultAdapters: string[];
+export function recordsDir(root: string): string;
+export function readConfig(root: string): Config;
+export function saveConfig(root: string, data: Config): void;
+export function readState(root: string): Record<string, unknown>;
+export function removeLocal(root: string): void;
+export function installation(root: string): string;
+export function addRepository(root: string, repository: string, path: string, adapters?: string[]): { repository: string; adapters: string[] };
+export function forgetRepository(root: string, repository: string): { forgotten: boolean };
+export function offer(config: Config, adapters: Record<string, Pick<Adapter, 'describe'>>, inFlight: boolean): Offer;
+export function held(path: string): Promise<boolean>;
+export function localRecords(root: string): Promise<LocalRecord[]>;
+export function clean(text: unknown, max?: number): string;
+export function branchName(id: string): string;
+export function gitBranchExists(path: string, branch: string): Promise<boolean>;
+export function createDispatcher(context: { root: string; origin: string; signer: Signer }, deps?: DispatcherDeps): Dispatcher;

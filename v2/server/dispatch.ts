@@ -9,10 +9,9 @@ import { RequestError } from './request-error.js';
 // the canvas wording of LLP 0026 is separate.
 // @ref LLP 0023#dispatch
 
-// Check 4 reads what each dispatcher reported it offers. Until dispatchers
-// report, no machine offers anything, and every Start stops at check 4.
+// Check 4 reads what each dispatcher offered with its last poll. Tests may
+// replace it; without a replacement the store's recorded offers decide.
 export type Offers = (choice: Choice) => boolean;
-export const noOffers: Offers = () => false;
 
 type Body = Record<string, unknown>;
 const fields = (body: Body, allowed: string[]) => {
@@ -30,7 +29,7 @@ const whole = (value: unknown, name: string) => {
 export type StartReply = { status: number; body: unknown };
 
 export function startStep(store: PlanningStore, space: string, task: string, body: Body, context: {
-  by: string; offers: Offers; prepare: StartPrepare;
+  by: string; offers?: Offers; prepare: StartPrepare;
 }): StartReply {
   const action = () => {
     const id = text(body.action, 'action');
@@ -99,7 +98,7 @@ export function dispatcherRequest(store: PlanningStore, grantFile: string | unde
       const { keyId, installation, spaceId, command } = signed;
       if (command.verb === 'poll')
         return { status: 200, body: store.pollStarts(keyId, command.sentAt, installation,
-          { lookups: command.lookups as LookupReply[] | undefined, ...(spaceId !== undefined && { space: spaceId }) }, prepare, now()) };
+          { lookups: command.lookups as LookupReply[] | undefined, offer: command.offer, ...(spaceId !== undefined && { space: spaceId }) }, prepare, now()) };
       return { status: 200, body: store.dispatcherResult(keyId, command.sentAt, installation, command.result as ResultInput, spaceId, now()) };
     });
   } catch (error) {

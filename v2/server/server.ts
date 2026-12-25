@@ -39,7 +39,7 @@ import { applyFixtureCommand, type FixtureCommand } from './commands.js';
 import { createTree } from '../client/tree.js';
 import { indexView, mergeIndexes } from '../search/index.js';
 import { withholdTemplates } from '../core/dispatch.js';
-import { dispatcherRequest, noOffers, startStep, type Offers } from './dispatch.js';
+import { dispatcherRequest, startStep, type Offers } from './dispatch.js';
 
 export type NewTask = { id: string; title: string; description?: Description; dependsOn?: string[] };
 export type TreeCommand = { action: 'create-tree'; operation: string; spaceId: string } & (
@@ -152,7 +152,7 @@ function taskUsage(file: string | undefined, taskId: string) {
 export async function startFixtureServer(store: PlanningStore, staticRoot: string, port = 0,
   serve?: { host: string; login: string; trial?: boolean }, fleetFile?: string, timelines?: string, _attentionFile?: string, worktrees?: string,
   meterFile?: string, inboxFile?: string, workFile?: string, handledFile?: string, grantFile?: string,
-  roundDiscovery?: ReturnType<typeof hostDiscovery>, offers: Offers = noOffers) {
+  roundDiscovery?: ReturnType<typeof hostDiscovery>, offers?: Offers) {
   const discover = roundDiscovery ?? (serve && inboxFile ? hostDiscovery(inboxFile) : undefined);
   const previewRound = discover && previewService({ store, inboxFile, workFile, handledFile }, discover);
   if (serve && (!/^[a-z0-9.-]+\.ts\.net:[1-9][0-9]{0,4}$/.test(serve.host) || !serve.login.trim())) {

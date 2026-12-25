@@ -1,4 +1,4 @@
-# Ledger Everywhere 0.49.0
+# Ledger Everywhere 0.50.0
 
 Run `ledger-v2 subscriptions` to see which Claude and Codex accounts are
 signed in on this machine, how much is used and when each login ends. It works
@@ -366,14 +366,54 @@ current for 45. `remove` stops the job and deletes all three files. Remove
 the key from the host too, which also hides the machine. Run `remove` before
 rolling back to a version older than 0.43.0.
 
+## Run a dispatcher on this machine
+
+A dispatcher lets the canvas start agents here when the operator presses
+Start ([LLP 0023](../../llp/0023-dispatched-actions.decision.md#the-dispatcher)).
+Only the recording adapter exists yet. It writes each call to a local file
+and starts nothing.
+
+```sh
+ledger-v2 machine install --dispatch [--space SPACE] [--days 90]
+ledger-v2 machine dispatch add owner/name /path/to/checkout
+ledger-v2 machine dispatch forget owner/name
+ledger-v2 machine status
+ledger-v2 machine remove
+```
+
+`install --dispatch` needs operator approval for each machine. It creates
+`dispatch-key.pem`, an installation ID and the launchd job
+`local.ledger-v2.dispatch`, which has `KeepAlive` and `AbandonProcessGroup`,
+so agents it starts keep running when it exits. It prints the grant entry
+to add to `planning-grants.json` on the canvas host, with `access:
+"dispatch"`, the `installation`, `expiresAt` and `spaceId` if `--space` was
+given. Add the same `installation` to this machine's `machine-report` entry.
+Run it again to renew: it keeps the key and prints a new entry. `status`
+warns 14 days before the printed `expiresAt`.
+
+The job polls the host every 15 seconds with what it offers: the
+repositories it serves and, for each, the adapters with their providers,
+models and modes, and whether an adapter call is in flight. It never sends
+a path. Start is offered only for a machine whose dispatcher reached the
+host in the last 2 minutes and offers the choice. Each claimed attempt gets
+one local record under `dispatch/`, written once, before the single adapter
+call. The worktree branch is `ledger/<action>.<attempt>`. If it exists
+locally or as a remote-tracking ref, the attempt fails with `branch
+exists`. After a restart, a record whose call is still open is reported in
+flight, and one whose process died is looked up and reported, never called
+again. When a new client is installed, the dispatcher stops claiming, waits
+for its adapter call and exits, and launchd starts the new version.
+`remove` stops both jobs and deletes their keys and files, but keeps the
+local attempt records.
+
 ## Prepare and install
 
 Use Node 22+ on a trusted operator account with Tailscale access to the
 canvas. From this directory, package the release with
 
 ```sh
-COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.49.0.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs subscriptions.mjs machine.mjs agent-rules.mjs guides.mjs skill/SKILL.md README.md PILOT.md
-shasum -a 256 ledger-everywhere-0.49.0.tgz
+COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.50.0.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs subscriptions.mjs machine.mjs agent-rules.mjs guides.mjs dispatcher.mjs record-adapter.mjs skill/SKILL.md README.md PILOT.md
+shasum -a 256 ledger-everywhere-0.50.0.tgz
 ```
 
 Transfer the archive privately. Compare its SHA-256 with the approved

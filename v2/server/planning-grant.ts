@@ -69,7 +69,7 @@ export function signedReport(file: string | undefined, request: IncomingMessage,
   return found && { keyId: found.keyId, sentAt: command.sentAt, report: command.report };
 }
 
-export type DispatchCommand = { action: 'dispatch'; verb: 'poll' | 'result'; sentAt: number; lookups?: unknown[]; result?: unknown };
+export type DispatchCommand = { action: 'dispatch'; verb: 'poll' | 'result'; sentAt: number; lookups?: unknown[]; offer?: unknown; result?: unknown };
 
 // A dispatcher's signed poll or result. The grant names its installation and
 // its scope: one space, or every space when it has no spaceId. The tag keeps a
@@ -81,7 +81,7 @@ export function signedDispatch(file: string | undefined, request: IncomingMessag
   const command = (envelope as { command?: DispatchCommand })?.command;
   if (!command || typeof command !== 'object' || Object.keys(envelope as object).length !== 1 || command.action !== 'dispatch' ||
       !['poll', 'result'].includes(command.verb) || !('sentAt' in command) ||
-      Object.keys(command).some(key => !['action', 'verb', 'sentAt', ...(command.verb === 'poll' ? ['lookups'] : ['result'])].includes(key))) return;
+      Object.keys(command).some(key => !['action', 'verb', 'sentAt', ...(command.verb === 'poll' ? ['lookups', 'offer'] : ['result'])].includes(key))) return;
   const found = verified(file, request, origin, command, grant => grant?.access === 'dispatch' && !!grantInstallation(grant) &&
     (grant.spaceId === undefined || typeof grant.spaceId === 'string'), ['ledger-dispatch-v1', origin, command]);
   return found && { keyId: found.keyId, installation: grantInstallation(found.grant)!,

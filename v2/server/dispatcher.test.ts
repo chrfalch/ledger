@@ -382,3 +382,18 @@ test('Deadline events: reads write nothing, the next accepted poll records them 
   assert.equal(notCollected!.at, w.attempt(there).claimDeadline);
   assert.deepEqual([noResult!.recordedAt, notCollected!.recordedAt], [Date.now(), Date.now()]);
 });
+
+test('Privacy: an offer with a path, or of the wrong shape, refuses the poll and records nothing', async t => {
+  const w = await world(t);
+  const k = key();
+  w.grant(k, { access: 'dispatch', installation: 'mac' });
+  const d = dispatcher(w, k);
+  const providers = (allows: string) => [{ provider: 'p', models: ['m'], modes: [{ mode: 'narrow', allows }] }];
+  const offer = (allows: string) => ({ repositories: [{ repository: 'owner/repo', adapters: [{ adapter: 'record', providers: providers(allows) }] }], inFlight: false });
+  for (const bad of [offer('/Users/me/checkout'), offer('Edits in /private/tmp/x'), { ...offer('ok'), path: 'x' }, { repositories: [] },
+    { repositories: [{ repository: 'owner/repo', path: '/x', adapters: [] }], inFlight: false }])
+    assert.equal((await d.send({ verb: 'poll', offer: bad })).status, 400);
+  assert.deepEqual(w.store.dispatchers(), []);
+  assert.equal((await d.send({ verb: 'poll', offer: offer('Edits inside the worktree only.') })).status, 200);
+  assert.deepEqual(w.store.dispatchers().map(x => [x.installation, x.online]), [['mac', true]]);
+});
