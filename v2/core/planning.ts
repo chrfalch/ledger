@@ -376,6 +376,13 @@ const containerColumn = `(SELECT json_extract(e.result, '$.containerOnly') FROM 
 const typingSession = (row: string) => `CASE WHEN ${row}.operation LIKE 'typing-%' THEN substr(${row}.operation, 1, 43) END`;
 const itemEvent = (row: string) => `${row}.space IS NULL AND ${row}.rowId IS NULL AND ${row}.dependsOn IS NULL`;
 
+// The columns above ask for the last event of one action. Most tasks never had
+// that event, so without this index each read walks the whole history of the
+// task, and every save while typing makes it longer. The expression is exactly
+// the one in those columns. Earlier programs use and maintain the index too.
+const actionIndex = `CREATE INDEX IF NOT EXISTS item_event_action ON events(item, json_extract(request, '$.action'), revision)
+  WHERE space IS NULL AND rowId IS NULL AND dependsOn IS NULL`;
+
 const fixtureVersion = 4;
 const busyTimeout = 'PRAGMA busy_timeout = 500';
 
@@ -924,6 +931,8 @@ export class PlanningStore {
       result = this.#applySpace(command);
     }
     ensureEventTimes(this.#db, 'events');
+    // On the first edit, under its write lock, so opening an older store changes nothing.
+    this.#db.exec(actionIndex);
     this.#db.prepare('INSERT INTO events(operation,item,space,rowId,dependsOn,revision,request,result,at) VALUES (?,?,?,?,?,?,?,?,?)')
       .run(operation, item, space, rowId, dependsOn, 'row' in result ? result.row.revision : result.revision,
         request, JSON.stringify(result), Date.now());
