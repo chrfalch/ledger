@@ -1,0 +1,1 @@
+This chat's Ledger task is `release-notes` in the `ledger` space. Draft PR https://github.com/example/widgets/pull/42 has the release notes and is done from my side, but only I can mark it ready, and I still have to pick a reviewer. Put that on the task so it shows up in my inbox, then stop.

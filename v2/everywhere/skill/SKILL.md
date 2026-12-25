@@ -72,9 +72,11 @@ space does not grant edits.
    ```
 
 Stages are Working, Waiting (for someone else or an outside PR), Blocked,
-Review, Verified and Deferred. Keep the note to one line. When the operator
-must do or decide something, add `"needs":"Mark #123 ready and pick a reviewer"`
-and repeat it in later reports while it applies. Before you say work is
+Review, Verified and Deferred. Review hands finished work to a named reviewer
+and needs a `review` object (see `schema guide reports`). Keep the note to one
+line. When the operator must do or decide something, keep the stage of the
+work and add `"needs":"Mark #123 ready and pick a reviewer"`. Repeat it in
+later reports while it applies. Before you say work is
 finished, run `reconcile TASK`. Read `schema guide reports` for a review
 request, a correction or anything it flags.
 
