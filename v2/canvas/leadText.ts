@@ -6,13 +6,15 @@ import { visibleTaskIds } from '../core/visibility.js';
 import { parseReference, pullFor } from '../follow/reference.js';
 import { stateLabel } from './delivery.js';
 import { before, deliveryText, ended, quoted, stepOf } from './ruleText.js';
+import { buttons, flagRow, stateRow, type AttemptNeeds, type Row } from '../core/dispatch-text.js';
 
 type Entry = SpaceView['entries'][number];
 type Delivery = NonNullable<Entry['delivery']>['requirements'][number];
 type Release = NonNullable<Entry['npmLinks']>[number];
 
-/** Opens something. It never approves, merges or publishes by itself. */
-export type LeadAction = { label: string } & ({ url: string } | { task: string } | { section: 'task-step' | 'task-pulls' });
+/** Opens something. It never approves, merges, publishes or dispatches by itself. */
+export type LeadAction = { label: string } & ({ url: string } | { task: string } | { section: 'task-step' | 'task-pulls' } |
+  /** The Start sheet. */ { start: true } | /** The attempt in Run & details. */ { attempt: { action: string; number: number } });
 export type Lead = {
   /** The case it is about, for tests and counts. */
   state: string;
@@ -46,6 +48,7 @@ export function lead(view: SpaceView, entry: Entry, now = Date.now()): Lead {
   const tasks = new Map(view.entries.map(other => [other.item.id, other]));
   const visible = visibleTaskIds(view.entries);
   const known = new Map<string, Lead | undefined>();
+  const bases = new Map<string, Lead | undefined>();
   return read(entry)!;
 
   /** Undefined only in a loop of parents and subtasks, which cannot be drawn but must not hang the page. */
@@ -53,9 +56,44 @@ export function lead(view: SpaceView, entry: Entry, now = Date.now()): Lead {
     const { id } = entry.item;
     if (!known.has(id)) {
       known.set(id, undefined);
-      known.set(id, describe(entry));
+      const lead = describe(entry);
+      bases.set(id, lead);
+      known.set(id, attempts(entry, lead));
     }
     return known.get(id);
+  }
+
+  /** The lead without any attempt. "Can start now" reads this. @ref LLP 0026#the-base-lead */
+  function base(entry: Entry) {
+    read(entry);
+    return bases.get(entry.item.id);
+  }
+
+  /** The attempt rows laid over the base lead, in the order of LLP 0026. */
+  function attempts(entry: Entry, lead: Lead): Lead {
+    if (entry.item.kind !== 'task' || entry.template) return lead;
+    const { needs = [], attempt } = entry.start ?? {};
+    const startable = lead.state === 'ready' || lead.state === 'new' || lead.state === 'unreported';
+    if (!visible.has(entry.item.id)) return needs.length && lead.state !== 'approval' ? needing(needs) : lead;
+    if (needs.length && lead.state !== 'needs' && lead.state !== 'review-you') return needing(needs);
+    const row = attempt && startable ? stateRow(attempt, now) : undefined;
+    if (row && attempt) return shown(row, { action: attempt.action, number: attempt.number, link: attempt.link });
+    if (entry.getsStart && (lead.state === 'ready' || lead.state === 'new')) return { ...lead, action: { label: buttons.start, start: true } };
+    return lead;
+
+    function needing([first, ...rest]: AttemptNeeds[]): Lead {
+      const lead = shown(flagRow(first), first);
+      const also = rest.map(other => sentence(flagRow(other).title));
+      return also.length ? { ...lead, text: `${lead.text} Also: ${also.join(' ')}` } : lead;
+    }
+    function shown(row: Row, about: { action: string; number: number; link?: string }): Lead {
+      const target = { action: about.action, number: about.number };
+      const action: LeadAction | undefined = row.button === 'start' ? entry.getsStart ? { label: buttons.start, start: true } : undefined
+        : row.button === 'thread' ? about.link ? { label: buttons.thread, url: about.link } : undefined
+        : row.button === 'attempt' ? { label: buttons.attempt, attempt: target }
+        : row.button === 'answer' ? { label: buttons.answer, attempt: target } : undefined;
+      return { state: row.state, tone: row.tone, title: row.title, text: row.text, ...(action && { action }) };
+    }
   }
 
   function describe(entry: Entry): Lead {
@@ -286,7 +324,7 @@ export function lead(view: SpaceView, entry: Entry, now = Date.now()): Lead {
     function progress(): Lead {
       const { verified = 0, skipped = 0, total = children.length, incomplete } = entry.childrenProgress ?? {};
       const left = children.filter(other => !['Verified', 'Skipped'].includes(displayStage(other) ?? ''));
-      const next = left.filter(other => visible.has(other.item.id)).find(other => ['ready', 'new'].includes(read(other)?.state ?? ''));
+      const next = left.filter(other => visible.has(other.item.id)).find(other => ['ready', 'new'].includes(base(other)?.state ?? ''));
       return say('progress', 'plain', `${verified + skipped} of ${count(total, 'subtask')} ${total === 1 ? 'is' : 'are'} done`,
         next ? `${quoted(next.item.title)} can start now.` : left.length && !left.some(other => visible.has(other.item.id)) ? 'Unfold this task to see what is next.' :
           incomplete ? 'Not every subtask is in this space.' : 'Open a subtask to see what it waits for.', next && { label: 'Open subtask', task: next.item.id });

@@ -1,14 +1,14 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import type { Inbox as Feed, InboxAction, InboxRow } from '../server/inbox.js';
 import { Ago } from './Ago';
-import { changeInbox, loadInbox } from './api';
+import { changeInbox, loadInbox, recordCopy } from './api';
 import { Icon } from './icons';
 import { taskReference } from './reference';
 import { useMediaQuery } from './TopBar';
 import './inbox.css';
 
 export type Undo = { text: string; action: InboxAction };
-export type InboxTarget = { space: string; task: string };
+export type InboxTarget = { space: string; task: string; attempt?: { action: string; number: number } };
 
 // Undefined until the first read. After a failure the last result stays.
 export function useInbox(epoch: number, open: boolean) {
@@ -44,9 +44,11 @@ const sections = [
 ] as const;
 type Kind = typeof sections[number]['key'];
 
-export function Inbox({ feed, failed, returnTo, open, close, changed }: {
+export function Inbox({ feed, failed, returnTo, open, start, close, changed }: {
   feed?: Feed; failed: boolean; returnTo?: string;
   open: (target: InboxTarget) => void; close: () => void; changed: (undo?: Undo) => void;
+  /** Opens the task with the Start sheet over it. */
+  start: (target: InboxTarget) => void;
 }) {
   const [tab, setTab] = useState<'todo' | 'everything'>('todo');
   const [busy, setBusy] = useState<string>();
@@ -106,6 +108,8 @@ export function Inbox({ feed, failed, returnTo, open, close, changed }: {
 
   async function copy(row: InboxRow) {
     const text = taskReference(row.space, { id: row.task, title: row.title, revision: row.revision });
+    // Recorded either way: the fallback box selects the text when it is focused. @ref LLP 0026#copy-events
+    recordCopy(row.space, row.task, 'copy for agent in the inbox');
     try {
       await navigator.clipboard.writeText(text);
       setCopied({ task: row.task });
@@ -121,7 +125,7 @@ export function Inbox({ feed, failed, returnTo, open, close, changed }: {
       <div className="inbox-copy">
         <button type="button" className="inbox-title" data-inbox-row={task} aria-describedby={'inbox-why-' + task}
           onClick={() => open(row)}>{title}</button>
-        <p id={'inbox-why-' + task}>{row.why}</p>
+        <p id={'inbox-why-' + task}>{row.why}{row.more ? ` and ${row.more} more` : ''}</p>
         {copied?.task === task && copied.text && <textarea aria-label="T3 reference" readOnly rows={4} value={copied.text}
           onFocus={event => event.currentTarget.select()} />}
       </div>
@@ -131,8 +135,20 @@ export function Inbox({ feed, failed, returnTo, open, close, changed }: {
         {done && <button type="button" className="inbox-done" disabled={!!busy} aria-label={label + ': ' + title}
           title={kind === 'needs' ? 'Mark this request done. Agents can see it.' : 'Remove this from the inbox'}
           onClick={() => void act(task, { action: 'done', space, task, ...done } as InboxAction, kind === 'needs' ? 'Marked done' : 'Dismissed')}>{label}</button>}
+        {kind === 'ready' && row.start && <button type="button" className="primary" aria-label={'Start: ' + title}
+          title="Opens the Start sheet. Nothing starts until you press Start there." onClick={() => start(row)}>{phone ? 'Start' : 'Start…'}</button>}
+        {row.attempt && (row.attempt.reason === 'mode not confirmed' || row.attempt.reason === 'no arrival') && <button type="button" className="inbox-done"
+          disabled={!!busy} aria-label={(row.attempt.reason === 'no arrival' ? 'Done: ' : 'Accept the mode: ') + title}
+          title={row.attempt.reason === 'no arrival' ? 'Mark the missing report as done' : "Accept the agent's mode"}
+          onClick={() => void act(task, { action: row.attempt!.reason === 'no arrival' ? 'no-arrival-done' : 'accepted-mode', space, task,
+            attempt: { action: row.attempt!.action, number: row.attempt!.number } }, row.attempt!.reason === 'no arrival' ? 'Marked done' : 'Mode accepted')}>
+          {row.attempt.reason === 'no arrival' ? 'Done' : 'Accept'}</button>}
         {kind === 'ready' ? <button type="button" className="secondary" aria-label={'Copy for agent: ' + title} onClick={() => void copy(row)}>
           {copied?.task === task && !copied.text ? 'Copied' : phone ? 'Copy' : 'Copy for agent'}</button> :
+          row.thread ? <a className={'button ' + (kind === 'needs' ? 'primary' : 'secondary')} href={row.thread} target="_blank" rel="noreferrer"
+            aria-label={'Open thread: ' + title}>Open thread</a> :
+          row.attempt ? <button type="button" className={kind === 'needs' ? 'primary' : 'secondary'} aria-label={'Open the attempt: ' + title}
+            onClick={() => open({ space, task, attempt: { action: row.attempt!.action, number: row.attempt!.number } })}>Open the attempt</button> :
           row.pull ? <a className={'button ' + (kind === 'needs' ? 'primary' : 'secondary')} href={row.pull.url} target="_blank" rel="noreferrer"
             title={row.pull.label} aria-label={'Open PR ' + row.pull.label + ': ' + title}>Open PR</a> :
           <button type="button" className="secondary" aria-label={'Open task: ' + title} onClick={() => open(row)}>Open task</button>}

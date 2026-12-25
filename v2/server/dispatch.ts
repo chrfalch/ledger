@@ -1,5 +1,6 @@
-import { DispatchRefusal, type Answer, type Choice } from '../core/dispatch.js';
-import type { PlanningStore, StartPrepare } from '../core/planning.js';
+import { arrivalWindow, DispatchRefusal, type Action, type Answer, type Attempt, type Choice } from '../core/dispatch.js';
+import { needsOrder, type AttemptNeeds, type AttemptView, type NeedsReason, type StartState } from '../core/dispatch-text.js';
+import type { PlanningStore, SpaceView, StartPrepare } from '../core/planning.js';
 import { RequestError } from './request-error.js';
 
 // The operator's Start sheet and answers. Only the verified operator or the
@@ -11,6 +12,109 @@ import { RequestError } from './request-error.js';
 // report, no machine offers anything, and every Start stops at check 4.
 export type Offers = (choice: Choice) => boolean;
 export const noOffers: Offers = () => false;
+
+// What each dispatcher last reported. The dispatcher and its signed routes
+// record these elsewhere; the canvas host only reads them. Until then the list
+// is empty. @ref LLP 0026#machines-and-run--details
+export type DispatcherAdapter = {
+  adapter: string; qualified: boolean;
+  providers: { provider: string; models: string[] }[];
+  /** Narrowest first. `allows` is the adapter's own sentence. */
+  modes: { mode: string; allows: string }[];
+};
+export type Dispatcher = {
+  installation: string; name: string; reachedAt: number;
+  repositories: { repository: string; defaultBranch?: string }[];
+  adapters: DispatcherAdapter[];
+};
+export type Dispatchers = () => Dispatcher[];
+export const noDispatchers: Dispatchers = () => [];
+export const fresh = 2 * 60_000;
+
+// Check 4 from the same facts the sheet lists.
+export function offersFrom(dispatchers: Dispatchers, now = () => Date.now()): Offers {
+  return choice => dispatchers().some(d => d.installation === choice.installation && now() - d.reachedAt <= fresh &&
+    d.repositories.some(r => r.repository === choice.repository) &&
+    d.adapters.some(a => a.qualified && a.adapter === choice.adapter && a.modes.some(m => m.mode === choice.mode) &&
+      a.providers.some(p => p.provider === choice.provider && p.models.includes(choice.model))));
+}
+
+/** What the Start sheet lists: machines that reached the host lately, and a suggestion per repository. */
+export function sheetTargets(store: PlanningStore, space: string, task: string, dispatchers: Dispatchers, now = Date.now()) {
+  const repositories = store.listSpaces().find(s => s.id === space)?.repositories ?? [];
+  const listed = dispatchers().filter(d => now - d.reachedAt <= fresh).map(d => ({ ...d, adapters: d.adapters.filter(a => a.qualified) }))
+    .filter(d => d.adapters.length);
+  const delivered = (id: string) => store.startActions({ task: id }).flatMap(a => a.attempts.filter(t => t.state === 'delivered' || t.arrival))
+    .sort((a, b) => a.at - b.at).at(-1)?.installation;
+  const parent = store.get(task)?.parentId;
+  const suggested: Record<string, string> = {};
+  // @ref LLP 0023#choosing-the-target
+  for (const repository of repositories) {
+    const serving = listed.filter(d => d.repositories.some(r => r.repository === repository));
+    const pick = [delivered(task), parent && delivered(parent)].find(id => id && serving.some(d => d.installation === id))
+      ?? (serving.length === 1 ? serving[0].installation : undefined);
+    if (pick) suggested[repository] = pick;
+  }
+  return { repositories, machines: listed, suggested, now };
+}
+
+const names = (dispatchers: Dispatcher[]) => new Map(dispatchers.map(d => [d.installation, d.name]));
+const deliveredAt = (a: Attempt) => [...a.events].reverse().find(e => (e.kind === 'result' && e.state === 'delivered') ||
+  e.kind === 'answered started' || e.kind === 'kept result')?.at;
+
+function viewOf(action: Action, a: Attempt, machine: string): AttemptView {
+  const at = deliveredAt(a);
+  const flagged = a.flags.some(f => f.name === 'no arrival');
+  return { action: action.id, number: a.number, state: a.state, open: a.open, machine, adapter: a.adapter, mode: a.mode, at: a.at,
+    ...(a.reason && { reason: a.reason }), ...(at !== undefined && a.state === 'delivered' && { deliveredAt: at }),
+    ...(a.receipt?.link && { link: a.receipt.link }), ...(a.candidate && { candidate: a.candidate.agent }),
+    ...(a.state === 'delivered' && a.open && !a.arrival && !flagged && at !== undefined && { noArrivalAt: at + arrivalWindow }) };
+}
+
+/** The attempt rows of every entry, from the host's records. The canvas never derives them. */
+export function startStates(actions: Action[], dispatchers: Dispatcher[]): Map<string, StartState> {
+  const machine = names(dispatchers);
+  const name = (a: Attempt) => machine.get(a.claimedBy ?? a.installation) ?? a.installation;
+  const byTask = new Map<string, Action[]>();
+  for (const action of actions) if (action.attempts.length) byTask.set(action.task, [...byTask.get(action.task) ?? [], action]);
+  const states = new Map<string, StartState>();
+  for (const [task, list] of byTask) {
+    const needs: AttemptNeeds[] = [];
+    for (const action of list) for (const a of action.attempts) {
+      const base = { action: action.id, number: a.number, machine: name(a), ...(a.candidate && { candidate: a.candidate.agent }),
+        ...(a.receipt?.link && { link: a.receipt.link }) };
+      if (a.state === 'unknown') {
+        const since = [...a.events].reverse().find(e => e.kind === 'no result' || (e.kind === 'result' && e.state === 'unknown'));
+        needs.push({ ...base, reason: 'unknown', at: since?.at ?? a.at });
+      }
+      for (const flag of a.flags) if (flag.ended === undefined) needs.push({ ...base, reason: flag.name as NeedsReason, at: flag.began });
+    }
+    needs.sort((x, y) => needsOrder.indexOf(x.reason) - needsOrder.indexOf(y.reason) || x.at - y.at);
+    // The state row: an open attempt, or a failed one that nothing superseded.
+    const row = list.filter(action => action.state === 'active' || action.state === 'failed')
+      .map(action => [action, action.attempts.at(-1)!] as const).sort((x, y) => x[1].at - y[1].at).at(-1);
+    const attempt = row && viewOf(row[0], row[1], name(row[1]));
+    if (attempt || needs.length) states.set(task, { ...(attempt && { attempt }), needs });
+  }
+  return states;
+}
+
+/** The actions of a task for Run & details, with each machine's name. */
+export function namedActions(actions: Action[], dispatchers: Dispatchers) {
+  const machine = names(dispatchers());
+  return actions.map(action => ({ ...action, attempts: action.attempts.map(a => {
+    const id = a.claimedBy ?? a.installation;
+    return { ...a, machine: machine.get(id) ?? id };
+  }) }));
+}
+
+export function markStarts(store: PlanningStore, view: SpaceView, dispatchers: Dispatchers) {
+  const states = startStates(store.startActions({}), dispatchers());
+  for (const entry of view.entries) {
+    const state = states.get(entry.item.id);
+    if (state) entry.start = state;
+  }
+}
 
 type Body = Record<string, unknown>;
 const fields = (body: Body, allowed: string[]) => {
@@ -28,7 +132,7 @@ const whole = (value: unknown, name: string) => {
 export type StartReply = { status: number; body: unknown };
 
 export function startStep(store: PlanningStore, space: string, task: string, body: Body, context: {
-  by: string; offers: Offers; prepare: StartPrepare;
+  by: string; offers: Offers; prepare: StartPrepare; dispatchers?: Dispatchers;
 }): StartReply {
   const action = () => {
     const id = text(body.action, 'action');
@@ -39,7 +143,8 @@ export function startStep(store: PlanningStore, space: string, task: string, bod
     switch (body.step) {
       case 'open':
         fields(body, ['step', 'sheet']);
-        return { status: 200, body: store.openStartSheet(space, task, text(body.sheet, 'sheet'), context.prepare) };
+        return { status: 200, body: { ...store.openStartSheet(space, task, text(body.sheet, 'sheet'), context.prepare),
+          targets: sheetTargets(store, space, task, context.dispatchers ?? noDispatchers) } };
       case 'note':
         fields(body, ['step', 'sheet', 'action', 'revision', 'note']);
         return { status: 200, body: store.editStartNote({ space, task, action: action(), sheet: text(body.sheet, 'sheet'),

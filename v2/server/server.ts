@@ -39,7 +39,7 @@ import { applyFixtureCommand, type FixtureCommand } from './commands.js';
 import { createTree } from '../client/tree.js';
 import { indexView, mergeIndexes } from '../search/index.js';
 import { withholdTemplates } from '../core/dispatch.js';
-import { noOffers, startStep, type Offers } from './dispatch.js';
+import { markStarts, namedActions, noDispatchers, offersFrom, startStep, type Dispatchers, type Offers } from './dispatch.js';
 
 export type NewTask = { id: string; title: string; description?: Description; dependsOn?: string[] };
 export type TreeCommand = { action: 'create-tree'; operation: string; spaceId: string } & (
@@ -152,7 +152,9 @@ function taskUsage(file: string | undefined, taskId: string) {
 export async function startFixtureServer(store: PlanningStore, staticRoot: string, port = 0,
   serve?: { host: string; login: string; trial?: boolean }, fleetFile?: string, timelines?: string, _attentionFile?: string, worktrees?: string,
   meterFile?: string, inboxFile?: string, workFile?: string, handledFile?: string, grantFile?: string,
-  roundDiscovery?: ReturnType<typeof hostDiscovery>, offers: Offers = noOffers) {
+  roundDiscovery?: ReturnType<typeof hostDiscovery>, offered?: Offers, dispatchers: Dispatchers = noDispatchers) {
+  // Check 4 reads the dispatchers' reports, unless a test gives its own.
+  const offers = offered ?? offersFrom(dispatchers);
   const discover = roundDiscovery ?? (serve && inboxFile ? hostDiscovery(inboxFile) : undefined);
   const previewRound = discover && previewService({ store, inboxFile, workFile, handledFile }, discover);
   if (serve && (!/^[a-z0-9.-]+\.ts\.net:[1-9][0-9]{0,4}$/.test(serve.host) || !serve.login.trim())) {
@@ -180,6 +182,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
     if(view) addIssueNodes(view,inboxFile);
     if(view && grantFile) markTemplates(store, view);
     if(view) withholdTemplates(view);
+    if(view) markStarts(store, view, dispatchers);
     return view;
   }
   // The same host facts that the canvas view uses, for the Start checks.
@@ -270,7 +273,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       throw new RequestError(400, 'Invalid viewer');
     }
     if (request.method === 'GET') {
-      if (start?.[3] === 'actions') return json(response, 200, store.startActions({ space: start[1], task: start[2] }));
+      if (start?.[3] === 'actions') return json(response, 200, namedActions(store.startActions({ space: start[1], task: start[2] }), dispatchers));
       if (images) return images.id ? serveImage(store, images, request, response)
         : json(response, 200, readTaskImages(store, images));
       const round = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/on-call-round(?:\?(.*))?$/.exec(path);
@@ -315,7 +318,16 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
         if (!snapshot) throw new RequestError(404, 'Unknown task');
         return json(response, 200, snapshot);
       }
-      if (path === '/api/inbox') return json(response, 200, readOperatorInbox({ store, inboxFile, workFile, handledFile }));
+      if (path === '/api/inbox') {
+        const feed = readOperatorInbox({ store, inboxFile, workFile, handledFile, dispatchers });
+        // Ready rows offer Start only when the host's own check says so. @ref LLP 0026#where-start-appears
+        const getsStart = new Map<string, Set<string>>();
+        for (const row of feed.ready) {
+          if (!getsStart.has(row.space)) getsStart.set(row.space, store.tasksGettingStart(row.space, startPrepare));
+          if (getsStart.get(row.space)!.has(row.task)) row.start = true;
+        }
+        return json(response, 200, feed);
+      }
       // Only the verified operator or the local fixture reads across spaces.
       const feed = /^\/api\/activity(?:\/([A-Za-z0-9_-]{1,128}))?(?:\?before=([1-9][0-9]*))?$/.exec(path);
       if (feed || path === '/api/search' || path === '/api/diagnostics') {
@@ -325,7 +337,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
         if (!feed) return json(response, 200, { ...allDiagnostics({ store, inboxFile, workFile }), observer: observerHealth(inboxFile) });
         const before = feed[2] ? Number(feed[2]) : undefined;
         if (feed[2] && !Number.isSafeInteger(before)) throw new RequestError(400, 'Invalid activity cursor');
-        const page = activityFeed({ store, inboxFile, workFile }, feed[1], before);
+        const page = activityFeed({ store, inboxFile, workFile, dispatchers }, feed[1], before);
         if (!page) throw new RequestError(404, 'Unknown space');
         return json(response, 200, page);
       }
@@ -348,7 +360,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
         if (value === undefined) throw new RequestError(404, 'Unknown space');
         return json(response, 200, value);
       }
-      if (path === '/api/machines') return json(response, 200, machinesView(grantFile, Date.now()));
+      if (path === '/api/machines') return json(response, 200, { ...machinesView(grantFile, Date.now()), dispatchers: dispatchers() });
       if (path === '/api/fleet') {
         const fleet = await readFleet(fleetFile).catch(() => { throw new RequestError(503, 'Machine feed unavailable'); });
         return json(response, 200, fleet);
@@ -486,7 +498,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
     if (images) return json(response, 200, editTaskImage(store, images, command));
     if (start?.[3] === 'start') {
       const reply = startStep(store, start[1], start[2], command as unknown as Record<string, unknown>,
-        { by: operator, offers, prepare: startPrepare });
+        { by: operator, offers, prepare: startPrepare, dispatchers });
       return json(response, reply.status, reply.body);
     }
     if (start?.[3] === 'copies') {
@@ -555,7 +567,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       }
     }
     if (path === '/api/inbox') {
-      try { return json(response, 200, changeInbox({ store, inboxFile, workFile }, command)); }
+      try { return json(response, 200, changeInbox({ store, inboxFile, workFile, operator }, command)); }
       catch (error) {
         const message = error instanceof Error ? error.message : '';
         if (message === 'Invalid receipt') throw new RequestError(400, message);

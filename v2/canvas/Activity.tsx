@@ -108,7 +108,8 @@ function Summary({ only, names, returning, open }: Part) {
         const old = shown.current;
         if (!old?.events.length) return setFeed(page);
         const known = new Set(old.events.map(event => event.key));
-        setNews(page.events.some(event => event.at >= (old.nextBefore ?? 0) && !known.has(event.key)) ? page : undefined);
+        // By when the host wrote it, so a deadline that passed earlier still counts as new. @ref LLP 0026#activity
+        setNews(page.events.some(event => (event.recordedAt ?? event.at) >= (old.nextBefore ?? 0) && !known.has(event.key)) ? page : undefined);
         // A shown request may be answered by now. Its entry says so, in its own place.
         const recent = new Map(page.events.map(event => [event.key, event]));
         const events = old.events.map(event => recent.get(event.key) ?? event);

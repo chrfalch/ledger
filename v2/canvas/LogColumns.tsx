@@ -29,6 +29,7 @@ function mark({ source, subject }: LogLine) {
   if (source === 'Release') return ['package', 'npm release'] as const;
   if (source === 'Space') return ['space', 'Space'] as const;
   if (source === 'Work') return ['bell', 'Notice'] as const;
+  if (source === 'Start') return ['agent', 'Dispatched start'] as const;
   return subject && subject !== 'pr' ? subjects[subject] : ['edit', 'Plan edit'] as const;
 }
 
