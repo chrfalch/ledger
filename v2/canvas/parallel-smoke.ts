@@ -67,6 +67,23 @@ try {
   assert.ok(Math.abs((left.x + right.x) / 2 - start.x) < 1);
   const animation = () => card('ios').locator('.card').evaluate(el => getComputedStyle(el, '::after').animationName);
   assert.equal(await animation(), 'worker-pulse');
+  // An endless pulse keeps an open canvas drawing every frame while an agent runs.
+  const pulses = () => page.evaluate(() => document.getAnimations().filter(a => (a as CSSAnimation).animationName === 'worker-pulse' && a.playState !== 'finished').length);
+  await page.evaluate(() => { for (const a of document.getAnimations()) if ((a as CSSAnimation).animationName === 'worker-pulse') a.finish(); });
+  assert.equal(await pulses(), 0);
+  // The ring stays, and the next heartbeat starts no new pulse.
+  const ring = () => card('ios').locator('.card').evaluate(el => {
+    const { opacity, borderTopWidth, boxShadow } = getComputedStyle(el, '::after');
+    return { opacity, borderTopWidth, glow: boxShadow !== 'none' };
+  });
+  assert.deepEqual(await ring(), { opacity: '1', borderTopWidth: '3px', glow: true });
+  const heartbeat = page.waitForResponse(async response => response.url().endsWith('/api/spaces/' + spaceId) &&
+    (await response.json()).workers?.some((worker: { until: number }) => worker.until === now + 121_000));
+  signal('ios', 'claimed', now + 1000);
+  await heartbeat;
+  await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+  assert.equal(await page.locator('[data-running]').count(), 2);
+  assert.equal(await pulses(), 0);
   await page.emulateMedia({ reducedMotion: 'reduce' });
   assert.equal(await animation(), 'none');
   const positions = await pose();
