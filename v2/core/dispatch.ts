@@ -121,12 +121,6 @@ type ReportRow = { item: string; revision: number; at: number; note: string; sta
 
 const terminalStages = new Set(['Verified', 'Archived', 'Abandoned']);
 
-function tree(db: DatabaseSync, task: string) {
-  return db.prepare(`WITH RECURSIVE tree(id) AS (
-    SELECT ? UNION SELECT childId FROM inline_rows JOIN tree ON parentId=tree.id WHERE childId IS NOT NULL
-  ) SELECT id FROM tree`).all(task).map(row => String(row.id));
-}
-
 // Every report on the task and its subtasks, hidden ones included: a report
 // that a correction hid later still superseded the action when it came.
 function treeReports(db: DatabaseSync, space: string, task: string): ReportRow[] {

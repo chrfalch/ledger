@@ -7,6 +7,9 @@ import { test, type TestContext } from 'node:test';
 import { PlanningGraphError, PlanningStore } from './planning.js';
 
 const planned = { stage: 'Planned', automatic: false, eligible: false, needsLocalWork: false, reasons: [] };
+// LLP 0023: every entry says whether it is startable and gets Start.
+const idle = { startable: false, getsStart: false };
+const open = { startable: true, getsStart: true, unmetPrerequisites: 0 };
 const create = { operation: 'a', id: 'one', action: 'create', kind: 'idea', title: 'Measure startup' } as const;
 function file(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), 'v2-test-'));
@@ -118,19 +121,19 @@ test('spaces reopen with independent layouts and current shared items', t => {
   const store = PlanningStore.open(path);
   t.after(() => store.close());
   assert.deepEqual(store.listSpaces(), [backlog, space]);
-  assert.deepEqual(store.view(spaceId), { space, entries: [{ item, placement: layout, completion: planned }] });
-  assert.deepEqual(store.view(backlog.id), { space: backlog, entries: [{ item, placement: otherLayout, completion: planned }] });
+  assert.deepEqual(store.view(spaceId), { space, entries: [{ item, placement: layout, completion: planned, ...open }] });
+  assert.deepEqual(store.view(backlog.id), { space: backlog, entries: [{ item, placement: otherLayout, completion: planned, ...open }] });
   assert.deepEqual(store.history(itemId), [idea, task, item]);
   assert.deepEqual(store.apply(createSpace), originalSpace);
   assert.deepEqual(store.apply(add), placed);
   assert.deepEqual(store.apply({ ...update, position: { y: 42.25, x: -12.5 } }), layout);
-  assert.deepEqual(store.view(spaceId), { space, entries: [{ item, placement: layout, completion: planned }] });
+  assert.deepEqual(store.view(spaceId), { space, entries: [{ item, placement: layout, completion: planned, ...open }] });
   const reset = store.apply({
     ...update, operation: 'reset-layout', revision: layout.revision, position: null, folded: false, bookmarked: false,
   });
   assert.deepEqual(reset, { ...placed, revision: 3 });
-  assert.deepEqual(store.view(spaceId), { space, entries: [{ item, placement: reset, completion: planned }] });
-  assert.deepEqual(store.view(backlog.id), { space: backlog, entries: [{ item, placement: otherLayout, completion: planned }] });
+  assert.deepEqual(store.view(spaceId), { space, entries: [{ item, placement: reset, completion: planned, ...open }] });
+  assert.deepEqual(store.view(backlog.id), { space: backlog, entries: [{ item, placement: otherLayout, completion: planned, ...open }] });
 });
 
 test('stale and reused operations cannot change a placement or a space', t => {
@@ -188,7 +191,7 @@ test('removal is atomic, retains the item and keeps revisions across re-adds', t
   t.after(() => db.close());
   db.exec("CREATE TRIGGER fault BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT,'fault'); END");
   assert.throws(() => store.apply(remove), /fault/);
-  assert.deepEqual(store.view(space.id), { space, entries: [{ item, placement: layout }] });
+  assert.deepEqual(store.view(space.id), { space, entries: [{ item, placement: layout, ...idle }] });
   db.exec('DROP TRIGGER fault');
   const removed = store.apply(remove);
   assert.deepEqual(removed, { spaceId: space.id, itemId: item.id, revision: 3, removed: true });
@@ -198,14 +201,14 @@ test('removal is atomic, retains the item and keeps revisions across re-adds', t
   t.after(() => reopened.close());
   assert.deepEqual(reopened.get(item.id), item);
   assert.deepEqual(reopened.view(space.id), { space, entries: [] });
-  assert.deepEqual(reopened.view(other.id), { space: other, entries: [{ item, placement: otherPlacement }] });
+  assert.deepEqual(reopened.view(other.id), { space: other, entries: [{ item, placement: otherPlacement, ...idle }] });
   assert.deepEqual(reopened.getPlacement(space.id, item.id), removed);
   assert.throws(() => reopened.apply({ ...add, operation: 'stale-add' }), /Stale/);
   const readded = reopened.apply({ ...add, operation: 'readd', revision: removed.revision });
   assert.deepEqual(readded, { ...otherPlacement, spaceId: space.id, revision: 4 });
   assert.throws(() => reopened.apply({ ...edit, operation: 'stale-edit', revision: layout.revision }), /Stale/);
   assert.deepEqual(reopened.apply(remove), removed);
-  assert.deepEqual(reopened.view(space.id), { space, entries: [{ item, placement: readded }] });
+  assert.deepEqual(reopened.view(space.id), { space, entries: [{ item, placement: readded, ...idle }] });
 });
 
 test('refuses existing schema 1 planning fixtures without upgrading them', t => {
@@ -280,7 +283,7 @@ test('inline rows keep insertion order, check revisions, and replay across conne
   assert.throws(() => store.apply({ ...editRow, title: 'Different' }), /reused/);
   assert.deepEqual(store.apply({ ...addRow, completed: false }), first);
   assert.deepEqual(store.apply(editRow), edited);
-  assert.deepEqual(store.view(space.id), { space, entries: [{ item: task, placement, completion: { ...planned, stage: 'Verified', eligible: true }, rows: [edited, second] }] });
+  assert.deepEqual(store.view(space.id), { space, entries: [{ item: task, placement, completion: { ...planned, stage: 'Verified', eligible: true }, rows: [edited, second], ...idle, unmetPrerequisites: 0 }] });
   assert.deepEqual(store.history(task.id).map(item => item.revision), [1, 2]);
 });
 
@@ -769,7 +772,7 @@ test('createAndPlace commits ideas and tasks atomically and rolls back failed pl
   assert.deepEqual(store.getPlacement('canvas', createdTask.id), taskPlacement);
   assert.deepEqual(store.view('canvas'), {
     space: canvas,
-    entries: [{ item: idea, placement: ideaPlacement }, { item: createdTask, placement: taskPlacement, completion: planned }],
+    entries: [{ item: idea, placement: ideaPlacement, ...idle }, { item: createdTask, placement: taskPlacement, completion: planned, ...open }],
   });
   assert.deepEqual(store.history(idea.id), [idea]);
   assert.deepEqual(store.history(createdTask.id), [createdTask]);

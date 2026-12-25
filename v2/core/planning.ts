@@ -1864,6 +1864,10 @@ export class PlanningStore {
     return this.#transaction(() => dispatch.listActions(this.#db, filter, now), 'read');
   }
 
+  startBusyTasks(now = Date.now()) {
+    return this.#transaction(() => dispatch.busyTasks(this.#db, now), 'read');
+  }
+
   startReasons(spaces: string[], now = Date.now()) {
     return this.#transaction(() => dispatch.dispatchReasons(this.#db, spaces, now), 'read');
   }

@@ -59,6 +59,9 @@ export function sentences(d: Detail): [key: string, text: string][] {
   return said.length ? said : [['state', number + ' reopened']];
 }
 
+const startWhy = { unknown: 'did it start?', 'no arrival': 'the agent has not reported', 'mode not confirmed': 'check the runtime mode',
+  'conflicting results': 'keep one result' } as const;
+
 // A read of current state for every space. It never contacts GitHub.
 // @ref LLP 0014#operator-inbox
 function sections(store: PlanningStore, inboxFile?: string) {
@@ -79,10 +82,16 @@ function sections(store: PlanningStore, inboxFile?: string) {
       row(r, report.needs ?? 'Review: ' + report.review!.check, { by: report.agent,
         at: report.needsSince ?? report.review?.since ?? report.at, done: { kind: 'report', key: report.revision } })),
     // Each source of reasons adds its own here.
+    // Start reasons end by their own rules, so they have no Done. @ref LLP 0023#what-needs-the-operator
+    ...store.startReasons(spaces.map(s => s.id)).map(r => row(
+      { space: r.space, task: r.task, title: store.get(r.task)!.title },
+      'Start attempt ' + r.attempt + ': ' + startWhy[r.reason], { by: 'Ledger', at: r.at, observed: true })),
     ...pullReasons(store, inboxFile).map(({ key, by, at, pull, ...r }) =>
       row(r, r.why, { ...(by && { by }), at, ...(pull && { pull }), observed: true, done: { kind: 'reason', key } })),
   ]);
-  const planned = once(ready.map(r => row(r, r.text.endsWith('skipped') ? 'Everything before it is done or skipped' :
+  // A task with an open attempt is not ready to start.
+  const busy = store.startBusyTasks();
+  const planned = once(ready.filter(r => !busy.has(r.task)).map(r => row(r, r.text.endsWith('skipped') ? 'Everything before it is done or skipped' :
     'Everything before it is done', { at: r.at, done: { kind: 'ready', key: r.id } })));
   const stuck = once(reports.filter(r => !asksOperator(r.report)).map(({ report, ...r }) =>
     row(r, report.note, { by: report.agent, at: report.at })));

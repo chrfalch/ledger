@@ -38,6 +38,8 @@ import { acceptReport, machinesView, ReportError } from './machines.js';
 import { applyFixtureCommand, type FixtureCommand } from './commands.js';
 import { createTree } from '../client/tree.js';
 import { indexView, mergeIndexes } from '../search/index.js';
+import { withholdTemplates } from '../core/dispatch.js';
+import { noOffers, startStep, type Offers } from './dispatch.js';
 
 export type NewTask = { id: string; title: string; description?: Description; dependsOn?: string[] };
 export type TreeCommand = { action: 'create-tree'; operation: string; spaceId: string } & (
@@ -150,7 +152,7 @@ function taskUsage(file: string | undefined, taskId: string) {
 export async function startFixtureServer(store: PlanningStore, staticRoot: string, port = 0,
   serve?: { host: string; login: string; trial?: boolean }, fleetFile?: string, timelines?: string, _attentionFile?: string, worktrees?: string,
   meterFile?: string, inboxFile?: string, workFile?: string, handledFile?: string, grantFile?: string,
-  roundDiscovery?: ReturnType<typeof hostDiscovery>) {
+  roundDiscovery?: ReturnType<typeof hostDiscovery>, offers: Offers = noOffers) {
   const discover = roundDiscovery ?? (serve && inboxFile ? hostDiscovery(inboxFile) : undefined);
   const previewRound = discover && previewService({ store, inboxFile, workFile, handledFile }, discover);
   if (serve && (!/^[a-z0-9.-]+\.ts\.net:[1-9][0-9]{0,4}$/.test(serve.host) || !serve.login.trim())) {
@@ -177,8 +179,14 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       grantFile ? view => markRuns(store, operator, view) : undefined);
     if(view) addIssueNodes(view,inboxFile);
     if(view && grantFile) markTemplates(store, view);
+    if(view) withholdTemplates(view);
     return view;
   }
+  // The same host facts that the canvas view uses, for the Start checks.
+  const startPrepare = {
+    observe: (links: Parameters<typeof observedPrs>[1]) => observedPrs(inboxFile, links),
+    ...(grantFile && { runs: (view: SpaceView) => markRuns(store, operator, view), templates: (view: SpaceView) => markTemplates(store, view) }),
+  };
   // Titles, states and keys of every space for one search. Never descriptions,
   // notes or addresses.
   function searchIndex() {
@@ -249,6 +257,11 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       return json(response,200,github({store,inboxFile},issues[1],'canvas',{action:'issue-links',taskId:issues[2]}));
     }
     const refresh = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/items\/([a-zA-Z0-9_-]{1,128})\/pr-refresh$/.exec(path);
+    const start = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/items\/([a-zA-Z0-9_-]{1,128})\/(start|actions|copies)$/.exec(path);
+    if (start && (!visible({ space: start[1], task: start[2] }) || !store.listSpaces().some(s => s.id === start[1])))
+      throw new RequestError(404, 'Unknown task');
+    if (start && (request.headersDistinct['x-ledger-key'] || request.headersDistinct['x-ledger-signature']))
+      throw new RequestError(403, 'Operator only');
     // PR routes read and write local records only. Evidence comes from the
     // followed PR database; nothing here contacts GitHub.
     if (prLinks && !visible({ space: prLinks[1], task: prLinks[2] })) throw new RequestError(404, 'Unknown task');
@@ -257,6 +270,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       throw new RequestError(400, 'Invalid viewer');
     }
     if (request.method === 'GET') {
+      if (start?.[3] === 'actions') return json(response, 200, store.startActions({ space: start[1], task: start[2] }));
       if (images) return images.id ? serveImage(store, images, request, response)
         : json(response, 200, readTaskImages(store, images));
       const round = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/on-call-round(?:\?(.*))?$/.exec(path);
@@ -452,7 +466,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       }
       return serveStatic(path, staticRoot, response);
     }
-    if (request.method !== 'POST' || (path !== '/api/removed-spaces' && path !== '/api/changes/seen' && path !== '/api/inbox' && path !== '/api/commands' && path !== '/api/arrange' && path !== '/api/work-inbox/read' && path !== '/api/pr-inbox/read' && !canvas && !preferences && !proposals && !prLinks && !order && !npmLinks && !refresh && !hostEdit && !workflowRoute && !operatorRoute && !images)) throw new RequestError(404, 'Not found');
+    if (request.method !== 'POST' || (path !== '/api/removed-spaces' && path !== '/api/changes/seen' && path !== '/api/inbox' && path !== '/api/commands' && path !== '/api/arrange' && path !== '/api/work-inbox/read' && path !== '/api/pr-inbox/read' && !canvas && !preferences && !proposals && !prLinks && !order && !npmLinks && !refresh && !hostEdit && !workflowRoute && !operatorRoute && !images && !(start && start[3] !== 'actions'))) throw new RequestError(404, 'Not found');
     const upload = images && !images.id;
     if (!proposals && !upload && (request.headersDistinct['x-ledger-key'] || request.headersDistinct['x-ledger-signature'])) {
       throw new RequestError(403, 'Expected signed proposal route');
@@ -470,6 +484,19 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
     const arrangement = path === '/api/arrange';
     const command = await readCommand(request, arrangement || !!workflowRoute || !!preferences || path === '/api/changes/seen' || path === '/api/inbox');
     if (images) return json(response, 200, editTaskImage(store, images, command));
+    if (start?.[3] === 'start') {
+      const reply = startStep(store, start[1], start[2], command as unknown as Record<string, unknown>,
+        { by: operator, offers, prepare: startPrepare });
+      return json(response, reply.status, reply.body);
+    }
+    if (start?.[3] === 'copies') {
+      // LLP 0026 lists the controls that record a copy.
+      const { control } = command as unknown as Record<string, unknown>;
+      if (Object.keys(command).length !== 1 || typeof control !== 'string') throw new RequestError(400, 'Expected one copy control');
+      try { store.recordCopy(start[1], start[2], control); }
+      catch (error) { throw new RequestError(400, error instanceof Error ? error.message : 'Invalid copy'); }
+      return json(response, 200, { recorded: true });
+    }
     if (refresh) {
       const [, space, task] = refresh;
       const { repoId, number } = command as unknown as Record<string, unknown>;
