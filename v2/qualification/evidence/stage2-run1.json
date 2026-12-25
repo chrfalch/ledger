@@ -1,0 +1,106 @@
+{
+ "rows": [
+  {
+   "item": "Start sheet: the machine offers the CLI adapter with acceptEdits first, and the default is the narrowest named mode",
+   "stage": 2,
+   "how": "open the sheet through the browser route",
+   "pass": true,
+   "detail": "modes acceptEdits, dontAsk; models default, opus, sonnet, haiku"
+  },
+  {
+   "item": "One dispatch: one attempt, one claim, one local record and one session in the new worktree, with two dispatcher processes on the machine",
+   "stage": 2,
+   "how": "operator note step and Start through the browser route; two dispatcher processes poll the same machine directory at once",
+   "pass": true,
+   "detail": "one attempt, one claimed event, one local record, one worktree on ledger/act-6a24b5b001f6318e.1; receipt {\"session\":\"e9ae4e2d-fa27-589d-a3c5-f4b81354c2ab\",\"mode\":\"acceptEdits\",\"account\":\"Main\",\"log\":\"5515c2b4042af5fd\"}"
+  },
+  {
+   "item": "Mode: the effective mode is read back",
+   "stage": 2,
+   "how": "the receipt's mode from Claude's init event, and the session file's permissionMode",
+   "pass": true,
+   "detail": "receipt mode acceptEdits; no \"mode not confirmed\" flag"
+  },
+  {
+   "item": "Upgrades: an agent the adapter started keeps running when the dispatcher exits",
+   "stage": 2,
+   "how": "both dispatcher processes have exited; the Claude process they started is checked",
+   "pass": true,
+   "detail": "Claude pid alive after both dispatcher processes exited"
+  },
+  {
+   "item": "Arrival: the agent's own report with the marker arrives as the attempt's arrival",
+   "stage": 2,
+   "how": "wait for the agent's report through the local ledger-v2 on PATH",
+   "pass": false,
+   "detail": "Timed out waiting for the arrival"
+  },
+  {
+   "item": "Session: exactly one session file with the preset ID, in the new worktree, and the lookup finds it",
+   "stage": 2,
+   "how": "wait for Claude to finish; the adapter's read-only lookup; every projects directory of the account searched for the ID",
+   "pass": true,
+   "detail": "session file found in the worktree; 1 file with the ID across 144 project directories; 3 turns, $0.005767080000000001"
+  },
+  {
+   "item": "Read-only: the agent changed nothing in the worktree and never ran the real Ledger client",
+   "stage": 2,
+   "how": "git status in the worktree; the tool calls in the agent's stream; the shim log",
+   "pass": false,
+   "detail": "ENOENT: no such file or directory, open '<tmp>/…'"
+  },
+  {
+   "item": "Task state: no dispatch, claim or result changed the task; only the agent's report did",
+   "stage": 2,
+   "how": "the task's stage, item revision and reports before the press and after the arrival",
+   "pass": false,
+   "detail": "no report arrived"
+  },
+  {
+   "item": "Not started: on an attempt forced to unknown, the lookup with the CLI adapter, the in-flight check, a fresh lookup and the confirmation settle it as failed, not started; no Claude starts",
+   "stage": 2,
+   "how": "a dispatcher process killed between its record and the call, a restart, then the operator's Not started steps",
+   "pass": false,
+   "detail": "{\"error\":\"The machine no longer offers this choice\",\"check\":4}\n\n409 !== 200\n"
+  },
+  {
+   "item": "Clock: a dispatcher off by more than 2 minutes is refused with the clock reason and launches nothing, with the CLI adapter",
+   "stage": 2,
+   "how": "a dispatcher process 3 minutes ahead polls for a dispatched attempt",
+   "pass": false,
+   "detail": "Expected values to be strictly equal:\n\n409 !== 200\n"
+  },
+  {
+   "item": "Deadlines: a claim just after its deadline is refused and the attempt fails; a machine offline past the deadline launches nothing when it returns, with the CLI adapter",
+   "stage": 2,
+   "how": "the clock moves past the claim deadlines; the dispatcher process polls",
+   "pass": false,
+   "detail": "Expected values to be strictly equal:\n\n409 !== 200\n"
+  },
+  {
+   "item": "Privacy: no path appears in any host record",
+   "stage": 2,
+   "how": "every text cell of every table in the host's planning database after the run",
+   "pass": true,
+   "detail": "13 tables, 145 text cells, no path"
+  }
+ ],
+ "facts": {
+  "cost": {
+   "usd": 0.005767080000000001,
+   "turns": 3,
+   "seconds": 11.5,
+   "isError": false
+  },
+  "tools": [
+   "Bash: command -v ledger-v2; ledger-v2 --space lq-stage2-2793a5 report '{\"itemId\":\"list-root\",\"revision\":0,\"agent\":\"Dispatched\",\"stage\":\"Working\",\"note\":\"#dispatch:act-6a24b5b001f6318e.1 Working: listing repository root (read-only)\"}'",
+   "Bash: ls -A"
+  ],
+  "cleaned": [
+   "~/.claude/projects/<the worktree's project directory>",
+   "~/.claude/projects/<the worktree's project directory>",
+   "~/.claude/session-env/<session>",
+   "the temporary directory: fixture host, machine directory, dispatcher records, worktrees, logs, throwaway repository, shim"
+  ]
+ }
+}

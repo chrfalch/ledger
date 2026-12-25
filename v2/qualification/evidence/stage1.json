@@ -1,0 +1,205 @@
+[
+ {
+  "item": "Duplicates: a double click, two tabs and a lost click reply each give one attempt",
+  "stage": 1,
+  "how": "Start route twice with one press ID (double click, and the retry after a lost reply), then a second sheet (another tab); one dispatcher process",
+  "pass": true,
+  "detail": "same press ID returned attempt 1 twice; second tab refused by check 2; 1 attempt, 1 claim, 1 recorded call"
+ },
+ {
+  "item": "Triggers: a second sheet on a proposed action is refused by check 1",
+  "stage": 1,
+  "how": "agent reports pre Verified (ready signal); two sheets on ready use the proposed action; Start on both",
+  "pass": true,
+  "detail": "both sheets named act-ee74ba5e6c3ccd13; second Start: 409 check 1, This action already has attempt 1"
+ },
+ {
+  "item": "Duplicates: two dispatchers on different machines give one claim",
+  "stage": 1,
+  "how": "two dispatcher processes with different installations and keys poll at once; the attempt names one of them",
+  "pass": true,
+  "detail": "claimed by mac-000000000003 only; mac-000000000004 claimed 0; its result was refused with 403 (Another installation claimed this attempt)"
+ },
+ {
+  "item": "Duplicates: two dispatcher processes on one machine give one local record and one adapter call",
+  "stage": 1,
+  "how": "two dispatcher processes share one machine directory and key and poll at once",
+  "pass": true,
+  "detail": "1 local record, 1 recorded call, attempt delivered with no flags"
+ },
+ {
+  "item": "Duplicates: a lost claim reply gives the same claim back",
+  "stage": 1,
+  "how": "a signed poll whose reply is dropped claims the attempt; the dispatcher process then polls with the same key",
+  "pass": true,
+  "detail": "same claim and result deadline handed out again; 1 claimed event; 1 call; delivered"
+ },
+ {
+  "item": "Deadlines: a claim that arrives just after its deadline is refused, and the attempt is failed",
+  "stage": 1,
+  "how": "press, move the shared clock 2 min 1 s, then the dispatcher polls",
+  "pass": true,
+  "detail": "poll got 0 claims; attempt failed, not collected; nothing recorded"
+ },
+ {
+  "item": "Deadlines: a machine offline past the deadline launches nothing when it returns",
+  "stage": 1,
+  "how": "press, the machine stays away 10 minutes, then its dispatcher process polls again",
+  "pass": true,
+  "detail": "0 claims, 0 local records, 0 calls"
+ },
+ {
+  "item": "Deadlines: an attempt to a machine that never polls again reads as failed, not collected, after its claim deadline",
+  "stage": 1,
+  "how": "press to a machine, move the clock past the claim deadline, read without any poll",
+  "pass": true,
+  "detail": "read as failed, not collected, with no poll"
+ },
+ {
+  "item": "Deadline events: reads write nothing; the next accepted poll records each deadline event for every space with the deadline as at; a result request records none; a refused request records nothing",
+  "stage": 1,
+  "how": "reads, an accepted result request, a forged poll, then a poll from a dispatcher whose grant is for space r only",
+  "pass": true,
+  "detail": "after the deadline reads derive [\"dispatched:1798199590122\",\"not collected:derived\"]; reads and an accepted result request left that unrecorded; a forged poll was refused (403) and recorded nothing; the poll from mac-000000000012 (space r only) recorded \"not collected\" in space q with at = the claim deadline"
+ },
+ {
+  "item": "Deadlines: a claimed attempt with no result becomes unknown, and a late result replaces it; In flight: while an adapter call is open, Not started is refused; after the result deadline has passed, the attempt still resolves to one agent",
+  "stage": 1,
+  "how": "a running dispatcher process holds its adapter call; the clock moves 5 min 1 s; the operator asks Not started; the call is then released",
+  "pass": true,
+  "detail": "unknown after the result deadline; dispatcher answered inFlight: true; Not started refused (400 An adapter call is still in flight); the late delivered replaced unknown; 1 call; dispatcher exited on SIGTERM"
+ },
+ {
+  "item": "Clock: a dispatcher whose clock is off by more than 2 minutes is refused with the clock reason, and launches nothing",
+  "stage": 1,
+  "how": "a dispatcher process whose clock is 3 minutes ahead, then one 3 minutes behind",
+  "pass": true,
+  "detail": "both refused with 409, reason clock; no record, no call; the attempt stayed dispatched"
+ },
+ {
+  "item": "Interrupted: a dispatcher killed between its record and the call reports the attempt as interrupted, runs the lookup and launches nothing",
+  "stage": 1,
+  "how": "a dispatcher process killed with SIGKILL after its record; a new process starts and recovers",
+  "pass": true,
+  "detail": "recovered [{\"id\":\"act-600c993d119f9e16.1\",\"state\":\"interrupted\"}]; unknown; 0 calls; findings [\"interrupted before a result\",\"no recorded call with the key\"]"
+ },
+ {
+  "item": "Resolving unknown: \"Not started\" settles it as failed only after the in-flight check, a fresh lookup and the operator's confirmation; an answer to an earlier lookup request is not fresh",
+  "stage": 1,
+  "how": "on the interrupted attempt: confirm with no answer, ask twice and confirm the first request, then confirm the fresh answer",
+  "pass": true,
+  "detail": "no answer: 400; stale request 44: 409 (Stale lookup: a newer request exists); fresh answer (inFlight false, findings [{\"attempt\":1,\"findings\":[\"local result unknown\",\"no recorded call with the key\"]}]) confirmed: failed, not started; Start offered again"
+ },
+ {
+  "item": "Resolving unknown: \"Started\" settles the attempt as delivered",
+  "stage": 1,
+  "how": "an attempt made unknown by a killed dispatcher; the operator answers Started with a thread",
+  "pass": true,
+  "detail": "delivered, with the answered started event"
+ },
+ {
+  "item": "Signatures: a key without a dispatch grant, a dispatch grant without installation, an expired or revoked grant and a forged signature are refused",
+  "stage": 1,
+  "how": "signed polls from keys with each grant on the fixture host",
+  "pass": true,
+  "detail": "{\"machine-report grant\":403,\"dispatch grant without installation\":403,\"expired grant\":403,\"revoked grant\":403,\"forged signature\":403}"
+ },
+ {
+  "item": "Signatures: a claim, result or lookup outside a one-space grant's space is refused",
+  "stage": 1,
+  "how": "a dispatcher process with a grant for space r only; attempts to it in q and r",
+  "pass": true,
+  "detail": "claimed only the r attempt; result for the q attempt: 404 (Unknown attempt); lookup answer for q: poll 404, nothing recorded"
+ },
+ {
+  "item": "Signatures: a dispatch signature used as a planning signature, and a dispatch or one-space machine-report grant at the planning check, are refused",
+  "stage": 1,
+  "how": "the same signed body sent to the planning route; the Ledger client run with a dispatch key and with a one-space machine-report key as its planning key",
+  "pass": true,
+  "detail": "dispatch-tagged signature on the planning route: 403; dispatch key signing a planning body: 403; planning-check with the dispatch key: \"Canvas HTTP 403. Check the authorised Tailscale login.\"; with a one-space machine-report key: \"Canvas HTTP 403. Check the authorised Tailscale login.\""
+ },
+ {
+  "item": "Upgrades: an upgrade during an adapter call waits for the call",
+  "stage": 1,
+  "how": "a running dispatcher process holds its adapter call; the machine's current release link changes; the call is released",
+  "pass": true,
+  "detail": "still running 1.5 s after the upgrade while the call was open; exited \"upgrade\" after the call; delivered"
+ },
+ {
+  "item": "Other starts: a report on the task while its action is proposed or active supersedes the action",
+  "stage": 1,
+  "how": "a Working report without the marker on a task with a delivered open attempt, and on a task with a proposed action",
+  "pass": true,
+  "detail": "active: superseded, attempt closed, still delivered, no \"no arrival\" 11 min later, no Start, and still no Start after a correction that hides the report; proposed: superseded"
+ },
+ {
+  "item": "States: a report after a retired signal makes the proposed action superseded; a retired ready signal makes its proposed action lapsed",
+  "stage": 1,
+  "how": "pre3 Verified (ready signal, proposal), pre3 Working again (signal retired), then a report on the task",
+  "pass": true,
+  "detail": "proposed, then lapsed when the signal was retired, then superseded by the report; no attempt"
+ },
+ {
+  "item": "Other starts: the agent's own report with the marker counts as arrival; later reports after arrival supersede nothing",
+  "stage": 1,
+  "how": "delivered attempt; the agent reports Working with the marker; another report follows",
+  "pass": true,
+  "detail": "arrived with arrival {\"item\":\"arr\",\"revision\":1,\"at\":1798200676358,\"agent\":\"Dispatched\"}; still arrived after another report"
+ },
+ {
+  "item": "Other starts: an open attempt on the task counts from every space it is placed in",
+  "stage": 1,
+  "how": "press in space q for a task also placed in r; open and press in r",
+  "pass": true,
+  "detail": "entry in r: getsStart false; opening the sheet in r: 409 {\"error\":\"This task does not get Start\",\"check\":2}"
+ },
+ {
+  "item": "Other starts: a Working ancestor and a copy ask for confirmation",
+  "stage": 1,
+  "how": "a Working report on the parent; a copy recorded through the copies route; Start without and with the confirmations",
+  "pass": true,
+  "detail": "kid: ancestor warning, 409 check 5 without, 200 with; copy: copy warning, 409 check 5 without, 200 with"
+ },
+ {
+  "item": "States: a marker report on a claimed attempt becomes its candidate, and a delivered result takes it as the arrival; a second marker report is evidence and does not supersede; asking again for a claim returns it unchanged, even after the agent reported",
+  "stage": 1,
+  "how": "a running dispatcher process holds its call; the agent reports the marker twice; a second signed poll asks again; the call is released",
+  "pass": true,
+  "detail": "candidate set, second marker kept as evidence, action stayed active; the claim came back unchanged; delivered took the candidate as arrival"
+ },
+ {
+  "item": "States: a marker report on a dispatched attempt is evidence only",
+  "stage": 1,
+  "how": "press to a machine that has not polled yet; the agent reports the marker",
+  "pass": true,
+  "detail": "dispatched, the report kept as evidence, not superseded"
+ },
+ {
+  "item": "Limits: a prompt over 16 KiB is refused as check 3",
+  "stage": 1,
+  "how": "a task with a 6 000 character description; the operator note step with a 12 000 character note (the route takes bodies up to 16 KiB), then Start",
+  "pass": true,
+  "detail": "note step: 200, tooLong true; Start: 409 check 3 (The prompt is longer than 16 KiB)"
+ },
+ {
+  "item": "Untrusted text: a description that tries to close the fence stays inside it",
+  "stage": 1,
+  "how": "a description with a four-backtick line; the prompt the dispatcher process receives, checked against the recorded digest",
+  "pass": true,
+  "detail": "fence of 5 backticks; the description's own fence and text stay inside; the dispatcher recorded the same digest"
+ },
+ {
+  "item": "Task state: no dispatch, claim, result or proposal changes a task's state",
+  "stage": 1,
+  "how": "the stage, item revision and reports of each task before and after its dispatch, claim and result",
+  "pass": true,
+  "detail": "dup, two, procs, lost, upg (delivered) and ready (proposed, then dispatched) are still Planned at the same revision with no reports"
+ },
+ {
+  "item": "Privacy: no path appears in any host record",
+  "stage": 1,
+  "how": "every text cell of every table in the host's planning database after the run, searched for absolute paths",
+  "pass": true,
+  "detail": "17 tables, 1567 text cells, no path"
+ }
+]
