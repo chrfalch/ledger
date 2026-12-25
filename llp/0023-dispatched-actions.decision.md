@@ -300,6 +300,14 @@ Ledger writes the prompt. It holds, in this order:
      the command and nothing chained after it, since that is the one form an
      adapter may allow without asking (see
      [LLP 0025](0025-cli-dispatch-adapter.decision.md));
+   - the fields of a report, with revision 0 for the first one and the
+     number the previous report printed for each later one, since that
+     form is all the agent may run and it cannot read the task or the
+     report schema;
+   - for Review, the `review` object with `reviewer`, `check` and
+     `evidence`, and an example report with the task's item ID and the
+     marker. In stage 3 a dispatched agent's first Review report was
+     refused for want of them;
    - follow the Ledger rules;
    - when nobody can answer a question, report a `needs` line and stop.
 4. An optional note from the operator.

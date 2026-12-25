@@ -544,3 +544,15 @@ test('States: Not started names the lookup it saw, and a newer request makes tha
   reply(seen);
   assert.equal(answer(newer).state, 'failed');
 });
+
+test('The prompt shows a Review report with the fields the host requires', () => {
+  const text = buildPrompt({ action: 'act-0123456789abcdef', attempt: 1, space: 's', task: 'item-1', revision: 3, note: '', title: 'T' });
+  const example = text.split('\n').map(l => l.trim()).find(l => l.startsWith('{"itemId"'));
+  assert.ok(example, 'the prompt has a report example');
+  const report = JSON.parse(example);
+  assert.equal(report.itemId, 'item-1');
+  assert.equal(report.stage, 'Review');
+  assert.ok(report.note.includes('#dispatch:act-0123456789abcdef.1'));
+  assert.deepEqual(Object.keys(report.review).sort(), ['check', 'evidence', 'reviewer']);
+  assert.match(text, /first report has revision 0/);
+});
