@@ -10,6 +10,7 @@ import { createConnection, createServer } from 'node:net';
 import { isAbsolute, join } from 'node:path';
 import { cliAdapter } from './cli-adapter.mjs';
 import { recordingAdapter } from './record-adapter.mjs';
+import { t3Adapter } from './t3-adapter.mjs';
 
 export const pollEvery = 15_000;
 export const dispatchLabel = 'local.ledger-v2.dispatch';
@@ -26,6 +27,8 @@ const object = value => !!value && typeof value === 'object' && !Array.isArray(v
 const configPath = root => join(root, 'dispatch.json');
 const statePath = root => join(root, 'dispatch-state.json');
 export const recordsDir = root => join(root, 'dispatch');
+// The T3 adapter's own store: its session token stays here. @ref LLP 0024#caller
+export const t3Dir = root => join(recordsDir(root), 't3');
 
 function readJson(path, fallback) {
   try { const data = JSON.parse(readFileSync(path, 'utf8')); return object(data) ? data : fallback; }
@@ -51,8 +54,8 @@ export function installation(root) {
 }
 
 export const defaultAdapters = ['record'];
-// The adapters a repository can be served with. `cli` is LLP 0025's.
-export const adapterNames = ['record', 'cli'];
+// The adapters a repository can be served with. `cli` is LLP 0025's, `t3` LLP 0024's.
+export const adapterNames = ['record', 'cli', 't3'];
 
 // `machine dispatch add owner/name PATH`. The path stays on this machine.
 export function addRepository(root, repository, path, adapters = defaultAdapters) {
@@ -183,7 +186,7 @@ export function createDispatcher(context, deps = {}) {
   const { root, origin, signer } = context;
   mkdirSync(recordsDir(root), { recursive: true, mode: 0o700 });
   const adapters = deps.adapters ?? { record: recordingAdapter(join(recordsDir(root), 'recording.jsonl')),
-    cli: cliAdapter({ dir: join(recordsDir(root), 'cli') }) };
+    cli: cliAdapter({ dir: join(recordsDir(root), 'cli') }), t3: t3Adapter({ dir: t3Dir(root) }) };
   const now = deps.now ?? Date.now;
   const hooks = deps.hooks ?? {};
   const branchExists = deps.branchExists ?? gitBranchExists;

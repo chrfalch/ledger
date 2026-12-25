@@ -1,10 +1,12 @@
 # LLP 0024: The T3 dispatch adapter
 
 **Type:** Decision
-**Status:** Draft. Probes 1 to 7 ran on 2026-12-25, probe 2 also from an
-approved outside MCP client session. The dispatch to another machine and
-the protocol qualification of LLP 0023 are still open (see
-[Qualification](#qualification)).
+**Status:** Accepted. Qualified on T3 server 0.1.16: probes 1 to 7, probe 2
+also from an approved outside MCP client session, the adapter's tests
+against a fake T3 for every item below, and one real dispatch through the
+dispatcher on a throwaway repository. The dispatch to another machine is
+left to stage 3 of the protocol qualification (real machines). See
+[Qualification results](#qualification-results).
 **Date:** 2026-12-25
 **Related:** LLP 0004, LLP 0011, LLP 0023
 
@@ -76,8 +78,14 @@ session. T3 issues that session through OAuth with PKCE, after the
 operator approves the client in T3 with an approval code. A bearer token
 from `t3 auth session issue` is refused there.
 
-So the operator approves the dispatcher once on each machine. The approval
-sets the session's mode ceiling. T3 also caps it with the managed policy's
+So the operator approves the dispatcher once on each machine, with
+`machine dispatch t3 approve [--ceiling MODE]`. The command registers the
+client "Ledger dispatcher <installation>" at `/oauth/mcp/register`, with a
+loopback redirect on a free port. It prints the `/connect-agent` URL with
+the PKCE challenge, which the operator opens on that machine and approves
+in T3 with the same mode. It then takes the redirect, checks its state,
+and exchanges the code at `/oauth/mcp/token`. The approval sets the
+session's mode ceiling. T3 also caps it with the managed policy's
 highest mode, if there is one. The session lasts 30 days from approval
 (`expires_in` 2592000, and `expiresAt` 30 days after `issuedAt`) and has
 no refresh grant, so it has to be approved again when it ends. The
@@ -86,8 +94,12 @@ record. From the session's `expiresAt` it reports itself unavailable
 until the operator approves it again.
 
 The session list does not show the ceiling, so the adapter takes it from
-the operator at setup and stores it with the token. It never asks for a
-mode above that. A launch above it is refused anyway (see
+the operator at setup and stores it with the token, in
+`dispatch/t3/session.json` with mode 0600 in a 0700 directory. It never
+prints the token. `orchestrator_capabilities` reports a `runtimeMode` for
+the session, which was its ceiling in the probes, so setup stores the
+lower of the two, and the offer never goes above either. It never asks for a
+mode above the stored ceiling. A launch above it is refused anyway (see
 [Runtime mode](#runtime-mode)), so a wrong stored ceiling costs a failed
 attempt, never a wider mode.
 
@@ -101,17 +113,24 @@ of the running server's version. It needs the ID for the lookup and for
 
 The adapter calls `t3_thread_launch` on the URL from `t3 mcp url` with:
 
-- `title`: the task title, cut to fit;
-- `projectId`: the T3 project whose root is the checkout;
-- `workspaceStrategy`: `worktree`, with the attempt's base as `baseRef`,
-  the branch from LLP 0023, and `startFromOrigin: true` when the base is a
-  remote branch;
-- `modelSelection` and `runtimeMode`: the attempt's choices;
+- `title`: the task title from the prompt's untrusted block, cut to 80
+  characters;
+- `projectId`: the T3 project from `t3_project_list` whose
+  `workspaceRoot` is the checkout, compared by real path. With none, the
+  attempt is `failed` and T3 gets no launch;
+- `workspaceStrategy`: `worktree`, with the branch from LLP 0023. When
+  `origin/<base>` exists the `baseRef` is `origin/<base>` with
+  `startFromOrigin: true`, so T3 fetches first; otherwise the local base
+  with `startFromOrigin: false`;
+- `modelSelection`: the provider instance and model the operator chose,
+  from the offer;
+- `runtimeMode`: the attempt's mode;
 - `clientRequestId`: the attempt's marker without the leading `#`;
 - `message`: the prompt.
 
 Before the call it checks that the branch exists neither locally nor on
-the remote. T3 refuses a branch that exists locally, and starts no thread.
+any remote, asking each remote with `git ls-remote`. A remote it cannot
+read fails the attempt. T3 refuses a branch that exists locally, and starts no thread.
 A branch that exists only on the remote is accepted, and T3 creates a new
 local branch of the same name from `baseRef` without tracking the remote
 one. The adapter ends the attempt as `failed` in both cases.
@@ -130,8 +149,18 @@ mode, so the mode is read back as below.
 
 After a successful launch the adapter checks that the returned thread ID
 equals the ID it derives from its session ID and the key. If they differ,
-it marks the derived lookup as unusable on this machine and uses only the
-marker lookup until the session is approved again.
+the attempt is still `delivered` with the returned ID, its local data is
+marked for the marker lookup, and the store marks the formula as failed
+for that server version. The adapter then offers nothing on that version
+until the operator approves it again.
+
+A tool error from the launch is read as no thread. The adapter reads the
+derived ID once more: a thread there is the launch and is `delivered`.
+Otherwise the attempt is `failed`, and the message starts with T3's code,
+such as `runtime_mode_escalation_denied: Child runtime mode auto is
+broader than parent mode auto-accept-edits.` An answer that never comes
+within 60 seconds, a dropped connection or an HTTP error is a lost reply,
+and the adapter runs the lookup instead.
 
 ### Correlation and lookup
 
@@ -169,9 +198,11 @@ qualification checks it again.
 
 A new thread was listed by the next call after the launch. T3 creates the
 thread record before it prepares the worktree, so the lookup can run as
-soon as the interrupted call is gone. It waits 60 seconds after the
-call began, so that a call the server is still handling can finish. If it
-finds nothing, it reports `unknown` as LLP 0023 says.
+soon as the interrupted call is gone. Both steps wait until 60 seconds
+after the call began, so that a call the server is still handling can
+finish. If the lookup finds nothing, or more than one thread by marker, it
+reports `unknown` as LLP 0023 says. A lookup needs the stored session: when
+it has expired or is gone, the lookup reads nothing and says so.
 
 ### Runtime mode
 
@@ -223,14 +254,24 @@ the receipt has no link, and the canvas shows the thread ID only. A
 `t3-thread://` link, which T3 gives callers inside threads, opens only in
 the T3 app, so it is never used.
 
-The adapter is available when all of these hold:
+The account label is the provider instance's `displayName` from
+`orchestrator_capabilities`, such as `Claude`.
+
+The adapter is available when all of these hold. The dispatcher checks
+them again every 5 minutes, and a launch checks them first:
 
 - `t3 mcp url` answers;
 - the dispatcher has an approved MCP client session whose `expiresAt` has
-  not passed;
-- a project matches the checkout;
-- the version of the running T3 server, not of the CLI, is one this LLP's
-  qualification passed for.
+  not passed, and that the running server's binary still lists;
+- T3 accepts its token;
+- the version of the running T3 server, from its `initialize` reply, not
+  of the CLI, is one this LLP's qualification passed for;
+- the thread ID formula has not failed on that version.
+
+It then offers each provider instance that `orchestrator_capabilities`
+lists with models, at most 8, with the short model list T3 gives and the
+modes up to the ceiling, narrowest first. A project that matches the
+checkout is checked at launch.
 
 ## Probes
 
@@ -368,14 +409,93 @@ The adapter is offered for a T3 version only after these pass on it:
 
 On T3 server v0.1.16, probes 2 to 7 passed from an agent thread, and
 probe 2 passed from an approved outside session: the launch, the
-ceiling, the `link` and the derived thread ID formula. Still to run
-before this LLP is accepted:
+ceiling, the `link` and the derived thread ID formula. The protocol
+qualification and the adapter's own items passed as below. The dispatch
+to another machine is left to stage 3 of LLP 0023's qualification.
 
-- the protocol qualification of LLP 0023, which needs the adapter code;
-- one dispatch to another machine.
+## Qualification results
 
-On this version the probes show that T3 supports contract points 1, 2,
-3 and 5 of LLP 0023 as the method uses them, and give what point 6's
-receipt and point 7's description are made from. Points 4, 6, 7 and 8 are
-the adapter's and dispatcher's own behaviour, which only the protocol
-qualification can show. Point 9 is this section.
+Run on 2026-12-25 with T3 server 0.1.16 (CLI 0.1.17 on `PATH`), together
+with the protocol qualification already in
+`v2/everywhere/dispatcher.test.ts` and the host's dispatch tests.
+
+**Against a fake T3** (`v2/everywhere/t3-adapter.test.ts`). The fake is
+an MCP server on streamable HTTP that answers `initialize`,
+`orchestrator_capabilities`, `t3_project_list`, `t3_thread_launch`,
+`t3_thread_read` and `t3_thread_list` in the shapes 0.1.16 gave, in JSON
+or SSE, with the OAuth endpoints and the `/connect-agent` redirect, a
+`t3` CLI of another version on `PATH` that refuses the session list, and
+the server's own binary under `~/.t3/runtime/versions/0.1.16/`. It
+covers:
+
+- the thread ID formula and the title;
+- the offer: nothing before the check, the provider instances with their
+  models and the modes up to the ceiling, narrowest first, lowered by
+  the session's reported mode and never raised by it;
+- availability: no approval, an expired session in the store or in the
+  list, a session the list no longer has, a refused token, server
+  0.1.17, T3 down, T3 not installed, and a failed formula, each with no
+  launch;
+- one launch with every argument, from `origin/<base>` or a local-only
+  base, the launch data recorded before the call without the token, and
+  replies on SSE;
+- refusals before any call: another provider or model, a mode above the
+  stored ceiling, a mode not offered, a missing base, a branch that
+  exists locally or only on `origin`, and a checkout with no project;
+- a mode above T3's own ceiling: `runtime_mode_escalation_denied`, not
+  lowered, no thread, and `failed` with the code;
+- the mode read back, and `null` when T3 reports none;
+- the `link` only with Connect on and only as https, never
+  `t3-thread://`;
+- a lost reply after the thread was made, found by its derived ID with no
+  second launch, and one before, reported with no thread;
+- a returned ID that differs from the derived one: `delivered`, then
+  unavailable on that version, and found again by marker;
+- the lookup by derived ID: another project, a first item that is not the
+  launch, no thread, an expired or missing session, and that it launches
+  nothing;
+- the lookup by marker after the session changed: the launch message
+  only, never a decoy that quotes the marker later, nothing older than
+  five minutes before the attempt or not created by MCP, and the wait
+  from the start of the call;
+- setup: registration, the `/connect-agent` URL, the redirect, the code
+  exchange with PKCE, the session found with the server's binary, the
+  store at 0600, no token in any output, a ceiling lowered to T3's, and
+  `machine dispatch t3 approve` and `status`;
+- through the dispatcher and a test host: the offer and check 4, one
+  delivered thread with the receipt and no path or token in any request,
+  an escalation `failed` with its code, and a mode that does not read
+  back flagged `mode not confirmed`;
+- a dispatcher killed between its record and the call: `unknown` with "no
+  launch data on this machine", and no launch;
+- a dispatcher killed during the launch call: the restart finds the one
+  thread by its derived ID and reports `delivered`, with no second launch;
+  when T3 has no thread, `unknown` with "no thread with the derived ID".
+
+**Real dispatch.** One dispatch through the dispatcher and a local
+fixture host, against the T3 server 0.1.16 on this machine, in a throwaway
+git repository with a local bare `origin`, registered as a throwaway T3
+project. The adapter used the approved outside session of probe 2, with
+its stored ceiling `auto-accept-edits`, copied into a temporary store for
+the run. The task asked the agent to reply OK and stop, on
+`claudeAgent` with `claude-haiku-5-5` in `approval-required`:
+
+- the offer listed `claudeAgent` with its 8 models and the modes
+  `approval-required` and `auto-accept-edits`;
+- the attempt was `delivered` with the receipt
+  `{ thread: "mcp:launch:…", mode: "approval-required", account: "Claude" }`
+  and no flag. The thread ID matched the derived one, and Connect was off,
+  so it had no `link`;
+- one thread, in the throwaway project, `creationSource: mcp`, on
+  `ledger/<action>.1` in a new worktree at the base commit with no
+  upstream. It reported `approval-required`, replied "OK" and completed;
+- the lookup by derived ID found it again;
+- no request to the host carried a path or the token.
+
+The thread was archived, the project deleted, and the worktree, the
+repository and the store copy removed. The approved session was kept.
+
+On this version the adapter meets contract points 1 to 8 of LLP 0023 as
+above, with point 2 weakened after a session change as
+[Correlation and lookup](#correlation-and-lookup) says. Point 9 is this
+section.

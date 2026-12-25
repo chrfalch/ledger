@@ -1,4 +1,4 @@
-# Ledger Everywhere 0.51.0
+# Ledger Everywhere 0.52.0
 
 Run `ledger-v2 subscriptions` to see which Claude and Codex accounts are
 signed in on this machine, how much is used and when each login ends. It works
@@ -370,17 +370,23 @@ rolling back to a version older than 0.43.0.
 
 A dispatcher lets the canvas start agents here when the operator presses
 Start ([LLP 0023](../../llp/0023-dispatched-actions.decision.md#the-dispatcher)).
-There are two adapters. `record`, the default, writes each call to a local
+There are three adapters. `record`, the default, writes each call to a local
 file and starts nothing. `cli` ([LLP 0025](../../llp/0025-cli-dispatch-adapter.decision.md))
 starts Claude in the background in a new worktree on the attempt's branch,
 with the account that `subscriptions suggest claude` names. It offers the
 modes `acceptEdits`, the default, and `dontAsk`, and it is offered only for
-a Claude version that passed its qualification (2.1.358).
+a Claude version that passed its qualification (2.1.358). `t3`
+([LLP 0024](../../llp/0024-t3-dispatch-adapter.decision.md)) launches a new
+T3 thread in its own worktree, in the T3 project whose root is the checkout.
+It is offered only after `machine dispatch t3 approve`, for a T3 server
+version that passed its qualification (0.1.16).
 
 ```sh
 ledger-v2 machine install --dispatch [--space SPACE] [--days 90]
-ledger-v2 machine dispatch add owner/name /path/to/checkout [--adapter record|cli]
+ledger-v2 machine dispatch add owner/name /path/to/checkout [--adapter record|cli|t3]
 ledger-v2 machine dispatch forget owner/name
+ledger-v2 machine dispatch t3 approve [--ceiling approval-required|auto-accept-edits|auto|full-access]
+ledger-v2 machine dispatch t3 status
 ledger-v2 machine status
 ledger-v2 machine remove
 ```
@@ -418,14 +424,29 @@ or the dispatcher stops before it does, the adapter looks for the session
 file under the account's `projects/` and matches its working directory. It
 never starts Claude a second time for an attempt.
 
+With `t3`, the dispatcher calls the T3 MCP server on this machine as an
+outside MCP client. `t3 approve` needs the operator: it registers the
+client "Ledger dispatcher <installation>", prints a `/connect-agent` URL to
+open in a browser on this machine, and waits for the approval. Approve it
+in T3 with the same mode as `--ceiling` (default `approval-required`). The
+token, its expiry and the ceiling are stored in `dispatch/t3/session.json`
+with mode 0600, never in a host record, and never printed. The adapter
+offers only modes up to the ceiling and never asks for one above it. The
+approval lasts 30 days and has no refresh: after that the adapter offers
+nothing until `t3 approve` runs again. The receipt is the thread ID, the
+mode T3 reports for the thread and the provider instance as the account,
+with the hosted thread link only when T3 Connect is on. After a lost reply
+or a crash, it reads the thread whose ID T3 derives from the attempt's key,
+and never launches a second time.
+
 ## Prepare and install
 
 Use Node 22+ on a trusted operator account with Tailscale access to the
 canvas. From this directory, package the release with
 
 ```sh
-COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.51.0.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs subscriptions.mjs machine.mjs agent-rules.mjs guides.mjs dispatcher.mjs record-adapter.mjs cli-adapter.mjs skill/SKILL.md README.md PILOT.md
-shasum -a 256 ledger-everywhere-0.51.0.tgz
+COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.52.0.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs subscriptions.mjs machine.mjs agent-rules.mjs guides.mjs dispatcher.mjs record-adapter.mjs cli-adapter.mjs t3-adapter.mjs skill/SKILL.md README.md PILOT.md
+shasum -a 256 ledger-everywhere-0.52.0.tgz
 ```
 
 Transfer the archive privately. Compare its SHA-256 with the approved
