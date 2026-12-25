@@ -475,16 +475,21 @@ surface or a T3-specific task schema.
 An open canvas asks for its space every 2 seconds, often from a phone. Send
 only what changed.
 
-- Every successful JSON `GET` carries an `ETag` over its exact bytes,
-  including worker activity. A poll sends it back in `If-None-Match`. The same
-  bytes give an empty `304`, also after a server restart.
+- The JSON addresses that the page polls carry an `ETag` over their exact
+  bytes, including worker activity. Other answers carry none, also
+  `/api/machines`, which holds the current time. A poll sends the tag back in
+  `If-None-Match`. The same bytes give an empty `304`, also after a server
+  restart. A request without that header always gets the full body.
+- The page uses a `304` only if it names the copy it holds, by `ETag` and by
+  `X-Ledger-View`. Otherwise it drops the copy and asks for the full body.
 - `X-Ledger-View` still covers only the plan and guards writes. A `304`
   carries it too. It is not a cache validator, because it leaves out workers.
 - Plan data stays `no-store`. The page keeps the last complete body in memory
   and never in the browser cache. An aborted or half-received body is not kept.
-- The server compresses a `GET` of 1 KB or more with Brotli or gzip, only when
-  the client names one in `Accept-Encoding`. zlib runs on its own threads.
-  A client without that header gets plain bytes.
+- Answers with plan text are never compressed. Their compressed size could leak
+  private text to someone who can add text to the plan and watch the traffic
+  (BREACH). Built files hold no plan data, so the server compresses those from
+  1 KB with Brotli or gzip, when the client names one in `Accept-Encoding`.
 - Files in `/assets/` with a content hash in their name are cached for a year.
   They hold no plan data. `index.html` stays `no-store`, so a new build shows
   at the next load.

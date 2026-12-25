@@ -90,7 +90,53 @@ test('a half-received, damaged or aborted body never becomes the remembered copy
   const controller = new AbortController();
   reply = response => { head(response, 500); response.write(body('half').slice(0, 30), () => controller.abort()); };
   await assert.rejects(load('cut', controller.signal));
-  reply = response => { response.writeHead(304).end(); };
+  reply = response => { response.writeHead(304, { ETag: '"good"' }).end(); };
   assert.equal((await load('cut')).view, good.view);
   assert.deepEqual(asked, Array(4).fill('W/"good"'));
+});
+
+test('a 304 that does not name the held copy and its plan falls back to one full read', async t => {
+  const body = (title: string) => JSON.stringify({ space: { id: 'odd' }, entries: [{ item: { id: 't', title } }] });
+  const asked: (string | undefined)[] = [];
+  let odd: Record<string, string> | undefined, current = 'one';
+  const server = createServer((request, response) => {
+    if (request.url === '/api/spaces') return void response.end('[{"id":"odd"}]');
+    const tag = request.headers['if-none-match'];
+    asked.push(tag);
+    if (odd && (tag || odd.always)) return void response.writeHead(304, odd).end();
+    response.writeHead(200, { ETag: '"' + current + '"', 'X-Ledger-View': 'plan-' + current }).end(body(current));
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  page(t, () => 'http://127.0.0.1:' + (server.address() as AddressInfo).port);
+  const title = async () => { const { view, viewTag } = await load('odd'); return [view!.entries[0].item.title, viewTag]; };
+
+  assert.deepEqual(await title(), ['one', 'plan-one']);
+  asked.length = 0;
+  for (const [what, headers] of Object.entries<Record<string, string>>({
+    'no tag': { 'X-Ledger-View': 'plan-one' },
+    'other tag': { ETag: '"other"', 'X-Ledger-View': 'plan-one' },
+    'other plan': { ETag: '"one"', 'X-Ledger-View': 'plan-other' },
+    'no plan': { ETag: '"one"' },
+  })) {
+    odd = headers;
+    current = 'one';
+    assert.deepEqual(await title(), ['one', 'plan-one'], what);
+    assert.deepEqual(asked.splice(0), ['"one"', undefined], what);
+  }
+  odd = { ETag: 'W/"one"', 'X-Ledger-View': 'plan-one' };
+  assert.deepEqual(await title(), ['one', 'plan-one']);
+  assert.deepEqual(asked.splice(0), ['"one"'], 'a weak mark names the same body');
+
+  odd = { ETag: '"two"', 'X-Ledger-View': 'plan-two' };
+  current = 'two';
+  assert.deepEqual(await title(), ['two', 'plan-two']);
+  // A 304 to a request without a tag is an error, never an old plan or a loop.
+  odd = { always: '1' };
+  asked.length = 0;
+  await assert.rejects(load('odd'));
+  assert.deepEqual(asked.splice(0), ['"two"', undefined]);
+  await assert.rejects(load('odd'));
+  odd = undefined;
+  assert.deepEqual(await title(), ['two', 'plan-two']);
 });

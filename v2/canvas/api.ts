@@ -24,6 +24,8 @@ export const removedSpaces = async (signal: AbortSignal) =>
 // @ref LLP 0009#what-an-open-canvas-downloads [implements]
 type Copy = { tag: string; data: unknown; viewTag: string | null };
 const held = new Map<string, Copy>();
+// A proxy may mark a tag as weak. It still names the same body.
+const opaque = (tag: string | null) => tag?.replace(/^W\//, '');
 function hold(path: string, copy: Copy) {
   held.delete(path);
   held.set(path, copy);
@@ -39,20 +41,27 @@ async function request<T>(path: string, options: {
   // A 304 speaks about this copy, also if another read replaces it meanwhile.
   const copy = poll ? held.get(path) : undefined;
   const timeout = AbortSignal.timeout(15000);
-  const response = await fetch(path, {
+  const ask = (tag?: string) => fetch(path, {
     cache: 'no-store',
     keepalive,
     signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
-    headers: { ...(viewTag && { 'X-Ledger-View': viewTag }), ...(copy && { 'If-None-Match': copy.tag }) },
+    headers: { ...(viewTag && { 'X-Ledger-View': viewTag }), ...(tag && { 'If-None-Match': tag }) },
     ...(command && {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Ledger-Fixture': '1' },
       body: JSON.stringify(command),
     }),
   });
+  let response = await ask(copy?.tag);
+  if (response.status === 304) {
+    // Trust it only if it names this very copy and its plan. Else ask for everything.
+    if (copy && opaque(response.headers.get('ETag')) === opaque(copy.tag) && response.headers.get('X-Ledger-View') === copy.viewTag)
+      return { data: copy.data as T, viewTag: copy.viewTag, trial: response.headers.has('X-Ledger-Trial') };
+    held.delete(path);
+    response = await ask();
+  }
   const trial = response.headers.has('X-Ledger-Trial');
   const shown = response.headers.get('X-Ledger-View');
-  if (copy && response.status === 304) return { data: copy.data as T, viewTag: shown ?? copy.viewTag, trial };
   const data = await response.json().catch((error: unknown) => {
     if (!(error instanceof SyntaxError)) throw error;
     // A proxy can return an empty body or HTML while the service restarts.
@@ -86,7 +95,7 @@ export async function loadFleet(signal: AbortSignal) {
 }
 
 export async function loadMachines(signal: AbortSignal) {
-  return (await request<MachinesView & { dispatchers?: import('../server/dispatch.js').Dispatcher[] }>('/api/machines', { signal, poll: true })).data;
+  return (await request<MachinesView & { dispatchers?: import('../server/dispatch.js').Dispatcher[] }>('/api/machines', { signal })).data;
 }
 
 export async function loadInbox(signal: AbortSignal) {
