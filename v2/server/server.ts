@@ -39,7 +39,7 @@ import { applyFixtureCommand, type FixtureCommand } from './commands.js';
 import { createTree } from '../client/tree.js';
 import { indexView, mergeIndexes } from '../search/index.js';
 import { withholdTemplates } from '../core/dispatch.js';
-import { dispatcherRequest, markStarts, namedActions, noDispatchers, offersFrom, startStep, type Dispatchers, type Offers } from './dispatch.js';
+import { dispatcherRequest, markStarts, namedActions, offersFrom, recordedDispatchers, startStep, type Dispatchers, type Offers } from './dispatch.js';
 
 export type NewTask = { id: string; title: string; description?: Description; dependsOn?: string[] };
 export type TreeCommand = { action: 'create-tree'; operation: string; spaceId: string } & (
@@ -152,9 +152,11 @@ function taskUsage(file: string | undefined, taskId: string) {
 export async function startFixtureServer(store: PlanningStore, staticRoot: string, port = 0,
   serve?: { host: string; login: string; trial?: boolean }, fleetFile?: string, timelines?: string, _attentionFile?: string, worktrees?: string,
   meterFile?: string, inboxFile?: string, workFile?: string, handledFile?: string, grantFile?: string,
-  roundDiscovery?: ReturnType<typeof hostDiscovery>, offered?: Offers, dispatchers: Dispatchers = noDispatchers) {
-  // Check 4 reads the dispatchers' reports, unless a test gives its own.
-  const offers = offered ?? offersFrom(dispatchers);
+  roundDiscovery?: ReturnType<typeof hostDiscovery>, offered?: Offers, given?: Dispatchers) {
+  // The sheet, Machines and check 4 read what dispatchers reported, unless a
+  // test gives its own dispatchers or offers.
+  const dispatchers = given ?? recordedDispatchers(store, grantFile);
+  const offers = offered ?? (given ? offersFrom(given) : undefined);
   const discover = roundDiscovery ?? (serve && inboxFile ? hostDiscovery(inboxFile) : undefined);
   const previewRound = discover && previewService({ store, inboxFile, workFile, handledFile }, discover);
   if (serve && (!/^[a-z0-9.-]+\.ts\.net:[1-9][0-9]{0,4}$/.test(serve.host) || !serve.login.trim())) {

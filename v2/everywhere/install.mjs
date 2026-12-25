@@ -6,14 +6,15 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const version = '0.49.0';
+const version = '0.50.0';
 const legacy = ['install.mjs', 'client.mjs', 'skill/SKILL.md'];
 const previousFiles = [...legacy, 'spaces.mjs'];
 const beforeSubscriptions = [...previousFiles, 'rules.mjs', 'distribute.mjs'];
 const beforeMachine = [...beforeSubscriptions, 'subscriptions.mjs'];
 const beforeAgentRules = [...beforeMachine, 'machine.mjs'];
 const beforeGuides = [...beforeAgentRules, 'agent-rules.mjs'];
-const files = [...beforeGuides, 'guides.mjs'];
+const beforeDispatch = [...beforeGuides, 'guides.mjs'];
+const files = [...beforeDispatch, 'dispatcher.mjs', 'record-adapter.mjs'];
 const root = join(realpathSync(homedir()), '.local/share/ledger-everywhere');
 const current = join(root, 'current');
 const links = [
@@ -37,7 +38,8 @@ function readRelease(path) {
     /^0\.(?:1[7-9]|2\d|3[0-5])\./.test(data.version) ? beforeSubscriptions :
     /^0\.(?:3[6-9]|4[0-2])\./.test(data.version) ? beforeMachine :
     /^0\.43\./.test(data.version) ? beforeAgentRules :
-    /^0\.4[4-8]\./.test(data.version) ? beforeGuides : files)) {
+    /^0\.4[4-8]\./.test(data.version) ? beforeGuides :
+    /^0\.49\./.test(data.version) ? beforeDispatch : files)) {
     const file = join(path, name);
     if (!stat(file)?.isFile() || hash(file) !== data.hashes[name]) throw Error('Release mismatch in ' + name);
   }

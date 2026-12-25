@@ -3,6 +3,7 @@ import { arrivalWindow, ClockRefusal, DispatchRefusal, type Action, type Answer,
 import { needsOrder, type AttemptNeeds, type AttemptView, type NeedsReason, type StartState } from '../core/dispatch-text.js';
 import type { PlanningStore, SpaceView, StartPrepare } from '../core/planning.js';
 import { signedDispatch } from './planning-grant.js';
+import { machinesView } from './machines.js';
 import { RequestError } from './request-error.js';
 
 // The operator's Start sheet and answers. Only the verified operator or the
@@ -10,10 +11,9 @@ import { RequestError } from './request-error.js';
 // the canvas wording of LLP 0026 is separate.
 // @ref LLP 0023#dispatch
 
-// Check 4 reads what each dispatcher reported it offers. Until dispatchers
-// report, no machine offers anything, and every Start stops at check 4.
+// Check 4 reads what each dispatcher offered with its last poll. Tests may
+// replace it; without a replacement the store's recorded offers decide.
 export type Offers = (choice: Choice) => boolean;
-export const noOffers: Offers = () => false;
 
 // What each dispatcher last reported. The dispatcher and its signed routes
 // record these elsewhere; the canvas host only reads them. Until then the list
@@ -31,6 +31,30 @@ export type Dispatcher = {
 };
 export type Dispatchers = () => Dispatcher[];
 export const noDispatchers: Dispatchers = () => [];
+
+// The canvas view of the offers dispatchers reported in their polls. Check 4
+// itself reads the store, so this listing only chooses what the sheet shows.
+// The machine's name comes from the machine-report grant with the same
+// installation. @ref LLP 0026#machines-and-run--details
+export function recordedDispatchers(store: PlanningStore, grantFile?: string): Dispatchers {
+  return () => {
+    const named = new Map(machinesView(grantFile, Date.now()).machines.flatMap(m => m.installation ? [[m.installation, m.name] as const] : []));
+    return store.dispatchers().map(d => {
+      const adapters = new Map<string, DispatcherAdapter>();
+      for (const repository of d.offer.repositories) for (const a of repository.adapters) {
+        const entry = adapters.get(a.adapter) ?? { adapter: a.adapter, qualified: true, providers: [], modes: [] };
+        for (const p of a.providers) {
+          const provider = entry.providers.find(x => x.provider === p.provider) ?? (entry.providers.push({ provider: p.provider, models: [] }), entry.providers[entry.providers.length - 1]);
+          for (const model of p.models) if (!provider.models.includes(model)) provider.models.push(model);
+          for (const mode of p.modes) if (!entry.modes.some(m => m.mode === mode.mode)) entry.modes.push(mode);
+        }
+        adapters.set(a.adapter, entry);
+      }
+      return { installation: d.installation, name: named.get(d.installation) ?? d.installation, reachedAt: d.lastContact,
+        repositories: d.offer.repositories.map(r => ({ repository: r.repository })), adapters: [...adapters.values()] };
+    });
+  };
+}
 export const fresh = 2 * 60_000;
 
 // Check 4 from the same facts the sheet lists.
@@ -134,7 +158,7 @@ const whole = (value: unknown, name: string) => {
 export type StartReply = { status: number; body: unknown };
 
 export function startStep(store: PlanningStore, space: string, task: string, body: Body, context: {
-  by: string; offers: Offers; prepare: StartPrepare; dispatchers?: Dispatchers;
+  by: string; offers?: Offers; prepare: StartPrepare; dispatchers?: Dispatchers;
 }): StartReply {
   const action = () => {
     const id = text(body.action, 'action');
@@ -204,7 +228,7 @@ export function dispatcherRequest(store: PlanningStore, grantFile: string | unde
       const { keyId, installation, spaceId, command } = signed;
       if (command.verb === 'poll')
         return { status: 200, body: store.pollStarts(keyId, command.sentAt, installation,
-          { lookups: command.lookups as LookupReply[] | undefined, ...(spaceId !== undefined && { space: spaceId }) }, prepare, now()) };
+          { lookups: command.lookups as LookupReply[] | undefined, offer: command.offer, ...(spaceId !== undefined && { space: spaceId }) }, prepare, now()) };
       return { status: 200, body: store.dispatcherResult(keyId, command.sentAt, installation, command.result as ResultInput, spaceId, now()) };
     });
   } catch (error) {

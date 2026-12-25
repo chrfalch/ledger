@@ -16,6 +16,8 @@ export const requestLife = 60 * 60_000;
 export const copyWindow = 60 * 60_000;
 export const promptLimit = 16 * 1024;
 export const clockSkew = 2 * 60_000;
+// Start is offered only for a machine whose dispatcher polled this recently.
+export const contactWindow = 2 * 60_000;
 
 export type ActionState = 'unknown' | 'superseded' | 'active' | 'arrived' | 'failed' | 'dismissed' | 'proposed' | 'lapsed';
 export type AttemptState = 'dispatched' | 'claimed' | 'delivered' | 'failed' | 'unknown';
@@ -109,6 +111,7 @@ export function ensureTables(db: DatabaseSync) {
       FOREIGN KEY (action, number) REFERENCES dispatch_attempts(action, number)
     ) STRICT;
     CREATE TABLE IF NOT EXISTS dispatch_keys (key TEXT PRIMARY KEY, sentAt INTEGER NOT NULL) STRICT;
+    CREATE TABLE IF NOT EXISTS dispatch_offers (installation TEXT PRIMARY KEY, offer TEXT NOT NULL, at INTEGER NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS dispatch_copies (
       sequence INTEGER PRIMARY KEY, space TEXT NOT NULL, task TEXT NOT NULL, control TEXT NOT NULL, at INTEGER NOT NULL
     ) STRICT;
@@ -661,7 +664,7 @@ export type DispatchContext = {
   now: number;
   // Startability of the task, from the host's full planning data.
   startable: (task: string) => boolean;
-  // Check 4. Filled by the dispatcher's reports, which another task records.
+  // Check 4, from the offers that dispatchers send with each poll.
   offers: (choice: Choice) => boolean;
   selected: (space: string, task: string) => boolean;
   info: (task: string) => TaskInfo;
@@ -959,11 +962,65 @@ function recordLookup(db: DatabaseSync, installation: string, input: LookupReply
 
 export type Poll = { claims: Claim[]; lookups: LookupRequest[] };
 
+// What a dispatcher offers, sent with every poll. Never a path.
+// @ref LLP 0023#the-dispatcher
+export type ModeOffer = { mode: string; allows: string };
+export type ProviderOffer = { provider: string; models: string[]; modes: ModeOffer[] };
+export type AdapterOffer = { adapter: string; providers: ProviderOffer[] };
+export type Offer = { repositories: { repository: string; adapters: AdapterOffer[] }[]; inFlight: boolean };
+
+function validOffer(value: unknown): value is Offer {
+  const shape = (v: unknown, keys: string[]) => !!v && typeof v === 'object' && !Array.isArray(v) &&
+    Object.keys(v).length === keys.length && keys.every(k => k in v);
+  const list = (v: unknown, max: number, item: (x: unknown) => boolean) => Array.isArray(v) && v.length <= max && v.every(item);
+  const name = (v: unknown) => typeof v === 'string' && identifier.test(v);
+  const sentence = (v: unknown) => typeof v === 'string' && !!v.trim() && v.length <= 240 && !/\p{Cc}/u.test(v);
+  const mode = (v: unknown) => shape(v, ['mode', 'allows']) && name((v as ModeOffer).mode) && sentence((v as ModeOffer).allows);
+  const provider = (v: unknown) => shape(v, ['provider', 'models', 'modes']) && name((v as ProviderOffer).provider) &&
+    list((v as ProviderOffer).models, 32, name) && list((v as ProviderOffer).modes, 8, mode);
+  const adapter = (v: unknown) => shape(v, ['adapter', 'providers']) && name((v as AdapterOffer).adapter) &&
+    list((v as AdapterOffer).providers, 8, provider);
+  const repository = (v: unknown) => shape(v, ['repository', 'adapters']) &&
+    typeof (v as Offer['repositories'][0]).repository === 'string' &&
+    /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test((v as Offer['repositories'][0]).repository) && list((v as Offer['repositories'][0]).adapters, 8, adapter);
+  return shape(value, ['repositories', 'inFlight']) && typeof (value as Offer).inFlight === 'boolean' &&
+    list((value as Offer).repositories, 64, repository);
+}
+
+function recordOffer(db: DatabaseSync, installation: string, offer: unknown, now: number) {
+  if (!validOffer(offer)) throw Error('Invalid offer');
+  assertNoPath(offer);
+  db.prepare('INSERT INTO dispatch_offers VALUES (?,?,?) ON CONFLICT(installation) DO UPDATE SET offer=excluded.offer, at=excluded.at')
+    .run(installation, JSON.stringify(offer), now);
+}
+
+export type Dispatcher = { installation: string; lastContact: number; online: boolean; offer: Offer };
+
+// Each installation's latest offer and when its dispatcher last reached the host.
+export function dispatchers(db: DatabaseSync, now: number): Dispatcher[] {
+  if (!hasTable(db, 'dispatch_offers')) return [];
+  return (db.prepare('SELECT installation, offer, at FROM dispatch_offers ORDER BY installation').all() as
+    { installation: string; offer: string; at: number }[]).map(row => ({ installation: row.installation, lastContact: row.at,
+    online: now - row.at <= contactWindow, offer: JSON.parse(row.offer) as Offer }));
+}
+
+// Check 4: the machine's dispatcher reached the host in the last 2 minutes
+// and offers the chosen repository, adapter, provider, model and mode.
+// @ref LLP 0023#dispatch
+export function offered(db: DatabaseSync, choice: Choice, now: number) {
+  const found = dispatchers(db, now).find(d => d.installation === choice.installation);
+  if (!found?.online || found.lastContact > now) return false;
+  return found.offer.repositories.some(r => r.repository === choice.repository && r.adapters.some(a => a.adapter === choice.adapter &&
+    a.providers.some(p => p.provider === choice.provider && p.models.includes(choice.model) && p.modes.some(m => m.mode === choice.mode))));
+}
+
 // One poll, in one transaction: deadline events first, for every space, then
-// the dispatcher's lookup answers, then the claim.
-export function poll(db: DatabaseSync, installation: string, input: { lookups?: LookupReply[]; space?: string },
+// the dispatcher's offer and lookup answers, then the claim.
+export function poll(db: DatabaseSync, installation: string, input: { lookups?: LookupReply[]; offer?: unknown; space?: string },
   now: number, startable: (task: string) => boolean): Poll {
   recordDeadlines(db, now);
+  ensureTables(db);
+  if (input.offer !== undefined) recordOffer(db, installation, input.offer, now);
   if (input.lookups !== undefined && (!Array.isArray(input.lookups) || input.lookups.length > 100)) throw Error('Invalid lookup');
   for (const answer of input.lookups ?? []) recordLookup(db, installation, answer, now, input.space);
   const claims = claim(db, installation, now, startable, input.space);

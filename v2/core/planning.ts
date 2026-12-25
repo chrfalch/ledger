@@ -1817,13 +1817,14 @@ export class PlanningStore {
     return this.#transaction(() => dispatch.closeSheet(this.#db, { ...input, now }));
   }
 
-  dispatchStart(input: dispatch.DispatchInput & { space: string; task: string }, offers: (choice: dispatch.Choice) => boolean,
+  // Check 4 reads the dispatchers' offers unless a caller replaces it.
+  dispatchStart(input: dispatch.DispatchInput & { space: string; task: string }, offers?: (choice: dispatch.Choice) => boolean,
     prepare?: StartPrepare, now = Date.now()) {
     return this.#transaction(() => {
       const action = dispatch.readAction(this.#db, input.action, now);
       if (action && (action.space !== input.space || action.task !== input.task)) throw Error('Unknown action');
       const entries = action ? this.#startView(action.space, prepare?.observe, prepare) : new Map<string, SpaceEntry>();
-      return dispatch.dispatch(this.#db, input, { now, offers, startable: task => !!entries.get(task)?.startable,
+      return dispatch.dispatch(this.#db, input, { now, offers: offers ?? (choice => dispatch.offered(this.#db, choice, now)), startable: task => !!entries.get(task)?.startable,
         selected: (space, task) => this.#selected(space, task), info: task => this.#taskInfo(task) });
     });
   }
@@ -1848,7 +1849,7 @@ export class PlanningStore {
   // The signed dispatcher poll: the clock check on its key, then deadline
   // events, lookup answers and the claim, in one transaction.
   // @ref LLP 0023#delivery
-  pollStarts(key: string, sentAt: unknown, installation: string, input: { lookups?: dispatch.LookupReply[]; space?: string },
+  pollStarts(key: string, sentAt: unknown, installation: string, input: { lookups?: dispatch.LookupReply[]; offer?: unknown; space?: string },
     prepare?: StartPrepare, now = Date.now()) {
     return this.#transaction(() => {
       dispatch.acceptSentAt(this.#db, key, sentAt, now);
@@ -1862,6 +1863,11 @@ export class PlanningStore {
       dispatch.acceptSentAt(this.#db, key, sentAt, now);
       return dispatch.recordResult(this.#db, installation, input, now, space);
     });
+  }
+
+  // Each dispatcher's latest offer and last contact, for Machines and the Start sheet.
+  dispatchers(now = Date.now()) {
+    return dispatch.dispatchers(this.#db, now);
   }
 
   requestStartLookup(action: string, attempt: number, by: string, now = Date.now()) {

@@ -25,8 +25,9 @@ settings. Never move a running session. A suggestion reserves nothing and
 grants no permission to start work.
 
 \`machine preview\` shows what this machine reports to the canvas and \`machine
-status\` how the last report went. Run \`machine install\` or \`machine remove\`
-only after the operator approves it for that machine.
+status\` how the last report went. Run \`machine install\`, \`machine install
+--dispatch\` or \`machine remove\` only after the operator approves it for that
+machine. Never run \`machine dispatch run\` by hand.
 
 On request, \`subscriptions add claude ~/DIR --label LABEL\` remembers another
 account's directory. Never run \`subscriptions login\` or handle a sign-in
