@@ -17,4 +17,5 @@ export function report(context: Context & { home: string; version: string }, sou
   read?: () => Promise<{ profiles: Inventory['profiles'] }>; runs?: () => Promise<number | null> | number | null;
   send?: (report: MachineReport) => Promise<string | null> }): Promise<{ sent: boolean; reason?: string }>;
 export function dispatchJob(home: string, shell?: string): string;
+export function dispatchStatus(root: string, home: string, now?: number): Promise<undefined | Record<string, unknown> & { claimError?: string; lastClaimError?: string | null }>;
 export function machine(args: string[], context: Context): Promise<Record<string, any>>;

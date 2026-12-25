@@ -172,7 +172,7 @@ export async function dispatchStatus(root, home, now = Date.now()) {
   const config = readConfig(root);
   const job = existsSync(jobPath(home, dispatchLabel)), key = existsSync(join(root, dispatchKeyName));
   if (!job && !key && !config.installation) return undefined;
-  const { polledAt, failedAt, error } = readState(root);
+  const { polledAt, failedAt, error, claimError, claimErrorAt } = readState(root);
   const expiresAt = config.grant?.expiresAt;
   const time = value => value ? new Date(value).toISOString() : null;
   const records = await localRecords(root);
@@ -181,6 +181,7 @@ export async function dispatchStatus(root, home, now = Date.now()) {
   return { job, key, installation: config.installation ?? null, repositories: Object.keys(config.repositories ?? {}).sort(),
     grantExpiresAt: time(expiresAt), ...(warning && { warning }), lastPoll: time(polledAt),
     ...(error ? { lastFailure: time(failedAt), reason: error } : {}),
+    ...(claimError ? { lastClaimError: time(claimErrorAt), claimError } : {}),
     inFlight: records.filter(r => r.state === 'in flight').map(r => r.id), interrupted: records.filter(r => r.state === 'interrupted').map(r => r.id) };
 }
 

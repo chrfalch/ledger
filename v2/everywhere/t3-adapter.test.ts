@@ -194,7 +194,7 @@ async function machineFor(t: TestContext) {
     sleep: async (ms: number) => { sleeps.push(ms); await new Promise(done => setTimeout(done, Math.min(ms, 60))); }, ...deps });
   const call = (n: number, over: Record<string, unknown> = {}) => {
     const remembered: Record<string, unknown>[] = [];
-    return { remembered, input: { key: key(n), marker: '#dispatch:' + key(n), prompt: promptFor(n), digest: 'd', repository: 'owner/repo', path: checkout,
+    return { remembered, input: { key: key(n), marker: '#dispatch:' + key(n), prompt: promptFor(n), digest: 'd', space: 'qualify', repository: 'owner/repo', path: checkout,
       base: 'main', branch: 'ledger/' + key(n), provider: 'claudeAgent', model: 'claude-haiku-5-5', mode: 'auto-accept-edits',
       remember: (data: unknown) => remembered.push(data as Record<string, unknown>), ...over } };
   };
