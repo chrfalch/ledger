@@ -4,7 +4,7 @@
 **Status:** Draft. Probes 1 to 5 have run on Claude 2.1.358, and the method
 below follows them. The dispatch and crash checks in the Qualification have
 not run yet.
-**Date:** 2026-12-24, revised 2026-12-25 from the probes
+**Date:** 2026-12-25
 **Related:** LLP 0011, LLP 0023
 
 ## Decision
@@ -25,11 +25,12 @@ records the session ID apart from the prompt, so this adapter does not
 weaken W1a's launch correlation. Two findings change what the operator
 should expect:
 
-- **`dontAsk` is read-only on this machine as configured.** With the
-  account's current allow rules, which name only MCP tools, a `dontAsk`
-  agent can read files and run read-only commands, but cannot edit a file
-  or commit. A dispatched task that has to change code needs allow rules
-  for that, or a wider mode. See [Runtime mode](#runtime-mode).
+- **The default mode is `acceptEdits`.** With the account's current allow
+  rules, which name only MCP tools, a `dontAsk` agent can read files and
+  run read-only commands, but cannot edit a file or commit. The operator
+  chose `acceptEdits` as the default on 2026-12-25: it edits inside the
+  new worktree only and needs no allow list to maintain. `dontAsk` stays
+  offered for read-only work. See [Runtime mode](#runtime-mode).
 - **Claude's own check on repeated session IDs is per directory.** It
   refuses an ID only in the directory that already has it. The adapter's
   local record and lock are what keep a launch to one, as LLP 0023 already
@@ -139,8 +140,8 @@ whose main checkout was not trusted (probe 4):
 
 | Mode | What it allows | Here |
 |---|---|---|
-| `dontAsk` | Reading files and read-only commands, such as `ls` or `git status`. Every other tool call is refused unless an allow rule names it, so with no rules it cannot edit files or commit. | The default. |
-| `acceptEdits` | Also file edits inside the worktree and simple file commands there, such as `touch`. Edits outside the worktree are refused. | Needs a separate opt-in for the machine. |
+| `dontAsk` | Reading files and read-only commands, such as `ls` or `git status`. Every other tool call is refused unless an allow rule names it, so with no rules it cannot edit files or commit. | Offered, for read-only work. |
+| `acceptEdits` | Also file edits inside the worktree and simple file commands there, such as `touch`. Edits outside the worktree are refused. | The default. |
 | `auto` | A classifier decides each call. It allowed edits inside the worktree and a write outside it. | Needs a separate opt-in for the machine. |
 | `bypassPermissions` | Every tool call runs without a check, including writes outside the worktree. | Needs a separate opt-in for the machine. |
 | `manual`, `plan` | Not offered. One needs a person to answer, and the other does no work. | — |
@@ -156,7 +157,8 @@ until the repository's main checkout has been trusted in the account's
 config. Hooks from that file ran anyway. Trust follows the main checkout,
 so a new worktree of a trusted repository is trusted.
 
-The Start sheet says, for `dontAsk`, that the agent can change nothing
+The Start sheet says, for `acceptEdits`, that the agent can edit only
+inside its new worktree, and for `dontAsk`, that it can change nothing
 that the machine's allow rules do not name.
 
 The adapter reads the effective mode from `permissionMode` in the `init`
@@ -252,7 +254,8 @@ The adapter is offered for a Claude version only after these pass on it:
 - the [protocol qualification](0023-dispatched-actions.decision.md#qualification);
 - probes 1 to 5 (passed on 2.1.358, see [Probe results](#probe-results));
 - one dispatch that gives exactly one session in the new worktree, in
-  `dontAsk`, with the mode read back or reported as unconfirmed;
+  `acceptEdits`, with the mode read back or reported as unconfirmed, and
+  an edit outside the worktree refused;
 - after a crash between the record and the call, the lookup and an
   `unknown`, with no second session;
 - after a crash between the spawn and the `init` event, the lookup and a
