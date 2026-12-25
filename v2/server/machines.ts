@@ -2,7 +2,7 @@ import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { MachineReport, ReportedProfile } from '../everywhere/machine.mjs';
 import { combine, suggest, type Limit } from '../everywhere/subscriptions.mjs';
-import { readGrants } from './planning-grant.js';
+import { grantInstallation, readGrants } from './planning-grant.js';
 
 const minute = 60_000;
 // Machines report every 5 minutes and read usage every 30.
@@ -78,6 +78,18 @@ function machineNames(grantFile: string) {
     .map(([key, { name }]) => [key, typeof name === 'string' && /^[\p{L}\p{N} _.()-]{1,48}$/u.test(name) ? name : 'Unnamed machine']));
 }
 
+// The installation on a machine-report grant links the machine's reports to
+// its dispatcher, whose dispatch grant names the same installation.
+// @ref LLP 0023#the-dispatcher
+function installations(grantFile: string) {
+  let grants;
+  try { grants = readGrants(grantFile); } catch { return new Map<string, string>(); }
+  return new Map(Object.entries(grants).flatMap(([key, grant]) => {
+    const installation = grant?.access === 'machine-report' ? grantInstallation(grant) : undefined;
+    return installation ? [[key, installation] as const] : [];
+  }));
+}
+
 export function acceptReport(grantFile: string, { keyId, sentAt, report }: { keyId: string; sentAt: number; report: unknown }, now: number) {
   if (Math.abs(now - sentAt) > clockSkew) throw new ReportError(409, 'Machine clock differs from the canvas host');
   const names = machineNames(grantFile);
@@ -94,7 +106,7 @@ export function acceptReport(grantFile: string, { keyId, sentAt, report }: { key
 export type AccountMachine = { name: string; online: boolean; status: string; reason?: string; loginExpiresAt?: string; t3: string[] };
 export type AccountRow = { id: string; provider: string; name: string | null; plan: string | null; status: string; reason?: string;
   checkedAt?: string; limits?: Limit[]; lastKnown?: { checkedAt: string; limits: Limit[] }; readOn?: string; held?: boolean; machines: AccountMachine[] };
-export type MachineRow = { id: string; name: string; lastSeen: number | null; online: boolean; version: string | null; runs: number | null;
+export type MachineRow = { id: string; name: string; installation?: string; lastSeen: number | null; online: boolean; version: string | null; runs: number | null;
   logins: { provider: string; name: string | null; status: string; reason?: string }[] };
 export type AccountAdvice = { provider: string; name: string | null; reason: string; notes: string[]; machines: string[]; checkedAt?: string };
 export type MachinesView = { now: number; newest: string | null; machines: MachineRow[]; accounts: AccountRow[]; suggestions: AccountAdvice[] };
@@ -118,8 +130,9 @@ export function machinesView(grantFile: string | undefined, now: number): Machin
   const sources = [...machineNames(grantFile)].map(([id, name]) => ({ id, name, last: all[id] }))
     .sort((a, b) => a.name.localeCompare(b.name));
   const online = (last?: Stored[string]) => !!last && now - last.receivedAt <= onlineFor;
+  const linked = installations(grantFile);
   const machines = sources.map(({ id, name, last }): MachineRow => ({
-    id, name, lastSeen: last?.receivedAt ?? null, online: online(last), version: last?.report.version ?? null,
+    id, name, ...(linked.has(id) && { installation: linked.get(id) }), lastSeen: last?.receivedAt ?? null, online: online(last), version: last?.report.version ?? null,
     runs: online(last) ? last.report.runs : null,
     logins: (last?.report.profiles ?? []).map(({ provider, label, t3, status, reason }) =>
       ({ provider, name: label ?? t3Name(t3), status, ...(reason ? { reason } : {}) })),

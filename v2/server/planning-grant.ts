@@ -12,7 +12,15 @@ type WorkspaceRequest = {
   expiresAt: number;
 };
 
-type Grant = { access?: string; spaceId?: string; tree?: boolean; name?: unknown; expiresAt: number; publicKey: string };
+type Grant = { access?: string; spaceId?: string; tree?: boolean; name?: unknown; installation?: unknown; expiresAt: number; publicKey: string };
+
+// The machine a dispatch grant, and that machine's report grant, belong to.
+// @ref LLP 0023#the-dispatcher
+export const installationPattern = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+export const grantInstallation = (grant: Grant | undefined) =>
+  typeof grant?.installation === 'string' && installationPattern.test(grant.installation) ? grant.installation : undefined;
+// Keys that only report or dispatch never plan, whatever their space.
+const planning = (grant: Grant | undefined) => grant?.access !== 'machine-report' && grant?.access !== 'dispatch';
 
 export function readGrants(file: string): Record<string, Grant> {
   const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -61,6 +69,25 @@ export function signedReport(file: string | undefined, request: IncomingMessage,
   return found && { keyId: found.keyId, sentAt: command.sentAt, report: command.report };
 }
 
+export type DispatchCommand = { action: 'dispatch'; verb: 'poll' | 'result'; sentAt: number; lookups?: unknown[]; result?: unknown };
+
+// A dispatcher's signed poll or result. The grant names its installation and
+// its scope: one space, or every space when it has no spaceId. The tag keeps a
+// dispatch signature from ever counting as a planning one. The clock check on
+// `sentAt` runs in the planning transaction.
+// @ref LLP 0023#delivery [implements]
+export function signedDispatch(file: string | undefined, request: IncomingMessage, origin: string, envelope: unknown):
+  { keyId: string; installation: string; spaceId?: string; command: DispatchCommand } | undefined {
+  const command = (envelope as { command?: DispatchCommand })?.command;
+  if (!command || typeof command !== 'object' || Object.keys(envelope as object).length !== 1 || command.action !== 'dispatch' ||
+      !['poll', 'result'].includes(command.verb) || !('sentAt' in command) ||
+      Object.keys(command).some(key => !['action', 'verb', 'sentAt', ...(command.verb === 'poll' ? ['lookups'] : ['result'])].includes(key))) return;
+  const found = verified(file, request, origin, command, grant => grant?.access === 'dispatch' && !!grantInstallation(grant) &&
+    (grant.spaceId === undefined || typeof grant.spaceId === 'string'), ['ledger-dispatch-v1', origin, command]);
+  return found && { keyId: found.keyId, installation: grantInstallation(found.grant)!,
+    ...(found.grant.spaceId !== undefined && { spaceId: found.grant.spaceId }), command };
+}
+
 export type SignedImage = { action: 'add-image'; spaceId: string; taskId: string; operation: string;
   caption?: string; sha256: string; size: number; expiresAt: number };
 
@@ -88,6 +115,7 @@ export function signedProposal(file: string | undefined, request: IncomingMessag
   if (!command || (!tree && command.action !== 'apply-proposal' && command.action !== 'workspace') || command.spaceId !== spaceId ||
       (command.action !== 'workspace' && 'dryRun' in command) || Object.keys(envelope as object).length !== 1) return;
   return verified(file, request, origin, command, grant => {
+    if (!planning(grant)) return false;
     const full = grant?.access === 'all-spaces' && grant.spaceId === undefined;
     if (!full && (command.action === 'workspace' || grant?.spaceId !== spaceId || (tree && grant.tree !== true))) return false;
     if (command.action === 'workspace') {
