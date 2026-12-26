@@ -197,7 +197,8 @@ export function createDispatcher(context, deps = {}) {
   const branchExists = deps.branchExists ?? gitBranchExists;
   const started = currentRelease(root);
   const upgraded = deps.upgraded ?? (() => currentRelease(root) !== started);
-  const sleep = deps.sleep ?? (ms => new Promise(done => { wake = done; setTimeout(done, ms).unref(); }));
+  // A ref'd timer keeps the process up between polls; stop() clears it.
+  const sleep = deps.sleep ?? (ms => new Promise(done => { const timer = setTimeout(done, ms); wake = () => { clearTimeout(timer); done(); }; }));
   const fetcher = deps.fetch ?? fetch;
   const calls = new Set();
   let lookups = [], draining = false, stopping = false, lastSentAt = 0, wake = () => {};

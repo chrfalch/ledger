@@ -420,3 +420,35 @@ test('the recording adapter cannot start a process', () => {
   assert.deepEqual([...source.matchAll(/from '([^']+)'/g)].map(m => m[1]), ['node:fs']);
   assert.doesNotMatch(source, /import\(|require\(|child_process|worker_threads|cluster|process\./);
 });
+
+test('The dispatcher keeps running while it is idle, and exits soon after launchd stops it', async t => {
+  // Short, so the lock sockets fit in a Unix socket path.
+  const dir = mkdtempSync(join(tmpdir(), 'ld-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const script = join(dir, 'idle.mjs');
+  // The default sleep, a host that answers each poll with no work, and a
+  // top-level await as in the launchd job.
+  writeFileSync(script, `
+    import { createDispatcher } from ${JSON.stringify(dispatcherFile)};
+    const root = ${JSON.stringify(join(dir, 'm'))};
+    const signer = async () => ({ keyId: 'k', signature: () => 's' });
+    const fetch = async () => new Response('{}', { status: 200 });
+    const d = createDispatcher({ root, origin: 'http://127.0.0.1:1', signer }, { fetch, adapters: {} });
+    process.once('SIGTERM', () => d.stop());
+    const result = await d.run();
+    process.stdout.write(JSON.stringify(result));
+  `);
+  const proc = spawn(process.execPath, [script], { stdio: ['ignore', 'pipe', 'pipe'] });
+  let stdout = '', stderr = '';
+  proc.stdout.on('data', chunk => { stdout += chunk; });
+  proc.stderr.on('data', chunk => { stderr += chunk; });
+  const exited = new Promise<number | null>(done => proc.on('exit', code => done(code)));
+  t.after(() => { proc.kill('SIGKILL'); });
+  await new Promise(done => setTimeout(done, 1500));
+  assert.equal(proc.exitCode, null, 'exited while idle: ' + stderr);
+  const stoppedAt = Date.now();
+  proc.kill('SIGTERM');
+  assert.equal(await exited, 0, stderr);
+  assert.ok(Date.now() - stoppedAt < 5000, 'waited for the poll interval after the stop');
+  assert.deepEqual(JSON.parse(stdout), { exited: 'stopped', recovered: [] });
+});
