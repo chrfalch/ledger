@@ -492,7 +492,11 @@ function expandGlob(word: string, cwd: string): string[] {
   return existing.length > 0 ? existing : [word];
 }
 
-const RETIRE_COMMANDS = ['ledger task retire'];
+/**
+ * A command that is one `ledger task retire`, as its first and only line, with nothing but `&&` after it: what follows
+ * runs only once the retire has archived the ledger. The retire's words are the first group.
+ */
+const RETIRE_FIRST = /^\s*(?:\S*\/)?ledger\s+task\s+retire((?:\s+[^\s;&|<>()]+)*)\s*(?:&&(?:[^;&|]|&&)*)?$/;
 const REMOVALS = ['worktree remove', 'rm -rf', 'rm -fr'];
 
 function archiveHint(cwd: string, { paths, store }: HookContext): string {
@@ -503,22 +507,53 @@ function archiveHint(cwd: string, { paths, store }: HookContext): string {
 }
 
 /**
+ * The task whose worktree a removal may name because the command retires that task first, by `RETIRE_FIRST`: the slug
+ * it names, or the task of the worktree it runs in. None for a retire of a backlog task by --repo, or a task this
+ * repo has no record of.
+ */
+function retiredTask({ lines, substitutions }: Script, cwd: string, { store }: HookContext): { repo: string; slug: string } | undefined {
+  const used = lines.filter((line) => line.trim() !== '');
+  const found = used.length === 1 && substitutions.length === 0 ? RETIRE_FIRST.exec(used[0]) : null;
+  if (found === null) return undefined;
+  const args = words(found[1]).map(unmask);
+  if (args.some((arg) => arg === '--repo' || arg.startsWith('--repo='))) return undefined;
+  const slug = operandsOf(args)[0];
+  try {
+    const here = store.active.byWorktree(cwd);
+    if (slug === undefined) return here;
+    const main = mainCheckout(cwd);
+    return main === undefined ? undefined : { repo: repoKey(main), slug };
+  } catch (error) {
+    if (error instanceof Failure) return undefined;
+    throw error;
+  }
+}
+
+/**
  * Denies a Bash removal of a linked worktree whose ledger is still a .claude/ledger.md, and of a folder whose ledger no
  * archive copy names as its worktree.
  */
 function worktreeRemovalReason(input: HookInput, context: HookContext): string | undefined {
   if (input.toolName !== 'Bash') return undefined;
-  const command = allLines(parseScript(text(input.toolInput.command))).join('\n');
-  if (RETIRE_COMMANDS.some((retire) => command.includes(retire)) || !REMOVALS.some((removal) => command.includes(removal))) return undefined;
+  const script = parseScript(text(input.toolInput.command));
+  const command = allLines(script).join('\n');
+  if (!REMOVALS.some((removal) => command.includes(removal))) return undefined;
   const cwd = folderOf(input, context);
-  const named = words(command)
-    .flatMap((word) => expandGlob(unmask(word), cwd))
-    .filter((word) => !word.startsWith('-'))
-    .map((word) => pathOf(word, cwd, context.paths.home));
+  const retired = retiredTask(script, cwd, context);
+  // A ;, &, |, ( or ) outside quotes ends a word too, so `rm -rf <folder>;` names the folder.
+  const named = [
+    ...new Set(
+      words(command.replace(/[;&|()]/g, ' '))
+        .flatMap((word) => expandGlob(unmask(word), cwd))
+        .filter((word) => !word.startsWith('-'))
+        .map((word) => pathOf(word, cwd, context.paths.home)),
+    ),
+  ];
   const shared: string[] = [];
   const holdingLedgers = named.filter((folder) => {
     try {
-      return context.store.active.byWorktree(folder) !== undefined;
+      const key = context.store.active.byWorktree(folder);
+      return key !== undefined && !(retired !== undefined && key.repo === retired.repo && key.slug === retired.slug);
     } catch (error) {
       if (!(error instanceof Failure)) throw error;
       shared.push(error.message);
