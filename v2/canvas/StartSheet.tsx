@@ -42,6 +42,8 @@ export function StartSheet({ space, task, title, close, started }: {
   const [ask, setAsk] = useState<string>();
   const action = useRef<string>(undefined);
   const done = useRef(false);
+  // Note saves sent and not yet answered.
+  const sending = useRef(0);
 
   useLayoutEffect(() => {
     dialog.current!.showModal();
@@ -70,11 +72,18 @@ export function StartSheet({ space, task, title, close, started }: {
 
   // The note is part 4 of the prompt. Each edit is a new prompt revision.
   useEffect(() => {
-    if (!opened || note === opened.prompt.note) return;
+    if (!opened) return;
+    // Changed back before the save went out: nothing is left to save.
+    if (note === opened.prompt.note) {
+      if (!sending.current) setSaving(false);
+      return;
+    }
     setSaving(true);
     const timer = window.setTimeout(async () => {
+      sending.current++;
       const reply = await startStep<Sheet>(space, task, { step: 'note', sheet, action: opened.action, revision: opened.prompt.revision, note })
         .catch(() => ({ ok: false as const, error: 'Could not save the note.' }));
+      sending.current--;
       setSaving(false);
       if (!reply.ok) return setRefused(reply.error);
       setOpened(old => old && { ...old, ...reply.data });
