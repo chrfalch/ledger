@@ -67,11 +67,13 @@ store.claimStarts('studio', undefined, now - 30 * minute + 1);
 seed('failed', now - 30 * minute + 3);
 store.recordStartResult('studio', { action: modeAction, attempt: 1, state: 'delivered',
   receipt: { thread: 'thread-41', mode: 'bypassPermissions', link: 'https://example.test/thread/41' } }, now - 30 * minute + 2);
-// Delivered just under 10 minutes ago: the lead changes by itself.
-const recentAction = seed('recent', now - 10 * minute + 8000);
-store.claimStarts('studio', undefined, now - 10 * minute + 8001);
+// Delivered just under 10 minutes ago: the lead changes by itself. The steps
+// before it take about 11 seconds, so the change must come well after that.
+const early = 30_000;
+const recentAction = seed('recent', now - 10 * minute + early);
+store.claimStarts('studio', undefined, now - 10 * minute + early + 1);
 store.recordStartResult('studio', { action: recentAction, attempt: 1, state: 'delivered', receipt: { thread: 'thread-42', mode: 'acceptEdits' } },
-  now - 10 * minute + 8002);
+  now - 10 * minute + early + 2);
 
 const { server, url } = await startFixtureServer(store, process.env.CANVAS_DIST ?? 'v2/canvas/dist', 0, undefined, undefined, undefined, undefined,
   undefined, undefined, undefined, undefined, undefined, grants, undefined, undefined, dispatchers);
@@ -176,6 +178,7 @@ try {
   release();
   await page.unroute(noteSteps);
   await settled(savedNote, 'Hold this.');
+  assert.equal(await ask.textContent(), '', 'the wait message goes once the save is done');
   // A save that fails: Start is refused, the box keeps the text, and Retry saves it.
   await page.route(noteSteps, route => isNote(route) ? route.abort() : route.fallback());
   const unsavedNote = savedNote + ' Not saved yet.';
@@ -192,8 +195,70 @@ try {
   await page.unroute(noteSteps);
   await problem.getByRole('button', { name: 'Retry' }).click();
   await problem.waitFor({ state: 'detached' });
+  assert.ok(await noteBox.evaluate(box => document.activeElement === box), 'Retry leaves focus in the note box');
   await settled(unsavedNote);
   assert.equal(await noteBox.inputValue(), unsavedNote);
+  const revision = async () => Number((await start.locator('summary').textContent())!.match(/revision (\d+)/)![1]);
+  const hostRevision = () => Number(db.prepare('SELECT max(revision) AS n FROM dispatch_prompts WHERE action = (SELECT action FROM dispatch_prompts ORDER BY rowid DESC LIMIT 1)').get()!.n);
+  const idle = () => page.waitForFunction(() => !document.querySelector('.start-sheet summary')?.textContent?.includes('saving'));
+  // A save the host made whose answer was lost: the sheet catches up, and the next edit saves.
+  await page.route(noteSteps, async route => {
+    if (!isNote(route)) return route.fallback();
+    await route.fetch();
+    await route.abort();
+  });
+  const lostNote = unsavedNote + ' Answer lost.';
+  await noteBox.fill(lostNote);
+  await page.waitForTimeout(700);
+  await idle();
+  await page.unroute(noteSteps);
+  await page.waitForTimeout(300);
+  assert.equal(await problem.count(), 0, 'a save the host made is not reported as not saved');
+  assert.equal(await revision(), hostRevision(), 'the sheet uses the revision the host has');
+  const afterLost = lostNote + ' Then more.';
+  await noteBox.fill(afterLost);
+  await page.waitForTimeout(700);
+  await idle();
+  assert.equal(await problem.count(), 0, 'the next edit saves');
+  await settled(afterLost);
+  // Changed back during a save that then fails: nothing is unsaved.
+  let drop!: () => void;
+  const held = new Promise<void>(resolve => void page.route(noteSteps, async route => {
+    if (!isNote(route)) return route.fallback();
+    resolve();
+    await new Promise<void>(go => drop = go);
+    await route.abort();
+  }));
+  await noteBox.fill(afterLost + ' Dropped.');
+  await held;
+  await noteBox.fill(afterLost);
+  drop();
+  await idle();
+  await page.unroute(noteSteps);
+  await page.waitForTimeout(300);
+  assert.equal(await problem.count(), 0, 'a failed save of text no longer in the box is not reported');
+  // A slow save and a newer edit: the newer text is saved after it, and nothing is reported.
+  let slow!: () => void;
+  let first = true;
+  const slowSent = new Promise<void>(resolve => void page.route(noteSteps, async route => {
+    if (!isNote(route) || !first) return route.fallback();
+    first = false;
+    resolve();
+    await new Promise<void>(go => slow = go);
+    await route.fallback();
+  }));
+  await noteBox.fill(afterLost + ' Slow.');
+  await slowSent;
+  const finalNote = afterLost + ' Newest.';
+  await noteBox.fill(finalNote);
+  await page.waitForTimeout(1000);
+  slow();
+  await idle();
+  await page.unroute(noteSteps);
+  await page.waitForTimeout(300);
+  assert.equal(await problem.count(), 0, 'an older save never reports over a newer one');
+  await settled(finalNote);
+  assert.equal(await ask.textContent(), '');
   // Two presses while the start is in flight send one start, with the saved note.
   // The second submit lands before the button can be disabled, as a quick Enter can.
   let starts = 0;
@@ -208,7 +273,7 @@ try {
   assert.equal(starts, 1, 'a double press sends one start');
   assert.equal(actions('fresh')[0].attempts.length, 1, 'a double press starts once');
   const used = actions('fresh')[0].attempts[0].prompt.revision;
-  assert.equal(db.prepare('SELECT note FROM dispatch_prompts WHERE action = ? AND revision = ?').get(actions('fresh')[0].id, used)!.note, unsavedNote);
+  assert.equal(db.prepare('SELECT note FROM dispatch_prompts WHERE action = ? AND revision = ?').get(actions('fresh')[0].id, used)!.note, finalNote);
   // The panel stays on the task, now on the attempt row.
   await lead.getByRole('heading', { name: 'Starting on Studio Mac' }).waitFor();
   assert.equal(actions('fresh')[0].attempts[0].state, 'dispatched');
@@ -241,6 +306,7 @@ try {
   await shoot(page, 'run-details-mode');
   // At ten minutes the lead changes without a reload.
   await go(page, 'shop?task=recent');
+  assert.ok(Date.now() < now + early - 2000, `the recent task is shown before its lead changes (${Date.now() - now} ms in)`);
   await lead.getByRole('heading', { name: "Waiting for the agent's first report" }).waitFor();
   await lead.getByRole('heading', { name: 'No first report from the agent' }).waitFor({ timeout: 40_000 });
 
