@@ -54,7 +54,7 @@ export function addRepository(root: string, repository: string, path: string, ad
 export function forgetRepository(root: string, repository: string): { forgotten: boolean };
 export function offer(config: Config, adapters: Record<string, Pick<Adapter, 'describe'>>, inFlight: boolean): Offer;
 export function held(path: string): Promise<boolean>;
-export function localRecords(root: string): Promise<LocalRecord[]>;
+export function localRecords(root: string, options?: { open?: boolean }): Promise<LocalRecord[]>;
 export function clean(text: unknown, max?: number): string;
 export function branchName(id: string): string;
 export function gitBranchExists(path: string, branch: string): Promise<boolean>;

@@ -7,7 +7,7 @@ import { execFile } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createConnection, createServer } from 'node:net';
-import { isAbsolute, join } from 'node:path';
+import { basename, isAbsolute, join } from 'node:path';
 import { cliAdapter } from './cli-adapter.mjs';
 import { recordingAdapter } from './record-adapter.mjs';
 import { t3Adapter } from './t3-adapter.mjs';
@@ -131,11 +131,24 @@ export function held(path) {
   });
 }
 
-// Every local record and its state: done, in flight or interrupted.
-export async function localRecords(root) {
+// The records whose result the host has not taken, by file name alone. A
+// record with a result and a sent file needs no result sent, and without a
+// lock socket its call cannot be in flight. Records are never pruned, so a
+// poll must not open the finished ones. Nothing is remembered between polls.
+function unfinished(root, names, ids) {
+  const present = new Set(names);
+  const locks = names.some(name => name.endsWith('.sock'));
+  return ids.filter(id => !present.has(id + '.sent') || !present.has(id + '.result.json') ||
+    (locks && present.has(basename(files(root, id).lock))));
+}
+
+// Every local record and its state: done, in flight or interrupted. With
+// `open`, the finished records are left out without reading them.
+export async function localRecords(root, { open = false } = {}) {
   let names;
   try { names = readdirSync(recordsDir(root)); } catch { return []; }
-  const ids = names.map(name => name.match(/^(act-[0-9a-f]{16}\.\d+)\.json$/)?.[1]).filter(Boolean).sort();
+  const all = names.map(name => name.match(/^(act-[0-9a-f]{16}\.\d+)\.json$/)?.[1]).filter(Boolean);
+  const ids = (open ? unfinished(root, names, all) : all).sort();
   return Promise.all(ids.map(async id => {
     const f = files(root, id);
     const result = readJson(f.result, null);
@@ -209,7 +222,7 @@ export function createDispatcher(context, deps = {}) {
   };
 
   const config = () => readConfig(root);
-  const inFlight = async () => calls.size > 0 || (await localRecords(root)).some(r => r.state === 'in flight');
+  const inFlight = async () => calls.size > 0 || (await localRecords(root, { open: true })).some(r => r.state === 'in flight');
 
   async function sendResult(id) {
     const f = files(root, id);
@@ -325,7 +338,7 @@ export function createDispatcher(context, deps = {}) {
   // One poll. Results that the host has not taken go first.
   async function cycle() {
     if (draining) return { polled: false, reason: 'draining' };
-    for (const r of await localRecords(root)) if (r.state === 'done' && !r.sent) await sendResult(r.id);
+    for (const r of await localRecords(root, { open: true })) if (r.state === 'done' && !r.sent) await sendResult(r.id);
     const answers = [];
     for (const request of lookups) answers.push(await answer(request));
     // An adapter whose offer depends on the machine checks it again, only if a

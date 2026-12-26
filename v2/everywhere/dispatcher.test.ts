@@ -2,13 +2,14 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createServer, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import test, { type TestContext } from 'node:test';
 import { PlanningStore } from '../core/planning.js';
 import { startFixtureServer } from '../server/server.js';
-import { addRepository, createDispatcher, localRecords, offer, readConfig, saveConfig } from './dispatcher.mjs';
+import { addRepository, createDispatcher, localRecords, offer, readConfig, saveConfig, type LocalRecord } from './dispatcher.mjs';
 import { dispatchJob, machine } from './machine.mjs';
 import { recordingAdapter } from './record-adapter.mjs';
 
@@ -252,6 +253,45 @@ test('In flight: while the adapter call is open Not started is refused, and afte
   await d.cycle();
   await d.idle();
   assert.equal(w.recorded().length, 1);
+});
+
+test('a poll never opens a finished record, and still sees every open one', async t => {
+  const w = await world(t);
+  const d = w.make();
+  await d.cycle();
+  const action = w.start();
+  await d.cycle();
+  await d.idle();
+  const at = (id: string, end: string) => join(w.root, 'dispatch', id + end);
+  // Reading a directory throws, so a poll that opens this result fails.
+  rmSync(at(action + '.1', '.result.json'));
+  mkdirSync(at(action + '.1', '.result.json'));
+  w.tick(1);
+  assert.equal((await d.cycle()).polled, true);
+  rmSync(at(action + '.1', '.result.json'), { recursive: true });
+
+  // Every mix of files, against the records read in full.
+  const dir = join(w.root, 'dispatch');
+  const listeners: Server[] = [];
+  let n = 0;
+  for (const result of [null, '{"state":"failed","reason":"adapter"}', '{', '[]'])
+    for (const sent of [false, true]) for (const lock of ['none', 'left', 'held']) {
+      const id = 'act-' + String(++n).padStart(16, '0') + '.1';
+      writeFileSync(at(id, '.json'), '{}');
+      if (result !== null) writeFileSync(at(id, '.result.json'), result);
+      if (sent) writeFileSync(at(id, '.sent'), '{}');
+      const path = join(dir, createHash('sha256').update(id).digest('hex').slice(0, 12) + '.sock');
+      if (lock === 'left') writeFileSync(path, '');
+      if (lock === 'held') listeners.push(await new Promise<Server>(done => { const s = createServer(c => c.end()); s.listen(path, () => done(s)); }));
+    }
+  try {
+    const matters = (records: LocalRecord[]) => records.filter(r => r.state === 'in flight' || (r.state === 'done' && !r.sent));
+    const all = await localRecords(w.root), open = await localRecords(w.root, { open: true });
+    assert.equal(all.length, n + 1);
+    assert.deepEqual(matters(open), matters(all));
+    assert.deepEqual([...new Set(matters(all).map(r => r.state))].sort(), ['done', 'in flight']);
+    assert.ok(open.length < all.length);
+  } finally { await Promise.all(listeners.map(s => new Promise(done => s.close(done)))); }
 });
 
 test('Upgrades: a new installed client stops claiming, waits for the adapter call, then exits', async t => {
