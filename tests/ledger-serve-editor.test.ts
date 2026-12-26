@@ -586,11 +586,13 @@ test('focus stays on a control a person can use: after Save, after a note adder,
 test('closing the New task dialog gives focus back to the New task button', async (t) => {
   const run = editorRunner();
   const page = await opened(t, run);
-  await page.getByRole('button', { name: 'New task' }).click();
+  const button = page.getByRole('button', { name: 'New task', exact: true });
+  await button.click();
   const dialog = page.getByRole('dialog', { name: 'New task' });
   await dialog.getByRole('button', { name: 'Cancel' }).click();
   await dialog.waitFor({ state: 'detached' });
-  assert.equal(await focused(page), 'New task');
+  // By accessible name, not text: the button's "+" is hidden from assistive technology.
+  assert.equal(await button.evaluate((element) => element === document.activeElement), true);
 });
 
 test('blocking with what it waits for runs task block', async (t) => {
