@@ -972,7 +972,12 @@ export class PlanningStore {
     } else if (command.action === 'set-requirements') {
       if (before.kind !== 'task') throw Error('Expected a task');
       item.requirements = command.requirements;
-    } else item.kind = 'task';
+    } else {
+      // An idea's rows join the graph without a check, as before. The next
+      // graph edit must check the whole graph again.
+      if (before.kind !== 'task') this.#graphValid = undefined;
+      item.kind = 'task';
+    }
     this.#db.prepare('UPDATE items SET kind=?, title=?, revision=? WHERE id=?')
       .run(item.kind, item.title, item.revision, id);
     return item;

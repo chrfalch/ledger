@@ -264,3 +264,17 @@ test('two writers on one file and rollbacks get the same decision and message as
   }
   for (const [name, count] of Object.entries(seen)) assert.ok(count > 100, `${name}: ${JSON.stringify(seen)}`);
 });
+
+test('an idea that becomes a task makes the graph unknown again', t => {
+  const { store, other, link, unlink, operation } = shared(t);
+  for (const id of ['x', 'y']) store.apply({ action: 'create', operation: operation(), id, kind: 'idea', title: id });
+  // Reciprocal rows between two ideas. The graph has only tasks, so it is valid.
+  other.exec(`INSERT INTO inline_rows (id, parentId, position, revision, title, link, completed, childId)
+    VALUES ('rx', 'x', 1, 1, 'y', NULL, 0, 'y'), ('ry', 'y', 1, 1, 'x', NULL, 0, 'x')`);
+  assert.deepEqual(other.prepare('PRAGMA foreign_key_check').all(), []);
+  link('a', 'b');
+  for (const id of ['x', 'y']) store.apply({ action: 'promote', operation: operation(), id, revision: store.get(id)!.revision });
+  // Now x and y are each other's parent, as the full check sees.
+  assert.throws(() => link('c', 'd'), (error: Error) => error instanceof PlanningGraphError && /x/.test(error.message));
+  assert.throws(() => unlink('a', 'b'), PlanningGraphError);
+});
