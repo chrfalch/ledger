@@ -168,10 +168,41 @@ test('a part sends no more than the whole space holds and hides what it hides', 
   assert.deepEqual(Object.keys(await read('main?tasks=' + child)), ['space', 'entries']);
   store.setSpaceRemoved('side', store.listSpaces().find(s => s.id === 'side')!.revision, true);
   assert.equal((await fetch(url + '/api/spaces/side?tasks=n0')).status, 404);
+  // The raw path: fetch, and a URL given to request, drop a trailing question mark on some Node versions.
+  const { request } = await import('node:http');
+  const { hostname, port } = new URL(url);
+  const status = (path: string) => new Promise<number>((resolve, reject) => {
+    request({ hostname, port, path: '/api/spaces/' + path }, response => { response.resume(); resolve(response.statusCode!); })
+      .on('error', reject).end();
+  });
   for (const path of ['main?', 'main?tasks=a/b', 'main?tasks=a,,b', 'main?tree=', 'main?find=', 'main?find=%E0%A4%A', 'main?tasks=a&tree=b', 'main?other=a',
     'main?tasks=' + Array(51).fill('a').join()])
-    assert.equal((await fetch(url + '/api/spaces/' + path)).status, 404, path);
+    assert.equal(await status(path), 404, path);
   assert.equal(partRoute('/api/spaces/main'), undefined);
+});
+
+test('find prints the matches of a host that folds case differently', async t => {
+  const store = PlanningStore.memory();
+  store.apply({ action: 'create-space', operation: 'space', spaceId: 's', title: 'Space' });
+  for (let i = 0; i < 25; i++)
+    store.createAndPlace({ action: 'create', operation: 'task-' + i, id: 't' + i, kind: 'task', title: (i % 2 ? 'Odd ' : 'Even ') + i }, 's', 'place-' + i);
+  const { server, url } = await startFixtureServer(store, '.', 0);
+  t.after(() => { server.close(); store.close(); });
+  // Stands in for a host whose Unicode version matches 'odd' where the client
+  // would match 'even', and the other way around.
+  const real = globalThis.fetch;
+  const swap = (query: string) => query === 'odd' ? 'even' : 'odd';
+  globalThis.fetch = async (input, options) => real(String(input).replace(/find=(\w+)$/, (_, q) => 'find=' + swap(q)), options);
+  try {
+    for (const [query, total] of [['odd', 13], ['even', 12]] as const) {
+      const result = await run(url, 's', ['find', query]) as { total: number; matches: { title: string }[] };
+      assert.equal(result.total, total, query);
+      assert.equal(result.matches.length, Math.min(total, 20), query);
+      assert.ok(result.matches.every(m => m.title.toLowerCase().includes(swap(query))), query);
+    }
+  } finally { globalThis.fetch = real; }
+  // An older host sends the whole space, and the client matches by itself.
+  assert.equal((await asOlder(() => run(url, 's', ['find', 'odd'])) as { total: number }).total, 12);
 });
 
 test('a part has the login, host and origin checks of the whole space', async t => {

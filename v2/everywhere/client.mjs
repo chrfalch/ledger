@@ -628,8 +628,11 @@ export async function run(origin, space, args, canvas) {
       recent: reported.slice(0, 10).map(summary) };
   }
   if (action === 'find') {
+    // A host that answers the part has already matched, and its Node may fold
+    // case by another Unicode version than ours. Use its matches as they are.
+    check(view.total === undefined || (Number.isSafeInteger(view.total) && view.total >= view.entries.length));
     const query = arg.trim().toLowerCase();
-    const matches = view.entries.filter(({ item }) =>
+    const matches = view.total !== undefined ? view.entries : view.entries.filter(({ item }) =>
       [item.id, item.title].some(value => value.toLowerCase().includes(query)));
     return { ...header, total: view.total ?? matches.length, matches: matches.slice(0, 20).map(summary) };
   }
