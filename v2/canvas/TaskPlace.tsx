@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import type { Space, SpaceView } from '../core/planning.js';
 import { whoCanRun } from '../placement/advice.js';
+import { useClock } from './Ago';
 import { loadPlacements, Rejected, send, shareItem, uuid, type SpacePlacement } from './api';
 import { usePicker } from './ChoicePicker';
 import type { Menu } from './choices';
@@ -29,7 +30,9 @@ async function saveShown(space: string, item: string, { space: target, to }: Sho
 }
 
 // The reports are read again now and then, so that an old one is not shown as new.
+// An unchanged read keeps the same object, so the clock renders it again as a report ages.
 function CanRun({ needs }: { needs: string[] }) {
+  useClock();
   const feed = useFleet(30_000);
   if (!feed) return null;
   return <>{feed === 'error' ? 'The machine reports are not available now.' : whoCanRun(feed.machines, Date.now(), needs)}</>;
