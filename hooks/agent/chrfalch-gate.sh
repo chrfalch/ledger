@@ -192,6 +192,11 @@ if $everywhere; then
     ! printf '%s' "$flat" | grep -qE -e "$merge|$writes" -e "$unseen"; then
     exit 0
   fi
+  # A plain merge of one chrfalch/ledger PR asks, so the operator approves each merge in the chat.
+  # Only this exact form, with nothing chained before or after it; every other merge is still denied.
+  if printf '%s' "$flat" | grep -qE '^ *gh +pr +merge +[0-9]+ +(-R|--repo)[ =]+chrfalch/ledger( +--(merge|squash|rebase|delete-branch)| +--match-head-commit[ =]+[0-9a-f]{7,40})* *$'; then
+    decide ask "This merges a chrfalch/ledger pull request as chrfalch. Approve only if this is the PR you meant to merge."
+  fi
   # Naming a merge inside quotes, as a search or a commit message does, asks. Running one is denied.
   bare=$(printf '%s' "$flat" | sed -E "s/'[^']*'//g; s/\"[^\"]*\"//g")
   if printf '%s' "$bare" | grep -qE "$merge" ||
