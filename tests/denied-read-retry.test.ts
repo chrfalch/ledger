@@ -20,7 +20,7 @@ const bash = (command: string) => retries('Bash', { command });
 
 test('a denied read-only call may be retried', () => {
   assert.equal(retries('Read', { file_path: '/x' }), true);
-  for (const command of [
+  const refused = [
     'ls -la',
     'grep -rn foo src | head -20',
     "sed -n '1,20p' file.ts",
@@ -34,11 +34,13 @@ test('a denied read-only call may be retried', () => {
     "rg -n 'foo$' src",
     "jq '.a' x.json",
     'file README.md',
-  ]) assert.equal(bash(command), true, command);
+    'grep a#b f',
+  ].filter(command => !bash(command));
+  assert.deepEqual(refused, []);
 });
 
 test('a denied call that can write or run another command stands', () => {
-  for (const command of [
+  const retried = [
     // A single & runs the command before it in the background.
     'ls & rm -rf x',
     // Bash runs a command substitution in double quotes.
@@ -77,7 +79,14 @@ test('a denied call that can write or run another command stands', () => {
     'echo ok > out',
     'git -c core.pager=x log',
     'rm -rf x',
-  ]) assert.equal(bash(command), false, command);
+    // A quote in a comment is not a quote: the next lines still run.
+    "cat x # '\nrm -rf y\n# '",
+    'cat x # "\nrm -rf y\n# "',
+    // After --, a word with a leading - is uniq's output file.
+    'uniq -- -in -out',
+    'uniq in -- -out',
+  ].filter(command => bash(command));
+  assert.deepEqual(retried, []);
 });
 
 test('other tools are not retried', () => {

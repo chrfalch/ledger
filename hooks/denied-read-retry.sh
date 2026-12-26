@@ -27,7 +27,7 @@ fi
 # removed and a quoted blank as _, so a quoted word stays one word; `bare` holds
 # the same text with quoted and escaped characters as Q, so a glob in it is one
 # bash expands. A redirect, a command or process substitution, an expansion ($
-# outside single quotes) or an unclosed quote ends the check.
+# outside single quotes), a comment or an unclosed quote ends the check.
 set -f
 plains=() bares=() plain='' bare=''
 i=0 n=${#command}
@@ -40,7 +40,7 @@ while [ "$i" -lt "$n" ]; do
       case "$rest" in *"'"*) ;; *) exit 0 ;; esac
       span=${rest%%"'"*}
       i=$((i + ${#span} + 1))
-      plain="$plain$(printf '%s' "$span" | tr ' \t\n' '___')" bare="${bare}Q"
+      plain="$plain${span//[$' \t\n']/_}" bare="${bare}Q"
       ;;
     '"')
       rest=${command:i}
@@ -48,7 +48,7 @@ while [ "$i" -lt "$n" ]; do
       span=${rest%%'"'*}
       case "$span" in *'$'*|*'`'*|*'\'*) exit 0 ;; esac
       i=$((i + ${#span} + 1))
-      plain="$plain$(printf '%s' "$span" | tr ' \t\n' '___')" bare="${bare}Q"
+      plain="$plain${span//[$' \t\n']/_}" bare="${bare}Q"
       ;;
     '\')
       [ "$i" -lt "$n" ] || exit 0
@@ -56,13 +56,18 @@ while [ "$i" -lt "$n" ]; do
       i=$((i + 1))
       # A backslash-newline joins two lines.
       if [ "$c" != $'\n' ]; then
-        plain="$plain$(printf '%s' "$c" | tr ' \t' '__')" bare="${bare}Q"
+        plain="$plain${c//[$' \t']/_}" bare="${bare}Q"
       fi
       ;;
     ';'|'|'|'&'|$'\n')
       plains+=("$plain") bares+=("$bare") plain='' bare=''
       ;;
     '>'|'<'|'`'|'$') exit 0 ;;
+    '#')
+      # A # that starts a word starts a comment, and a quote in it is not one.
+      case "$bare" in ''|*[[:blank:]]) exit 0 ;; esac
+      plain="$plain$c" bare="$bare$c"
+      ;;
     *) plain="$plain$c" bare="$bare$c" ;;
   esac
 done
@@ -93,7 +98,8 @@ for index in "${!plains[@]}"; do
       # A second file operand is the output.
       operands=0
       for arg; do
-        case "$arg" in -*) ;; *) operands=$((operands + 1)) ;; esac
+        # After --, a word with a leading - is an operand too: refuse it.
+        case "$arg" in --) exit 0 ;; -?*) ;; *) operands=$((operands + 1)) ;; esac
       done
       [ "$operands" -le 1 ] || exit 0
       ;;
