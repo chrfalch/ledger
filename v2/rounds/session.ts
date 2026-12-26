@@ -124,7 +124,11 @@ export async function session(sources: Sources, preview: Preview, operator: stri
     const at = JSON.parse(store.roundCheckpoint(alias) ?? '{}');
     const saved = at.repoId ? JSON.parse(store.roundCheckpoint(key(at.repoId)) ?? JSON.stringify(at)) : at;
     valid(!saved.repo || saved.repo === repo, 'Repository identity changed. Reconcile registration.');
-    return upgrade(repo, saved);
+    const j = upgrade(repo, saved);
+    // A scan belongs to the repository, not to its name. One saved under an old
+    // name, by a rename or an older Ledger, goes on under the current one.
+    if (j.scan && j.repoId && j.scan.repoId === j.repoId && j.scan.repo !== repo) j.scan = { ...j.scan, repo };
+    return j;
   }
   function current(expected = token): Journal {
     const j = read();
