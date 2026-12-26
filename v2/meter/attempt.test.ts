@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { decodeAttempt, ingestAttempt } from './attempt.js';
-import { LocalMeterJournal } from './store.js';
+import { evaluateCostBudget, evaluateTokenBudget } from './budget.js';
+import { HubMeterStore, LocalMeterJournal } from './store.js';
 import { readUsage } from './usage-report.js';
 
 const usage = { input_tokens: 13, input_tokens_details: { cached_tokens: 8 }, output_tokens: 7, total_tokens: 20 };
@@ -92,4 +93,32 @@ test('unrecognised providers can record attempts without guessing a counter form
   assert.ok(tree.labels.includes('unsupported-provider'));
   assert.equal(tree.observed.pricedSubtotalUsd, null);
   assert.equal(tree.costCoverage, 'unavailable');
+});
+
+test('a hard token cap, like a hard cost budget, blocks while an attempt has no usage or a stream is unfinished', async t => {
+  const tokens = { enforcement: 'hard', providerEnforceable: true, limitTokens: 1000 } as const;
+  const cost = { enforcement: 'hard', limitUsd: 100 } as const;
+  const cases = [
+    { label: 'unmetered-attempt' as const, messages: [] },
+    { label: 'unfinished-stream' as const, messages: [{ id: 'm', final: false, usage: { input_tokens: 2, output_tokens: 1 } }] },
+  ];
+  for (const { label, messages } of cases) {
+    const [outbox, hub] = files(t);
+    await ingestAttempt({ ...input, provider: 'anthropic', model: 'claude-opus-5-5', messages }, outbox, hub);
+    const { task } = HubMeterStore.readReports(hub, 'child');
+    assert.ok(task.coverage.labels.includes(label), label);
+    assert.equal(evaluateCostBudget(cost, task).action, 'block', label);
+    const decision = evaluateTokenBudget(tokens, task);
+    assert.deepEqual([decision.action, decision.status, decision.coverageIncomplete], ['block', 'incomplete-coverage', true], label);
+    assert.ok(decision.reasons.includes(label), label);
+    // An advisory cap goes on, and says why.
+    assert.ok(evaluateTokenBudget({ ...tokens, enforcement: 'advisory' }, task).warnings.includes(label), label);
+  }
+  // Records of a provider the meter cannot decode are left out of the total too.
+  const [outbox, hub] = files(t);
+  await ingestAttempt(input, outbox, hub);
+  const { task } = HubMeterStore.readReports(hub, 'child');
+  assert.equal(evaluateTokenBudget(tokens, task).action, 'allow');
+  const unsupported = { ...task, coverage: { ...task.coverage, labels: [...task.coverage.labels, 'unsupported-provider' as const] } };
+  assert.equal(evaluateTokenBudget(tokens, unsupported).action, 'block');
 });

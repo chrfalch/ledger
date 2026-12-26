@@ -180,6 +180,10 @@ export function evaluateTokenBudget(policy: TokenBudgetPolicy, report: TaskMeter
   if (report.coverage.missingUsageCount > 0) missingTokenReasons.push('missing-usage');
   if (report.coverage.unuploadedOfflineGaps.length > 0) missingTokenReasons.push('unuploaded-offline-gap');
   if (report.coverage.unresolvedAttempts.length > 0) missingTokenReasons.push('unresolved-attempt');
+  // Tokens the total leaves out, as the cost budget counts them: an attempt
+  // with no final usage, a stream not yet final, a provider it cannot decode.
+  for (const label of ['unmetered-attempt', 'unfinished-stream', 'unsupported-provider'] as const)
+    if (report.coverage.labels.includes(label)) missingTokenReasons.push(label);
   const coverageIncomplete = missingTokenReasons.length > 0;
 
   // LLP 0009: Refuse a hard token cap when the provider cannot enforce it.
