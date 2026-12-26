@@ -184,6 +184,53 @@ test('--revert after --force replaced a rule link of your own puts the link back
   assert.equal(readFileSync(mine, 'utf8'), 'FOREIGN\n');
 });
 
+test('--revert skips a backed-up file whose place is now a folder, restores the rest, and fails naming it', (t) => {
+  const home = freshHome(t);
+  const rules = path.join(home, '.claude', 'rules');
+  mkdirSync(rules);
+  const mine = path.join(home, 'my-writing.md');
+  writeFileSync(mine, 'FOREIGN\n');
+  const link = path.join(rules, '20-writing.md');
+  symlinkSync(mine, link);
+  const own = path.join(rules, '10-operating-model.md');
+  writeFileSync(own, 'MINE\n');
+  const forced = deployHere(home, '--force');
+  assert.equal(forced.status, 0, forced.stderr);
+  // The backup holds a link and a file. A folder now stands where each was.
+  for (const place of [link, own]) {
+    rmSync(place);
+    mkdirSync(place);
+    writeFileSync(path.join(place, 'keep.txt'), 'KEEP\n');
+  }
+  const other = path.join(home, 'my-other.md');
+  writeFileSync(other, 'OTHER\n');
+  const third = path.join(rules, '30-third.md');
+  // A third entry, so the skips cannot be the only thing revert does.
+  const backups = path.join(home, '.claude', 'backups');
+  const [deployment] = readdirSync(backups);
+  writeFileSync(path.join(backups, deployment, '.claude', 'rules', '30-third.md'), 'THIRD\n');
+
+  const dry = deployHere(home, '--revert', '--dry-run');
+  assert.equal(dry.status, 0, dry.stderr);
+  assert.match(dry.stdout, /^skip\s+~\/\.claude\/rules\/20-writing\.md \(a folder is there now/m);
+  assert.match(dry.stderr, /Revert would leave 2 paths alone/);
+
+  const reverted = deployHere(home, '--revert');
+  assert.equal(reverted.status, 1, reverted.stdout + reverted.stderr);
+  for (const name of ['10-operating-model', '20-writing']) {
+    assert.match(reverted.stdout, new RegExp(`^skipped\\s+~/\\.claude/rules/${name}\\.md \\(a folder is there now; revert leaves it\\)$`, 'm'));
+    assert.match(reverted.stderr, new RegExp(`^ {2}~/\\.claude/rules/${name}\\.md {2}\\(backup: ~/\\.claude/backups/deploy-[^/]+/\\.claude/rules/${name}\\.md\\)$`, 'm'));
+  }
+  assert.match(reverted.stderr, /Revert left 2 paths alone, because a folder is there now:/);
+  assert.match(reverted.stdout, /^restored ~\/\.claude\/rules\/30-third\.md$/m);
+  assert.equal(readFileSync(third, 'utf8'), 'THIRD\n', 'the rest of the backup is restored');
+  for (const place of [link, own]) {
+    assert.ok(lstatSync(place).isDirectory(), 'the folder is left alone');
+    assert.deepEqual(readdirSync(place), ['keep.txt'], 'nothing is copied into the folder');
+  }
+  assert.equal(readFileSync(other, 'utf8'), 'OTHER\n');
+});
+
 test('a deploy that no longer selects an edited rule copy backs it up before it removes it, and removes an unedited one without a backup', (t) => {
   const home = freshHome(t);
   assert.equal(deployHere(home).status, 0);
