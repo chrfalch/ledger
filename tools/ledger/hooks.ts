@@ -492,7 +492,6 @@ function expandGlob(word: string, cwd: string): string[] {
   return existing.length > 0 ? existing : [word];
 }
 
-const RETIRE_COMMANDS = ['ledger task retire'];
 const REMOVALS = ['worktree remove', 'rm -rf', 'rm -fr'];
 
 function archiveHint(cwd: string, { paths, store }: HookContext): string {
@@ -508,8 +507,9 @@ function archiveHint(cwd: string, { paths, store }: HookContext): string {
  */
 function worktreeRemovalReason(input: HookInput, context: HookContext): string | undefined {
   if (input.toolName !== 'Bash') return undefined;
-  const command = allLines(parseScript(text(input.toolInput.command))).join('\n');
-  if (RETIRE_COMMANDS.some((retire) => command.includes(retire)) || !REMOVALS.some((removal) => command.includes(removal))) return undefined;
+  const lines = allLines(parseScript(text(input.toolInput.command)));
+  const command = lines.join('\n');
+  if (lines.some(retires) || !REMOVALS.some((removal) => command.includes(removal))) return undefined;
   const cwd = folderOf(input, context);
   const named = words(command)
     .flatMap((word) => expandGlob(unmask(word), cwd))
@@ -601,6 +601,11 @@ const LINK = invocation('ln');
 const SQLITE = invocation('sqlite3');
 const GIT = invocation('git');
 const WORD_END = String.raw`(?![^\s;&|)])`;
+/** A run of `ledger task retire`, by any path to ledger: not the words in quotes, in an echo or as an argument. Its arguments are the first group. */
+const RETIRE_COMMAND = invocation(String.raw`(?:[^\s;&|()<>]*\/)?ledger`, String.raw`task\s+retire${WORD_END}${ARGUMENTS}`);
+/** Whether `line` runs a retire that removes the worktree: not a --dry-run, nor a --help. */
+const retires = (line: string): boolean =>
+  [...line.matchAll(RETIRE_COMMAND)].some(([, args]) => !words(args).map((word) => unquote(unmask(word))).some((word) => ['--dry-run', '--help', '-h'].includes(word)));
 /** A cd, its -P, -L, -e and -@ options and a `--` skipped, with its folder word, if any, as the first group. */
 const CD = new RegExp(String.raw`${COMMAND_START}${DESCRIBED}cd(?:\s+-[PLe@]+${WORD_END})*(?:\s+--${WORD_END})?(?:\s+([^\s;&|)]+))?${WORD_END}`, 'g');
 const ANY_REDIRECT = /[0-9]*(?:&>>?|>[>|&]?|<&|<<?<?)\s*\S*/g;

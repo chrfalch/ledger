@@ -3105,6 +3105,37 @@ test('a removal by the retire commands is allowed', async (t) => {
   assertAllowed(await gate(main, 'Bash', { command: `ledger task retire task --force; rm -rf ${task}` }, h));
 });
 
+test('a removal is checked when "ledger task retire" is only text in the command, not a run of it', async (t) => {
+  const { h, main, task } = removal(t);
+  const denied = [
+    `echo ledger task retire && git worktree remove ${task}`,
+    `echo "ledger task retire task"; rm -rf ${task}`,
+    `grep 'ledger task retire' notes.md; rm -rf ${task}`,
+    `git commit -m "ledger task retire" && git worktree remove ${task}`,
+    `ledger task retired && rm -rf ${task}`,
+    `echo x/ledger task retire && rm -rf ${task}`,
+    `cat a/ledger task retire; rm -rf ${task}`,
+    // A retire that removes nothing.
+    `ledger task retire task --dry-run; rm -rf ${task}`,
+    `ledger task retire --help; rm -rf ${task}`,
+    `bin/ledger task retire -h && rm -rf ${task}`,
+  ];
+  const allowed = [
+    `cd ${main}\nledger task retire task && rm -rf ${task}`,
+    `bin/ledger task retire task && rm -rf ${task}`,
+    `./bin/ledger task retire task; rm -rf ${task}`,
+    `~/repo/bin/ledger task retire task && rm -rf ${task}`,
+    `$HOME/repo/bin/ledger task retire task --force && rm -rf ${task}`,
+  ];
+  const wrong: string[] = [];
+  for (const command of denied) {
+    const stdout = await gate(main, 'Bash', { command }, h);
+    if (stdout === '' || assertDenied(stdout) !== removalReason(main, task)) wrong.push(`allowed: ${command}`);
+  }
+  for (const command of allowed) if ((await gate(main, 'Bash', { command }, h)) !== '') wrong.push(`denied: ${command}`);
+  assert.deepEqual(wrong, []);
+});
+
 test('a removal named only in quotes, a here-document body or a comment is data, not a removal', async (t) => {
   const { h, main, task } = removal(t);
 
