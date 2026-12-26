@@ -625,12 +625,16 @@ export function deploy(opts: DeployOptions): number {
     else {
       const source = path.join(backups, newest);
       console.log(`backup   ${short(source)}`);
-      const files = command('find', [source, '-type', 'f'], true);
+      // backUp saves a link as a link, so restore links too, as links with the same target.
+      const files = command('find', [source, '(', '-type', 'f', '-o', '-type', 'l', ')'], true);
       for (const file of files ? files.split('\n') : []) {
         const target = path.join(home, path.relative(source, file));
         if (!opts.dry) {
           mkdirSync(path.dirname(target), { recursive: true });
-          command('cp', ['-p', file, target]);
+          if (lstatSync(file).isSymbolicLink()) {
+            command('rm', ['-f', target]);
+            command('cp', ['-pP', file, target]);
+          } else command('cp', ['-p', file, target]);
         }
         console.log(`${opts.dry ? 'restore ' : 'restored'} ${short(target)}`);
       }

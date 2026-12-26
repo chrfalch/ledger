@@ -163,6 +163,27 @@ test('--revert after a deploy that backed up an edited rule copy removes the man
   assert.equal(readFileSync(rule, 'utf8'), 'MY OWN WRITING RULES\n');
 });
 
+test('--revert after --force replaced a rule link of your own puts the link back with the same target', (t) => {
+  const home = freshHome(t);
+  const rules = path.join(home, '.claude', 'rules');
+  mkdirSync(rules);
+  const mine = path.join(home, 'my-writing.md');
+  writeFileSync(mine, 'FOREIGN\n');
+  const link = path.join(rules, '20-writing.md');
+  symlinkSync(mine, link);
+
+  const forced = deployHere(home, '--force');
+  assert.equal(forced.status, 0, forced.stderr);
+  assert.ok(!lstatSync(link).isSymbolicLink());
+
+  const reverted = deployHere(home, '--revert');
+  assert.equal(reverted.status, 0, reverted.stderr);
+  assert.match(reverted.stdout, /^restored ~\/\.claude\/rules\/20-writing\.md$/m);
+  assert.ok(lstatSync(link).isSymbolicLink(), 'the link of your own is back as a link');
+  assert.equal(readlinkSync(link), mine);
+  assert.equal(readFileSync(mine, 'utf8'), 'FOREIGN\n');
+});
+
 test('a deploy that no longer selects an edited rule copy backs it up before it removes it, and removes an unedited one without a backup', (t) => {
   const home = freshHome(t);
   assert.equal(deployHere(home).status, 0);
