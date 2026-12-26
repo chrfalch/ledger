@@ -514,7 +514,9 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       throw new RequestError(415, 'Expected application/json');
     }
     const arrangement = path === '/api/arrange';
-    const command = await readCommand(request, arrangement || !!workflowRoute || !!preferences || path === '/api/changes/seen' || path === '/api/inbox');
+    // A dispatcher's poll carries its whole offer: about 3 KiB for each
+    // repository on both adapters, so about 210 KiB at the 64 an offer may name.
+    const command = await readCommand(request, arrangement || !!workflowRoute || !!preferences || path === '/api/changes/seen' || path === '/api/inbox' || dispatcher);
     if (images) return json(response, 200, editTaskImage(store, images, command));
     if (dispatcher) {
       const reply = dispatcherRequest(store, grantFile, request, origin, command, startPrepare);

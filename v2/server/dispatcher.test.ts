@@ -7,6 +7,9 @@ import test, { type TestContext } from 'node:test';
 import { PlanningStore } from '../core/planning.js';
 import type { Claim, LookupRequest, Poll } from '../core/dispatch.js';
 import { startFixtureServer } from './server.js';
+import { offer } from '../everywhere/dispatcher.mjs';
+import { cliModels, cliModes } from '../everywhere/cli-adapter.mjs';
+import { t3Modes } from '../everywhere/t3-adapter.mjs';
 
 // LLP 0023 qualification for the signed dispatcher routes: Signatures, Clock,
 // Deadlines, In flight, Resolving unknown, Deadline events and the claim items
@@ -396,4 +399,26 @@ test('Privacy: an offer with a path, or of the wrong shape, refuses the poll and
   assert.deepEqual(w.store.dispatchers(), []);
   assert.equal((await d.send({ verb: 'poll', offer: offer('Edits inside the worktree only.') })).status, 200);
   assert.deepEqual(w.store.dispatchers().map(x => [x.installation, x.online]), [['mac', true]]);
+});
+
+test('Offer size: a poll with the largest offer a real dispatcher can send is read, not refused as too large', async t => {
+  const w = await world(t);
+  const k = key();
+  w.grant(k, { access: 'dispatch', installation: 'mac' });
+  const d = dispatcher(w, k);
+  // The real offer builder and mode texts, with 64 repositories (the most an
+  // offer may name) on both adapters, and four T3 providers of eight models.
+  // The offer leaves out each checkout's path.
+  const models = Array.from({ length: 8 }, (_, i) => 'provider-model-' + i);
+  const adapters = {
+    cli: { describe: () => [{ provider: 'claude', models: cliModels, modes: cliModes }] },
+    t3: { describe: () => ['claudeAgent', 'codex', 'cursor', 'opencode'].map(provider => ({ provider, models, modes: t3Modes })) },
+  };
+  const repositories = Object.fromEntries(Array.from({ length: 64 }, (_, i) => ['some-owner/repository-' + i, { path: '/checkouts/' + i, adapters: ['cli', 't3'] }]));
+  const big = offer({ repositories }, adapters, false);
+  assert.ok(JSON.stringify(big).length > 200_000);
+  assert.equal((await d.send({ verb: 'poll', offer: big })).status, 200);
+  assert.equal(w.store.dispatchers()[0].offer.repositories.length, 64);
+  // A body past the limit is still refused before it is parsed.
+  assert.equal((await d.send({ verb: 'poll', offer: big, padding: ' '.repeat(600 * 1024) })).status, 413);
 });
