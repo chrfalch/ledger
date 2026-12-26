@@ -1,9 +1,11 @@
 import { parseReference } from '../follow/reference.js';
 import { issueLinks } from '../follow/issues.js';
 import { routePulls } from '../follow/routing.js';
+import type { Fact } from '../follow/journal.js';
 import { lstatSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import type { PlanningStore } from '../core/planning.js';
+import type { PrRequirements } from '../core/pr-requirements.js';
 import { access, noticeColumns } from '../follow/work.js';
 import { pullDetail, pullReference, workDetail, type Projected, type PullReference } from '../follow/detail.js';
 import { applyHandled } from '../follow/recent.js';
@@ -30,6 +32,21 @@ function placed(store: PlanningStore, space: string, task: string) {
   return p && !('removed' in p) && store.get(task)?.kind === 'task';
 }
 
+// `placed` for one call. The requirements of a space name every task placed there
+// that ever had a PR link, so one that another space names is not placed here.
+function placedTasks(store: PlanningStore, requirements: ReadonlyMap<string, PrRequirements>) {
+  const named = new Map([...requirements].map(([space, r]) => [space, new Set([...r.links, ...r.handoffs].map(l => l.taskId))]));
+  const linked = new Set([...named.values()].flatMap(tasks => [...tasks]));
+  const read = new Map<string, boolean>();
+  return (space: string, task: string) => {
+    const tasks = named.get(space);
+    if (tasks && linked.has(task)) return tasks.has(task);
+    const key = space + ':' + task;
+    if (!read.has(key)) read.set(key, !!placed(store, space, task));
+    return read.get(key)!;
+  };
+}
+
 export function pulls(file: string | undefined, write: boolean, fn: (db: DatabaseSync) => void) {
   const stat = file && lstatSync(file, { throwIfNoEntry: false });
   if (!file || !stat) return;
@@ -49,22 +66,35 @@ export function routeChanges(db: DatabaseSync, links: Parameters<typeof routePul
   const routes = routePulls(db, links);
   const active = new Map(issueLinks(db).filter(l => !l.removed)
     .map(l => [l.repoId + '#' + l.number + ':' + l.taskId, l.afterCursor]));
-  db.function('issue_tasks', (body, cursor) => {
-    const r = JSON.parse(String(body));
-    return JSON.stringify([...new Set<string>(r.tasks)].filter(task =>
-      Number(cursor) > (active.get(r.repoId + '#' + r.number + ':' + task) ?? Infinity)));
+  const routed = (fact: Fact) => fact.kind !== 'issue' ? routes.routed(fact) :
+    fact.tasks.filter(task => fact.cursor > (active.get(fact.subject.pull + ':' + task) ?? Infinity));
+  db.function('ledger_tasks', cursor => {
+    const fact = routes.facts.get(Number(cursor));
+    return fact ? JSON.stringify(routed(fact)) : '[]';
   });
-  return routes;
+  return { ...routes, routed };
 }
 
 export const githubRows = `SELECT c.cursor, c.kind, c.body, t.value AS task FROM github_changes c,
-  json_each(CASE WHEN c.kind='issue' THEN issue_tasks(c.body,c.cursor)
-    ELSE ledger_tasks(c.body,c.cursor) END) t WHERE c.kind IN ('observe','gap','reconnect','issue')`;
+  json_each(ledger_tasks(c.cursor)) t WHERE c.kind IN ('observe','gap','reconnect','issue')`;
 
 // Keep independent receipts for tasks sharing a PR. Honour legacy operator receipts.
 export const unseen = githubRows + `
-  AND NOT EXISTS (SELECT 1 FROM github_reads r WHERE r.cursor=c.cursor
-    AND r.reader IN ('operator','task:' || t.value))`;
+  AND NOT EXISTS (SELECT 1 FROM github_reads r WHERE r.cursor=c.cursor AND r.reader='operator')
+  AND NOT EXISTS (SELECT 1 FROM github_reads r WHERE r.cursor=c.cursor AND r.reader='task:' || t.value)`;
+
+// The same rows in journal order, without their bodies. A poll visits the whole
+// journal, so read the receipts at once instead of asking SQLite about each row.
+function* unseenRows(db: DatabaseSync, { facts, routed }: ReturnType<typeof routeChanges>) {
+  const seen = new Map(db.prepare(`SELECT reader, json_group_array(cursor) AS cursors FROM github_reads
+    WHERE reader='operator' OR reader GLOB 'task:*' GROUP BY reader`).all()
+    .map(row => [String(row.reader), new Set<number>(JSON.parse(String(row.cursors)))]));
+  const operator = seen.get('operator');
+  for (const fact of facts.values()) {
+    if (operator?.has(fact.cursor)) continue;
+    for (const task of routed(fact)) if (!seen.get('task:' + task)?.has(fact.cursor)) yield { cursor: fact.cursor, kind: fact.kind, task };
+  }
+}
 
 type Collect = (task: string, detail: Projected['detail'], space?: string, attention?: number) => void;
 
@@ -80,30 +110,35 @@ export function changes({ store, inboxFile, workFile, handledFile }: Sources, ta
     tasks.set(task, record);
   }
   if (target && (!space || !placed(store, space, target))) return null;
+  const requirements = new Map(placements.map(s => [s.id, store.readPrRequirements(s.id, target)]));
+  const known = placedTasks(store, requirements);
   if (workFile) access(workFile, 'read', db => {
     for (const n of db.prepare('SELECT id,space,task,cursor,kind,message,answer IS NULL AS unanswered FROM notices WHERE seen=0 ORDER BY cursor').iterate()) {
       const task = String(n.task);
-      if ((target && target !== task) || !placed(store, String(n.space), task)) continue;
+      if ((target && target !== task) || !known(String(n.space), task)) continue;
       add(task, 'work', Number(n.cursor));
       if (target) rows.push(workDetail(n));
       collect?.(task, workDetail(n).detail);
     }
   });
   pulls(inboxFile, false, db => {
-    const links = placements.flatMap(s => store.readPrRequirements(s.id, target).links);
+    const links = [...requirements.values()].flatMap(r => r.links);
     const routes = routeChanges(db, links);
-    const quiet = quietEvents(db, store, links);
-    for (const n of db.prepare(unseen + ' ORDER BY c.cursor').iterate()) {
-      const task = String(n.task);
+    const quiet = quietEvents(db, store, links, routes.journal);
+    const body = db.prepare('SELECT body FROM github_changes WHERE cursor=?');
+    for (const n of unseenRows(db, routes)) {
+      const { task, cursor } = n;
       if (target && target !== task) continue;
       if (quiet(n)) continue;
-      add(task, 'pr', Number(n.cursor));
-      if (target) rows.push(pullDetail(n, links));
-      collect?.(task, pullDetail(n).detail);
+      add(task, 'pr', cursor);
+      if (!target && !collect) continue;
+      const row = { ...n, ...body.get(cursor) };
+      if (target) rows.push(pullDetail(row, links));
+      collect?.(task, pullDetail(row).detail);
     }
     if (!target && !space) {
       for (const r of new FollowStore(db, false).list()) {
-        if (routes.tasks(r).some(task => placements.some(s => placed(store, s.id, task)))) references.push(pullReference(r));
+        if (routes.tasks(r).some(task => placements.some(s => known(s.id, task)))) references.push(pullReference(r));
       }
     }
   });
@@ -112,9 +147,9 @@ export function changes({ store, inboxFile, workFile, handledFile }: Sources, ta
   const details = rows.map(r => r.detail);
   const attention = store.attention(space);
   const spaces = placements.map(s => {
-    const local = new Map([...tasks].filter(([task]) => placed(store, s.id, task)));
+    const local = new Map([...tasks].filter(([task]) => known(s.id, task)));
     for (const row of attention) {
-      if (row.space !== s.id || (target && target !== row.task) || !placed(store, s.id, row.task)) continue;
+      if (row.space !== s.id || (target && target !== row.task) || !known(s.id, row.task)) continue;
       const item = local.get(row.task) ?? { task: row.task, work: 0, pr: 0 };
       local.set(row.task, { ...item, attention: [...(item.attention ?? []), row.id] });
       if (target) details.push(attentionDetail(row));
@@ -179,13 +214,13 @@ export function clearChanges({ store, inboxFile, workFile }: Sources, input: unk
     if (!inboxFile || !lstatSync(inboxFile).isFile()) throw Error('Missing PR updates');
     pulls(inboxFile, true, db => {
       const { links } = store.readPrRequirements(space);
-      routeChanges(db, links);
-      const quiet = quietEvents(db, store, links);
+      const routes = routeChanges(db, links);
+      const quiet = quietEvents(db, store, links, routes.journal);
       const mark = db.prepare('INSERT OR IGNORE INTO github_reads(reader,cursor) VALUES (?,?)');
-      for (const n of db.prepare(unseen + ' ORDER BY c.cursor').all()) {
-        const r = limits.get(String(n.task));
-        if (r && Number(n.cursor) <= r.pr && !quiet(n) && mark.run('task:' + r.task, n.cursor).changes)
-          undo.pr.push([r.task, Number(n.cursor)]);
+      for (const n of unseenRows(db, routes)) {
+        const r = limits.get(n.task);
+        if (r && n.cursor <= r.pr && !quiet(n) && mark.run('task:' + r.task, n.cursor).changes)
+          undo.pr.push([r.task, n.cursor]);
       }
     });
   }
@@ -296,14 +331,19 @@ export function diagnostics({ store, inboxFile, workFile }: Sources, space: stri
       const { links } = store.readPrRequirements(space);
       const routes = routeChanges(db, links);
       const recorded = new Set<string>();
-      const rows = db.prepare(`SELECT cursor,kind,body,json_group_array(task) AS tasks FROM
-        (SELECT DISTINCT * FROM (${githubRows})) WHERE task IN (SELECT value FROM json_each(?))
-        GROUP BY cursor ORDER BY cursor DESC LIMIT 60`).all(scope);
-      for (const row of rows.reverse()) {
+      // The newest 60 rows of these tasks. Only they need their bodies.
+      const rows: { fact: Fact; refs: LogLine['tasks'] }[] = [];
+      for (const fact of [...routes.facts.values()].reverse()) {
+        const refs = tasks(...routes.routed(fact).filter(id => kinds.get(id) === 'task'));
+        if (refs.length && rows.push({ fact, refs }) === 60) break;
+      }
+      const body = db.prepare('SELECT body FROM github_changes WHERE cursor=?');
+      for (const { fact, refs } of rows.reverse()) {
+        const row = { cursor: fact.cursor, kind: fact.kind, ...body.get(fact.cursor) };
         const pull = pullDetail(row, links).detail;
         recorded.add(pull.label + '@' + pull.observedAt);
         timed.push({ space, key: 'pr-' + row.cursor, source: pull.issue ? 'Issue' : 'PR', at: pull.observedAt, pull,
-          text: pull.text, tasks: tasks(...JSON.parse(String(row.tasks))) });
+          text: pull.text, tasks: refs });
       }
       // Unchanged polls advance the latest observation without emitting a notification.
       for (const record of new FollowStore(db, false).list()) {

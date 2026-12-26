@@ -98,8 +98,8 @@ export function inventory(
       for (const task of r.tasks) typed('pr', r, task, false, stale);
     }
     for (const link of issueLinks(db)) typed('issue', link, link.taskId, link.removed, !link.fresh);
-    routeChanges(db, requirements);
-    const quiet = quietEvents(db, store, requirements);
+    const { journal } = routeChanges(db, requirements);
+    const quiet = quietEvents(db, store, requirements, journal);
     for (const row of db
       .prepare(unseen + ' AND t.value IN (SELECT value FROM json_each(?)) ORDER BY c.cursor')
       .iterate(JSON.stringify([...titles.keys()]))) {

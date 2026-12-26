@@ -76,12 +76,12 @@ function candidates(s: HistorySources, space: string, task: string, limit: numbe
   const pr = ids('pr');
   if (s.inboxFile && (!journal || journal === 'pr') && (!pr || pr.length)) database(s.inboxFile, false, db => {
     const { links } = s.store.readPrRequirements(space, task);
-    routePulls(db, links);
-    const quiet = quietEvents(db, s.store, links);
+    const { journal } = routePulls(db, links);
+    const quiet = quietEvents(db, s.store, links, journal);
     const sql = `SELECT c.cursor,c.kind,c.body, EXISTS(SELECT 1 FROM github_reads r
         WHERE r.cursor=c.cursor AND r.reader IN ('operator',?)) AS seen
       FROM github_changes c WHERE c.kind IN ('observe','gap','reconnect')
-        AND EXISTS(SELECT 1 FROM json_each(ledger_tasks(c.body,c.cursor)) WHERE value=?)
+        AND EXISTS(SELECT 1 FROM json_each(ledger_tasks(c.cursor)) WHERE value=?)
         ${before ? 'AND c.cursor < ?' : ''} ${pr ? 'AND c.cursor IN (SELECT value FROM json_each(?))' : ''}
       ORDER BY c.cursor DESC LIMIT ?`;
     for (const n of db.prepare(sql).iterate('task:' + task, task, ...(before ? [before] : []), ...(pr ? [JSON.stringify(pr)] : []), limit)) {

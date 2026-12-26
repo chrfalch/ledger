@@ -91,8 +91,8 @@ export function catchup(s: Sources, space: string, input: { cursor?: string; tas
   pulls(s.inboxFile, false, (db) => {
     if (!page) snapshot.pr = new FollowStore(db, false).cursor();
     const { links } = s.store.readPrRequirements(space, task);
-    routeChanges(db, links);
-    const quiet = quietEvents(db, s.store, links);
+    const { journal } = routeChanges(db, links);
+    const quiet = quietEvents(db, s.store, links, journal);
     const sql =
       unseen +
       ` AND c.cursor<=? AND t.value IN (SELECT value FROM json_each(?))
