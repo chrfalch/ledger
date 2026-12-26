@@ -20,6 +20,9 @@ const PRECHECK = path.join(REPO, 'tools/ledger/hook-precheck.sh');
 
 type World = { home: string; repo: string; store: string };
 
+/** The bash of macOS, 3.2, and any newer one installed. */
+const BASHES = ['/bin/bash', '/opt/homebrew/bin/bash', '/usr/local/bin/bash', '/usr/bin/bash'].filter((shell) => existsSync(shell));
+
 /** A HOME with a file store, a plain project, and links into the store. */
 function world(t: TestContext): World {
   const home = realpathSync(freshHome(t));
@@ -37,11 +40,11 @@ function world(t: TestContext): World {
 }
 
 /** For each input, whether the precheck ends it, all in one bash: the file but for its last lines, which read stdin. */
-function endedEarly({ home }: World, cwd: string, inputs: string[], env: NodeJS.ProcessEnv = {}): boolean[] {
+function endedEarly({ home }: World, cwd: string, inputs: string[], env: NodeJS.ProcessEnv = {}, shell = '/bin/bash'): boolean[] {
   for (const input of inputs) assert.ok(!input.includes('\n'), 'one input a line');
   const functions = readFileSync(PRECHECK, 'utf8').split(/^input=$/m)[0];
   const script = `${functions}\nwhile IFS= read -r input; do harmless_call pre-tool-use && echo end || echo node; done`;
-  const ran = spawnSync('/bin/bash', ['-pc', script], { cwd, input: `${inputs.join('\n')}\n`, encoding: 'utf8', env: { ...process.env, HOME: home, ...env }, maxBuffer: 1 << 28 });
+  const ran = spawnSync(shell, ['-pc', script], { cwd, input: `${inputs.join('\n')}\n`, encoding: 'utf8', env: { ...process.env, HOME: home, ...env }, maxBuffer: 1 << 28 });
   assert.equal(ran.stderr, '');
   const answers = ran.stdout.trimEnd().split('\n');
   assert.equal(answers.length, inputs.length);
@@ -59,8 +62,8 @@ function answers({ home }: World, cwd: string, input: string): string | undefine
 }
 
 /** Fails for each input the precheck ends although the hook has an answer; gives how many it ended. */
-function compare(w: World, cwd: string, inputs: string[]): number {
-  const ended = endedEarly(w, cwd, inputs);
+function compare(w: World, cwd: string, inputs: string[], shell = '/bin/bash'): number {
+  const ended = endedEarly(w, cwd, inputs, {}, shell);
   const wrong = inputs.flatMap((input, index) => {
     const answer = ended[index] ? answers(w, cwd, input) : undefined;
     return answer === undefined ? [] : [`${input}\n    ${answer.split('\n')[0]}`];
@@ -91,7 +94,7 @@ const fragments = ({ home, repo, store }: World): string[] => [
   // Places.
   store, `${store}/backlog`, `${home}/.claude`, `${home}/.claude/ledger*`, `${home}/.claude/ledger-root.json`, `${home}/.claude/ledgers.db`, '~/.claude/ledger-data', '$HOME/.claude/ledger-data', '"$HOME"/.claude/ledger-root.json', '${HOME}/.claude/l*', '~/.claude/{ledger-data,x}/y', home, repo, `${repo}/src`, `${repo}/link`, `${repo}/dots/ledger-data`, 'link', 'dots', 'dots/ledger-data', 'src', 'src/a.txt', 'src/marker', './link', '../app/link', '.claude/ledger.md', `${repo}/.claude/ledger.md`, '.claude/*.md', '.', '..', '"a b"', '/dev/null', '/tmp', '*', '.claude/ledger-backlog/a/b.md',
   // Grammar.
-  ';', '&&', '||', '|', '|&', '&', '\n', '\n', '(', ')', '{', '}', '$(', ')', '`', '`', '"', '"', "'", "'", '\\', '\\\n', '\\\\\n', '$', "$'", '$"', "$'\\x72m'", "$'\\162m'", "$'rm'", '$$', '#', '# x\n', '>', '>>', '>|', '>&', '&>', '<', '<<<', '2>&1', '2>', '>/dev/null', '2>/dev/null', '> /dev/null', '&>/dev/null', '>&2', '>/dev/null2', '>/dev/null/..', '<<EOF\n', '\nEOF\n', "<<'EOF'\n", '<(', '>(', '[[', ']]', '((', '))', '{a,b}', '${x}', '${x:-', '!', 'if', 'then', 'fi', 'for i in', 'do', 'done', 'case x in', 'esac', '=', 'A=1', ',', '\t', '\r', '\u00a0', '\u2028', '\ue000', '\ue00b', '\ue100', '\u001b', 'æ', '\ud800', '{}',
+  ';', '&&', '||', '|', '|&', '&', '\n', '\n', '(', ')', '{', '}', '$(', ')', '`', '`', '"', '"', "'", "'", '\\', '\\\n', '\\\\\n', '$', "$'", '$"', "$'\\x72m'", "$'\\162m'", "$'rm'", '$$', '#', '# x\n', '# x\\\n', "<<'x\\'\n", '\nx\\\n', '>', '>>', '>|', '>&', '&>', '<', '<<<', '2>&1', '2>', '>/dev/null', '2>/dev/null', '> /dev/null', '&>/dev/null', '>&2', '>/dev/null2', '>/dev/null/..', '<<EOF\n', '\nEOF\n', "<<'EOF'\n", '<(', '>(', '[[', ']]', '((', '))', '{a,b}', '${x}', '${x:-', '!', 'if', 'then', 'fi', 'for i in', 'do', 'done', 'case x in', 'esac', '=', 'A=1', ',', '\t', '\r', '\u00a0', '\u2028', '\ue000', '\ue00b', '\ue100', '\u001b', 'æ', '\ud800', '{}',
   // What most calls hold.
   'ls', 'ls -la', 'cat', 'rg foo', 'head -5', 'npm test', 'echo', 'echo ok', 'x', '-n', '--', '-', 'grep -rn "a b"', '--help', '-h',
 ];
@@ -100,7 +103,7 @@ const fragments = ({ home, repo, store }: World): string[] => [
 function randomCommands(w: World, count: number, seed: number): string[] {
   const next = numbers(seed);
   const all = fragments(w);
-  const harmless = ['ls', 'git status', 'git', 'cd src', `cd ${w.repo}`, `cd ${w.repo}/link`, 'rg foo', '&&', ';', '\n', '|', '2>&1', '2>/dev/null', '-C', '"x"', "'y'", '\\', '"', "'", w.store, w.repo, '$(', ')'];
+  const harmless = ['ls', 'git status', 'git', 'cd src', `cd ${w.repo}`, `cd ${w.repo}/link`, 'rg foo', '&&', ';', '\n', '|', '2>&1', '2>/dev/null', '-C', '"x"', "'y'", '\\', '"', "'", w.store, w.repo, '$(', ')', '# x\\\n', '#'];
   return Array.from({ length: count }, (_, index) => {
     // Half of them mostly of what the precheck may end, with one other fragment: the rest seldom gets past its first tests.
     const mild = index % 2 === 0;
@@ -141,7 +144,8 @@ test('no random command that a gate answers ends before Node', (t) => {
   const seed = Number(process.env.LEDGER_TEST_PRECHECK_SEED ?? 1);
   let ended = 0;
   for (const [index, cwd] of [w.repo, w.store, `${w.repo}/link`, `${w.repo}/dots`].entries()) {
-    ended += compare(w, cwd, [...randomCommands(w, count / 8, seed + index), ...disturbedCommands(w, count / 8, seed + index)].map((command) => bash(cwd, command)));
+    const inputs = [...randomCommands(w, count / 8, seed + index), ...disturbedCommands(w, count / 8, seed + index)].map((command) => bash(cwd, command));
+    for (const shell of BASHES) ended += compare(w, cwd, inputs, shell) / BASHES.length;
   }
   assert.ok(ended > count / 100, `only ${ended} of ${count} ended early, so the test compares too little`);
 });
@@ -198,6 +202,11 @@ const reviewed = ({ home, repo, store }: World): string[] => [
   `echo \`rm ${home}/.claude/ledgers.db\``,
   `ls # x\nrm ${home}/.claude/ledgers.db`,
   `echo a\\\\\nrm ${home}/.claude/ledgers.db`,
+  // Neither bash nor hooks.ts joins the lines at a backslash that ends a comment or a quoted here-document delimiter.
+  `# foo\\\nrm ${home}/.claude/ledgers.db`,
+  `# foo\\\ngit -C ${repo}/link commit -am x`,
+  `cat <<'x\\'\nbody\nx\\\nrm ${home}/.claude/ledgers.db`,
+  '# foo\\\nrm .claude/ledger.md',
   `find . -exec rm ${home}/.claude/ledgers.db \\;`,
   `bash -c "bash -c 'rm ~/.claude/ledger-root.log'"`,
   `eval "$(echo rm) ~/.claude/ledger-root.log"`,
@@ -217,6 +226,24 @@ test('each reviewed way into the store goes to Node', (t) => {
   const inputs = reviewed(w).map((command) => bash(w.repo, command));
   const ended = endedEarly(w, w.repo, inputs);
   assert.deepEqual(inputs.filter((_, index) => ended[index]), []);
+});
+
+test('a backslash at the end of a comment or a quoted here-document delimiter joins no line, in each bash', (t) => {
+  const w = world(t);
+  const db = `${w.home}/.claude/ledgers.db`;
+  const commands = [`# foo\\\nrm ${db}`, '# foo\\\ngit -C link commit -am x', `cat <<'x\\'\nbody\nx\\\nrm ${db}`, '# foo\\\nrm .claude/ledger.md'];
+  const inputs = commands.map((command) => bash(w.repo, command));
+  for (const input of inputs) assert.ok(answers(w, w.repo, input), input);
+  for (const shell of BASHES) assert.deepEqual(endedEarly(w, w.repo, inputs, {}, shell), [false, false, false, false], shell);
+  // What bash does with them: each runs its second line.
+  for (const shell of BASHES) {
+    const touched = path.join(w.home, 'touched');
+    for (const command of [`# foo\\\ntouch ${touched}`, `cat <<'x\\' >/dev/null\nbody\nx\\\ntouch ${touched}`]) {
+      rmSync(touched, { force: true });
+      spawnSync(shell, ['-c', command], { cwd: w.repo });
+      assert.ok(existsSync(touched), `${shell}: ${command}`);
+    }
+  }
 });
 
 test('the calls most sessions make end before Node', (t) => {

@@ -125,6 +125,8 @@ harmless_command() {
   # $'...' can spell any letter with a backslash. An escaped backslash before a line break is no line continuation.
   case $command in
     *"\$'"*\\* | *\\*"\$'"* | *\\\\"$newline"*) return 1 ;;
+    # A backslash at the end of a comment or of a quoted here-document delimiter joins no line, but strip_quoting joins it.
+    *'#'*\\"$newline"* | *'<<'*\\"$newline"*) return 1 ;;
   esac
   strip_quoting "$command"
 

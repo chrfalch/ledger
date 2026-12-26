@@ -2402,7 +2402,8 @@ Any other call goes to Node with the same input. The precheck never denies.
 - For a file tool the path must lie outside `~/.claude`, in a folder that is
   there, with no symbolic link in it, and be no `.claude/ledger*`.
 - It leaves to Node any input with a `\u` escape, a key that is there twice, a
-  Bash input over 8 KB, and git and file calls while `~/.claude`, HOME or a
+  Bash input over 8 KB, a backslash before a line break after a `#` or `<<`
+  (bash joins no lines there), and git and file calls while `~/.claude`, HOME or a
   `~/.claude/ledger*` entry is a symbolic link.
 - For a prompt it ends the hook when the text cannot start with `go` and `df`
   finds more than 11% of the disk free, with `LEDGER_DISK_WARN_GB` not set.
