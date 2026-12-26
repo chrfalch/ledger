@@ -149,8 +149,9 @@ for index in "${!plains[@]}"; do
           ;;
         *) exit 0 ;;
       esac
+      # --ext-diff and --textconv run programs the git config names.
       for arg; do
-        case "$arg" in --ou*) exit 0 ;; esac
+        case "$arg" in --ou*|--ex*|--te*) exit 0 ;; esac
       done
       ;;
     *) exit 0 ;;
