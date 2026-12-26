@@ -21,54 +21,134 @@ if [ -z "$command" ]; then
   exit 0
 fi
 
-# Quoted text can hold a pipe or a redirect that is not shell syntax. Blank the
-# quoted spans before reading the command's structure.
-bare=$(printf '%s' "$command" | sed -E 's/"[^"]*"/Q/g; s/'"'"'[^'"'"']*'"'"'/Q/g')
+# Read the command as bash quotes it, and fail closed: anything this does not
+# understand is not retried. Each segment is one command between ;, |, & and
+# newlines outside quotes. `plain` holds its words as bash passes them, quotes
+# removed and a quoted blank as _, so a quoted word stays one word; `bare` holds
+# the same text with quoted and escaped characters as Q, so a glob in it is one
+# bash expands. A redirect, a command or process substitution, an expansion ($
+# outside single quotes) or an unclosed quote ends the check.
+set -f
+plains=() bares=() plain='' bare=''
+i=0 n=${#command}
+while [ "$i" -lt "$n" ]; do
+  c=${command:i:1}
+  i=$((i + 1))
+  case "$c" in
+    "'")
+      rest=${command:i}
+      case "$rest" in *"'"*) ;; *) exit 0 ;; esac
+      span=${rest%%"'"*}
+      i=$((i + ${#span} + 1))
+      plain="$plain$(printf '%s' "$span" | tr ' \t\n' '___')" bare="${bare}Q"
+      ;;
+    '"')
+      rest=${command:i}
+      case "$rest" in *'"'*) ;; *) exit 0 ;; esac
+      span=${rest%%'"'*}
+      case "$span" in *'$'*|*'`'*|*'\'*) exit 0 ;; esac
+      i=$((i + ${#span} + 1))
+      plain="$plain$(printf '%s' "$span" | tr ' \t\n' '___')" bare="${bare}Q"
+      ;;
+    '\')
+      [ "$i" -lt "$n" ] || exit 0
+      c=${command:i:1}
+      i=$((i + 1))
+      # A backslash-newline joins two lines.
+      if [ "$c" != $'\n' ]; then
+        plain="$plain$(printf '%s' "$c" | tr ' \t' '__')" bare="${bare}Q"
+      fi
+      ;;
+    ';'|'|'|'&'|$'\n')
+      plains+=("$plain") bares+=("$bare") plain='' bare=''
+      ;;
+    '>'|'<'|'`'|'$') exit 0 ;;
+    *) plain="$plain$c" bare="$bare$c" ;;
+  esac
+done
+plains+=("$plain") bares+=("$bare")
 
-case "$bare" in
-  *'>'*|*'`'*|*'$('*) exit 0 ;;
-esac
-
-segments=$(printf '%s' "$bare" | sed -E 's/(\|\||&&|;|\|)/\n/g')
-
-while IFS= read -r seg; do
-  set -- $seg
+for index in "${!plains[@]}"; do
+  set -- ${plains[$index]}
   verb="${1:-}"
   if [ -z "$verb" ]; then
     continue
   fi
+  shift
+  # Bash expands a glob or a brace into words: for a verb with options that
+  # write or run, those could be such options.
   case "$verb" in
-    grep|rg|cat|head|tail|ls|wc|jq|awk|sort|uniq|cut|tr|stat|file|basename|dirname|pwd|echo|du|df|nl|column) ;;
+    sort|uniq|rg|find|sed|git|file)
+      case "${bares[$index]}" in *'*'*|*'?'*|*'['*|*'{'*) exit 0 ;; esac
+      ;;
+  esac
+  case "$verb" in
+    grep|cat|head|tail|ls|wc|jq|cut|tr|stat|pwd|echo|du|df|nl|column|basename|dirname) ;;
+    sort)
+      for arg; do
+        case "$arg" in -o*|-T*|--o*|--t*|--c*|-[!-]*[oT]*) exit 0 ;; esac
+      done
+      ;;
+    uniq)
+      # A second file operand is the output.
+      operands=0
+      for arg; do
+        case "$arg" in -*) ;; *) operands=$((operands + 1)) ;; esac
+      done
+      [ "$operands" -le 1 ] || exit 0
+      ;;
+    rg)
+      for arg; do
+        case "$arg" in --pre*|--hostname*) exit 0 ;; esac
+      done
+      ;;
     find)
-      case " $seg " in
-        *" -delete "*|*" -exec"*|*" -execdir"*|*" -fls "*|*" -fprint"*) exit 0 ;;
-      esac
+      for arg; do
+        case "$arg" in -delete|-exec*|-ok*|-fls|-fprint*) exit 0 ;; esac
+      done
+      ;;
+    file)
+      for arg; do
+        case "$arg" in -C|--c*|-[!-]*C*) exit 0 ;; esac
+      done
       ;;
     sed)
-      case " $seg " in
-        *" -i"*) exit 0 ;;
-      esac
-      case " $seg " in
-        *" -n "*) ;;
-        *) exit 0 ;;
-      esac
+      # Only -n with line-number print scripts: a script can also write (w, W)
+      # or run a command (e). GNU sed reads options after files too.
+      quiet='' script=''
+      for arg; do
+        case "$arg" in
+          -*)
+            case "${arg#-}" in ''|*[!nErsu]*) exit 0 ;; esac
+            case "$arg" in *n*) quiet=1 ;; esac
+            ;;
+          *)
+            if [ -z "$script" ]; then
+              case "$arg" in *[!0-9\$,\;p]*) exit 0 ;; esac
+              script=$arg
+            fi
+            ;;
+        esac
+      done
+      [ -n "$quiet" ] && [ -n "$script" ] || exit 0
       ;;
     git)
-      case "${2:-}" in
+      case "${1:-}" in
         log|status|diff|show|rev-parse|ls-files|blame|describe) ;;
         worktree)
-          case "${3:-}" in
+          case "${2:-}" in
             list) ;;
             *) exit 0 ;;
           esac
           ;;
         *) exit 0 ;;
       esac
+      for arg; do
+        case "$arg" in --ou*) exit 0 ;; esac
+      done
       ;;
     *) exit 0 ;;
   esac
-done <<EOF
-$segments
-EOF
+done
 
 retry
