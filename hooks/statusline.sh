@@ -13,6 +13,9 @@ root_there=""
 root_marker=""
 [ -f "$root_file" ] && root_marker=$(cat "$root_file" 2>/dev/null)
 
+# With stdin closed, the pipe of $(...) takes its place, and jq would wait for its own output forever: read no input.
+{ : 3<&0; } 2>/dev/null || exec </dev/null
+
 # First the usage snapshot as jq prints it, or nothing without limits. Then a control character, which JSON never holds
 # unescaped, and the fields as quoted shell assignments, each without the newlines at its end, as $(...) gives a value.
 # Only the first JSON value is read, so nothing but these assignments can follow the control character.
