@@ -6,7 +6,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const version = '0.52.0';
+const version = '0.53.0';
 const legacy = ['install.mjs', 'client.mjs', 'skill/SKILL.md'];
 const previousFiles = [...legacy, 'spaces.mjs'];
 const beforeSubscriptions = [...previousFiles, 'rules.mjs', 'distribute.mjs'];

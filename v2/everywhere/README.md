@@ -1,4 +1,4 @@
-# Ledger Everywhere 0.52.0
+# Ledger Everywhere 0.53.0
 
 Run `ledger-v2 subscriptions` to see which Claude and Codex accounts are
 signed in on this machine, how much is used and when each login ends. It works
@@ -91,6 +91,8 @@ Only an authorised write saves the plan.
 All-spaces planners can run `reviews [PARENT_ID]` for pending requests, including folded tasks. New Review reports require a reviewer, check and evidence as shown in the skill.
 
 From 0.47.0 a report can carry `needs`, one line that says what the operator must do. `inbox` lists these requests, tasks that are ready to start and stuck tasks in all spaces. Both need a host with the same support. Reports without `needs` work with every host.
+
+From 0.53.0 `show`, `tree`, `find`, `selected`, `selected-changes` and `prepare` download only the tasks they need, not the whole space. The output is the same. An older host does not know this and answers 404. The client then reads the whole space, as before. `recap` and `doctor --online` always read the whole space.
 
 When planning Ledger work, cite the relevant sections in `description.links`.
 See `schema apply set-description` for a canonical GitHub URL example.
@@ -445,8 +447,8 @@ Use Node 22+ on a trusted operator account with Tailscale access to the
 canvas. From this directory, package the release with
 
 ```sh
-COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.52.0.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs subscriptions.mjs machine.mjs agent-rules.mjs guides.mjs dispatcher.mjs record-adapter.mjs cli-adapter.mjs t3-adapter.mjs skill/SKILL.md README.md PILOT.md
-shasum -a 256 ledger-everywhere-0.52.0.tgz
+COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.53.0.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs subscriptions.mjs machine.mjs agent-rules.mjs guides.mjs dispatcher.mjs record-adapter.mjs cli-adapter.mjs t3-adapter.mjs skill/SKILL.md README.md PILOT.md
+shasum -a 256 ledger-everywhere-0.53.0.tgz
 ```
 
 Transfer the archive privately. Compare its SHA-256 with the approved
