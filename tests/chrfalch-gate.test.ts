@@ -87,7 +87,7 @@ const pushUrl = repository('work/expo/push-url', 'feature-w', { config: { 'remot
 const insteadOf = repository('work/expo/instead-of', 'feature-i', { config: { [`url.${path.join(home, 'remotes/expo.git')}.pushInsteadOf`]: path.join(home, 'remotes') } });
 const fetchInsteadOf = repository('work/expo/fetch-instead-of', 'feature-f', { config: { [`url.${path.join(home, 'remotes/expo.git')}.insteadOf`]: path.join(home, 'remotes/fetch-instead-of.git') } });
 
-type Decision = 'none' | 'ask' | 'deny';
+type Decision = 'none' | 'allow' | 'ask' | 'deny';
 
 function run(cwd: string, command: string): { decision: Decision; reason: string } {
   const input = JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd });
@@ -573,3 +573,167 @@ for (const flags of [[], ['--everywhere']]) {
     for (const input of ['', 'not json', '{"tool_input": "gh pr', '[]']) assert.equal(gate(input), 'ask', input);
   });
 }
+
+// --- approvals the gate remembers for one chat ---
+
+const forked = repository('work/expo/forked', 'feature-k', { config: { 'remote.origin.url': 'https://github.com/expo/expo.git' } });
+git(forked, 'branch', 'feature-l');
+writeFileSync(path.join(forked, 'body.md'), 'body');
+symlinkSync(path.join(home, '.ssh/id'), path.join(forked, 'secret-link.md'));
+const twoRemotes = repository('work/expo/two-remotes', 'feature-n', { config: { 'remote.origin.url': 'https://github.com/expo/expo.git' } });
+git(twoRemotes, 'remote', 'add', 'fork', 'https://github.com/someone/expo.git');
+
+let calls = 0;
+type Input = string | [tool: string, input: object];
+
+/** One chat with the gate before and after each tool. A call that asks runs only if the operator says yes. */
+function chat(cwd: string, flags: string[] = [], session = `session-${++calls}`) {
+  const hook = (event: string, input: Input, call: string): Decision => {
+    const [tool_name, tool_input] = typeof input === 'string' ? ['Bash', { command: input }] : [`mcp__t3-code__${input[0]}`, input[1]];
+    const { CLAUDE_PROJECT_DIR: _, ...rest } = env;
+    const result = spawnSync(BASH, [GATE, ...flags], {
+      cwd: home,
+      env: rest,
+      input: JSON.stringify({ hook_event_name: event, session_id: session, tool_use_id: call, tool_name, tool_input, cwd }),
+      encoding: 'utf8',
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr, '');
+    return result.stdout === '' ? 'none' : JSON.parse(result.stdout).hookSpecificOutput.permissionDecision;
+  };
+  return (input: Input, answer: 'yes' | 'no' = 'yes'): Decision => {
+    const call = `toolu_${++calls}`;
+    const decision = hook('PreToolUse', input, call);
+    if (decision === 'none' || decision === 'allow' || (decision === 'ask' && answer === 'yes')) assert.equal(hook('PostToolUse', input, call), 'none');
+    return decision;
+  };
+}
+
+const update = (input: object): Input => ['pull_request_update', input];
+
+const covered: [what: string, first: Input, later: Input[]][] = [
+  ['a force push covers more of the same branch', 'git push --force-with-lease', [
+    'git push --force-with-lease',
+    'git push -f origin feature-k',
+    'git push origin +feature-k 2>&1',
+    'git push origin feature-k --force',
+    'git push --force-with-lease=feature-k:abc123 origin HEAD:refs/heads/feature-k',
+    `git -C ${forked} push --force --force-if-includes`,
+  ]],
+  ['an edit covers more edits of the PR', 'gh pr edit 5 --title "New title"', [
+    'gh pr edit 5 --body-file body.md',
+    'gh pr edit https://github.com/expo/expo/pull/5 --add-label bug',
+    'gh pr edit 5 -R Expo/expo --base main',
+    'gh pr edit --title=x 5 2>&1',
+    `gh pr edit 5 --body ${heredoc('text')}`,
+    update({ number: 5, repository: 'expo/expo', body: 'x', addLabels: ['bug'] }),
+  ]],
+  ['marking ready covers the same PR', 'gh pr ready 5', ['gh pr ready 5 --repo expo/expo', update({ number: 5, repository: 'expo/expo', ready: true })]],
+  ['an edit with the T3 tool covers more of them', update({ number: 5, title: 'x' }), [update({ number: 5, body: 'y' })]],
+];
+for (const flags of [[], ['--everywhere']])
+  for (const [what, first, later] of covered)
+    test(`${flags[0] ?? 'no flag'}: ${what}`, () => {
+      for (const next of later) {
+        const say = chat(forked, flags);
+        assert.equal(say(first), 'ask');
+        assert.equal(say(next), 'allow', JSON.stringify(next));
+      }
+    });
+
+const separate: [first: string, later: Input[]][] = [
+  ['git push -f', [
+    'git push -f origin feature-l',
+    'git push -f origin feature-k:main',
+    'git push -f origin main',
+    'git push -f origin feature-k feature-l',
+    'git push --force --all',
+    'git push --force --tags',
+    'git push --mirror',
+    'git push -d origin feature-k',
+    'git push -f https://github.com/a/b feature-k',
+    'git push --no-verify -f',
+    'gh pr edit 5 --title x',
+  ]],
+  ['gh pr edit 5 --title x', [
+    'gh pr edit 6 --title x',
+    'gh pr edit 5 -R expo/orbit --title x',
+    'gh pr edit https://github.com/expo/orbit/pull/5 --title x',
+    'gh pr edit --title x',
+    'gh pr edit 5',
+    'gh pr edit 5 6 --title x',
+    'gh pr edit 5 --title x -R expo/expo -R expo/orbit',
+    'gh pr edit 5 --add-reviewer someone',
+    'gh pr edit 5 --add-assignee someone',
+    'gh pr edit 5 --body-file /etc/hosts',
+    'gh pr edit 5 --body-file ../x',
+    'gh pr edit 5 --body-file secret-link.md',
+    'gh pr edit 5 --title "$(cat ~/.ssh/id)"',
+    'gh pr edit 5 --title "$X"',
+    'gh pr edit 5 --title x; gh pr comment 5 --body y',
+    'gh pr edit 5 --title x\ngh pr close 5',
+    'gh pr ready 5',
+    'gh pr comment 5 --body x',
+    'gh pr review 5 --approve',
+    'gh pr close 5',
+    'gh api -X PATCH repos/expo/expo/pulls/5 -f title=x',
+    update({ number: 5, title: 'x' }),
+    update({ number: 5, repository: 'expo/expo', title: 'x', state: 'closed' }),
+    update({ number: 5, repository: 'expo/expo', requestReviewers: ['a'] }),
+    update({ number: 5, repository: 'expo/expo', ready: true }),
+    update({ repository: 'expo/expo', title: 'x' }),
+  ]],
+  ['gh pr ready 5', [
+    'gh pr ready 6',
+    'gh pr ready 5 --undo',
+    'gh pr ready',
+    'gh pr edit 5 --title x',
+    update({ number: 5, repository: 'expo/expo', ready: false }),
+  ]],
+];
+for (const [first, later] of separate)
+  test(`approving ${first} leaves other actions asking`, () => {
+    const say = chat(forked);
+    assert.equal(say(first), 'ask');
+    assert.equal(say(first), 'allow');
+    for (const next of later) assert.equal(say(next, 'no'), 'ask', JSON.stringify(next));
+  });
+
+test('new text, closing and main ask however often they are approved', () => {
+  const say = chat(forked);
+  for (const command of ['gh pr comment 5 --body x', 'gh pr review 5 --comment --body x', 'gh pr close 5', 'gh pr edit 5 --add-reviewer a', 'git push origin main'])
+    for (let i = 0; i < 2; i++) assert.equal(say(command), 'ask', command);
+  for (let i = 0; i < 2; i++) assert.equal(say(['pull_request_respond', { number: 5, body: 'x' }]), 'ask');
+});
+
+test('a merge stays denied after other approvals', () => {
+  const say = chat(forked);
+  say('gh pr edit 5 --title x');
+  say('gh pr ready 5');
+  assert.equal(say('gh pr merge 5'), 'deny');
+});
+
+test('a refused prompt is not remembered, and another chat asks again', () => {
+  const say = chat(forked, [], 'chat-a');
+  assert.equal(say('git push -f', 'no'), 'ask');
+  assert.equal(say('git push -f'), 'ask');
+  assert.equal(say('git push -f'), 'allow');
+  assert.equal(chat(forked, [], 'chat-b')('git push -f'), 'ask');
+});
+
+test('a chat without a usable id asks every time', () => {
+  for (const session of ['', '../chat-a', 'a b']) {
+    const say = chat(forked, [], session);
+    for (let i = 0; i < 2; i++) assert.equal(say('git push -f'), 'ask', session);
+  }
+});
+
+test('a branch or PR number that now points at another repo asks again', () => {
+  const say = chat(twoRemotes);
+  for (const command of ['git push -f origin feature-n', 'gh pr edit 5 --title x']) {
+    assert.equal(say(command), 'ask');
+    assert.equal(say(command), 'allow');
+  }
+  git(twoRemotes, 'config', 'remote.origin.url', 'https://github.com/expo/orbit.git');
+  for (const command of ['git push -f origin feature-n', 'gh pr edit 5 --title x']) assert.equal(say(command), 'ask', command);
+});

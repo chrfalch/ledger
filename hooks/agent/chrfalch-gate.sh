@@ -8,6 +8,10 @@
 #     a draft PR in any form but the plain one;
 #   - every other push, PR, review, comment or API write asks the operator first;
 #   - posting to expo/ or react/ repos as chrfalch-bot from elsewhere is denied.
+# Three of the things that ask are remembered once the operator approves them, until the chat ends:
+# force pushes of one feature branch, edits of one PR and marking one PR ready. Text that is new each
+# time, such as a comment or a review, always asks. A hook cannot see whether the operator chose
+# "once" or "for this session", so both count. The same script runs after the tool to note what ran.
 # With --everywhere, for a Mac where git and gh always act as chrfalch, every folder counts as
 # one of those two and more of gh's writes ask. Without the flag, the blocks marked everywhere do
 # nothing. T3 Code's own PR and issue tools never pass through Bash, so they need a matcher of their
@@ -32,6 +36,18 @@ unreadable() {
 }
 
 input=$(cat) || unreadable
+
+# One folder for each chat: pending-<tool call> holds what a prompt would cover, and approved the
+# ones that ran, which they only do once the operator has said yes.
+approvals="$HOME/.claude/chrfalch-approvals"
+IFS=$'\t' read -r event session call <<<"$(printf '%s' "$input" | jq -r '[.hook_event_name, .session_id, .tool_use_id] | map(strings // "-" | if test("\\A[A-Za-z0-9_-]+\\z") then . else "-" end) | @tsv' 2>/dev/null)"
+if [ "$event" = PostToolUse ]; then
+  pending="$approvals/$session/pending-$call"
+  [ "$session" != - ] && [ "$call" != - ] && [ -f "$pending" ] &&
+    umask 077 && cat "$pending" >>"$approvals/$session/approved" && rm -f "$pending"
+  exit 0
+fi
+
 command=$(printf '%s' "$input" | jq -er '.tool_input | .command // ""') || unreadable
 cwd=$(printf '%s' "$input" | jq -er '.cwd // ""') || unreadable
 printf 'x' | grep -qE 'x' || unreadable
@@ -43,6 +59,21 @@ decide() {
 }
 
 ask="This posts to GitHub as chrfalch (the operator's own account). Approve only if the text and target are right."
+# ask_once <key> <what>: asks, unless the operator already approved the same key in this chat. When
+# the answer cannot be kept, it asks every time. It answers allow rather than nothing, since Claude
+# Code would otherwise ask by itself in a chat without full access.
+ask_once() {
+  local folder="$approvals/$session"
+  if [ "$session" = - ] || [ "$call" = - ]; then decide ask "$ask"; fi
+  case $1 in *$'\n'*) decide ask "$ask" ;; esac
+  grep -qxF -- "$1" "$folder/approved" 2>/dev/null && decide allow "The operator approved this earlier in the chat."
+  if (umask 077 && mkdir -p "$folder" && printf '%s\n' "$1" >"$folder/pending-$call") 2>/dev/null; then
+    find "$approvals" -mindepth 1 -maxdepth 1 -type d -mtime +14 -exec rm -rf {} + 2>/dev/null
+    decide ask "$ask Approving also covers $2 for the rest of this chat."
+  fi
+  decide ask "$ask"
+}
+
 no_merge="Merging as chrfalch is not allowed from this machine. Give the operator the PR link to merge in the browser."
 bot_target="This would post as chrfalch-bot to a repo where the bot has no rights. Run it from ~/work/expo or ~/work/react so it posts as chrfalch, after the operator approves."
 
@@ -59,6 +90,14 @@ under_work() {
     case $real/ in "$root"/*) return 0 ;; esac
   done
   return 1
+}
+
+# ask_pr <edit|ready> <repo> <number>
+ask_pr() {
+  case $1 in
+    edit) ask_once "edit $2#$3" "more edits of the title, text, base, labels or milestone of PR #$3" ;;
+    ready) ask_once "ready $2#$3" "marking PR #$3 ready again" ;;
+  esac
 }
 
 # T3 Code's PR and issue tools, by name. T3 runs gh itself, in the folder of the thread or of its
@@ -88,6 +127,20 @@ case $tool in
         *__pull_request_merge) decide deny "$no_merge" ;;
         *__pull_request_create)
           printf '%s' "$input" | jq -e '.tool_input | .draft == true and (has("labels") | not)' >/dev/null && exit 0
+          ;;
+        *__pull_request_update)
+          # Without a repository, T3 takes the one of this chat's project, which stays the same.
+          IFS=$'\t' read -r kind repo number <<<"$(printf '%s' "$input" | jq -r '.tool_input
+            | (keys - ["number", "repository", "environmentId"]) as $changes
+            | (.repository // "project of this chat, machine \(.environmentId // "this")") as $repo
+            | select((.number | type) == "number")
+            | select(.repository == null or (.repository | test("\\A[A-Za-z0-9._-]+/[A-Za-z0-9._-]+\\z")))
+            | (if $changes == ["ready"] and .ready == true then "ready"
+               elif ($changes | length) > 0 and ($changes - ["title", "body", "addLabels", "removeLabels"]) == [] then "edit"
+               else empty end)
+            as $kind
+            | [$kind, ($repo | ascii_downcase), (.number | tostring)] | @tsv' 2>/dev/null)"
+          [ -n "$kind" ] && ask_pr "$kind" "$repo" "$number"
           ;;
       esac
       decide ask "$ask"
@@ -154,6 +207,10 @@ plain_draft="A draft PR runs without asking only in its plain form, with nothing
 name='[A-Za-z0-9._/][A-Za-z0-9._/-]*'
 push_grammar="\\Agit(?: -C (?<path>[A-Za-z0-9._/~-]+))? push(?: (?:-u|--set-upstream|-q|--quiet|-v|--verbose|--progress|--no-progress))*(?: (?<remote>$name)(?: (?<refspec>$name(?::$name)?))?)?(?: 2>&1)?\\z"
 
+# The same push with force. Flags may also follow the remote or the branch.
+force_flags='(?: (?:-u|--set-upstream|-q|--quiet|-v|--verbose|--progress|--no-progress|-f|--force|--force-if-includes|--force-with-lease(?:='"$name(?::$name)?"')?))*'
+force_grammar="\\Agit(?: -C (?<path>[A-Za-z0-9._/~-]+))? push$force_flags(?: (?<remote>$name)$force_flags(?: \\+?(?<refspec>$name(?::$name)?)$force_flags)?)?(?: 2>&1)?\\z"
+
 # Grammar B, one draft PR: gh pr create, then words that each stand for exactly their text[ 2>&1].
 # A body read from a file comes only from inside the repo, never from elsewhere on the machine.
 relpath='(?![./-])(?:[A-Za-z0-9_-]|/(?![./])|\.(?!\.))+'
@@ -168,7 +225,9 @@ token='[A-Za-z0-9._/:@=,%+~-]+|"[^"$`\\]*"|\x27[^\x27]*\x27|'"$heredoc"'|"\$\(ca
 quoted='"\$\(cat <<[^\n]*\n[\s\S]*?\n *\)"|\x27[^\x27]*\x27|"(?:[^"\\]|\\[\s\S])*"|\\[\s\S]'
 
 # Prints "push" and the push's -C path, remote and refspec, or one of "draft", "chained",
-# "draft-like" (a lone gh pr create --draft outside Grammar B) and "other".
+# "draft-like" (a lone gh pr create --draft outside Grammar B) and "other". A push with force prints
+# "force" and the same three. An edit of one PR prints "edit", its body files, repo and number, and
+# marking one ready prints "ready", an empty line and the same two.
 # gh's flag parser gives a value flag the next word whatever it looks like, so the words are read
 # in pairs the same way. Reviewers, assignees, labels, --recover (its saved state can turn --draft
 # off), an upload, --draft= and any flag not listed here keep a command out of Grammar B.
@@ -195,7 +254,7 @@ classify='
         | (map(select(.[0] | IN("--draft", "-d"))) | length) == 1 and all(.[]; plain));
   # Read from the same pairs as above, so a flag value that looks like -F cannot hide the real
   # file. Each path must still be a relpath: anything else would break the one-line list.
-  def body_files: pr_args[]
+  def body_files: .[]
     | (select(length == 2 and (.[0] | IN("-F", "--body-file"))) | .[1]),
       (select(length == 1) | .[0] | select(test("\\A(?:-F|--body-file)=")) | sub("\\A[^=]*="; "")),
       (select(length == 2) | .[1] | strings | (capture("\\A\"\\$\\(cat (?<p>" + $relpath + ")\\)\"\\z") | .p))
@@ -203,9 +262,35 @@ classify='
   def chained: test("git\\b.*\\bpush|gh +pr +create") and (gsub($quoted; "") | test("[;|\\n]|(?<![<>])&(?!>)"));
   def draft_like: test("\\Agh +pr +create ")
     and ([gsub($quoted; "Q") | splits(" +")][3:] | [args] | any(.[]; . == ["--draft"] or . == ["-d"]));
+  # One gh pr edit or gh pr ready of a PR given by number or link. Reviewers and assignees are told
+  # about it, so they stay out, as does any other flag.
+  def edit_flags: "-t", "--title", "-b", "--body", "-F", "--body-file", "-B", "--base", "-m", "--milestone", "--add-label", "--remove-label";
+  def edit_args: if length == 0 then empty
+    elif .[0] | IN(edit_flags, "-R", "--repo") then [.[0], .[1]], (.[2:] | edit_args)
+    else [.[0]], (.[1:] | edit_args) end;
+  def slug: "[A-Za-z0-9._-]+/[A-Za-z0-9._-]+";
+  def change_pr:
+    sub(" 2>&1\\z"; "")
+    | select(whole("gh pr (?:edit|ready)(?: (?:" + $token + "))+"))
+    | (if startswith("gh pr edit ") then "edit" else "ready" end) as $kind
+    | [.[(if $kind == "edit" then 10 else 11 end):] | match(" (?:" + $token + ")"; "g") | .string[1:] | literal]
+    | [edit_args]
+    | map(select(length == 1 and (.[0] | whole("[0-9]+|https://github\\.com/" + slug + "/pull/[0-9]+")))) as $prs
+    | map(select(.[0] | IN("-R", "--repo"))) as $repos
+    | (. - $prs - $repos) as $changes
+    | select(($prs | length) == 1 and ($repos | length) <= 1 and all($repos[]; .[1] // "" | whole(slug)))
+    | select(if $kind == "ready" then $changes == [] else ($changes | length) > 0 and all($changes[];
+        if length == 2 then .[1] != null
+        else .[0] | test("\\A--[a-z-]+=") and (split("=")[0] | IN(edit_flags) or . == "--remove-milestone") or . == "--remove-milestone" end) end)
+    | $prs[0][0] as $pr
+    | $kind, ([$changes | body_files] | join(" ")),
+      (if $pr | startswith("https") then $pr | split("/")[3:5] | join("/") else $repos[0][1] // "" end),
+      ($pr | split("/") | last);
   $text
   | if test($push) then "push", (capture($push) | .path // "", .remote // "", .refspec // "")
-    elif draft_pr then "draft", ([body_files] | join(" "))
+    elif draft_pr then "draft", ([pr_args | body_files] | join(" "))
+    elif test($force) then "force", (capture($force) | .path // "", .remote // "", .refspec // "")
+    elif [change_pr] != [] then change_pr
     elif chained then "chained"
     elif draft_like then "draft-like"
     else "other" end'
@@ -234,7 +319,8 @@ inside_repo() {
 
 # feature_push <dir> <remote> <refspec>: whether the push sends one feature branch, to the
 # branch of the same name. Git takes the target from config as much as from the command
-# line, so each check closes one way it would send something else.
+# line, so each check closes one way it would send something else. It leaves the branch in
+# pushed_branch and the remote in pushed_remote.
 feature_push() {
   local dir=$1 remote=$2 refspec=$3 settings ref branch pushed
   # Push refspecs, a push URL or a mirror on a remote, a URL rewrite, a push.default
@@ -261,12 +347,27 @@ feature_push() {
     "push.default upstream") [ "$(git -C "$dir" config "branch.$branch.merge" 2>/dev/null)" = "refs/heads/$branch" ] || return 1 ;;
     *) return 1 ;;
   esac
+  pushed_branch=$branch pushed_remote=$remote
   [ -z "$refspec" ] || return 0
   # @{push} names the remote-tracking branch, which a fetch refspec can file under any name,
   # so it confirms the remote but the branch itself comes from HEAD above.
   pushed=$(git -C "$dir" rev-parse --abbrev-ref --symbolic-full-name '@{push}' 2>/dev/null) || return 1
   case $pushed in */"$branch") ;; *) return 1 ;; esac
+  pushed_remote=${pushed%"/$branch"}
   [ -z "$remote" ] || [ "$pushed" = "$remote/$branch" ]
+}
+
+# repo_here <dir>: the GitHub repo that gh, run in <dir>, takes a bare PR number from. With more than
+# one to choose from, it is the folder with its remotes, so that a changed remote asks again.
+repo_here() {
+  local remotes slugs
+  remotes=$(git -C "$1" config --get-regexp '^remote\..*\.(url|gh-resolved)$' 2>/dev/null) || return 1
+  slugs=$(printf '%s\n' "$remotes" | sed -nE 's#^[^ ]+\.url (https://([^/@]*@)?github\.com/|git@github\.com:|ssh://git@github\.com/)([^/]+/[^/]+)$#\3#p' | sed -E 's#\.git$##' | sort -fu)
+  if [ "$(printf '%s\n' "$remotes" | wc -l)" -eq 1 ] && [ -n "$slugs" ]; then
+    printf '%s' "$slugs"
+  else
+    printf '%s %s' "$(cd -P "$1" && cd -P "$(git rev-parse --git-common-dir)" && pwd -P)" "$(printf '%s' "$remotes" | shasum | cut -d' ' -f1)"
+  fi
 }
 
 as_chrfalch=false
@@ -280,7 +381,7 @@ if $as_chrfalch && printf '%s' "$flat" | grep -qE "$merge"; then
 fi
 
 { read -r kind; read -r path; read -r remote; read -r refspec; } <<<"$(jq -rn --arg text "$command" --arg push "$push_grammar" \
-  --arg token "$token" --arg relpath "$relpath" --arg quoted "$quoted" "$classify")"
+  --arg force "$force_grammar" --arg token "$token" --arg relpath "$relpath" --arg quoted "$quoted" "$classify")"
 
 if [ "$kind" = push ]; then
   dir=$(push_dir "$path") || decide ask "$ask"
@@ -290,8 +391,24 @@ if [ "$kind" = push ]; then
   decide ask "$ask"
 fi
 
+if [ "$kind" = force ]; then
+  dir=$(push_dir "$path") || decide ask "$ask"
+  under_work "$dir" && as_chrfalch=true
+  if $as_chrfalch && feature_push "$dir" "$remote" "$refspec"; then
+    ask_once "force push $pushed_branch to $(git -C "$dir" config --get-all "remote.$pushed_remote.url" | tr '\n' ' ')" "more force pushes of the branch $pushed_branch"
+  fi
+fi
+
 if $as_chrfalch; then
   case $kind in
+    edit | ready)
+      for file in $path; do
+        case $file in *[!A-Za-z0-9_./-]* | /* | .* | -* | */.*) decide ask "$ask" ;; esac
+        inside_repo "$cwd" "$file" || decide ask "$ask"
+      done
+      [ -n "$remote" ] || remote=$(repo_here "$cwd") || decide ask "$ask"
+      ask_pr "$kind" "$(printf '%s' "$remote" | tr '[:upper:]' '[:lower:]')" "$refspec"
+      ;;
     draft)
       for file in $path; do
         case $file in *[!A-Za-z0-9_./-]* | /* | .* | -* | */.*) decide deny "$plain_draft" ;; esac
