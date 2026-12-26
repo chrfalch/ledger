@@ -18,10 +18,14 @@ import { isMachineKind, MACHINE_KINDS, type MachineKind } from './machine-kind.j
 
 const REPO = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 
+/** The file as text with LF line endings, and the line ending it had: CRLF when its first line ends so. */
+function readLines(filename: string): { text: string; eol: string } {
+  const raw = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(readFileSync(filename));
+  return { text: raw.replace(/\r\n?/g, '\n'), eol: /^[^\n]*\r\n/.test(raw) ? '\r\n' : '\n' };
+}
+
 function readText(filename: string): string {
-  return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
-    .decode(readFileSync(filename))
-    .replace(/\r\n?/g, '\n');
+  return readLines(filename).text;
 }
 
 function backup(source: string, backupDir: string): void {
@@ -230,9 +234,43 @@ export function applyJson(
   return [changed.sort(), kept.sort()];
 }
 
+/**
+ * The indexes of the table header lines, `[t]` or `[[t]]`, which TOML allows after leading whitespace. A line inside a
+ * multi-line array or string is not a header, so this follows brackets and strings from the start of the file.
+ */
+function tomlHeaders(lines: string[]): number[] {
+  const headers: number[] = [];
+  let depth = 0;
+  let open: string | undefined;
+  lines.forEach((line, index) => {
+    if (depth === 0 && open === undefined && /^[ \t]*\[/.test(line)) {
+      headers.push(index);
+      return;
+    }
+    for (let at = 0; at < line.length; at++) {
+      const rest = line.slice(at);
+      if (open !== undefined) {
+        if (open.startsWith('"') && line[at] === '\\') at++;
+        else if (rest.startsWith(open)) {
+          at += open.length - 1;
+          open = undefined;
+        }
+      } else if (line[at] === '#') break;
+      else if (rest.startsWith('"""') || rest.startsWith("'''")) {
+        open = rest.slice(0, 3);
+        at += 2;
+      } else if (line[at] === '"' || line[at] === "'") open = line[at];
+      else if (line[at] === '[') depth++;
+      else if (line[at] === ']') depth = Math.max(0, depth - 1);
+    }
+    // A basic or literal string ends with its line.
+    if (open === '"' || open === "'") open = undefined;
+  });
+  return headers;
+}
+
 function setTomlKey(lines: string[], key: string, rawValue: string): boolean {
-  const found = lines.findIndex((line) => line.startsWith('['));
-  const firstTable = found === -1 ? lines.length : found;
+  const firstTable = tomlHeaders(lines)[0] ?? lines.length;
   for (let index = 0; index < firstTable; index++) {
     const stripped = lines[index]!.trimStart();
     if (stripped.startsWith(key) && stripped.slice(key.length).trimStart().startsWith('=')) {
@@ -245,9 +283,7 @@ function setTomlKey(lines: string[], key: string, rawValue: string): boolean {
   // A file with no final newline keeps its last line bare, so end it before adding a line after it.
   if (firstTable > 0 && !lines[firstTable - 1]!.endsWith('\n')) lines[firstTable - 1] += '\n';
   lines.splice(firstTable, 0, `${key} = ${rawValue}\n`);
-  if (firstTable + 1 < lines.length && lines[firstTable + 1]!.startsWith('[')) {
-    lines.splice(firstTable + 1, 0, '\n');
-  }
+  if (firstTable + 1 < lines.length) lines.splice(firstTable + 1, 0, '\n');
   return true;
 }
 
@@ -279,17 +315,19 @@ export function applyToml(
     return prototype !== Object.prototype && prototype !== null;
   });
   if (!existsSync(target)) return [null, null];
-  const lines = readText(target).match(/[^\n]*\n|[^\n]+$/g) ?? [];
+  // Changed lines take the file's own line ending, so a CRLF file stays CRLF.
+  const { text, eol } = readLines(target);
+  const lines = text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
   const changed = flat
     .filter(([key, value]) => setTomlKey(lines, key, formatTomlValue(value)))
     .map(([key]) => key);
-  const tables = lines.filter((line) => line.startsWith('[')).length;
+  const tables = tomlHeaders(lines).length;
   if (changed.length === 0) return [[], tables];
   const updated = lines.join('');
   parseToml(updated, { integersAsBigInt: true });
   if (!dry) {
     backup(target, backupDir);
-    writeFileSync(target, updated);
+    writeFileSync(target, eol === '\n' ? updated : updated.replaceAll('\n', eol));
   }
   return [changed, tables];
 }

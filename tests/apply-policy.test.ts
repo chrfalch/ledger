@@ -335,7 +335,7 @@ test('policy allow rules are exactly the everyday ledger commands', () => {
   ]);
 });
 
-test('TOML editing is line based, normalizes newlines, and preserves local tables', (t) => {
+test('TOML editing is line based, keeps the file\'s CRLF line endings, and preserves local tables', (t) => {
   const directory = temporaryDirectory(t);
   const target = path.join(directory, 'config.toml');
   const backupDirectory = path.join(directory, 'backup');
@@ -352,7 +352,7 @@ test('TOML editing is line based, normalizes newlines, and preserves local table
   assert.equal(tables, 1);
   assert.equal(
     readFileSync(target, 'utf8'),
-    'approval_policy = "on-request"\n# keep\nsandbox_mode = "workspace-write"\n\n[projects.x]\ntrust_level = "trusted"\n',
+    'approval_policy = "on-request"\r\n# keep\r\nsandbox_mode = "workspace-write"\r\n\r\n[projects.x]\r\ntrust_level = "trusted"\r\n',
   );
   assert.equal(readFileSync(path.join(backupDirectory, path.basename(target)), 'utf8'), original);
 });
@@ -435,6 +435,33 @@ test('applyToml adds a key after a last line that has no final newline', (t) => 
   writeFileSync(target, 'model = "x"');
   assert.deepEqual(applyToml(policy, target, path.join(directory, 'backup')), [['name'], 0]);
   assert.equal(readFileSync(target, 'utf8'), 'model = "x"\nname = "example"\n');
+});
+
+test('applyToml keeps the CRLF line endings of a config it changes, and a second run changes nothing', (t) => {
+  const directory = temporaryDirectory(t);
+  const policy = path.join(directory, 'policy.toml');
+  const target = path.join(directory, 'config.toml');
+  writeFileSync(policy, "name = 'example'\ncount = 42\n");
+  writeFileSync(target, 'name = "old"\r\nmodel = "x"\r\n[t]\r\nkey = 1\r\n');
+  assert.deepEqual(applyToml(policy, target, path.join(directory, 'backup')), [['name', 'count'], 1]);
+  const written = readFileSync(target, 'utf8');
+  assert.equal(written, 'name = "example"\r\nmodel = "x"\r\ncount = 42\r\n\r\n[t]\r\nkey = 1\r\n');
+  assert.deepEqual(applyToml(policy, target, path.join(directory, 'backup')), [[], 1]);
+  assert.equal(readFileSync(target, 'utf8'), written);
+});
+
+test('applyToml adds a key before an indented table header, not inside the table, and a second run changes nothing', (t) => {
+  const directory = temporaryDirectory(t);
+  const policy = path.join(directory, 'policy.toml');
+  const target = path.join(directory, 'config.toml');
+  writeFileSync(policy, "name = 'example'\n");
+  // An indented array element before the first table is not a header.
+  writeFileSync(target, 'grid = [\n  [1, 2],\n  ["a"]\n]\n  [t]\n  key = 1\n');
+  assert.deepEqual(applyToml(policy, target, path.join(directory, 'backup')), [['name'], 1]);
+  const written = readFileSync(target, 'utf8');
+  assert.equal(written, 'grid = [\n  [1, 2],\n  ["a"]\n]\nname = "example"\n\n  [t]\n  key = 1\n');
+  assert.deepEqual(applyToml(policy, target, path.join(directory, 'backup')), [[], 1]);
+  assert.equal(readFileSync(target, 'utf8'), written);
 });
 
 test('the policy enables the ledger mod and sets no permission mode', () => {
