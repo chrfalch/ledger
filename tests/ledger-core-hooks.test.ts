@@ -3105,6 +3105,19 @@ test('a removal by the retire commands is allowed', async (t) => {
   assertAllowed(await gate(main, 'Bash', { command: `ledger task retire task --force; rm -rf ${task}` }, h));
 });
 
+test('a removal is checked when "ledger task retire" is only text in the command, not a run of it', async (t) => {
+  const { h, main, task } = removal(t);
+  const commands = [
+    `echo ledger task retire && git worktree remove ${task}`,
+    `echo "ledger task retire task"; rm -rf ${task}`,
+    `grep 'ledger task retire' notes.md; rm -rf ${task}`,
+    `git commit -m "ledger task retire" && git worktree remove ${task}`,
+    `ledger task retired && rm -rf ${task}`,
+  ];
+  for (const command of commands) assert.equal(assertDenied(await gate(main, 'Bash', { command }, h)), removalReason(main, task), command);
+  assertAllowed(await gate(main, 'Bash', { command: `cd ${main}\nledger task retire task && rm -rf ${task}` }, h));
+});
+
 test('a removal named only in quotes, a here-document body or a comment is data, not a removal', async (t) => {
   const { h, main, task } = removal(t);
 
