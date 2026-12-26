@@ -91,6 +91,42 @@ test('the item count of each space is the number of entries in its view', t => {
   assert.equal(check().get('alpha-space'), view.entries.length - 1);
 });
 
+test('a space created with its first item between the two reads is counted with it', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'ledger-counts-'));
+  const file = join(dir, 'planning.sqlite');
+  const store = PlanningStore.create(file);
+  const writer = PlanningStore.open(file);
+  t.after(async () => { store.close(); writer.close(); await rm(dir, { recursive: true, force: true }); });
+  // Another process creates a space and places its first item in one write.
+  const listed = store.listSpaces.bind(store);
+  store.listSpaces = () => {
+    writer.writeBatch(() => {
+      writer.apply({ action: 'create-space', operation: 'space', spaceId: 'fresh', title: 'Fresh' });
+      writer.createAndPlace({ action: 'create', operation: 'first', id: 'first', kind: 'task', title: 'First' }, 'fresh', 'place');
+    });
+    store.listSpaces = listed;
+    return listed();
+  };
+  const spaces = listSpaces(store);
+  assert.notEqual(spaces.find(space => space.id === 'fresh')?.itemCount, 0);
+  assert.deepEqual(listSpaces(store).map(({ id, itemCount }) => [id, itemCount]), [['fresh', 1]]);
+});
+
+test('a placement whose item is gone counts as its view shows it', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'ledger-orphan-'));
+  const file = join(dir, 'planning.sqlite');
+  const store = PlanningStore.create(file);
+  t.after(async () => { store.close(); await rm(dir, { recursive: true, force: true }); });
+  store.apply({ action: 'create-space', operation: 'space', spaceId: 's', title: 'Space' });
+  // A writer outside Ledger, with foreign keys off.
+  const db = new DatabaseSync(file);
+  db.exec('PRAGMA foreign_keys=OFF');
+  db.prepare("INSERT INTO placements (spaceId, itemId, revision, folded, bookmarked, removed) VALUES ('s', 'ghost', 1, 0, 0, 0)").run();
+  db.close();
+  assert.equal(store.view('s')!.entries.length, 0);
+  assert.equal(listSpaces(store).find(space => space.id === 's')!.itemCount, 0);
+});
+
 test('list spaces and resolve spaces or items by ID, case-insensitive ID, exact title or unique substring', t => {
   const store = PlanningStore.memory();
   t.after(() => store.close());
