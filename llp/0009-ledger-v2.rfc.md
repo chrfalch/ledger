@@ -568,6 +568,27 @@ Test integrated and separate browsers before relying on either.
 It leaves the question pending until the answer protocol below succeeds.
 Keep direct editing and structured decisions usable with T3 closed.
 
+### When the host repeats an answer
+
+Every open tab polls the same addresses, and each answer reads the whole store.
+`v2/server/reuse.ts` keeps the last answer of each polled address and sends the
+same bytes again while nothing it was made from has changed.
+
+- The host compares a mark before every answer. It covers every commit in the
+  planning, PR and message databases, by this host or another process, and the
+  other files that the address reads. Equal marks mean equal inputs. A busy or
+  unreadable source, or a mark that changed during the work, is never kept.
+- The clock is not in the mark. No answer is repeated for more than 30 seconds,
+  so a change that only time makes, such as PR evidence that gets too old, shows
+  at most that much later. A recorded change is never late.
+- A tab says every 2 seconds that it is open. That write goes to a table that no
+  polled answer reads, so it does not count. Any other write counts, even one
+  that shows nothing new.
+- Every request still passes the host, origin and login checks first. Signed
+  requests, writes and the checks before a write never use a kept answer. After
+  a refused write (409) the host forgets all of them.
+- `LEDGER_V2_REUSE=off` turns this off.
+
 ### One history for changes and conversations
 
 Show implementation, questions, decisions, tests and PRs together. For
