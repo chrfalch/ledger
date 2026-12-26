@@ -50,11 +50,14 @@ into the live files and prints everything it left alone.
 
 ```sh
 npm test
+npm run test:full
 npm run typecheck
 node --check bin/deploy
 ```
 
-The tests write only to a temporary directory.
+`npm test` is the quick suite to run while you work. `npm run test:full` also
+runs the slow files that use real git, such as mailbox pickup, and takes about
+ten minutes. The tests write only to a temporary directory.
 
 A change to what deploy writes needs a test that proves the change, and proves
 that an existing config survives it. The merge is the dangerous part: a teammate
