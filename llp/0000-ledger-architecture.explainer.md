@@ -2428,7 +2428,11 @@ runs through `hooks/logged.sh`, except the status line:
 - `denied-read-retry.sh` runs when a permission is denied. It lets the agent
   retry a denied `Read`, `Grep`, `Glob` or `NotebookRead`. It also lets it
   retry a Bash command whose every part is a read-only command from a fixed
-  list, with no redirect and no command substitution. Any other denial stands.
+  list. The check fails closed: no redirect out, no `&` other than `&&`, no
+  `$` expansion or substitution even inside double quotes, no escape, subshell
+  or group, and none of the options or scripts that let `sort`, `uniq`, `rg`,
+  `file`, `find`, `sed` or `git` write or run a program. Any other denial
+  stands.
 - `derived-data-gate.sh` runs before each Bash call and denies an Xcode build
   folder other than the one LLP 0001 D44 names. While `ledger root` is on, it
   allows that call instead and logs it to `~/.claude/ledger-root.log`, as the
