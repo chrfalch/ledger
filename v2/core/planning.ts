@@ -1362,6 +1362,20 @@ export class PlanningStore {
       .map(row => ({ ...row, ...this.#spaceMetadata(row.id as string) }) as Space), 'read');
   }
 
+  /**
+   * The spaces with how many items each holds, as many as `view` has entries,
+   * without building the views. One read, so a space and its first placement
+   * written together are never seen apart.
+   */
+  listSpacesWithCounts(): (Space & { itemCount: number })[] {
+    return this.#transaction(() => {
+      const counts = new Map(this.#db.prepare(`SELECT p.spaceId, COUNT(*) AS items FROM placements p
+        JOIN items i ON i.id=p.itemId WHERE p.removed=0 GROUP BY p.spaceId`).all()
+        .map(row => [row.spaceId as string, row.items as number]));
+      return this.listSpaces().map(space => ({ ...space, itemCount: counts.get(space.id) ?? 0 }));
+    }, 'read');
+  }
+
   trackingContext(spaceId: string, itemId: string) {
     return this.#transaction(() => {
       const placement = this.getPlacement(spaceId, itemId);
