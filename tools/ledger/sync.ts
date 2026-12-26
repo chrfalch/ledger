@@ -1009,20 +1009,50 @@ type BacklogLedger = { file: string; repo: string; slug: string; notes: readonly
  */
 function movedOnRemote(clone: string, onto: string, { file, repo, slug, notes }: BacklogLedger, deadline?: number): boolean {
   const git = (args: string[]): string => must(cloneGit(clone, args, { env: LITERAL_PATHS, deadline }));
-  const held = nulSeparated(git(['ls-tree', '-r', '-z', '--name-only', onto, '--', file, `active/${repo}`, `archive/${repo}`]));
-  if (held.includes(file)) return false;
-  if (held.includes(`active/${repo}/${slug}.json`)) return true;
+  // "<mode> <type> <object>\t<path>" each.
+  const held = new Map(nulSeparated(git(['ls-tree', '-r', '-z', onto, '--', file, `active/${repo}`, `archive/${repo}`])).map((entry) => [entry.slice(entry.indexOf('\t') + 1), entry.slice(0, entry.indexOf('\t')).split(' ')[2]]));
+  if (held.has(file)) return false;
+  if (held.has(`active/${repo}/${slug}.json`)) return true;
   const revived = notes.flatMap((note) => revivedCopy(note) ?? []);
   const isLater = (name: string): boolean => revived.every((copy) => newestCopyFirst({ name }, { name: copy }) < 0);
   // No name tells a copy's slug: an old copy is named after its branch, and <date>-kid-2 is a copy of kid or of kid-2.
   // Newest first, as the copy that moved the task on is most likely a recent one.
-  return held
-    .flatMap((copy) => {
+  const copies = [...held]
+    .flatMap(([copy, object]) => {
       const name = /^archive\/[^/]+\/([^/]+)\.(?:json|md)$/.exec(copy)?.[1];
-      return name !== undefined && isLater(name) ? [{ copy, name }] : [];
+      return name !== undefined && isLater(name) ? [{ copy, name, object }] : [];
     })
-    .sort(newestCopyFirst)
-    .some(({ copy }) => recordIn(git(['show', `${onto}:${copy}`]), copy)?.slug === slug);
+    .sort(newestCopyFirst);
+  // A task discarded there is in no copy, so all are read, on every pull until a person resolves the conflict.
+  for (let at = 0; at < copies.length; at += COPIES_A_READ) {
+    const some = copies.slice(at, at + COPIES_A_READ);
+    const texts = blobTexts(clone, some.map(({ object }) => object), deadline);
+    if (some.some(({ copy }, index) => recordIn(texts[index], copy)?.slug === slug)) return true;
+  }
+  return false;
+}
+
+/** How many archive copies movedOnRemote reads with one git call. */
+const COPIES_A_READ = 500;
+
+/** The text of each of the blobs `objects`, in their order, read by one `git cat-file --batch`. A blob git cannot read throws. */
+function blobTexts(clone: string, objects: string[], deadline?: number): string[] {
+  const out = must(cloneGit(clone, ['cat-file', '--batch'], { input: objects.map((object) => `${object}\n`).join(''), deadline }));
+  // The batch gives each size in bytes. cloneGit decodes its output as UTF-8, so a blob that is no UTF-8 would shift
+  // every size after it: then each blob is read by a call of its own.
+  if (out.includes('\uFFFD')) return objects.map((object) => must(cloneGit(clone, ['cat-file', 'blob', object], { deadline })));
+  const bytes = Buffer.from(out, 'utf8');
+  let at = 0;
+  return objects.map((object) => {
+    // "<object> blob <size>\n<content>\n", or "<object> missing\n".
+    const end = bytes.indexOf(0x0a, at);
+    const header = end < 0 ? '' : bytes.toString('utf8', at, end);
+    const size = header.startsWith(`${object} blob `) ? Number(header.slice(`${object} blob `.length)) : NaN;
+    const text = bytes.subarray(end + 1, end + 1 + size);
+    if (!Number.isInteger(size) || text.length !== size) throw new SyncProblem('git', `git failed in the clone: it could not read the blob ${object}: ${header || 'no answer'}`);
+    at = end + 1 + size + 1;
+    return text.toString('utf8');
+  });
 }
 
 /** Of the diff a hand merge shows the operator, the lines after the first hunk header, at most this many. */
