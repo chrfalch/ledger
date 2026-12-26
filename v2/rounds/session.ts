@@ -222,8 +222,10 @@ export async function session(sources: Sources, preview: Preview, operator: stri
       if (snapshot.repoId && !j.repoId) {
         const known = store.roundCheckpoint(key(snapshot.repoId));
         if (known) {
-          // The repository was renamed. Go on with its history under the new name.
-          save({ ...upgrade(repo, JSON.parse(known)), repo });
+          // The repository was renamed. Go on with its history, and any scan it
+          // left unfinished, under the new name.
+          const renamed = upgrade(repo, JSON.parse(known));
+          save({ ...renamed, repo, ...(renamed.scan && { scan: { ...renamed.scan, repo } }) });
           return { phase: 'renamed', authority: 'none',
             next: `The repository has a new name and its rounds continue under it. Start again: ledger-v2 --space ${space} on-call-round ${repo}` };
         }

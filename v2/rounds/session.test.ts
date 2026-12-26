@@ -47,8 +47,10 @@ function setup(t: TestContext, reviewer = true) {
   const pulls = new Map<number, PullFacts>();
   const reads: string[] = [];
   let gaps: string[] = [], failing = false;
-  const discover = async (_repo: string, since: number, until: number, options?: ReadOptions) => {
+  const discover = async (name: string, since: number, until: number, options?: ReadOptions) => {
     const now = Date.now();
+    // Real discovery refuses a scan it did not start for this name.
+    if (options?.scan && options.scan.repo !== name) throw Error('Invalid value');
     if (options?.pulls) {
       const { numbers, older } = options.pulls;
       reads.push('pulls ' + numbers.join(',') + (older ? 'older ' + (older.after ?? 'start') : ''));
@@ -61,7 +63,7 @@ function setup(t: TestContext, reviewer = true) {
         ...(older && { older: { numbers: page.map(p => p.number), next: from + page.length < open.length ? String(page.at(-1)!.number) : null } }) };
     }
     reads.push('since ' + since);
-    const scan = gaps.length ? { repo, repoId, since, until, gaps, stopped: false, rows: items,
+    const scan = gaps.length ? { repo: name, repoId, since, until, gaps, stopped: false, rows: items,
       positions: { prs: { oldest: 0, phase: 'scan' as const, cursors: [], restarted: false }, issues: { oldest: 0, phase: 'done' as const, cursors: [], restarted: false } } } : undefined;
     const old = (i: DiscoveryItem) => i.event.startsWith('updated-');
     return { repoId, requests: 1, gaps, scan, prs: items.filter(i => i.kind === 'pr' && !old(i)), issues: items.filter(i => i.kind === 'issue'), updated: items.filter(old) };
@@ -216,6 +218,29 @@ test('an incomplete scan goes on where it stopped and nothing before it is lost'
   assert.equal(close.waitingForAnswer, 1);
   assert.equal(f.journal().scan, undefined);
   assert.equal(f.journal().through, at);
+});
+
+test('an incomplete scan goes on after the repository is renamed', async t => {
+  const f = setup(t);
+  f.pull(1);
+  f.setGaps(['prs:budget']);
+  assert.equal((await f.run('continue', (await f.run()).token)).phase, 'incomplete');
+  assert.equal(f.journal().scan.repo, repo);
+  const { store } = f.sources;
+  const { title, revision } = store.listSpaces().find(s => s.id === space)!;
+  const renamed = 'team/orchard';
+  store.apply({ action: 'rename-space', operation: 'move', spaceId: space, title, revision, repositories: [renamed] });
+  const open = (token?: string) => f.send({ repo: renamed, action: token ? 'continue' : 'open', ...(token && { token }) });
+  assert.equal((await open((await open()).token)).phase, 'renamed');
+  // The scan that was saved under the old name goes on under the new one.
+  assert.equal(f.journal().scan.repo, renamed);
+  f.later(60_000);
+  assert.equal((await open((await open()).token)).phase, 'incomplete');
+  f.setGaps([]);
+  f.later(60_000);
+  const close = await open((await open()).token);
+  assert.equal(close.waitingForAnswer, 1);
+  assert.equal(f.journal().scan, undefined);
 });
 
 test('a revoked grant after the GitHub read changes nothing', async t => {
