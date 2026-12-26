@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, readFileSync, mkdtempSync, realpathSync, rmSync, writeFileSync, mkdirSync, symlinkSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, mkdtempSync, realpathSync, rmSync, writeFileSync, mkdirSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { test, type TestContext } from 'node:test'
@@ -56,6 +56,20 @@ for (const kind of ['quick', 'task']) {
     assert.equal(git(repo, 'status', '--porcelain'), '')
   })
 }
+
+test('a receipt left half written by an earlier build does not block the next build', t => {
+  const { repo, cli } = setup(t)
+  cli('task', 'open')
+  const first = cli('task', 'build', '.', 'gradle')
+  const state = join(repo, '.claude/worktrees/.state')
+  const record = readdirSync(state).find(f => f.endsWith('.' + first.name))!
+  // A build that stopped between writing its receipt and moving it into place.
+  writeFileSync(join(state, record + '.tmp'), '{"half')
+  const next = cli('task', 'build', '.', 'gradle')
+  assert.equal(next.output, first.output)
+  assert.notEqual(next.generation, first.generation)
+  assert.deepEqual(cli('task', 'status').builds.map((b: { name: string }) => b.name), [first.name])
+})
 
 test('refuse linked .claude and preserve existing v1 checkouts', t => {
   const { repo, dir, cli } = setup(t)
