@@ -464,6 +464,20 @@ test('applyToml adds a key before an indented table header, not inside the table
   assert.equal(readFileSync(target, 'utf8'), written);
 });
 
+test('applyToml finds a table after a multi-line string that ends in extra quotes', (t) => {
+  const directory = temporaryDirectory(t);
+  const policy = path.join(directory, 'policy.toml');
+  const target = path.join(directory, 'config.toml');
+  writeFileSync(policy, "name = 'example'\n");
+  // TOML lets a multi-line string end with up to two quotes of its own: '''a'''' is the string a'.
+  writeFileSync(target, "s = ['''a'''', 'b']\n[t]\nk = 1\n");
+  assert.deepEqual(applyToml(policy, target, path.join(directory, 'backup')), [['name'], 1]);
+  const written = readFileSync(target, 'utf8');
+  assert.equal(written, "s = ['''a'''', 'b']\nname = \"example\"\n\n[t]\nk = 1\n");
+  assert.deepEqual(applyToml(policy, target, path.join(directory, 'backup')), [[], 1]);
+  assert.equal(readFileSync(target, 'utf8'), written);
+});
+
 test('the policy enables the ledger mod and sets no permission mode', () => {
   const policy = readSettings(POLICY);
   assert.deepEqual(policy.enabledPlugins, { 'ledger@ledger': true });

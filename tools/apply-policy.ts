@@ -253,6 +253,8 @@ function tomlHeaders(lines: string[]): number[] {
         if (open.startsWith('"') && line[at] === '\\') at++;
         else if (rest.startsWith(open)) {
           at += open.length - 1;
+          // A multi-line string may end with one or two quotes of its own before its closing three.
+          for (let extra = 0; open.length === 3 && extra < 2 && line[at + 1] === open[0]; extra++) at++;
           open = undefined;
         }
       } else if (line[at] === '#') break;
