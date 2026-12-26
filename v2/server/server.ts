@@ -34,6 +34,7 @@ import { readUsage } from '../meter/usage-report.js';
 import { lstatSync } from 'node:fs';
 import { executionSnapshot, workerActivity } from './worker-activity.js';
 import { readFleet } from './fleet.js';
+import { partRoute, viewPart } from './part.js';
 import { acceptReport, machinesView, ReportError } from './machines.js';
 import { applyFixtureCommand, type FixtureCommand } from './commands.js';
 import { createTree } from '../client/tree.js';
@@ -394,6 +395,12 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
           throw new RequestError(409, 'Space view changed');
         }
         return json(response, 200, page);
+      }
+      const part = partRoute(path);
+      if (part) {
+        const view = canvasView(part.space);
+        if (!view) throw new RequestError(404, 'Unknown space');
+        return json(response, 200, viewPart(view, part));
       }
       if (prLinks) {
         try { return json(response, 200, inspectPrLinks(store, prLinks[1], prLinks[2], inboxFile)); }
