@@ -464,6 +464,11 @@ poll carries a short report of what it offers. Result requests carry none:
   and allowed modes;
 - whether an adapter call is in flight.
 
+The report repeats each adapter for every repository, so it grows with the
+repositories: about 3 KiB each on both adapters. The host reads up to 512 KiB
+for a dispatcher request, not the 16 KiB of other writes, so an offer of the
+64 repositories it may name still fits.
+
 It never sends a path. Adapter errors and lookup findings are cleaned of
 paths before they are sent, and a receipt that contains a path is sent as
 `unknown` rather than `delivered`. A result the host has not answered is
