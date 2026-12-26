@@ -1,7 +1,8 @@
 // The oracle of these tests is preToolUse itself: tools/ledger/hook-precheck.sh may end a call before Node only when
 // preToolUse has no answer to it.
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -303,7 +304,7 @@ test('a store reached through a link, or a HOME that is none, leaves git and fil
   assert.deepEqual(endedEarly(w, w.repo, inputs), [false, false]);
 });
 
-test('input that comes in parts on a nonblocking stdin is read whole, and never judged by its first part, and a closed stdin is left to Node', { skip: spawnSync('python3', ['-c', '']).status !== 0 && 'no python3 to make a nonblocking stdin' }, (t) => {
+test('input that comes in parts on a nonblocking stdin is read whole, and never judged by its first part', { skip: spawnSync('python3', ['-c', '']).status !== 0 && 'no python3 to make a nonblocking stdin' }, (t) => {
   const w = world(t);
   hook(w, 'pre-tool-use', '');
   // The first part alone is a harmless call: only the whole input shows the second command key.
@@ -319,11 +320,34 @@ for pair in (os.pipe, lambda: tuple(end.detach() for end in socket.socketpair())
         os.write(own, part.encode())
     os.close(own)
     print(run.communicate()[0].decode(), run.returncode)
-print(subprocess.run(sys.argv[1:4], preexec_fn=lambda: os.close(0), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=20).returncode)
 `;
   const ran = spawnSync('python3', ['-c', script, path.join(w.home, '.claude/bin/ledger'), 'hook', 'pre-tool-use', first, rest], { cwd: w.repo, encoding: 'utf8', env: { HOME: w.home, PATH: `${w.home}/stub:${process.env.PATH}` } });
   const whole = `hook pre-tool-use\n${first}${rest} 7\n`;
-  assert.deepEqual({ stdout: ran.stdout, stderr: ran.stderr }, { stdout: `${whole}${whole}7\n`, stderr: '' });
+  assert.deepEqual({ stdout: ran.stdout, stderr: ran.stderr }, { stdout: `${whole}${whole}`, stderr: '' });
+});
+
+// Bash gives the pipe of a $(cat) descriptor 0 when stdin is closed. A cat with both ends of it never sees the end.
+test('a hook whose stdin is closed ends, and the precheck leaves it to Node', async (t) => {
+  const w = world(t);
+  hook(w, 'pre-tool-use', '');
+  const ledger = path.join(w.home, '.claude/bin/ledger');
+  const runs: [command: string[], code: number][] = [
+    [[ledger, 'hook', 'pre-tool-use'], 7],
+    [[ledger, 'hook', 'prompt-submit'], 7],
+    [[path.join(REPO, 'hooks/derived-data-gate.sh')], 0],
+  ];
+  for (const [command, expected] of runs) {
+    // A process group of its own, so that a hook that hangs leaves no process behind: its cat outlives its shell.
+    const child = spawn('/bin/bash', ['-c', 'exec "$@" <&-', 'closed', ...command], { cwd: w.repo, detached: true, stdio: 'ignore', env: { HOME: w.home, PATH: `${w.home}/stub:/usr/bin:/bin` } });
+    let hung = false;
+    const limit = setTimeout(() => {
+      hung = true;
+      process.kill(-child.pid!, 'SIGKILL');
+    }, 20_000);
+    const [code] = await once(child, 'exit');
+    clearTimeout(limit);
+    assert.deepEqual({ command: path.basename(command[0]), hung, code }, { command: path.basename(command[0]), hung: false, code: expected });
+  }
 });
 
 test('each command hooks.ts looks for is one the precheck knows', () => {

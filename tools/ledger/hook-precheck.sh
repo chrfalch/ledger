@@ -235,7 +235,7 @@ harmless_call() {
 # is no end of input: half an input must not be taken for a harmless whole one. Fails with nothing read.
 read_input() {
   local part code tries
-  # With stdin closed, cat would wait for its own output.
+  # With stdin closed, the pipe of $(...) takes its place: cat would hold both ends and wait for its own output forever.
   { : 3<&0; } 2>/dev/null || return 1
   for ((tries = 0; tries < 500; tries++)); do
     part=$(/bin/cat 2>/dev/null)

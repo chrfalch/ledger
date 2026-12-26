@@ -3,6 +3,8 @@
 # Denies any -derivedDataPath that points outside that one folder.
 # Exits 0 and stays silent for every other command.
 
+# With stdin closed, the pipe of $(...) takes its place, and cat would wait for its own output forever.
+{ : 3<&0; } 2>/dev/null || exit 0
 input=$(cat)
 # Most calls end here, before jq starts. In JSON a letter can be written otherwise only by a \u escape.
 case "$input" in
