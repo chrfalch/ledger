@@ -7,13 +7,13 @@ import { deliveryNote, stateLabel } from './delivery';
 import { PullRequest, resourceNodes, reference, type PullNode } from './PullRequests';
 import { ChangeBadge, PullLink, useChanges } from './Changes';
 import { carriers, standsFor, type StateFilter } from './filters';
-import { useAgentSelection } from './AgentSelection';
+import { useAgentSelection, useToggle } from './AgentSelection';
 import { displayStage, usesChildProgress } from '../core/parent-progress';
 import {
   Background, BaseEdge, Handle, MarkerType, Position as Side, ReactFlow,
   useReactFlow, useUpdateNodeInternals, useViewport, type Viewport, type Edge, type EdgeProps, type Node, type NodeProps,
 } from '@xyflow/react';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, memo, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
 import { boardResources, runRows, type DisplayEntry } from './runRows';
 import { RunRows } from './OwnedRuns';
 import { cardStates } from '../core/preferences.js';
@@ -26,6 +26,7 @@ import { LlpLink } from './Llp';
 import { cardLlps, cardRepository, externalId, externalNodes, flowLayout, flowSummary, runLabel } from './flow';
 import { installTouchNavigation } from './touch-navigation';
 import { useAttention } from './attention';
+import { reusing, useKept, useReused } from './reuse';
 import { Icon } from './icons';
 
 type Entry = SpaceView['entries'][number];
@@ -35,7 +36,7 @@ type Actions = {
   visit: (id: string) => void;
   save: (commands: FixtureCommand[]) => Promise<boolean>;
 };
-type CardNode = Node<DisplayEntry & Actions & { toggleRuns?: () => void; active?: ReadonlySet<string>; lane?: boolean; stacked?: boolean; resourceSummary?: { text: string; ids: string[] }; reason?: ReturnType<typeof cardReason>; worker?: WorkerActivity; parallel?: string; titles: Map<string, string>; group?: number; hiddenChildren?: { count: number; tooltip: string }; rollup?: string; autoFolded?: boolean; expand?: () => void; focused?: boolean }, 'card'>;
+type CardNode = Node<DisplayEntry & Actions & { toggleRuns: (id: string) => void; active?: ReadonlySet<string>; lane?: boolean; stacked?: boolean; resourceSummary?: { text: string; ids: string[] }; reason?: ReturnType<typeof cardReason>; worker?: WorkerActivity; parallel?: string; titles: Map<string, string>; group?: number; hiddenChildren?: { count: number; tooltip: string }; rollup?: string; autoFolded?: boolean; expand: (id: string) => void; focused?: boolean }, 'card'>;
 
 export { cardStates };
 type CardState = typeof cardStates[number];
@@ -86,7 +87,16 @@ function Subtasks({ rows = [], item, busy, open, visit, save, titles }: CardNode
   );
 }
 
-function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
+// Every card reads the selection and the changes. Only draw the ones they are about.
+function Card({ data, id, height, width }: NodeProps<CardNode>) {
+  const { agentSelected, multiple } = useAgentSelection(data.item.id);
+  const affected = useKept(useChanges().marked.get(data.item.id));
+  return <CardBody {...{ data, id, height, width, agentSelected, multiple, affected }} />;
+}
+
+const CardBody = memo(function CardBody({ data, id, height, width: cardWidth, agentSelected, multiple, affected }:
+  Pick<NodeProps<CardNode>, 'data' | 'id' | 'height' | 'width'> & { agentSelected: boolean; multiple: boolean; affected?: string[] }) {
+  const toggle = useToggle();
   const refreshHandles = useUpdateNodeInternals();
   useEffect(() => { refreshHandles(id); }, [refreshHandles, id, height, cardWidth, data.item.kind, data.group]);
   const { item, placement, open, save, busy, rows = [] } = data;
@@ -146,9 +156,7 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
   if (data.hiddenChildren) summaryParts.push(data.hiddenChildren.tooltip);
   if (checklist.length) summaryParts.push(`${done} of ${checklist.length} subtasks checked`);
   if (needs > 0) summaryParts.push(`${needs} ${needs === 1 ? 'prerequisite' : 'prerequisites'}`);
-  const { agentSelected, toggle, multiple } = useAgentSelection(item.id);
   if (agentSelected) summaryParts.push('Selected for agent');
-  const affected = useChanges().marked.get(item.id);
   const { runs } = data;
   // A run has no card, so its owner always carries its updates.
   const own = new Set([item.id, ...runs ? [...runs.current, ...runs.older].flatMap(run => run.tasks) : []]);
@@ -183,7 +191,7 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
       <Handle id="prerequisite" type="source" position={Side.Right} isConnectable={false} />
       <button id={'card-' + item.id} className="content" disabled={busy}
         aria-description={item.kind === 'task' ? 'Shift-click to toggle agent selection' : undefined}
-        onClick={event => (multiple || event.shiftKey) && item.kind === 'task' ? toggle() : open(item.id)}
+        onClick={event => (multiple || event.shiftKey) && item.kind === 'task' ? toggle(item.id) : open(item.id)}
         title={latest ? `${item.title}\n${label} · ${latest.agent}: ${latest.note}` : item.title}>
         <strong>{data.repeatableId && !data.template && <span title="Repeatable task" aria-label="Repeatable task">↻ </span>}{item.title}</strong>
         {run && <span className="card-repository card-run" title={runLabel(data, true)}>
@@ -236,18 +244,18 @@ function Card({ data, id, height, width: cardWidth }: NodeProps<CardNode>) {
         {references.length > 2 && <button type="button" disabled={busy} onClick={() => open(item.id)}
           aria-label="Show all LLP references in task details">+{references.length - 2}</button>}
       </div>}
-      {runs && <RunRows runs={runs} disabled={busy} open={open} toggle={data.toggleRuns!} board active={data.active} />}
+      {runs && <RunRows runs={runs} disabled={busy} open={open} toggle={() => data.toggleRuns(item.id)} board active={data.active} />}
       {!folded && item.kind === 'task' && rows.length > 0 && <Subtasks {...data} />}
       {data.resourceSummary && <span className="resource-summary" data-folded-ids={JSON.stringify(data.resourceSummary.ids)} title={data.resourceSummary.text}>{data.resourceSummary.text}</span>}
       <div className="card-actions nodrag">
         <button disabled={busy} aria-label={bookmark} title={bookmark} aria-pressed={bookmarked}
           onClick={() => save([update(placement, { bookmarked: !bookmarked })])}><Icon name="bookmark" /></button>
         {!data.focused && <button disabled={busy} aria-label={foldLabel} title={foldLabel} aria-expanded={!folded}
-          onClick={() => data.autoFolded ? data.expand?.() : save([update(placement, { folded: !folded })])}><Icon name={folded ? 'unfold' : 'fold'} /></button>}
+          onClick={() => data.autoFolded ? data.expand(item.id) : save([update(placement, { folded: !folded })])}><Icon name={folded ? 'unfold' : 'fold'} /></button>}
       </div>
     </article>
   );
-}
+}, reusing ? undefined : () => false);
 
 const nodeTypes = { card: Card, pull: PullRequest };
 
@@ -425,7 +433,7 @@ function Camera({ dockedTask, recordCamera, restored, readFromTop, related, clea
   </div>;
 }
 
-export function Canvas({ dockedTask, workers, prNodes, issueNodes, camera, recordCamera, cue, related, clearRelated, board, entries: saved, filter, needsMe, needed, jump, setGesturing, ...actions }: Actions & {
+export function Canvas({ dockedTask, workers, prNodes, issueNodes, camera, recordCamera, cue, related, clearRelated, board, entries: saved, filter, needsMe, needed, jump, setGesturing, busy, ...actions }: Actions & {
   dockedTask?: string; related?: string; clearRelated: () => void;
   board: RefObject<HTMLDivElement | null>;
   camera?: Viewport; recordCamera: (camera: Viewport) => void;
@@ -442,18 +450,42 @@ export function Canvas({ dockedTask, workers, prNodes, issueNodes, camera, recor
   jump: RefObject<((id: string) => void) | null>;
   setGesturing: (active: boolean) => void;
 }) {
+  // Cards keep these, so a new callback from the page does not draw every card again.
+  const latest = useRef(actions);
+  latest.current = actions;
+  const [callbacks] = useState(() => ({
+    open: (id: string) => latest.current.open(id),
+    visit: (id: string) => latest.current.visit(id),
+    save: (commands: FixtureCommand[]) => latest.current.save(commands),
+    expand: (id: string) => setInitiallyFolded(ids => {
+      const next = new Set(ids);
+      next.delete(id);
+      return next;
+    }),
+    toggleRuns: (id: string) => setOpenRuns(ids => {
+      const next = new Set(ids);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    }),
+  }));
   const [selectedEdge, setSelectedEdge] = useState<{ id: string; x: number; y: number }>();
   const [hoverEdge, setHoverEdge] = useState<typeof selectedEdge>();
-  function toggleEdge(id: string, x: number, y: number) {
+  const toggleEdge = useCallback((id: string, x: number, y: number) => {
     setHoverEdge(undefined);
     setSelectedEdge(current => current?.id === id ? undefined : { id, x, y });
-  }
+  }, []);
+  const edgeKey = useCallback((event: KeyboardEvent<Element>) => {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    event.preventDefault();
+    const rect = event.currentTarget.getBoundingClientRect();
+    toggleEdge(event.currentTarget.getAttribute('data-id')!, rect.x + rect.width / 2, rect.y + rect.height / 2);
+  }, [toggleEdge]);
   useEffect(() => {
     if (!selectedEdge && !hoverEdge) return;
     const dismiss = (event: PointerEvent) => {
       if (!(event.target instanceof Element && event.target.closest('.react-flow__edge'))) setSelectedEdge(undefined);
     };
-    const escape = (event: KeyboardEvent) => {
+    const escape = (event: globalThis.KeyboardEvent) => {
       if (event.key === 'Escape') { setSelectedEdge(undefined); setHoverEdge(undefined); }
     };
     document.addEventListener('pointerdown', dismiss, true);
@@ -560,7 +592,9 @@ export function Canvas({ dockedTask, workers, prNodes, issueNodes, camera, recor
       ...focus ? subset.map(card => card.entry) : entries.filter(e => !hidden.excluded.has(e.item.id)), ...listed], places);
   }, [subset, resources, flowWidth, focus, entries, all, places, hidden]);
   const { cards, boxes, owner } = vertical;
-  const routes = useMemo(() => routeEdges(vertical.graph, vertical.geometry), [vertical]);
+  // Most changes leave every box in place. Finding the ways around them again is slow.
+  const plan = useKept(useMemo(() => ({ graph: vertical.graph, geometry: vertical.geometry }), [vertical]));
+  const routes = useMemo(() => routeEdges(plan.graph, plan.geometry), [plan]);
   const [tick, setTick] = useState(0);
   const { active, summaries } = useMemo(() => parallelActivity(saved, workers), [saved, workers, tick]);
   useEffect(() => {
@@ -572,34 +606,29 @@ export function Canvas({ dockedTask, workers, prNodes, issueNodes, camera, recor
   }, [active]);
   const depths = new Map<string, number>();
   const shown = new Set(cards.map(card => card.entry.item.id));
-  const nodes: CardNode[] = cards.map(({ entry, position, height }) => {
+  const nodes = useReused(cards.map<CardNode>(({ entry, position, height }) => {
     const id = entry.item.id;
     const frame = boxes.get(id);
     const size = { width: vertical.geometry.get(id)!.width, height };
     let depth = 0;
     for (let at = id; owner.has(at); at = owner.get(at)!) depth++;
     depths.set(id, depth);
+    const rows = frame ? frame.rows : entry.rows;
+    // Only the names this card shows, so a new title elsewhere leaves it alone.
+    const named = [...rows?.map(row => row.childId) ?? [], ...entry.dependencyIds ?? [], ...marked.get(id) ?? []];
     return {
-      id, className: id === related ? 'focus-root' : undefined, type: 'card', data: { ...entry, ...actions, titles, lane: vertical.lanes.has(id), stacked: vertical.geometry.get(id)?.stacked, resourceSummary: vertical.summaries.get(id), reason: cardReason(entry, byId), worker: active.get(id), parallel: summaries.get(id), focused: !!focus, group: frame?.count, hiddenChildren: hidden.parents.get(id)?.badge,
+      id, className: id === related ? 'focus-root' : undefined, type: 'card', data: { ...entry, ...callbacks, busy, titles: !reusing ? titles : new Map(named.flatMap(task => task && titles.has(task) ? [[task, titles.get(task)!]] : [])), lane: vertical.lanes.has(id), stacked: vertical.geometry.get(id)?.stacked, resourceSummary: vertical.summaries.get(id), reason: cardReason(entry, byId), worker: active.get(id), parallel: summaries.get(id), focused: !!focus, group: frame?.count, hiddenChildren: hidden.parents.get(id)?.badge,
         rollup: frame ? rolledUp(entry, byId, shown) : undefined,
-        autoFolded: autoFold(entry), expand: () => setInitiallyFolded(ids => {
-          const next = new Set(ids);
-          next.delete(id);
-          return next;
-        }),
+        autoFolded: autoFold(entry),
         active: entry.runs && new Set(active.keys()),
-        toggleRuns: () => setOpenRuns(ids => {
-          const next = new Set(ids);
-          if (!next.delete(id)) next.add(id);
-          return next;
-        }),
-        rows: frame ? frame.rows : entry.rows },
+        rows },
       ...size, measured: size, position, zIndex: depth,
     };
-  });
+  }));
   const resourceZ = Math.max(0, ...depths.values()) + 2;
-  const pulls = resourceNodes(resources, vertical, resourceZ, measureResource);
-  const visible = new Map([...nodes, ...pulls].map(n => [n.id, n]));
+  const pulls = useReused(resourceNodes(resources, vertical, resourceZ, measureResource));
+  const boxed = useMemo(() => [...nodes, ...pulls], [nodes, pulls]);
+  const visible = new Map(boxed.map(n => [n.id, n]));
   const name = (node: CardNode | PullNode) => node.type === 'pull' ? reference(node.data.pr) : node.data.item.title;
   const joinY = new Map<string, number>();
   for (const { kind, source, target } of vertical.graph.edges) {
@@ -607,7 +636,9 @@ export function Canvas({ dockedTask, workers, prNodes, issueNodes, camera, recor
     const box = vertical.geometry.get(source)!;
     joinY.set(target, Math.max(joinY.get(target) ?? 0, box.y + box.height));
   }
-  const edges: Edge[] = vertical.graph.edges.map(({ id, kind, source, target: gate, boundaryId, taskId, label }) => {
+  const tip = selectedEdge ?? hoverEdge;
+  const tipped = !!tip && vertical.graph.edges.some(edge => edge.id === tip.id);
+  const edges = useReused(vertical.graph.edges.map<Edge>(({ id, kind, source, target: gate, boundaryId, taskId, label }) => {
     const target = boundaryId ?? gate;
     const from = visible.get(source)!;
     const to = visible.get(target)!;
@@ -627,32 +658,22 @@ export function Canvas({ dockedTask, workers, prNodes, issueNodes, camera, recor
       id, source, target, ...ports, data: { task: taskId, route: route && roundedPath(route), joinY: kind === 'dependency' ? joinY.get(target) : undefined },
       zIndex: kind === 'dependency' ? Math.max(depths.get(source) ?? 0, depths.get(target) ?? 0) : resourceZ - 1,
       type: shared ? 'pull' : 'dependency',
-      className: kind === 'tracking' ? 'tracking' : kind === 'order' ? 'flow-line delivery-order-edge' : 'flow-line',
+      className: (kind === 'tracking' ? 'tracking' : kind === 'order' ? 'flow-line delivery-order-edge' : 'flow-line')
+        + (!tipped ? '' : id === tip.id ? ' edge-pinned' : ' edge-muted'),
       ariaLabel: label ?? explanation,
       markerEnd: kind === 'tracking' ? undefined :
         { type: MarkerType.ArrowClosed, color: 'var(--flow-line)', width: 16, height: 16 },
       focusable: true, ariaRole: 'button', domAttributes: { 'aria-pressed': selectedEdge?.id === id,
         'data-from': source, 'data-to': target,
-        onKeyDown: event => {
-          if (event.key !== 'Enter' && event.key !== ' ') return;
-          event.preventDefault();
-          const rect = event.currentTarget.getBoundingClientRect();
-          toggleEdge(id, rect.x + rect.width / 2, rect.y + rect.height / 2);
-        } },
+        onKeyDown: edgeKey },
     };
-  });
-  const tip = selectedEdge ?? hoverEdge;
+  }));
   const activeEdge = tip && edges.find(edge => edge.id === tip.id);
   useEffect(() => {
     if (tip && !activeEdge) { setSelectedEdge(undefined); setHoverEdge(undefined); }
   }, [tip, activeEdge?.id]);
-  if (activeEdge) {
-    for (const edge of edges) {
-      edge.className = [edge.className, edge === activeEdge ? 'edge-pinned' : 'edge-muted'].filter(Boolean).join(' ');
-    }
-  }
   return (
-    <ReactFlow<CardNode | PullNode> nodes={[...nodes, ...pulls]} edges={edges} nodeTypes={nodeTypes} defaultViewport={camera} fitView={!camera && !!focus} fitViewOptions={autoFit}
+    <ReactFlow<CardNode | PullNode> nodes={boxed} edges={edges} nodeTypes={nodeTypes} defaultViewport={camera} fitView={!camera && !!focus} fitViewOptions={autoFit}
       onInit={flow => {
         focusCard.current = (id, reduced) => {
           void flow.fitView({ ...autoFit, nodes: [{ id }], duration: reduced ? 0 : 350 });
