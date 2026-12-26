@@ -602,9 +602,18 @@ export function deploy(opts: DeployOptions): number {
 
   if (opts.revert) {
     let found = 0;
+    // A folder now where deploy wrote or would restore a file is not deploy's to remove. Revert
+    // leaves each one, goes on with the rest, and fails at the end naming them.
+    const folders: { target: string; backup?: string }[] = [];
+    const isFolder = (target: string) => lstatSync(target, { throwIfNoEntry: false })?.isDirectory() === true;
     for (const filename of oldWrote) {
       if (!lstatSync(filename, { throwIfNoEntry: false })) continue;
       found++;
+      if (isFolder(filename)) {
+        folders.push({ target: filename });
+        console.log(`${opts.dry ? 'skip    ' : 'skipped '} ${short(filename)} (a folder is there now; revert leaves it)`);
+        continue;
+      }
       if (!opts.dry) command('rm', ['-f', filename]);
       console.log(`${opts.dry ? 'remove  ' : 'removed '} ${short(filename)}`);
     }
@@ -629,6 +638,15 @@ export function deploy(opts: DeployOptions): number {
       const files = command('find', [source, '(', '-type', 'f', '-o', '-type', 'l', ')'], true);
       for (const file of files ? files.split('\n') : []) {
         const target = path.join(home, path.relative(source, file));
+        if (isFolder(target)) {
+          const entry = folders.find((f) => f.target === target);
+          if (entry) entry.backup = file;
+          else {
+            folders.push({ target, backup: file });
+            console.log(`${opts.dry ? 'skip    ' : 'skipped '} ${short(target)} (a folder is there now; revert leaves it)`);
+          }
+          continue;
+        }
         if (!opts.dry) {
           mkdirSync(path.dirname(target), { recursive: true });
           if (lstatSync(file).isSymbolicLink()) {
@@ -641,8 +659,13 @@ export function deploy(opts: DeployOptions): number {
       console.log('\nRestored each file as it was at that deploy. Later local edits to those');
       console.log(`files are gone. Older backups are still in ${short(backups)}.`);
     }
+    if (folders.length) {
+      console.error(`\n${opts.dry ? 'Revert would leave' : 'Revert left'} ${folders.length} path${folders.length === 1 ? '' : 's'} alone, because a folder is there now:`);
+      for (const { target, backup } of folders) console.error(`  ${short(target)}${backup ? `  (backup: ${short(backup)})` : ''}`);
+      console.error('Move each folder away, then copy back any file you want from its backup.');
+    }
     if (opts.dry) console.log('\nDRY RUN -- nothing was written.');
-    return 0;
+    return folders.length && !opts.dry ? 1 : 0;
   }
 
   // Read also with --kind, so a settings file deploy cannot save into stops it before it writes anything.
