@@ -147,11 +147,68 @@ try {
   const savedNote = await noteBox.inputValue();
   await noteBox.fill(savedNote + ' Also the colours.');
   await noteBox.fill(savedNote);
+  const settled = (has: string, lacks?: string) => page.waitForFunction(([has, lacks]) => {
+    const summary = document.querySelector('.start-sheet summary')?.textContent ?? '';
+    const prompt = document.querySelector('.start-sheet pre')?.textContent ?? '';
+    return !summary.includes('saving') && prompt.includes(has) && !(lacks && prompt.includes(lacks));
+  }, [has, lacks] as const);
   await page.waitForTimeout(700);
-  await start.getByRole('button', { name: 'Start', exact: true }).click();
-  await page.waitForTimeout(300);
-  assert.equal(await start.getByText('Wait until the note is saved.').count(), 0, 'a restored note is not left saving');
+  await settled(savedNote);
+  const startButton = start.getByRole('button', { name: 'Start', exact: true });
+  const ask = start.locator('.start-status');
+  const noteSteps = '**/items/fresh/start';
+  const isNote = (route: import('playwright').Route) => route.request().postDataJSON()?.step === 'note';
+  // A note changed back while its save is in flight still waits for that save.
+  let release!: () => void;
+  const sent = new Promise<void>(resolve => void page.route(noteSteps, async route => {
+    if (!isNote(route)) return route.fallback();
+    resolve();
+    await new Promise<void>(go => release = go);
+    await route.fallback();
+  }));
+  await noteBox.fill(savedNote + ' Hold this.');
+  await sent;
+  await noteBox.fill(savedNote);
+  await page.waitForTimeout(700);
+  await startButton.click();
+  await ask.getByText('Wait until the note is saved.').waitFor();
+  assert.deepEqual(actions('fresh'), []);
+  release();
+  await page.unroute(noteSteps);
+  await settled(savedNote, 'Hold this.');
+  // A save that fails: Start is refused, the box keeps the text, and Retry saves it.
+  await page.route(noteSteps, route => isNote(route) ? route.abort() : route.fallback());
+  const unsavedNote = savedNote + ' Not saved yet.';
+  await noteBox.fill(unsavedNote);
+  await page.waitForTimeout(700);
+  await page.waitForFunction(() => !document.querySelector('.start-sheet summary')?.textContent?.includes('saving'));
+  await startButton.click();
+  await page.waitForTimeout(500);
+  assert.deepEqual(actions('fresh'), [], 'Start is refused while the note is not saved');
+  await ask.getByText('The note is not saved. Retry, or change it back.').waitFor();
+  assert.equal(await noteBox.inputValue(), unsavedNote);
+  const problem = start.locator('.start-note-problem');
+  await problem.getByText(/^Not saved\./).waitFor();
+  await page.unroute(noteSteps);
+  await problem.getByRole('button', { name: 'Retry' }).click();
+  await problem.waitFor({ state: 'detached' });
+  await settled(unsavedNote);
+  assert.equal(await noteBox.inputValue(), unsavedNote);
+  // Two presses while the start is in flight send one start, with the saved note.
+  // The second submit lands before the button can be disabled, as a quick Enter can.
+  let starts = 0;
+  const countStarts = (request: import('playwright').Request) => {
+    if (request.url().endsWith('/items/fresh/start') && request.postDataJSON()?.step === 'start') starts++;
+  };
+  page.on('request', countStarts);
+  await start.locator('form').evaluate(form => { (form as HTMLFormElement).requestSubmit(); (form as HTMLFormElement).requestSubmit(); });
   await start.waitFor({ state: 'detached' });
+  assert.equal(actions('fresh').length, 1);
+  page.off('request', countStarts);
+  assert.equal(starts, 1, 'a double press sends one start');
+  assert.equal(actions('fresh')[0].attempts.length, 1, 'a double press starts once');
+  const used = actions('fresh')[0].attempts[0].prompt.revision;
+  assert.equal(db.prepare('SELECT note FROM dispatch_prompts WHERE action = ? AND revision = ?').get(actions('fresh')[0].id, used)!.note, unsavedNote);
   // The panel stays on the task, now on the attempt row.
   await lead.getByRole('heading', { name: 'Starting on Studio Mac' }).waitFor();
   assert.equal(actions('fresh')[0].attempts[0].state, 'dispatched');
