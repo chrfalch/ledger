@@ -508,11 +508,14 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
     if (images) return json(response, 200, editTaskImage(store, images, command));
     if (dispatcher) {
       const reply = dispatcherRequest(store, grantFile, request, origin, command, startPrepare);
+      // A refusal the page reads again after, as a thrown 409 is: no kept body may answer that read.
+      if (reply.status === 409) reuse?.forget();
       return json(response, reply.status, reply.body);
     }
     if (start?.[3] === 'start') {
       const reply = startStep(store, start[1], start[2], command as unknown as Record<string, unknown>,
         { by: operator, offers, prepare: startPrepare, dispatchers });
+      if (reply.status === 409) reuse?.forget();
       return json(response, reply.status, reply.body);
     }
     if (start?.[3] === 'copies') {
