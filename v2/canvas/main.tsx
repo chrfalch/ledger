@@ -44,6 +44,8 @@ function textOnly(shown: Item, recent?: Item) {
 const typing = () => !!document.activeElement?.closest('[data-in-place], .task-search');
 const describe = (error: unknown) => error instanceof Error ? error.message : 'Request failed';
 
+const differs = (a: unknown, b: unknown) => a !== b && JSON.stringify(a) !== JSON.stringify(b);
+
 function App() {
   const preferences = useRef<{ space: string; value: import('../core/preferences').Preferences } | null>(null);
   const [{ spaces, trial, view, viewTag }, setData] = useState<Awaited<ReturnType<typeof load>>>({
@@ -343,6 +345,10 @@ function App() {
     return () => window.removeEventListener('hashchange', navigate);
   }, [panel, busy, removal, gesturing, drawerOpen, space?.id]);
 
+  // The poll that the open sheet took in last, and the view that this gave.
+  const taken = useRef<{ from: SpaceView; into: SpaceView; panel: typeof panel }>(undefined);
+  const shownView = useRef(view);
+  shownView.current = view;
   useEffect(() => {
     if (disabled || (panel && panel.type !== 'details') || gesturing) return;
     const controller = new AbortController();
@@ -365,6 +371,10 @@ function App() {
           if (!observed) return;
           const live = new Map(observed.entries.map(e => [e.item.id, e]));
           textEdits.observe(observed.entries.map(e => e.item));
+          // An unchanged poll returns the same object, and then nothing renders.
+          const last = taken.current;
+          if (observed === shownView.current ||
+              (last?.from === observed && last.into === shownView.current && last.panel === panel)) return;
           setData(current => {
             if (signal.aborted || !current.view || current.view.space.id !== observed.space.id) return current;
             const entries = current.view.entries.map(entry => {
@@ -377,12 +387,14 @@ function App() {
                 deliverySteps: recent?.deliverySteps, completion: recent?.completion, childrenProgress: recent?.childrenProgress,
                 updates: recent?.updates, reviewSubject: recent?.reviewSubject, template: recent?.template, run: recent?.run };
             });
-            return { ...current, view: { ...current.view, entries, workers: observed.workers, prNodes: observed.prNodes, issueNodes: observed.issueNodes } };
+            const into = { ...current.view, entries, workers: observed.workers, prNodes: observed.prNodes, issueNodes: observed.issueNodes };
+            taken.current = { from: observed, into, panel };
+            return { ...current, view: into };
           });
           return;
         }
         textEdits.observe(next.view?.entries.map(e => e.item) ?? []);
-        if (next.viewTag !== viewTag || JSON.stringify(next.view?.workers) !== JSON.stringify(view?.workers) || JSON.stringify(next.spaces) !== JSON.stringify(spaces)) {
+        if (next.viewTag !== viewTag || differs(next.view?.workers, view?.workers) || differs(next.spaces, spaces)) {
           setData(next);
           closeRemoved(next.view);
         }

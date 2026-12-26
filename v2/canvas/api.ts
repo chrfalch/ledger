@@ -19,22 +19,49 @@ export const changeSpace = (command: SpaceChange) => request('/api/removed-space
 export const removedSpaces = async (signal: AbortSignal) =>
   (await request<Space[]>('/api/removed-spaces', { signal })).data;
 
+// The last complete body of each polled address, in this tab's memory only. The
+// browser never stores a plan. An unchanged poll returns the same object again.
+// @ref LLP 0009#what-an-open-canvas-downloads [implements]
+type Copy = { tag: string; data: unknown; viewTag: string | null };
+const held = new Map<string, Copy>();
+// A proxy may mark a tag as weak. It still names the same body.
+const opaque = (tag: string | null) => tag?.replace(/^W\//, '');
+function hold(path: string, copy: Copy) {
+  held.delete(path);
+  held.set(path, copy);
+  if (held.size > 6) held.delete(held.keys().next().value!);
+}
+
 async function request<T>(path: string, options: {
   command?: OrderCommand | OperatorCommand | WorkflowCommand | GithubEdit | FixtureCommand | TreeCommand | SpaceChange | NpmEdit | PrEdit | ImageEdit | InboxAction | { repoId: string; number: number }; signal?: AbortSignal; viewTag?: string; keepalive?: boolean;
+  /** Ask only for a changed body. The result is shared, so never change it. */
+  poll?: boolean;
 } = {}) {
-  const { command, signal, viewTag, keepalive } = options;
+  const { command, signal, viewTag, keepalive, poll } = options;
+  // A 304 speaks about this copy, also if another read replaces it meanwhile.
+  const copy = poll ? held.get(path) : undefined;
   const timeout = AbortSignal.timeout(15000);
-  const response = await fetch(path, {
+  const ask = (tag?: string) => fetch(path, {
     cache: 'no-store',
     keepalive,
     signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
-    headers: viewTag ? { 'X-Ledger-View': viewTag } : undefined,
+    headers: { ...(viewTag && { 'X-Ledger-View': viewTag }), ...(tag && { 'If-None-Match': tag }) },
     ...(command && {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Ledger-Fixture': '1' },
       body: JSON.stringify(command),
     }),
   });
+  let response = await ask(copy?.tag);
+  if (response.status === 304) {
+    // Trust it only if it names this very copy and its plan. Else ask for everything.
+    if (copy && opaque(response.headers.get('ETag')) === opaque(copy.tag) && response.headers.get('X-Ledger-View') === copy.viewTag)
+      return { data: copy.data as T, viewTag: copy.viewTag, trial: response.headers.has('X-Ledger-Trial') };
+    held.delete(path);
+    response = await ask();
+  }
+  const trial = response.headers.has('X-Ledger-Trial');
+  const shown = response.headers.get('X-Ledger-View');
   const data = await response.json().catch((error: unknown) => {
     if (!(error instanceof SyntaxError)) throw error;
     // A proxy can return an empty body or HTML while the service restarts.
@@ -47,21 +74,24 @@ async function request<T>(path: string, options: {
   if (response.status >= 500) throw new Error(data.error || 'Fixture unavailable');
   if (!response.ok) throw new Rejected(response.status === 413 || data.error === 'Description exceeds 15 KiB'
     ? 'The text is too long. All text and links of a task can be 15 KB together.' : data.error || `Request failed (${response.status})`);
-  return { data: data as T, viewTag: response.headers.get('X-Ledger-View'), trial: response.headers.has('X-Ledger-Trial') };
+  const tag = response.headers.get('ETag');
+  // Only a body that arrived and parsed in full gets here.
+  if (poll && tag && response.status === 200) hold(path, { tag, data, viewTag: shown });
+  return { data: data as T, viewTag: shown, trial };
 }
 
 export async function load(spaceId?: string, signal?: AbortSignal) {
-  const { data: spaces, trial } = await request<Space[]>('/api/spaces', { signal });
+  const { data: spaces, trial } = await request<Space[]>('/api/spaces', { signal, poll: true });
   const remembered = spaces.find(space => space.id === location.hash.slice(1).split('?')[0]);
   const id = spaces.find(s => s.id === spaceId)?.id ?? remembered?.id ?? spaces.find(s => !s.parentSpaceId)?.id;
-  const result = id ? await request<SpaceView>(`/api/spaces/${encodeURIComponent(id)}`, { signal }) : undefined;
+  const result = id ? await request<SpaceView>(`/api/spaces/${encodeURIComponent(id)}`, { signal, poll: true }) : undefined;
   return { spaces, trial, view: result?.data, viewTag: result?.viewTag };
 }
 
 export const loadSpaces = async () => (await request<Space[]>('/api/spaces')).data;
 
 export async function loadFleet(signal: AbortSignal) {
-  return (await request<Fleet>('/api/fleet', { signal })).data;
+  return (await request<Fleet>('/api/fleet', { signal, poll: true })).data;
 }
 
 export async function loadMachines(signal: AbortSignal) {
@@ -69,13 +99,13 @@ export async function loadMachines(signal: AbortSignal) {
 }
 
 export async function loadInbox(signal: AbortSignal) {
-  return (await request<Inbox>('/api/inbox', { signal })).data;
+  return (await request<Inbox>('/api/inbox', { signal, poll: true })).data;
 }
 
 /** What happened, in one space or in all of them. */
 export async function loadFeed(space: string | undefined, signal: AbortSignal, before?: number) {
   const { data } = await request<FeedPage>('/api/activity' + (space ? '/' + encodeURIComponent(space) : '') +
-    (before === undefined ? '' : '?before=' + before), { signal });
+    (before === undefined ? '' : '?before=' + before), { signal, poll: before === undefined });
   if (!Array.isArray(data?.events) || !Array.isArray(data.unavailable)) throw Error('Unexpected canvas response.');
   return data;
 }
@@ -85,7 +115,7 @@ export type ObserverHealth = { status: 'healthy' | 'limited' | 'error' | 'stale'
 export type Log = { lines: LogLine[]; unavailable: string[]; observer?: ObserverHealth | null };
 
 export async function loadLog(space: string | undefined, signal: AbortSignal) {
-  const { data } = await request<Log>(space ? '/api/spaces/' + encodeURIComponent(space) + '/diagnostics' : '/api/diagnostics', { signal });
+  const { data } = await request<Log>(space ? '/api/spaces/' + encodeURIComponent(space) + '/diagnostics' : '/api/diagnostics', { signal, poll: true });
   if (!Array.isArray(data?.lines) || !Array.isArray(data.unavailable)) throw Error('Unexpected canvas response.');
   return data;
 }
