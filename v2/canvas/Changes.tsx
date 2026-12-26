@@ -1,10 +1,11 @@
-import { createContext, useMemo, useId, useLayoutEffect, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useMemo, useId, useLayoutEffect, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Detail, Receipt, SeenUndo } from '../server/changes.js';
 import type { SpaceView } from '../core/planning.js';
 import { createPortal } from 'react-dom';
 import { parseReference } from '../follow/reference.js';
 import { ChangeVisual, PrIcon, PrReference } from './ChangeVisual';
 import { carriers } from './filters';
+import { useKept } from './reuse';
 import './changes.css';
 
 type Group = { space: string; items: Receipt[] };
@@ -56,7 +57,7 @@ export function ChangeProvider({ view, children, revision = 0, offerUndo }: {
     return () => { c.abort(); clearTimeout(timer); };
   }, [epoch, revision, view?.space.id]);
 
-  async function clear(group: Group) {
+  const clear = useCallback(async (group: Group) => {
     const result = await fetch('/api/changes/seen', {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Ledger-Fixture': '1' },
       body: JSON.stringify(group), signal: AbortSignal.timeout(10000),
@@ -65,12 +66,17 @@ export function ChangeProvider({ view, children, revision = 0, offerUndo }: {
     if (!body?.seen) throw Error();
     refresh(n => n + 1);
     return body.undo as SeenUndo | undefined;
-  }
-  const marked = useMemo(() => {
+  }, []);
+  const offer = useRef(offerUndo);
+  offer.current = offerUndo;
+  const marked = useKept(useMemo(() => {
     const changed = spaces.find(g => g.space === view?.space.id)?.items ?? [];
     return carriers(changed.map(({ task }) => task), view?.entries);
-  }, [spaces, view]);
-  return <Context.Provider value={{ references, spaces, marked, failed, clear, offerUndo }}>{children}</Context.Provider>;
+  }, [spaces, view]));
+  // Every card reads this. Keep it while nothing in it changed.
+  const value = useMemo(() => ({ references, spaces, marked, failed, clear,
+    offerUndo: ((text, undo) => offer.current(text, undo)) as OfferUndo }), [references, spaces, marked, failed, clear]);
+  return <Context.Provider value={value}>{children}</Context.Provider>;
 }
 
 // An event of a PR is one update, also when several tasks follow that PR.

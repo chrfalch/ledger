@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useImperativeHandle, useRef, type Ref, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useImperativeHandle, useMemo, useRef, type Ref, useState, type ReactNode } from 'react';
 import type { SpaceView } from '../core/planning.js';
 import type { CanvasSnapshot } from '../core/canvas-registry.js';
 import { canvasSession } from './navigation';
@@ -15,6 +15,9 @@ type Controls = {
   toggle: (id: string) => void;
   select: (itemIds: string[]) => void;
 };
+// Never changes, so a card that only needs this is not drawn again with the selection.
+const Toggle = createContext<(id: string) => void>(() => {});
+export const useToggle = () => useContext(Toggle);
 const Context = createContext<Controls>({ multiple: false, setMultiple: () => {}, pending: false, toggle: () => {}, select: () => {} });
 
 async function requestSelection(spaceId: string, controller: AbortController, write?: Selection): Promise<CanvasSnapshot | null> {
@@ -62,7 +65,7 @@ export function AgentSelection({ spaceId, children, primary, onCue }: {
   const queued = useRef<(string | string[])[]>([]);
   useImperativeHandle(primary, () => id => {
     setMultiple(false);
-    select([id]);
+    void enqueue([id]);
   });
 
   useEffect(() => {
@@ -99,8 +102,6 @@ export function AgentSelection({ spaceId, children, primary, onCue }: {
     if (!current?.itemIds.length) setMultiple(false);
   }, [current]);
 
-  function toggle(id: string) { enqueue(id); }
-  function select(ids: string[]) { enqueue(ids); }
 
   // Queue user gestures, never route restoration or polling. A replacement
   // supersedes earlier toggles, including while the initial read is in flight.
@@ -151,7 +152,14 @@ export function AgentSelection({ spaceId, children, primary, onCue }: {
       if (request.current === controller) request.current = null;
     }
   }
-  return <Context.Provider value={{ ...state, select, toggle, multiple: multiple && !!current?.itemIds.length, setMultiple }}>{children}</Context.Provider>;
+  const change = useRef(enqueue);
+  change.current = enqueue;
+  const toggle = useCallback((id: string) => void change.current(id), []);
+  const several = multiple && !!current?.itemIds.length;
+  // Every card reads this. Keep it while nothing in it changed.
+  const value = useMemo(() => ({ ...state, multiple: several, setMultiple,
+    select: (ids: string[]) => void change.current(ids), toggle }), [state, several, toggle]);
+  return <Toggle.Provider value={toggle}><Context.Provider value={value}>{children}</Context.Provider></Toggle.Provider>;
 }
 
 export function useAgentSelection(id: string) {
