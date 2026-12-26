@@ -1799,6 +1799,13 @@ The task list is a query over the task records, as D29 in LLP 0001 says.
 task from the store each time. Nothing caches the result, so no write has to
 keep a list in line with the records.
 
+A command that names one task by its slug (`claim`, `touch`, `release`,
+`park`, `unpark`, `block`, `unblock`, `wait`, `done` and `notes --task`) looks
+in that task's own repo first, through `tools/ledger/live-named.ts`: its active
+records, then its backlog. Only when that repo has no live task of the slug
+does it read the whole store, so a retired task or a wrong slug gives the same
+answer and error as before. `task move` still reads every task.
+
 Each row of `ledger list --json`, with or without `--archived`, has
 `designRefs` from the ledger's `- design refs:` line, which `parseDesignRefs`
 in `tools/ledger/format.ts` reads for the task list and the task record alike.
