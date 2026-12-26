@@ -198,7 +198,7 @@ async function get(url, options, planning, timeout = 10000) {
       : [429, 503].includes(response.status) && url.includes('/on-call-round?') ? ' On-call preview unavailable. Retry later.'
       : response.status === 404 && url.includes('/api/canvases/') ? ' Check that the numbered canvas is open and the target exists.'
       : response.status === 404 ? ' Check the configured space and canvas version.' : '';
-    throw await refusal(response, 'Canvas HTTP ' + response.status + '.' + hint, planning);
+    throw Object.assign(await refusal(response, 'Canvas HTTP ' + response.status + '.' + hint, planning), { status: response.status });
   }
   check(response.headers.get('content-type')?.startsWith('application/json'));
   return response.json().catch(() => { throw Error('Invalid canvas JSON response'); });
@@ -574,7 +574,16 @@ export async function run(origin, space, args, canvas) {
       entries: page.entries.map(e => ({ ...e, url: link(e.itemId) })) };
   }
 
-  const view = await get(base);
+  // Ask only for the tasks that this command prints. A host older than 0.53
+  // answers 404, as for an unknown space. Then read the whole space instead.
+  const part = action === 'show' ? 'tasks=' + arg : action === 'tree' ? 'tree=' + arg
+    : action === 'find' ? 'find=' + encodeURIComponent(arg.trim())
+    : proposing ? 'tasks=' + taskId : canvas && scoped.includes(action) ? 'tasks=' + canvas.itemIds.join(',') : '';
+  // Node refuses request headers over 16 KiB, address included.
+  const view = part && part.length <= 8192 ? await get(base + '?' + part).catch(error => {
+    if (error.status !== 404) throw error;
+    return get(base);
+  }) : await get(base);
   check(view?.space?.id === space && typeof view.space.title === 'string' && Array.isArray(view.entries));
   const entries = new Map();
   for (const entry of view.entries) {
@@ -622,7 +631,7 @@ export async function run(origin, space, args, canvas) {
     const query = arg.trim().toLowerCase();
     const matches = view.entries.filter(({ item }) =>
       [item.id, item.title].some(value => value.toLowerCase().includes(query)));
-    return { ...header, total: matches.length, matches: matches.slice(0, 20).map(summary) };
+    return { ...header, total: view.total ?? matches.length, matches: matches.slice(0, 20).map(summary) };
   }
   if (action === 'selected' || action === 'selected-changes' || proposing) {
     const selection = await lookup(origin, pin(canvas), true);
