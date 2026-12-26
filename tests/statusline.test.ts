@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, test } from 'node:test';
@@ -52,6 +53,23 @@ for (const shell of shells) {
       assert.equal(git.status, 0);
       assert.equal(statusline(home, { cwd: '/project', rate_limits: { seven_day: { used_percentage: 20, resets_at: 2000000000 } } }), '\x1b[0;34m/project\x1b[0m \x1b[0;32msample\x1b[0m [\x1b[0;36m\x1b[0m week:20%]');
       assert.equal(JSON.parse(readFileSync(path.join(home, '.claude/state/usage-snapshot.json'), 'utf8')).five_hour, null);
+    });
+
+    // With stdin closed, bash gives the pipe of a $(cat) descriptor 0, and a cat that holds both ends never sees the end.
+    test('status line ends when stdin is closed', async (t) => {
+      const home = freshHome(t);
+      // A process group of its own, so that a status line that hangs leaves no process behind: its cat outlives its shell.
+      const child = spawn(shell, ['-c', 'exec "$@" <&-', 'closed', shell, path.join(REPO, 'hooks/statusline.sh')], {
+        cwd: home, detached: true, stdio: 'ignore', env: { ...process.env, HOME: home, GIT_CONFIG_GLOBAL: path.join(home, '.gitconfig'), GIT_CONFIG_NOSYSTEM: '1' },
+      });
+      let hung = false;
+      const limit = setTimeout(() => {
+        hung = true;
+        process.kill(-child.pid!, 'SIGKILL');
+      }, 10_000);
+      const [code] = await once(child, 'exit');
+      clearTimeout(limit);
+      assert.deepEqual({ hung, code }, { hung: false, code: 0 });
     });
 
     /** A fake ~/.claude/bin/ledger that notes its arguments and runs `script`. */
