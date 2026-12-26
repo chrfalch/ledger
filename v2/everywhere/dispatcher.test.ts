@@ -432,7 +432,8 @@ test('The dispatcher keeps running while it is idle, and exits soon after launch
     import { createDispatcher } from ${JSON.stringify(dispatcherFile)};
     const root = ${JSON.stringify(join(dir, 'm'))};
     const signer = async () => ({ keyId: 'k', signature: () => 's' });
-    const fetch = async () => new Response('{}', { status: 200 });
+    // Says when it was polled, so the test knows the SIGTERM handler is in place.
+    const fetch = async () => { process.stderr.write('polled\\n'); return new Response('{}', { status: 200 }); };
     const d = createDispatcher({ root, origin: 'http://127.0.0.1:1', signer }, { fetch, adapters: {} });
     process.once('SIGTERM', () => d.stop());
     const result = await d.run();
@@ -442,9 +443,13 @@ test('The dispatcher keeps running while it is idle, and exits soon after launch
   let stdout = '', stderr = '';
   proc.stdout.on('data', chunk => { stdout += chunk; });
   proc.stderr.on('data', chunk => { stderr += chunk; });
-  const exited = new Promise<number | null>(done => proc.on('exit', code => done(code)));
+  const polled = new Promise<void>(done => proc.stderr.on('data', () => { if (stderr.includes('polled')) done(); }));
+  // 'close', not 'exit': stdout is read only after it has ended.
+  const exited = new Promise<number | null>(done => proc.on('close', code => done(code)));
   t.after(() => { proc.kill('SIGKILL'); });
-  await new Promise(done => setTimeout(done, 1500));
+  await Promise.race([polled, exited]);
+  // On main the process ends right after its first poll.
+  await new Promise(done => setTimeout(done, 300));
   assert.equal(proc.exitCode, null, 'exited while idle: ' + stderr);
   const stoppedAt = Date.now();
   proc.kill('SIGTERM');
