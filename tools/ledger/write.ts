@@ -44,6 +44,7 @@ import {
   removeWorktree,
   shortCommit,
 } from './git.js';
+import { tasksNaming } from './live-named.js';
 import { withLock } from './lock.js';
 import { samePath, taskWorktree, type LedgerPaths } from './paths.js';
 import { isFolderName, withHint } from './migrate-repo-ids.js';
@@ -944,10 +945,9 @@ export function goText(context: Context, { main, cloned: clonedFrom, ledger, wor
   ].join('\n');
 }
 
-export function liveTask(context: Context, name: string): Linked & { tasks: Task[] } {
+export function liveTask(context: Context, name: string): Linked {
   const ref = taskRef(context.cwd, name, context.store);
-  const tasks = findTasks(context.store);
-  return { task: theTask(tasks, ref, { live: true }), ref, tasks };
+  return { task: theTask(tasksNaming(context.store, ref), ref, { live: true }), ref };
 }
 
 /** A parked status as `ledger go`, `park`, `unpark` and `list --json` give it, a field the status line leaves out as empty. */
