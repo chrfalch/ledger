@@ -176,6 +176,12 @@ Create a fresh schema 4 fixture with `PlanningStore.create(path)` and
 reopen it with `PlanningStore.open(path)`. The fixture guard rejects
 earlier schema versions and leaves their files intact.
 
+The first plan edit in an older store adds the index `item_event_action`. It
+finds the last step, container or requirements event of a task without
+reading the task's whole history. Earlier programs can use the same store.
+SQLite keeps the index current for them. Dropping it is safe, and the next
+edit adds it again.
+
 Disk fixtures use local SQLite WAL, FULL synchronous writes and foreign
 keys. Use SQLite backup or close all connections before copying the main
 database. An active WAL can hold committed changes. Direct access is
