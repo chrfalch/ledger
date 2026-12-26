@@ -243,6 +243,29 @@ test('an incomplete scan goes on after the repository is renamed', async t => {
   assert.equal(f.journal().scan, undefined);
 });
 
+test('a scan that an older Ledger left under the old name goes on after a rename', async t => {
+  const f = setup(t);
+  f.pull(1);
+  f.setGaps(['prs:budget']);
+  assert.equal((await f.run('continue', (await f.run()).token)).phase, 'incomplete');
+  const { store } = f.sources;
+  const { title, revision } = store.listSpaces().find(s => s.id === space)!;
+  const renamed = 'team/orchard';
+  store.apply({ action: 'rename-space', operation: 'move', spaceId: space, title, revision, repositories: [renamed] });
+  const open = (token?: string) => f.send({ repo: renamed, action: token ? 'continue' : 'open', ...(token && { token }) });
+  assert.equal((await open((await open()).token)).phase, 'renamed');
+  // Before the fix the rename kept the scan under the old name. Such a journal is already saved.
+  store.writeBatch(() => store.roundCheckpoint(scope, JSON.stringify({ ...f.journal(), scan: { ...f.journal().scan, repo } })));
+  f.later(60_000);
+  assert.equal((await open((await open()).token)).phase, 'incomplete');
+  assert.equal(f.journal().scan.repo, renamed);
+  f.setGaps([]);
+  f.later(60_000);
+  const close = await open((await open()).token);
+  assert.equal(close.waitingForAnswer, 1);
+  assert.equal(f.journal().scan, undefined);
+});
+
 test('a revoked grant after the GitHub read changes nothing', async t => {
   const f = setup(t);
   f.pull(1);
