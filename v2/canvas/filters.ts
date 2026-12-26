@@ -23,7 +23,10 @@ export function carriers(tasks: Iterable<string>, entries: Entry[] = []) {
   const byId = new Map(entries.map(e => [e.item.id, e]));
   for (const task of tasks) {
     let current: string | undefined = task;
-    while (current && byId.has(current)) {
+    // A parent and a run owner can form a circle: stop at a task already passed.
+    const passed = new Set<string>();
+    while (current && byId.has(current) && !passed.has(current)) {
+      passed.add(current);
       carried.set(current, [...carried.get(current) ?? [], task]);
       // A run without a parent is listed on its owner.
       const entry: Entry | undefined = byId.get(current);

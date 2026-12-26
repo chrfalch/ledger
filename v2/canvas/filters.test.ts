@@ -42,3 +42,16 @@ test('shows what needs the operator on its own card, on the owner of its run, or
   assert.deepEqual(cards(['garden']), ['garden', 'roses', 'fence']);
   assert.equal(standsFor('garden', undefined, places, true), false);
 });
+
+test('stops at a task it already passed when a parent and a run owner form a circle', () => {
+  // 'now' is a run of 'track', and 'track' is a child of 'now'.
+  const entries = [entry('now', { run: { startedAt: '2026-12-01T09:00:00.000Z', owner: 'track' } }), entry('track', { parentId: 'now' })];
+  // Without a stop the walk would go round for ever; fail instead of hanging.
+  let steps = 0;
+  for (const e of entries) {
+    const parentId = e.item.parentId;
+    Object.defineProperty(e.item, 'parentId', { get: () => { if (++steps > 100) throw Error('carriers went round the circle'); return parentId; } });
+  }
+  assert.deepEqual([...carriers(['now'], entries)], [['now', ['now']], ['track', ['now']]]);
+  assert.deepEqual([...carriers(['track'], entries)], [['track', ['track']], ['now', ['track']]]);
+});
