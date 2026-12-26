@@ -2411,6 +2411,18 @@ runs through `hooks/logged.sh`, except the status line:
   the branch it shows what `ledger statusline <folder>` prints: the task and
   stage, read from the store alone, with no pull and no gh (D28), then `ROOT <minutes>m`
   while `ledger root` is on.
+  Claude Code runs it again after each message, so it starts Node only where
+  it must. In a main checkout and outside a repo there is no task to show, and
+  one git call tells it that. In a linked worktree it shows the answer that
+  `ledger statusline` kept last (`tools/ledger/kept-statusline.ts`), in
+  `~/.claude/state/ledger-statusline/`, while each input it lists is as it
+  was: the settings, the host labels, the aliases, the active records, or the
+  database, and the git files that name the repo and list its worktrees. `find`
+  compares their change times, which nobody can set back, with the time the
+  answer was started. A kept answer also ends after five minutes, for what no
+  file of that list shows, such as an included git config or a new version of
+  Ledger. An answer that the clock alone can change is never kept: a parent's,
+  whose children's claims end, and any while root is on.
 - `usage-pace.sh` runs on each prompt, and only when the Sol or Astra
   implementer agent is deployed. It reads that snapshot and adds a routing
   hint to the prompt when Claude usage runs ahead of an even pace. When Codex

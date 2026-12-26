@@ -25,6 +25,7 @@ import { ALL_GATE_NAMES, FINALIZE_GATE, gateQuestion, PLAN_GATE, planQuestion, P
 import { checkoutRoot, limitGitCalls, mainCheckout, prFacts, prQuery, resetGitLimits, type PrFacts } from './git.js';
 import { logHookFailure, oneLine } from './hook-failures.js';
 import { answerHook, HOOK_EVENTS, sessionLedgers, sessionTitle, type HookContext, type HookEvent, type SessionLedgers } from './hooks.js';
+import { statusLineKeeper } from './kept-statusline.js';
 import { KINDS, STAGES } from './kinds.js';
 import { checkoutNamedBy, hostsText, listedHosts } from './hosts.js';
 import { hasLabels, labelColours, labelPainter, labelsOf, labelStyle, type PaintLabels } from './labels.js';
@@ -478,15 +479,20 @@ const STATUS_LINE_GIT_MS = 2000;
  */
 function statusLine(paths: LedgerPaths, folder: string, given: LedgerStore | undefined): string {
   let opened: LedgerStore | undefined;
+  const started = Date.now();
   // A local git that hangs (a lock, a slow mount) would otherwise stall every refresh.
   limitGitCalls(STATUS_LINE_GIT_MS);
   limitCloneGitCalls(Date.now() + STATUS_LINE_GIT_MS);
   try {
-    opened = given === undefined ? openToRead(paths, readStorage(paths.home)) : undefined;
+    const storage = given === undefined ? readStorage(paths.home) : undefined;
+    const keep = storage === undefined ? undefined : statusLineKeeper(paths, folder, storage, started);
+    opened = storage === undefined ? undefined : openToRead(paths, storage);
     const store = given ?? opened;
     if (store === undefined) return '';
     const found = sessionLedgers(store, folder);
-    return statusLineText(found, ownWaits(store, found, paths.home));
+    const text = statusLineText(found, ownWaits(store, found, paths.home));
+    keep?.(found, text);
+    return text;
   } catch {
     return '';
   } finally {
