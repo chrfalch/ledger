@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 
-input=$(cat)
+# With stdin closed, the pipe of $(...) takes its place, and cat would wait for its own output forever.
+input=""
+{ : 3<&0; } 2>/dev/null && input=$(cat)
 dir=$(printf '%s' "$input" | jq -r '.workspace.current_dir // .cwd // ""' 2>/dev/null)
 task=""
 ledger="$HOME/.claude/bin/ledger"
