@@ -20,7 +20,9 @@ function liveInRepo(store: LedgerStore, { slug, main }: Required<TaskRef>): Task
     .filter(({ name, text }) => (parseLedger(text).slug ?? name) === slug)
     .map((entry) => asActiveTask(store, entry));
   if (started.length > 0) return started;
-  return backlogTasks({ ...store, backlog: { ...backlog, repos: () => backlog.repos().filter(isOfRepo) } }).filter((task) => task.slug === slug);
+  // What backlogTasks reads is named one by one, as a store may inherit it, which a spread does not copy.
+  const ofRepo = { ...backlog, repos: () => backlog.repos().filter(isOfRepo), list: (repo: string) => backlog.list(repo) };
+  return backlogTasks({ ...store, aliases: store.aliases, backlog: ofRepo }).filter((task) => task.slug === slug);
 }
 
 /**
