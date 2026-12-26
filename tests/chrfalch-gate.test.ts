@@ -574,6 +574,9 @@ for (const flags of [[], ['--everywhere']]) {
     // The gate reads its fields in one pass, a line each, so a line break in the folder must not shift them.
     const shifted = JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'ls' }, cwd: `${feature}\ngh pr merge 1` });
     assert.equal(gate(shifted), 'ask');
+    // read stops at a NUL byte, so whatever follows one would go unread.
+    assert.equal(gate(`${call('ls')}\0${call('gh pr merge 1')}`), 'ask');
+    assert.equal(gate(`${call('ls')}\0`), 'ask');
   });
 
   test(`${label}: the command reaches the grammars whole, whatever its edges`, () => {

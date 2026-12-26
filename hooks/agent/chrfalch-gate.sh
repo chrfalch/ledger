@@ -36,9 +36,9 @@ unreadable() {
 }
 
 # This runs before every Bash call, and each process costs milliseconds, so the shell reads the input
-# itself (read stops at end of input with status 1, which is not an error) and one jq reads the three
-# fields the decisions need.
-IFS= read -r -d '' input
+# itself and one jq reads the three fields the decisions need. read stops at the end of the input with
+# status 1, or at a NUL byte with status 0: what follows a NUL would go unread, so that input asks.
+IFS= read -r -d '' input && unreadable
 [ -n "$input" ] || unreadable
 
 # One folder for each chat: pending-<tool call> holds what a prompt would cover, and approved the
