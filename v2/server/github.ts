@@ -10,7 +10,7 @@ import { applyPrEdit } from '../client/pr-links.js';
 import { requestRefresh } from '../follow/queue.js';
 import { ago } from '../core/evidence-age.js';
 import { observerHealth } from './observer-health.js';
-import { access } from './pr-inbox.js';
+import { access, missed } from './pr-inbox.js';
 import { acknowledge, catchup } from './catchup.js';
 import type { Sources } from './changes.js';
 
@@ -33,8 +33,10 @@ export function addIssueNodes(view: SpaceView, file?: string, visible = visibleT
   try {
     links = access(file, false, (_, db) => issueLinks(db)) ?? [];
   } catch {
+    // Keep the board available during an observation store outage, but keep no answer without the cards.
+    missed.reads++;
     return;
-  } // Keep the board available during an observation store outage.
+  }
   for (const link of links) {
     if (link.removed || !visible.has(link.taskId)) continue;
     const key = link.repoId + '#' + link.number;

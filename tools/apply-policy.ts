@@ -242,6 +242,8 @@ function setTomlKey(lines: string[], key: string, rawValue: string): boolean {
       return true;
     }
   }
+  // A file with no final newline keeps its last line bare, so end it before adding a line after it.
+  if (firstTable > 0 && !lines[firstTable - 1]!.endsWith('\n')) lines[firstTable - 1] += '\n';
   lines.splice(firstTable, 0, `${key} = ${rawValue}\n`);
   if (firstTable + 1 < lines.length && lines[firstTable + 1]!.startsWith('[')) {
     lines.splice(firstTable + 1, 0, '\n');

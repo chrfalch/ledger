@@ -32,6 +32,17 @@ const FULL_RUN_ONLY = [
   'tests/ledger-other-machines-host-and-retire.test.ts',
   'tests/ledger-other-machines-read-only.test.ts',
   'tests/ledger-mailbox-push.test.ts',
+  // Real git through ledger-git-fixtures in most tests. Alone, on 2026-12-25, these nine took 2,489 of the quick
+  // run's 3,418 CPU seconds, and the slowest took 713 s, which set the quick run's wall time.
+  'tests/ledger-mailbox-pickup.test.ts',
+  'tests/ledger-mailbox-report.test.ts',
+  'tests/ledger-mailbox-send.test.ts',
+  'tests/ledger-mailbox-move.test.ts',
+  'tests/ledger-mailbox-requester.test.ts',
+  'tests/ledger-mailbox-store.test.ts',
+  'tests/ledger-start-reservation.test.ts',
+  'tests/ledger-mailbox-start-on.test.ts',
+  'tests/ledger-mailbox-switch.test.ts',
   'tests/ledger-deploy-latest-checkout-and-output.test.ts',
   'tests/ledger-deploy-latest-deadlines-and-cli.test.ts',
   'tests/ledger-core-concurrency-meter-and-tree.test.ts',

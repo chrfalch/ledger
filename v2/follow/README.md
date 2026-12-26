@@ -255,6 +255,16 @@ including past events in the task view. The underlying journal and any
 independent follows remain intact. Linking makes an active task eligible for the shared observer.
 
 
+### Reading the journal
+
+`journal.ts` keeps what these rules need from each journal row in the memory of
+the process, one entry per database file. It uses that memory only while the
+file is exactly the same: same file, size and times, and the same last row.
+After any write, by any process, it parses all rows again. It also does so when
+it cannot be sure: inside a write that is not committed, with a write-ahead log,
+or within 100 ms of a write. So an edited, removed or restored row counts at
+once. Links, receipts and handled decisions are never kept.
+
 ### What stays quiet
 
 Every reader of the journal applies the same rules (`quietEvents`). They are

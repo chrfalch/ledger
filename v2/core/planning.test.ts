@@ -235,6 +235,37 @@ test('refuses existing schema 1 planning fixtures without upgrading them', t => 
   assert.equal(db.prepare('SELECT title FROM items WHERE id=?').get('one')?.title, 'Measure startup');
 });
 
+test('a task with a long history finds its last step, container and requirements without reading all of it', t => {
+  const path = file(t);
+  const store = PlanningStore.create(path);
+  t.after(() => store.close());
+  store.apply({ action: 'create', operation: 'new', id: 'long', kind: 'task', title: 'Long' });
+  const step = { when: 'the build is red', decider: 'agent' } as const;
+  store.apply({ action: 'set-step', operation: 'step', id: 'long', revision: 1, step });
+  const db = new DatabaseSync(path);
+  t.after(() => db.close());
+  // An older store has no index until its first edit. Reading or opening it adds none.
+  const indexed = () => !!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='item_event_action'").get();
+  assert.ok(indexed());
+  db.exec('DROP INDEX item_event_action');
+  for (const open of [PlanningStore.openReadOnly, PlanningStore.open]) {
+    const old = open(path);
+    assert.deepEqual(old.get('long')?.step, step);
+    old.close();
+  }
+  assert.throws(() => store.apply({ action: 'rename', operation: 'late', id: 'long', revision: 1, title: 'Late' }), /Stale/);
+  store.preview(() => store.apply({ action: 'rename', operation: 'try', id: 'long', revision: 2, title: 'Try' }));
+  assert.ok(!indexed());
+  for (let revision = 2; revision < 60; revision++)
+    store.apply({ action: 'rename', operation: 'typing-' + revision, id: 'long', revision, title: 'Long ' + revision });
+  assert.ok(indexed());
+  assert.deepEqual(store.get('long'), { id: 'long', kind: 'task', title: 'Long 59', revision: 60, step });
+  // The program must ask in the words of the index, or SQLite reads every event again.
+  const plan = db.prepare(`EXPLAIN QUERY PLAN SELECT result FROM events e WHERE e.item=? AND e.space IS NULL AND e.rowId IS NULL
+    AND e.dependsOn IS NULL AND json_extract(e.request, '$.action')='set-step' ORDER BY e.revision DESC LIMIT 1`).get('long');
+  assert.match(String(plan?.detail), /item_event_action \(item=\? AND <expr>=\?\)/);
+});
+
 const addRow = {
   action: 'create-row', operation: 'add-first', parentId: 'one', rowId: 'row-z',
   title: 'Add coverage', revision: 0, link: 'https://example.org/coverage',

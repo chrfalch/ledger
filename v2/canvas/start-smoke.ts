@@ -142,7 +142,15 @@ try {
   await start.getByText('Choose a machine first.').waitFor();
   assert.deepEqual(actions('fresh'), []);
   await start.getByRole('radio', { name: /Studio Mac/ }).check();
+  // A note changed and changed back before it is saved leaves nothing to wait for.
+  const noteBox = start.getByRole('textbox', { name: 'Your note' });
+  const savedNote = await noteBox.inputValue();
+  await noteBox.fill(savedNote + ' Also the colours.');
+  await noteBox.fill(savedNote);
+  await page.waitForTimeout(700);
   await start.getByRole('button', { name: 'Start', exact: true }).click();
+  await page.waitForTimeout(300);
+  assert.equal(await start.getByText('Wait until the note is saved.').count(), 0, 'a restored note is not left saving');
   await start.waitFor({ state: 'detached' });
   // The panel stays on the task, now on the attempt row.
   await lead.getByRole('heading', { name: 'Starting on Studio Mac' }).waitFor();

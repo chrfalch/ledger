@@ -11,7 +11,7 @@ import { runClock, runConsole } from './run-io.js';
 import { hostProblem, readStorage } from './settings.js';
 import type { LedgerStore } from './store.js';
 import { syncLedgers } from './sync.js';
-import { movedHere, namedChildren, notOnThisMachine, type Task } from './tasks.js';
+import { findTasks, movedHere, namedChildren, notOnThisMachine, type Task } from './tasks.js';
 import { liveTask, updateActive, type Context, type Linked } from './write.js';
 
 /** The remote a move pushes the task branch to, and the new host fetches it from. */
@@ -112,9 +112,9 @@ const handoverNote = (slug: string, branch: string, { from, at, commit }: Moved,
  */
 export function moveTask(context: Context, name: string, to: string, { claimsOf }: { claimsOf?: { session: string | undefined } } = {}): MoveResult {
   const { store, paths } = context;
-  const { task, ref, tasks } = liveTask(context, name);
+  const { task, ref } = liveTask(context, name);
   const { slug } = task;
-  const parent = parentReason(task, tasks, to);
+  const parent = parentReason(task, findTasks(store), to);
   if (parent !== undefined) fail(parent);
   const arriving = movedHere(store, task) ? task.ledger.location.moved : undefined;
   const source: { worktree: string } | { moved: Moved } = arriving === undefined ? { worktree: checkMovable(task) } : { moved: arriving };
@@ -148,7 +148,7 @@ export function moveTask(context: Context, name: string, to: string, { claimsOf 
  * parent task.
  */
 export function moveTarget(context: Context, name: string): (Linked & { tasks: Task[]; movedTo?: string }) | { reason: string } {
-  const found = liveTask(context, name);
+  const found = { ...liveTask(context, name), tasks: findTasks(context.store) };
   const { task, tasks } = found;
   const parent = parentReason(task, tasks, '<host>');
   if (parent !== undefined) return { reason: parent };

@@ -30,7 +30,7 @@ import { dirname, join } from 'node:path';
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite';
 import { visibleTaskIds } from './visibility.js';
 import * as dispatch from './dispatch.js';
-import { validateGraph, type DependencyEdge } from '../graph/index.js';
+import { provesEditSafe, validateGraph, type DependencyEdge, type GraphEdit } from '../graph/index.js';
 
 export class PlanningGraphError extends Error {}
 
@@ -376,12 +376,22 @@ const containerColumn = `(SELECT json_extract(e.result, '$.containerOnly') FROM 
 const typingSession = (row: string) => `CASE WHEN ${row}.operation LIKE 'typing-%' THEN substr(${row}.operation, 1, 43) END`;
 const itemEvent = (row: string) => `${row}.space IS NULL AND ${row}.rowId IS NULL AND ${row}.dependsOn IS NULL`;
 
+// The columns above ask for the last event of one action. Most tasks never had
+// that event, so without this index each read walks the whole history of the
+// task, and every save while typing makes it longer. The expression is exactly
+// the one in those columns. Earlier programs use and maintain the index too.
+const actionIndex = `CREATE INDEX IF NOT EXISTS item_event_action ON events(item, json_extract(request, '$.action'), revision)
+  WHERE space IS NULL AND rowId IS NULL AND dependsOn IS NULL`;
+
 const fixtureVersion = 4;
 const busyTimeout = 'PRAGMA busy_timeout = 500';
 
 // Synthetic planning fixtures only. No binding to the installed Ledger home.
 export class PlanningStore {
   readonly #db: DatabaseSync;
+  // SQLite's data_version when the full graph check last passed. It changes when
+  // any other connection commits, so then the graph is unknown again.
+  #graphValid?: number;
   // An in-memory plan keeps no files.
   readonly #files?: ImageFiles;
 
@@ -609,13 +619,19 @@ export class PlanningStore {
     // atomicity even if the batch callback catches the error.
     this.#db.exec(nested ? 'SAVEPOINT command' : mode === 'read' ? 'BEGIN' : 'BEGIN IMMEDIATE');
     this.#inTransaction = true;
+    const graphValid = this.#graphValid;
     try {
       const result = execute();
       if (!nested && mode === 'write') this.runIndex().flush(this);
-      if (mode === 'preview') this.#db.exec(nested ? 'ROLLBACK TO command; RELEASE command' : 'ROLLBACK');
+      if (mode === 'preview') {
+        this.#graphValid = graphValid;
+        this.#db.exec(nested ? 'ROLLBACK TO command; RELEASE command' : 'ROLLBACK');
+      }
       else this.#db.exec(nested ? 'RELEASE command' : 'COMMIT');
       return result;
     } catch (error) {
+      // The check may have passed only because of what is now rolled back.
+      this.#graphValid = graphValid;
       try {
         this.#db.exec(nested ? 'ROLLBACK TO command; RELEASE command' : 'ROLLBACK');
       } catch { // SQLite may already have rolled back.
@@ -924,6 +940,8 @@ export class PlanningStore {
       result = this.#applySpace(command);
     }
     ensureEventTimes(this.#db, 'events');
+    // On the first edit, under its write lock, so opening an older store changes nothing.
+    this.#db.exec(actionIndex);
     this.#db.prepare('INSERT INTO events(operation,item,space,rowId,dependsOn,revision,request,result,at) VALUES (?,?,?,?,?,?,?,?,?)')
       .run(operation, item, space, rowId, dependsOn, 'row' in result ? result.row.revision : result.revision,
         request, JSON.stringify(result), Date.now());
@@ -963,7 +981,12 @@ export class PlanningStore {
     } else if (command.action === 'set-requirements') {
       if (before.kind !== 'task') throw Error('Expected a task');
       item.requirements = command.requirements;
-    } else item.kind = 'task';
+    } else {
+      // An idea's rows join the graph without a check, as before. The next
+      // graph edit must check the whole graph again.
+      if (before.kind !== 'task') this.#graphValid = undefined;
+      item.kind = 'task';
+    }
     this.#db.prepare('UPDATE items SET kind=?, title=?, revision=? WHERE id=?')
       .run(item.kind, item.title, item.revision, id);
     return item;
@@ -1015,7 +1038,7 @@ export class PlanningStore {
 
     const revision = before.revision + 1;
     this.#db.prepare('UPDATE items SET revision=? WHERE id=?').run(revision, id);
-    this.#validateGraph();
+    this.#validateGraph({ kind: 'moved', taskId: id, parentId });
     return { ...before, revision, parentId, sourceRowId: rowId, link, completed: completed === 1 };
   }
 
@@ -1131,7 +1154,7 @@ export class PlanningStore {
       const { title, link, completed } = before;
       const item = this.#applyItem({ action: 'create', operation: command.operation, id: childId, kind: 'task', title });
       this.#db.prepare('UPDATE inline_rows SET childId=?, revision=? WHERE id=?').run(childId, revision, rowId);
-      this.#validateGraph();
+      this.#validateGraph({ kind: 'new-child', taskId: childId, parentId });
       return {
         row: { ...before, revision, promoted: true, childId },
         child: { ...item, parentId, sourceRowId: rowId, link, completed },
@@ -1160,12 +1183,19 @@ export class PlanningStore {
       INSERT INTO dependencies (taskId, dependsOn, revision, removed) VALUES (?,?,?,?)
       ON CONFLICT (taskId, dependsOn) DO UPDATE SET revision=excluded.revision, removed=excluded.removed
     `).run(taskId, dependsOn, revision, Number(removed));
-    this.#validateGraph();
+    this.#validateGraph(removed ? { kind: 'dependency-removed' } : { kind: 'dependency-added', taskId, dependsOn });
     const dependency = { taskId, dependsOn, revision };
     return removed ? { ...dependency, removed: true } : dependency;
   }
 
-  #validateGraph() {
+  // The full check loads every task and words the rejection. Skip it only when
+  // the graph was valid before this edit and the edit is proven to keep it so.
+  // The first edit of a connection, and the first after a commit by another
+  // connection, always runs it.
+  #validateGraph(edit: GraphEdit) {
+    const version = Number(this.#db.prepare('PRAGMA data_version').get()!.data_version);
+    if (this.#graphValid === version && provesEditSafe(this.#db, edit)) return;
+    this.#graphValid = undefined;
     // Row completion records planning progress. Graph satisfaction needs verified completion.
     const tasks = this.#db.prepare(`
       SELECT i.id, r.parentId FROM items i
@@ -1178,6 +1208,7 @@ export class PlanningStore {
       const issues = [...result.errors.map(error => error.message), ...result.cycles.map(cycle => cycle.summary)];
       throw new PlanningGraphError(`Invalid planning graph. ${issues.join(' ')}`);
     }
+    this.#graphValid = version;
   }
 
   get(id: string): Item | undefined {
@@ -1360,6 +1391,20 @@ export class PlanningStore {
     return this.#transaction(() => this.#db.prepare(`SELECT id, title, revision FROM spaces
       ${this.#archiveExists() ? 'WHERE id NOT IN (SELECT id FROM removed_spaces)' : ''} ORDER BY id`).all()
       .map(row => ({ ...row, ...this.#spaceMetadata(row.id as string) }) as Space), 'read');
+  }
+
+  /**
+   * The spaces with how many items each holds, as many as `view` has entries,
+   * without building the views. One read, so a space and its first placement
+   * written together are never seen apart.
+   */
+  listSpacesWithCounts(): (Space & { itemCount: number })[] {
+    return this.#transaction(() => {
+      const counts = new Map(this.#db.prepare(`SELECT p.spaceId, COUNT(*) AS items FROM placements p
+        JOIN items i ON i.id=p.itemId WHERE p.removed=0 GROUP BY p.spaceId`).all()
+        .map(row => [row.spaceId as string, row.items as number]));
+      return this.listSpaces().map(space => ({ ...space, itemCount: counts.get(space.id) ?? 0 }));
+    }, 'read');
   }
 
   trackingContext(spaceId: string, itemId: string) {
@@ -2018,6 +2063,28 @@ export class PlanningStore {
     if (!row) return undefined;
     const dependency = { taskId, dependsOn, revision: row.revision as number };
     return row.removed === 1 ? { ...dependency, removed: true } : dependency;
+  }
+
+  /**
+   * Names the committed state that this connection reads. It changes with every
+   * write here and with every commit elsewhere, also when nothing visible changed.
+   * Undefined inside a transaction, where the state is not final.
+   */
+  changeMark() {
+    if (this.#db.isTransaction) return undefined;
+    // data_version counts only the commits of other connections.
+    const others = Object.values(this.#db.prepare('PRAGMA data_version').get()!)[0];
+    const schema = Object.values(this.#db.prepare('PRAGMA schema_version').get()!)[0];
+    return { own: this.#ownChanges(), others: others + '.' + schema };
+  }
+
+  #ownChanges() { return Number(this.#db.prepare('SELECT total_changes() AS n').get()!.n); }
+
+  /** Runs one write and says how many changes it made on this connection. */
+  countChanges<T>(write: () => T): { result: T; changes: number } {
+    const before = this.#ownChanges();
+    const result = write();
+    return { result, changes: this.#ownChanges() - before };
   }
 
   close() { this.#db.close(); }

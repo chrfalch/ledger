@@ -155,9 +155,8 @@ export type SpaceSummary = Space & {
 
 export function listSpaces(store: PlanningStore, canvasUrl?: string): SpaceSummary[] {
   const base = normalizeCanvasUrl(canvasUrl);
-  return store.listSpaces().map(space => ({
+  return store.listSpacesWithCounts().map(space => ({
     ...space,
-    itemCount: store.view(space.id)?.entries.length ?? 0,
     link: formatSpaceLink(space, base),
   }));
 }

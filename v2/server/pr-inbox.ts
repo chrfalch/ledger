@@ -46,6 +46,9 @@ export function markRead(file: string | undefined, cursor: number) {
   });
 }
 
+/** How often the board was read without PR evidence. A body read like that is not kept. */
+export const missed = { reads: 0 };
+
 // Observer outages must not prevent viewing the board or imply a merge.
 export function observedPrs(file: string | undefined, links: PrLink[]) {
   const keys = new Map(links.filter(l => !l.removed).map(({ pr }) => [pr.repoId + '#' + pr.number, pr]));
@@ -55,5 +58,5 @@ export function observedPrs(file: string | undefined, links: PrLink[]) {
       const record = store.get(key);
       return record?.active ? [record] : [];
     })) ?? [];
-  } catch { return []; }
+  } catch { missed.reads++; return []; }
 }

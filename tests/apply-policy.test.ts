@@ -427,6 +427,16 @@ test('applyToml writes string, integer and array values from a custom policy', (
   assert.equal(readFileSync(target, 'utf8'), 'name = "example"\ncount = 42\nitems = [1, 2]\n');
 });
 
+test('applyToml adds a key after a last line that has no final newline', (t) => {
+  const directory = temporaryDirectory(t);
+  const policy = path.join(directory, 'policy.toml');
+  const target = path.join(directory, 'config.toml');
+  writeFileSync(policy, "name = 'example'\n");
+  writeFileSync(target, 'model = "x"');
+  assert.deepEqual(applyToml(policy, target, path.join(directory, 'backup')), [['name'], 0]);
+  assert.equal(readFileSync(target, 'utf8'), 'model = "x"\nname = "example"\n');
+});
+
 test('the policy enables the ledger mod and sets no permission mode', () => {
   const policy = readSettings(POLICY);
   assert.deepEqual(policy.enabledPlugins, { 'ledger@ledger': true });

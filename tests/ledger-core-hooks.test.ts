@@ -3079,6 +3079,9 @@ test('each way of naming the worktree in a removal is denied', async (t) => {
     `rm -rf "${task}"`,
     `rm -rf ~/${path.relative(h, task)}`,
     'cd /tmp && rm -rf .claude/worktrees/task',
+    `rm -rf ${task}; echo done`,
+    `rm -rf ${task}&& echo done`,
+    `(rm -rf ${task})`,
   ];
   for (const command of commands) assert.equal(assertDenied(await gate(main, 'Bash', { command }, h)), removalReason(main, task), command);
 });
@@ -3098,11 +3101,38 @@ test('an archive copy of another worktree whose path starts with the same text d
   assert.equal(assertDenied(await gate(main, 'Bash', { command: `rm -rf ${task}` }, h)), removalReason(main, task));
 });
 
-test('a removal by the retire commands is allowed', async (t) => {
+test('a removal that runs only after a retire of its own task is allowed', async (t) => {
   const { h, main, task } = removal(t);
 
   assertAllowed(await gate(main, 'Bash', { command: `${BIN} task retire task && git worktree remove ${task}` }, h));
-  assertAllowed(await gate(main, 'Bash', { command: `ledger task retire task --force; rm -rf ${task}` }, h));
+  assertAllowed(await gate(main, 'Bash', { command: `ledger task retire task --force && rm -rf ${task}` }, h));
+  assertAllowed(await gate(task, 'Bash', { command: `ledger task retire && cd ${main} && git worktree remove ${task}` }, h));
+});
+
+test('a retire named anywhere but as the first command, or chained by more than &&, does not let a removal through', async (t) => {
+  const { h, main, task } = removal(t);
+  const other = worktree(h, main, path.join(main, '.claude/worktrees/other'));
+  ledgerIn(h, other, ledgerText({ slug: 'other', main, worktree: other }));
+
+  const commands: [string, string][] = [
+    [`echo ledger task retire task && git worktree remove ${task}`, task],
+    [`echo 'ledger task retire task' && rm -rf ${task}`, task],
+    [`rm -rf ${task} # ledger task retire task`, task],
+    [`rm -rf ${task} && ledger task retire task`, task],
+    [`rm -rf ${task}; ledger task retire task`, task],
+    [`ledger task retire task; rm -rf ${task}`, task],
+    [`ledger task retire task --force; rm -rf ${task}`, task],
+    [`ledger task retire task || rm -rf ${task}`, task],
+    [`ledger task retire task & rm -rf ${task}`, task],
+    [`ledger task retire task | rm -rf ${task}`, task],
+    [`ledger task retire task && echo ok; rm -rf ${task}`, task],
+    [`ledger task retire task\nrm -rf ${task}`, task],
+    [`ledger task retire task "$(rm -rf ${task})"`, task],
+    [`ledger task retire other && rm -rf ${task}`, task],
+    [`ledger task retire task && rm -rf ${other}`, other],
+    [`ledger task retire --repo me/app task && rm -rf ${task}`, task],
+  ];
+  for (const [command, folder] of commands) assert.equal(assertDenied(await gate(main, 'Bash', { command }, h)), removalReason(main, folder), command);
 });
 
 test('a removal named only in quotes, a here-document body or a comment is data, not a removal', async (t) => {

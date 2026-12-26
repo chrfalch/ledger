@@ -7,6 +7,7 @@ import { exists, readText } from './files.js';
 import { claimText, parseLedger, type Claim } from './format.js';
 import { checkoutRoot, mainCheckout } from './git.js';
 import type { EnvironmentMissing } from './hosts.js';
+import { tasksNaming } from './live-named.js';
 import { repoKey } from './repo-key.js';
 import { runClock, runEnv } from './run-io.js';
 import { readClaimExpiryMinutes } from './settings.js';
@@ -95,7 +96,7 @@ function activeTask(context: Context, name: string | undefined): Task {
 
 function namedTask(context: Context, name: string): Task {
   const ref = taskRefByKey(context, name);
-  let tasks = findTasks(context.store);
+  let tasks = tasksNaming(context.store, ref);
   if (findNamed(tasks, ref).length === 0) {
     pullAfterMiss(context.paths);
     tasks = findTasks(context.store);

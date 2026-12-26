@@ -470,6 +470,30 @@ catch mistakes. Run with hooks disabled to prove that Ledger itself
 rejects invalid transitions. Avoid a second scheduler, a new chat
 surface or a T3-specific task schema.
 
+## What an open canvas downloads
+
+An open canvas asks for its space every 2 seconds, often from a phone. Send
+only what changed.
+
+- The JSON addresses that the page polls carry an `ETag` over their exact
+  bytes, including worker activity. Other answers carry none, also
+  `/api/machines`, which holds the current time. A poll sends the tag back in
+  `If-None-Match`. The same bytes give an empty `304`, also after a server
+  restart. A request without that header always gets the full body.
+- The page uses a `304` only if it names the copy it holds, by `ETag` and by
+  `X-Ledger-View`. Otherwise it drops the copy and asks for the full body.
+- `X-Ledger-View` still covers only the plan and guards writes. A `304`
+  carries it too. It is not a cache validator, because it leaves out workers.
+- Plan data stays `no-store`. The page keeps the last complete body in memory
+  and never in the browser cache. An aborted or half-received body is not kept.
+- Answers with plan text are never compressed. Their compressed size could leak
+  private text to someone who can add text to the plan and watch the traffic
+  (BREACH). Built files hold no plan data, so the server compresses those from
+  1 KB with Brotli or gzip, when the client names one in `Accept-Encoding`.
+- Files in `/assets/` with a content hash in their name are cached for a year.
+  They hold no plan data. `index.html` stays `no-store`, so a new build shows
+  at the next load.
+
 ## What counts as success
 
 **Ship v2 when people can complete work more reliably and with less
@@ -567,6 +591,27 @@ Test integrated and separate browsers before relying on either.
 **Discuss further** opens the authorised T3 conversation for that option.
 It leaves the question pending until the answer protocol below succeeds.
 Keep direct editing and structured decisions usable with T3 closed.
+
+### When the host repeats an answer
+
+Every open tab polls the same addresses, and each answer reads the whole store.
+`v2/server/reuse.ts` keeps the last answer of each polled address and sends the
+same bytes again while nothing it was made from has changed.
+
+- The host compares a mark before every answer. It covers every commit in the
+  planning, PR and message databases, by this host or another process, and the
+  other files that the address reads. Equal marks mean equal inputs. A busy or
+  unreadable source, or a mark that changed during the work, is never kept.
+- The clock is not in the mark. No answer is repeated for more than 30 seconds,
+  so a change that only time makes, such as PR evidence that gets too old, shows
+  at most that much later. A recorded change is never late.
+- A tab says every 2 seconds that it is open. That write goes to a table that no
+  polled answer reads, so it does not count. Any other write counts, even one
+  that shows nothing new.
+- Every request still passes the host, origin and login checks first. Signed
+  requests, writes and the checks before a write never use a kept answer. After
+  a refused write (409) the host forgets all of them.
+- `LEDGER_V2_REUSE=off` turns this off.
 
 ### One history for changes and conversations
 

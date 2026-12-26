@@ -83,8 +83,10 @@ function sections({ store, inboxFile, dispatchers }: Sources) {
   const once = (rows: InboxRow[]) => {
     const sorted = rows.sort((a, b) => (a.at ?? 0) - (b.at ?? 0) || a.task.localeCompare(b.task));
     const kept = sorted.filter(r => !taken.has(r.task) && taken.add(r.task));
+    const reasons = new Map<string, number>();
+    for (const r of sorted) reasons.set(r.task, (reasons.get(r.task) ?? 0) + 1);
     for (const r of kept) {
-      const more = sorted.filter(other => other.task === r.task).length - 1;
+      const more = reasons.get(r.task)! - 1;
       if (more > 0) r.more = more;
     }
     return kept;

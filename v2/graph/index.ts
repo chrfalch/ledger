@@ -1,3 +1,5 @@
+export { provesEditSafe, type GraphEdit } from './edit.js';
+
 export {
   buildMilestoneGraph,
   formatCycleWitness,
