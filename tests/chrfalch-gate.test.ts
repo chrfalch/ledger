@@ -587,6 +587,13 @@ for (const flags of [[], ['--everywhere']]) {
     assert.equal(gate(call('ls\ngh pr merge 1\n')), 'deny');
     assert.equal(gate(call('echo .\ngh pr merge 1.')), 'deny');
   });
+
+  // Trimming a long command's trailing newlines in the shell took about ten seconds a newline for 1 MB.
+  test(`${label}: a long command is read in time`, () => {
+    const result = spawnSync(BASH, [GATE, ...flags], { cwd: home, env, input: call(`echo ${'a'.repeat(1 << 20)}\ngh pr merge 1\n\n\n`), encoding: 'utf8', timeout: 10_000, maxBuffer: 1 << 24 });
+    assert.equal(result.error, undefined);
+    assert.equal(JSON.parse(result.stdout).hookSpecificOutput.permissionDecision, 'deny');
+  });
 }
 
 // --- approvals the gate remembers for one chat ---

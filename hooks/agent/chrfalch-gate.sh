@@ -53,18 +53,17 @@ if [ "$event" = PostToolUse ]; then
 fi
 
 # The tool name and folder come first, one line each, so neither may hold a line break. The command
-# takes the rest, and the final dot keeps $( ) from eating its trailing newlines too early.
+# takes the rest. $( ) takes its trailing newlines, as it did when the command had a jq of its own; the
+# leading dot keeps the line of a command that is empty or all newlines.
 fields=$(printf '%s' "$input" | jq -er '
   def line: if type == "string" then . else tojson end | if test("\n") then error("line break") else . end;
-  (.tool_name // "" | line), (.cwd // "" | line), ((.tool_input | .command // "" | if type == "string" then . else tojson end) + ".")') ||
+  (.tool_name // "" | line), (.cwd // "" | line), ("." + (.tool_input | .command // "" | if type == "string" then . else tojson end))') ||
   unreadable
 tool=${fields%%$'\n'*}
 fields=${fields#*$'\n'}
 cwd=${fields%%$'\n'*}
 command=${fields#*$'\n'}
-command=${command%.}
-# As $( ) would have: no trailing newlines.
-while [ "${command%$'\n'}" != "$command" ]; do command=${command%$'\n'}; done
+command=${command#.}
 printf 'x' | grep -qE 'x' || unreadable
 
 decide() {
