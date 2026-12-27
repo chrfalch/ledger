@@ -571,6 +571,28 @@ for (const flags of [[], ['--everywhere']]) {
 
   test(`${label}: input the gate cannot read asks`, () => {
     for (const input of ['', 'not json', '{"tool_input": "gh pr', '[]']) assert.equal(gate(input), 'ask', input);
+    // The gate reads its fields in one pass, a line each, so a line break in the folder must not shift them.
+    const shifted = JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'ls' }, cwd: `${feature}\ngh pr merge 1` });
+    assert.equal(gate(shifted), 'ask');
+    // read stops at a NUL byte, so whatever follows one would go unread.
+    assert.equal(gate(`${call('ls')}\0${call('gh pr merge 1')}`), 'ask');
+    assert.equal(gate(`${call('ls')}\0`), 'ask');
+  });
+
+  test(`${label}: the command reaches the grammars whole, whatever its edges`, () => {
+    assert.equal(gate(call('')), 'none');
+    assert.equal(gate(JSON.stringify({ tool_name: 'Bash', tool_input: {}, cwd: feature })), 'none');
+    assert.equal(gate(call('git push\n\n')), 'none');
+    assert.equal(gate(call('\ngit push')), 'deny');
+    assert.equal(gate(call('ls\ngh pr merge 1\n')), 'deny');
+    assert.equal(gate(call('echo .\ngh pr merge 1.')), 'deny');
+  });
+
+  // Trimming a long command's trailing newlines in the shell took about ten seconds a newline for 1 MB.
+  test(`${label}: a long command is read in time`, () => {
+    const result = spawnSync(BASH, [GATE, ...flags], { cwd: home, env, input: call(`echo ${'a'.repeat(1 << 20)}\ngh pr merge 1\n\n\n`), encoding: 'utf8', timeout: 10_000, maxBuffer: 1 << 24 });
+    assert.equal(result.error, undefined);
+    assert.equal(JSON.parse(result.stdout).hookSpecificOutput.permissionDecision, 'deny');
   });
 }
 
