@@ -10,6 +10,9 @@ import './start-sheet.css';
 type Targets = { repositories: string[]; machines: Dispatcher[]; suggested: Record<string, string>; now: number };
 type Opened = Sheet & { targets: Targets };
 
+const waitSaving = 'Wait until the note is saved.';
+const notSaved = 'The note is not saved. Retry, or change it back.';
+
 const id = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
 
 /**
@@ -36,14 +39,27 @@ export function StartSheet({ space, task, title, close, started }: {
   const [base, setBase] = useState<string>();
   const [note, setNote] = useState('');
   const [saving, setSaving] = useState(false);
+  // Why the last note save failed. Start is refused until a save gets through.
+  const [unsaved, setUnsaved] = useState<string>();
+  const [retries, setRetries] = useState(0);
   const [confirmed, setConfirmed] = useState<string[]>([]);
   const [pressing, setPressing] = useState(false);
   const [refused, setRefused] = useState<string>();
   const [ask, setAsk] = useState<string>();
   const action = useRef<string>(undefined);
   const done = useRef(false);
-  // Note saves sent and not yet answered.
-  const sending = useRef(0);
+  // A start request is out. A second press must not send another.
+  const busy = useRef(false);
+  // One note save at a time. Typing during a save waits for its answer.
+  const sending = useRef(false);
+  // What the box shows now, and the sheet as last known, for a save's answer.
+  const latest = useRef(note);
+  latest.current = note;
+  const known = useRef(opened);
+  known.current = opened;
+  // Bumped when a save gets through, so the box is checked against it again.
+  const [round, setRound] = useState(0);
+  const noteBox = useRef<HTMLTextAreaElement>(null);
 
   useLayoutEffect(() => {
     dialog.current!.showModal();
@@ -73,23 +89,50 @@ export function StartSheet({ space, task, title, close, started }: {
   // The note is part 4 of the prompt. Each edit is a new prompt revision.
   useEffect(() => {
     if (!opened) return;
+    if (sending.current) return;
     // Changed back before the save went out: nothing is left to save.
     if (note === opened.prompt.note) {
-      if (!sending.current) setSaving(false);
+      setSaving(false);
+      setUnsaved(undefined);
       return;
     }
     setSaving(true);
-    const timer = window.setTimeout(async () => {
-      sending.current++;
-      const reply = await startStep<Sheet>(space, task, { step: 'note', sheet, action: opened.action, revision: opened.prompt.revision, note })
-        .catch(() => ({ ok: false as const, error: 'Could not save the note.' }));
-      sending.current--;
-      setSaving(false);
-      if (!reply.ok) return setRefused(reply.error);
-      setOpened(old => old && { ...old, ...reply.data });
-    }, 500);
+    setUnsaved(undefined);
+    const timer = window.setTimeout(() => void save(), 500);
     return () => clearTimeout(timer);
-  }, [note, opened?.prompt.revision]);
+  }, [note, !!opened, round, retries]);
+
+  // A note message is about the note as it was. It goes when that changes.
+  useEffect(() => setAsk(old => old === waitSaving || old === notSaved ? undefined : old), [note, saving, unsaved, opened?.prompt.note]);
+
+  async function save() {
+    const sheetNow = known.current;
+    if (!sheetNow || sending.current) return;
+    sending.current = true;
+    const text = latest.current;
+    const reply = await startStep<Sheet>(space, task, { step: 'note', sheet, action: sheetNow.action, revision: sheetNow.prompt.revision, note: text })
+      .catch(() => ({ ok: false as const, error: 'Could not save the note.' }));
+    if (reply.ok) {
+      sending.current = false;
+      setOpened(old => old && { ...old, ...reply.data });
+      setRound(n => n + 1);
+      return;
+    }
+    // The host may have saved it and only the answer was lost. Ask it what it
+    // has now, so the next save and Start use its latest revision.
+    const fresh = await startStep<Opened>(space, task, { step: 'open', sheet }).catch(() => undefined);
+    let saved = sheetNow.prompt.note;
+    if (fresh?.ok) {
+      action.current = fresh.data.action;
+      setOpened(old => old && { ...old, ...fresh.data });
+      saved = fresh.data.prompt.note;
+    }
+    sending.current = false;
+    setSaving(false);
+    // The box may have been changed back meanwhile: then nothing is unsaved.
+    setUnsaved(latest.current === saved ? undefined : 'Not saved. ' + reply.error.replace(/\.?$/, '.'));
+    if (latest.current !== text && latest.current !== saved) setRound(n => n + 1);
+  }
 
   const repos = opened?.targets.repositories ?? [];
   const machines = useMemo(() => {
@@ -108,20 +151,24 @@ export function StartSheet({ space, task, title, close, started }: {
   const warnings = opened?.warnings ?? [];
 
   async function press() {
+    if (!opened || busy.current) return;
     setRefused(undefined);
-    if (!opened) return;
     if (!repository) return setAsk('This space has no repository. Add one in the space settings first.');
     if (!chosen) return setAsk('Choose a machine first.');
     if (!using || !providing || !modeled || !moded) return setAsk('Choose what the machine will use.');
     if (!branch.trim()) return setAsk('Name the base branch.');
     if (warnings.some(w => !confirmed.includes(w.key))) return setAsk('Confirm each warning first.');
-    if (saving) return setAsk('Wait until the note is saved.');
+    if (saving) return setAsk(waitSaving);
+    // The agent gets the saved prompt, so the box must show what was saved.
+    if (note !== opened.prompt.note) return setAsk(notSaved);
     setAsk(undefined);
+    busy.current = true;
     setPressing(true);
     const reply = await startStep<Attempt>(space, task, { step: 'start', sheet, action: opened.action, prompt: opened.prompt.revision, press: id(),
       choice: { installation: chosen.installation, repository, base: branch.trim(), adapter: using.adapter, provider: providing.provider,
         model: modeled, mode: moded.mode }, confirmations: confirmed })
       .catch(() => ({ ok: false as const, error: 'The canvas host did not answer. Nothing is known to have started; look at Run & details before trying again.' }));
+    busy.current = false;
     setPressing(false);
     if (!reply.ok) return setRefused('check' in reply ? refusal(reply.check, reply.error) : reply.error);
     done.current = true;
@@ -182,8 +229,12 @@ export function StartSheet({ space, task, title, close, started }: {
           </fieldset>
           <fieldset className="start-step">
             <legend>4 · Prompt</legend>
-            <label className="start-field">Your note<textarea rows={3} value={note} maxLength={4000} onChange={event => setNote(event.target.value)}
+            <label className="start-field">Your note<textarea ref={noteBox} rows={3} value={note} maxLength={4000} onChange={event => setNote(event.target.value)}
               placeholder="Optional. The agent reads it before the task." /></label>
+            {unsaved && !saving && <div className="field-conflict start-note-problem" role="alert">
+              <strong>{unsaved}</strong>
+              <div><button type="button" className="secondary" onClick={() => { setAsk(undefined); setRetries(n => n + 1); noteBox.current?.focus(); }}>Retry</button></div>
+            </div>}
             <details className="start-prompt">
               <summary>The whole prompt · revision {opened.prompt.revision}{saving ? ' · saving…' : ''}</summary>
               <pre>{opened.prompt.text}</pre>

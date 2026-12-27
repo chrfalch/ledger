@@ -222,8 +222,11 @@ canvas. The sheet fits a phone, up to 680 px wide, with the same order.
   repository says that instead.
 - The base defaults to the default branch that the dispatcher reports for
   the repository, or `main` when it reports none.
-- Editing the note makes a new prompt revision after a short pause. Start
-  waits until it is saved. The whole prompt is one tap away.
+- Editing the note makes a new prompt revision after a short pause, one save
+  at a time. Start waits until it is saved, and is refused while the box
+  differs from the saved note. After a failed save the sheet opens again with
+  the same sheet ID and takes the host's latest revision, since the host may
+  have saved it and only the answer was lost. The whole prompt is one tap away.
 - A refusal says "Nothing was started", the number of the check that failed
   and what that check makes sure of, then the host's message, for example
   "Nothing was started. Check 4 failed, the machine still offers this
