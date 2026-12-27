@@ -300,6 +300,13 @@ function rootMarker(root: string, untilEpoch: number): void {
 
 const rootLog = (root: string): string => path.join(root, '.claude/ledger-root.log');
 
+test('a build folder elsewhere is denied when the input writes a letter of the flag as an escape', (t) => {
+  const { root, session } = repositories(t);
+  const input = JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'xcodebuild -derivedDataPath /tmp/dd' }, cwd: session.dir }).replace('-derived', '-\\u0064erived');
+  assert.doesNotMatch(input, /derivedDataPath/);
+  assertDenied(run(root, root, 'bash', [DERIVED_DATA_GATE], input).stdout);
+});
+
 test('a build folder elsewhere is allowed while ledger root is on, and the call is logged', (t) => {
   const { root, session } = repositories(t);
   rootMarker(root, Math.floor(Date.now() / 1000) + 3600);

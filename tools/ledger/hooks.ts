@@ -32,6 +32,8 @@ import { waitsFinder } from './waiting.js';
 import type { Context } from './write.js';
 
 // @ref LLP 0000#hooks — the four events, their registration in settings.policy.json, and why a failed hook allows the call.
+// tools/ledger/hook-precheck.sh ends most pre-tool-use and prompt-submit calls before this file is loaded. A check here
+// that learns a new command, name or path needs it there too.
 
 /** `ledgerBin` is the path deny reasons name, so a reader can run it without `ledger` on PATH. */
 export type HookContext = Context & { ledgerBin: string };
