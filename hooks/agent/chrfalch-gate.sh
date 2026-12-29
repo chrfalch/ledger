@@ -402,6 +402,9 @@ inside_repo() {
   return 1
 }
 
+# Settings that send a push elsewhere or send more than the branch.
+more_than_branch='^(remote\..*\.(push|pushurl|mirror)|push\.(followtags|recursesubmodules)|submodule\.recurse)$'
+
 # feature_push <dir> <remote> <refspec>: whether the push sends one feature branch, to the
 # branch of the same name. Git takes the target from config as much as from the command
 # line, so each check closes one way it would send something else. It leaves the branch in
@@ -411,7 +414,7 @@ feature_push() {
   # Push refspecs, a push URL or a mirror on a remote, a push.default
   # such as matching, tags that follow the branch and pushes into submodules all send the push
   # elsewhere or send more than the branch.
-  settings=$(git -C "$dir" config --get-regexp '^(remote\..*\.(push|pushurl|mirror)|push\.(default|followtags|recursesubmodules)|submodule\.recurse)$' 2>/dev/null)
+  settings=$(git -C "$dir" config --get-regexp "$more_than_branch|^push\.default\$" 2>/dev/null)
   [ -z "$remote" ] || git -C "$dir" remote 2>/dev/null | grep -qxF -- "$remote" || return 1
   case ${refspec%%:*} in
     "" | HEAD) ref=$(git -C "$dir" symbolic-ref -q HEAD 2>/dev/null) || return 1 ;;
@@ -444,6 +447,32 @@ feature_push() {
   pushed_remote=${pushed%"/$branch"}
   [ -z "$remote" ] || [ "$pushed" = "$remote/$branch" ] || return 1
   own_url "$dir" "$pushed_remote"
+}
+
+# other_branch <dir> <remote> <src>:<dst>: whether the push sends one commit to a branch of another
+# name that is not one others share. Call it only for a push without force, which can add to that
+# branch but not rewrite it.
+other_branch() {
+  local dir=$1 remote=$2 src=${3%%:*} dst=${3#*:} branch
+  case $3 in *:*) ;; *) return 1 ;; esac
+  # Without refs/heads/, git takes the kind of ref from the source, so a tag would make a tag, or from
+  # what the remote has under that name.
+  branch=${dst#refs/heads/}
+  if [ "$branch" = "$dst" ] && [ "$src" != HEAD ]; then
+    case $(git -C "$dir" rev-parse --verify -q --symbolic-full-name "$src" 2>/dev/null) in refs/heads/*) ;; *) return 1 ;; esac
+  fi
+  case $branch in "" | HEAD | @ | refs/* | heads/* | tags/* | remotes/* | notes/* | pull/*) return 1 ;; esac
+  # Branches that others work on or that publish something, sdk-55 of Expo and 0.89-stable of React
+  # Native among them.
+  case $(printf '%s' "$branch" | tr '[:upper:]' '[:lower:]') in
+    main | master | trunk | dev | develop | development | next | canary | nightly | alpha | beta | stable) return 1 ;;
+    staging | production | prod | gh-pages | sdk-[0-9]* | *-stable | release | release/* | release-* | releases/*) return 1 ;;
+  esac
+  [ "$(git -C "$dir" symbolic-ref -q "refs/remotes/$remote/HEAD" 2>/dev/null)" != "refs/remotes/$remote/$branch" ] || return 1
+  [ -n "$src" ] && git -C "$dir" rev-parse --verify -q "$src^{commit}" >/dev/null 2>&1 || return 1
+  git -C "$dir" remote 2>/dev/null | grep -qxF -- "$remote" || return 1
+  [ -z "$(git -C "$dir" config --get-regexp "$more_than_branch" 2>/dev/null)" ] || return 1
+  own_url "$dir" "$remote"
 }
 
 # own_url <dir> <remote>: whether a push to the remote goes to the URL set on it, with no
@@ -485,6 +514,7 @@ if [ "$kind" = push ]; then
   under_work "$dir" && as_chrfalch=true
   $as_chrfalch || exit 0
   feature_push "$dir" "$remote" "$refspec" && exit 0
+  other_branch "$dir" "$remote" "$refspec" && exit 0
   decide ask "$ask"
 fi
 

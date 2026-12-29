@@ -920,3 +920,64 @@ for (const flags of [[], ['--everywhere']]) {
       assert.equal(chat(feature, flags)(command, 'no'), 'deny', command);
   });
 }
+
+// --- pushing to a feature branch of another name ---
+
+const develops = repository('work/expo/develops', 'feature-v');
+git(develops, 'update-ref', 'refs/remotes/origin/develop', 'HEAD');
+git(develops, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/develop');
+
+const featureCommit = spawnSync('git', ['rev-parse', 'feature-x'], { cwd: feature, env, encoding: 'utf8' }).stdout.trim();
+
+const otherName: [cwd: string, command: string, expected: Decision][] = [
+  [feature, 'git push origin HEAD:perf/idle-reuse', 'none'],
+  [feature, 'git push -u origin HEAD:refs/heads/perf/idle-reuse 2>&1', 'none'],
+  [feature, 'git push origin feature-x:fix/other', 'none'],
+  [feature, `git -C ${detached} push origin HEAD:refs/heads/fix/other`, 'none'],
+  [onMain, 'git push origin HEAD:fix/other', 'none'],
+  [otherInsteadOf, 'git push origin HEAD:fix/other', 'none'],
+  [develops, 'git push origin HEAD:fix/other', 'none'],
+  // Branches that others work on.
+  [feature, 'git push origin HEAD:main', 'ask'],
+  [feature, 'git push origin HEAD:refs/heads/main', 'ask'],
+  [feature, 'git push origin HEAD:refs/heads/master', 'ask'],
+  [develops, 'git push origin HEAD:develop', 'ask'],
+  [develops, 'git push origin HEAD:refs/heads/develop', 'ask'],
+  [feature, 'git push origin HEAD:sdk-55', 'ask'],
+  [feature, 'git push origin HEAD:0.89-stable', 'ask'],
+  [feature, 'git push origin HEAD:release/1.2', 'ask'],
+  ...['develop', 'gh-pages', 'canary', 'next', 'refs/heads/Release/1', 'STABLE', 'production'].map((name): [string, string, Decision] => [feature, `git push origin HEAD:${name}`, 'ask']),
+  // Git gives a name without refs/heads/ the kind of its source, or of what the remote already has.
+  [feature, 'git push origin v1.0:other', 'ask'],
+  [feature, 'git push origin refs/tags/v1.0:other', 'ask'],
+  [feature, `git push origin ${featureCommit}:other`, 'ask'],
+  [feature, `git push origin ${featureCommit}:refs/heads/fix/other`, 'none'],
+  [feature, 'git push origin refs/heads/feature-x:fix/other', 'none'],
+  [feature, 'git push origin HEAD:notes/commits', 'ask'],
+  [feature, 'git push origin HEAD:pull/1/head', 'ask'],
+  // Not a branch, not a commit here, or not this repo's remote.
+  [feature, 'git push origin HEAD:refs/tags/v2', 'ask'],
+  [feature, 'git push origin HEAD:tags/v2', 'ask'],
+  [feature, 'git push origin HEAD:heads/main', 'ask'],
+  [feature, 'git push origin HEAD:refs/heads/heads/main', 'ask'],
+  [feature, 'git push origin HEAD:HEAD', 'ask'],
+  [feature, 'git push origin HEAD:@', 'ask'],
+  [feature, 'git push origin missing:fix/other', 'ask'],
+  [feature, 'git push nowhere HEAD:fix/other', 'ask'],
+  [feature, 'git push origin :fix/other', 'ask'],
+  [feature, 'git push origin HEAD:fix/a HEAD:fix/b', 'ask'],
+  // Config that sends it elsewhere or sends more.
+  [insteadOf, 'git push origin HEAD:fix/other', 'ask'],
+  [pushUrl, 'git push origin HEAD:fix/other', 'ask'],
+  [followTags, 'git push origin HEAD:fix/other', 'ask'],
+  [recurse, 'git push origin HEAD:fix/other', 'ask'],
+];
+for (const flags of [[], ['--everywhere']])
+  for (const [cwd, command, expected] of otherName)
+    test(`${flags[0] ?? 'no flag'} ${path.relative(home, cwd)}: ${command} -> ${expected}`, () => assert.equal(chat(cwd, flags)(command, 'no'), expected));
+
+test('a force push to a branch of another name asks every time', () => {
+  const say = chat(feature);
+  for (const command of ['git push -f origin HEAD:fix/other', 'git push origin +feature-x:fix/other', 'git push --force-with-lease origin HEAD:fix/other'])
+    for (let i = 0; i < 2; i++) assert.equal(say(command), 'ask', command);
+});
