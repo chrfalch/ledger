@@ -85,6 +85,8 @@ symlinkSync(path.join(home, '.ssh'), path.join(feature, 'secret-dir'));
 symlinkSync(path.join(home, '.ssh'), path.join(feature, '-x'));
 const pushUrl = repository('work/expo/push-url', 'feature-w', { config: { 'remote.origin.pushurl': path.join(home, 'remotes/expo.git') } });
 const insteadOf = repository('work/expo/instead-of', 'feature-i', { config: { [`url.${path.join(home, 'remotes/expo.git')}.pushInsteadOf`]: path.join(home, 'remotes') } });
+const otherInsteadOf = repository('work/expo/other-instead-of', 'feature-o', { config: { 'url.git@github.com:expo/homebrew-expo-utils.insteadOf': 'https://github.com/expo/homebrew-expo-utils' } });
+const atBranch = repository('work/expo/at-branch', '@someone/feature-a');
 const fetchInsteadOf = repository('work/expo/fetch-instead-of', 'feature-f', { config: { [`url.${path.join(home, 'remotes/expo.git')}.insteadOf`]: path.join(home, 'remotes/fetch-instead-of.git') } });
 
 type Decision = 'none' | 'allow' | 'ask' | 'deny';
@@ -267,6 +269,13 @@ const cases: [cwd: string, command: string, expected: Decision][] = [
   [feature, 'gh pr create --draft --title t --body-file=-x/id', 'deny'],
   // A push URL or a pushInsteadOf rewrite sends the push to another repo than origin.
   [pushUrl, 'git push', 'ask'],
+  // A URL rewrite counts only when it changes where this push goes.
+  [otherInsteadOf, 'git push', 'none'],
+  [otherInsteadOf, 'git push -u origin feature-o', 'none'],
+  [otherInsteadOf, 'git push origin main', 'ask'],
+  [insteadOf, 'git push', 'ask'],
+  [atBranch, 'git push -u origin @someone/feature-a', 'none'],
+  [atBranch, 'git push origin @', 'ask'],
   [pushUrl, 'git push -u origin HEAD', 'ask'],
   [insteadOf, 'git push -u origin HEAD', 'ask'],
   [fetchInsteadOf, 'git push', 'ask'],
@@ -378,7 +387,6 @@ const app = repository('elsewhere/laptop-app', 'feature-l');
 const everywhereCases: [cwd: string, command: string, expected: Decision][] = [
   // Merges are denied in every folder, wherever gh's flags stand.
   [app, 'gh pr merge 1', 'deny'],
-  [app, 'gh pr merge --help', 'deny'],
   [app, 'gh pr merge 1 --auto --squash', 'deny'],
   [app, 'gh pr -R o/r merge 1', 'deny'],
   [app, 'gh pr --repo=o/r merge 1', 'deny'],
@@ -404,7 +412,6 @@ const everywhereCases: [cwd: string, command: string, expected: Decision][] = [
   [app, 'gh api -X PUT repos/chrfalch/ledger/pulls/433/merge', 'deny'],
   // Text that names a merge asks, and so does a merge run from inside quotes.
   [app, 'git commit -m "Explain gh pr merge"', 'ask'],
-  [app, "grep -rn 'gh pr merge' docs", 'ask'],
   [app, 'bash -c "gh pr merge 1"', 'ask'],
   // Posts ask.
   [app, 'gh pr comment 1 --body x', 'ask'],
@@ -774,3 +781,142 @@ test('a branch or PR number that now points at another repo asks again', () => {
   git(twoRemotes, 'config', 'remote.origin.url', 'https://github.com/expo/orbit.git');
   for (const command of ['git push -f origin feature-n', 'gh pr edit 5 --title x']) assert.equal(say(command), 'ask', command);
 });
+
+// --- reading GitHub runs ---
+
+const reads: string[] = [
+  "gh api graphql -f query='query { viewer { login } }'",
+  "gh api graphql -f query='{ viewer { login } }' --jq '.data.viewer.login'",
+  "gh api graphql -F n=5 -f query='\nquery($n: Int!) { repository(owner: \"o\", name: \"r\") { pullRequest(number: $n) { title } } }'",
+  "gh api graphql --paginate --raw-field 'query=query { viewer { login } }' | jq -r .data",
+  `gh api graphql -f query="{search(query:\\"repo:expo/expo $i\\",type:ISSUE,first:20){nodes{id}}}" --jq "[.data[]|\\"\\(.number)\\"]"`,
+  "gh api repos/o/r/pulls/1/comments --jq '.[].id'; gh api graphql -f query='query { viewer { login } }' --jq .data",
+  // The query sits in a variable that this command fills with a query.
+  `cd /tmp/x\nq='query($q:String!){search(query:$q,type:ISSUE,first:9){nodes{id}}}'\ngh api graphql -f q='repo:expo/expo is:pr' -f query="$q" > g.json\njq -r '.data' g.json | sort -n`,
+  `for i in 1 2; do\n r=$(gh api graphql -f query="{search(query:\\"$i\\",type:ISSUE,first:2){nodes{id}}}" --jq ".data")\n echo "#$i -> $r"\ndone`,
+  `q='query{repository(owner:"o",name:"r"){'; for n in $(cat f); do q="$q p$n:pullRequest(number:$n){title}"; done; q="$q}}"; gh api graphql -f query="$q" > b.json`,
+  'gh api -X GET search/issues -f q=foo',
+  'gh api --method GET search/issues -f q=foo --jq .items',
+  'gh api --method=GET search/commits -f "q=repo:$R $n"',
+  'gh api search/issues -XGET -F per_page=5 -f q=foo',
+  `R=o/r; gh api -X GET search/commits -f q="repo:$R \\"#$n\\"" --jq '.items[]|.sha[0:9]+" "+(.commit.message|split("\\n")[0])'`,
+  'gh api repos/o/r/pulls/1/merge',
+  'gh api -H "Accept: application/vnd.github+json" repos/o/r/pulls/1/merge --silent',
+  'gh pr comment --help',
+  'gh pr merge --help | head -5',
+  "gh pr edit --help | grep -iE 'attach|image'; gh pr list --limit 15 --json number",
+  'grep -rn "gh pr create" .',
+  "grep -rn 'gh pr merge' docs",
+  "git log --oneline | grep -iE 'git push|gh pr ready' | head",
+  'rg -n "gh pr comment" hooks tests',
+  "echo \"it's here\"; grep -n 'gh pr create' f # look",
+  "gh api -X GET 'repos/{owner}/{repo}/issues' -f state=open",
+  'gh api -X GET repos/{owner}/{repo}/issues -f state=open',
+];
+
+// Each holds a post, or something the gate cannot see through, next to or dressed up as a read.
+const notReads: string[] = [
+  "gh api graphql -f query='query { viewer { login } }'; gh pr comment 1 --body x",
+  "gh api graphql -f query='query { viewer { login } }'\ngh pr comment 1 --body x",
+  "gh api graphql -f query='{ viewer { login } }' && gh api repos/o/r/issues -f title=x",
+  "gh api graphql -f query='mutation { addComment(input: {}) { clientMutationId } }'",
+  "gh api graphql -f query='query A { viewer { login } } mutation B { addComment(input: {}) { clientMutationId } }' -f operationName=B",
+  "gh api graphql -f query='query { viewer { login } }' -f query='mutation { addStar(input: {}) { clientMutationId } }'",
+  "gh api graphql -f query='query { viewer { login } }' -f operationName=x",
+  'gh api graphql -F query=@q.graphql',
+  'gh api graphql --input q.json',
+  'gh api graphql -f query="$QUERY"',
+  'gh api graphql -f query="$(cat q)"',
+  'q=$(cat q.graphql); gh api graphql -f query="$q"',
+  `q='query { viewer { login } }'; q=$(cat q.graphql); gh api graphql -f query="$q"`,
+  `q='query { viewer { login } }'; read q < f; gh api graphql -f query="$q"`,
+  `q='query { viewer { login } }'; for q in $(cat f); do gh api graphql -f query="$q"; done`,
+  `gh api graphql -f q='query { viewer { login } }' -f query="$q"`,
+  `gh api graphql -f query='$q'`,
+  `q='query{'; m='}' ; q="$m$q"; gh api graphql -f query="$q"`,
+  'gh api repos/o/r/issues -f title=x',
+  'gh api -X GET repos/o/r/issues -X POST -f title=x',
+  'gh api -X GET repos/o/r/issues --method=POST -f title=x',
+  'gh api -X GET repos/o/r/issues -XPOST -f title=x',
+  'gh api -X GET repos/o/r/issues -H "X-HTTP-Method-Override: POST" -f title=x',
+  'gh api -X GET search/issues -F q=@/etc/hosts',
+  'gh api -X GET search/issues --input body.json',
+  'gh api -X GET $args -f title=x',
+  'gh api -X "$method" repos/o/r/issues -f title=x',
+  'gh api -X GET search/issues -f q="$(gh pr comment 1 --body x)"',
+  "echo 'gh api x -q ' ; gh pr comment 1 --body ' -X GET'",
+  "echo 'gh api x -q ' ; git push origin main ' y'",
+  'gh pr comment --help; gh pr comment 1 --body x',
+  'gh pr comment 1 --body --help',
+  'gh pr comment 1 --help-me --body x',
+  'echo "x grep " ; gh pr comment 1 --body "y"',
+  'echo "x grep "; gh pr comment 1 --body "y"',
+  'echo "x | grep "&& gh pr comment 1 --body "y"',
+  'grep -h "gh pr comment 1 --body x" notes | sh',
+  'grep -h "gh pr comment 1 --body x" notes | xargs -I{} bash -c "{}"',
+  'eval "$(grep "gh pr comment 1 --body x" notes)"',
+  'grep "gh pr create" f; gh pr comment 1 --body x',
+  'grep "$(gh pr comment 1 --body x)" f',
+  'bash -c "gh pr comment 1 --body x"',
+  // Flags gh knows and the gate does not count as reading.
+  'gh api repos/o/r/issues --input=issue.json',
+  "gh api graphql -f query='query{viewer{login}}' --input=m.json",
+  'gh api repos/o/r/issues -iX POST -f title=x',
+  'gh api repos/o/r/issues -ftitle=x -f body=y',
+  'gh api -X GET repos/o/r/issues "$flag" -f title=x',
+  // The shell expands these into more words.
+  'gh api {-XPUT,repos/o/r/pulls/1/merge}',
+  'gh api {-XPOST,repos/o/r/issues/1/comments,-fbody=hi}',
+  // Text that opens inside one quote or comment and closes in another.
+  `echo 'x grep "a' ; gh pr comment 1 -b hi ; echo '" y'`,
+  `echo 'x grep "a' ; git push origin main ; echo '" y'`,
+  `echo hi # grep 'a\ngh pr merge 1\n# '`,
+  `echo hi # it's gh api x -q '\ngh pr comment 1 -b hi\n# '`,
+  `echo "$(echo "x grep ")" 'a'; gh pr comment 1 -b "' y"`,
+  `cat <<E\nit's grep "a\nE\ngh pr comment 1 -b '" y'`,
+  `echo $'it\\'s grep "a'; gh pr comment 1 -b '" y'`,
+  `echo "\${x:-"a grep "}" 'b'; gh pr comment 1 -b "' y"`,
+  // Other ways to change the variable, or to pick the second operation.
+  `Q='query{viewer{login}}'; Q[0]='mutation{addStar(input:{}){clientMutationId}}'; gh api graphql -f query="$Q"`,
+  `Q='query{viewer{login}}'; Q[1,-1]='mutation{addStar(input:{}){clientMutationId}}'; gh api graphql -f query="$Q"`,
+  `Q='query{viewer{login}}'; printf -vQ '%s' "$M"; gh api graphql -f query="$Q"`,
+  `Q='query{viewer{login}}'; declare -n R=Q; R=$M; gh api graphql -f query="$Q"`,
+  `N=operationName; gh api graphql -f query='query A{viewer{login}}'"$M" -f $N=B`,
+  `gh api graphql -f query='query A{viewer{login}}'"$M" -f "$N=B"`,
+  `gh api graphql -f query='query A{viewer{login}}'"$M" -f 'operation'Name=B`,
+  `(true)# grep '\ngh pr comment 1 -b hi\n#'`,
+  `printf '%s' a\\\\\n' grep '\ngh pr comment 1 -b hi\n#'`,
+  'gh pr create --help --help=false --title t --body b',
+  "gh api repos/o/r/issues/1/comments -q grep -f 'body=hi' </dev/null",
+  "env $(grep -o 'gh pr comment 1 -b hi' f)",
+  "if $(grep -o 'gh pr comment 1 -b hi' f); then :; fi",
+  ". <(grep 'gh pr comment 1 -b hi' f)",
+  "grep -h 'gh pr comment 1 -b hi' f | ssh host",
+  'gh api "graphql?query=$M" -X GET -f a=b',
+  "gh api -X 'DELETE' repos/o/r/git/refs/heads/x",
+  'gh api --method "PATCH" repos/o/r/pulls/1',
+];
+
+for (const flags of [[], ['--everywhere']]) {
+  const label = flags[0] ?? 'no flag';
+  for (const command of reads) test(`${label}: reads, so it runs: ${command}`, () => assert.equal(chat(feature, flags)(command), 'none'));
+  for (const command of notReads) test(`${label}: not taken for a read: ${command}`, () => assert.notEqual(chat(feature, flags)(command, 'no'), 'none'));
+  // A hook that runs out of time lets the command run.
+  test(`${label}: many reads before a post are checked in time`, () => {
+    for (const count of [150, 700]) {
+      const command = `${`Q='query{a}'; gh api graphql -f query="$Q"; `.repeat(count)}gh pr comment 1 -b hi`;
+      const started = Date.now();
+      assert.equal(chat(feature, flags)(command, 'no'), 'ask');
+      assert.ok(Date.now() - started < 10_000, `${count} took ${Date.now() - started} ms`);
+    }
+  });
+  test(`${label}: a read next to a merge leaves the merge denied`, () => {
+    for (const command of [
+      "gh api graphql -f query='query { viewer { login } }'; gh pr merge 1",
+      'gh pr merge --help; gh pr merge 1',
+      'gh api repos/o/r/pulls/1/merge && gh api -X PUT repos/o/r/pulls/1/merge',
+      'grep -n "gh pr merge" f; gh pr merge 1',
+    ])
+      assert.equal(chat(feature, flags)(command, 'no'), 'deny', command);
+  });
+}

@@ -7,6 +7,7 @@
 #     is the whole command; chained with anything else, it is denied with a hint, and so is
 #     a draft PR in any form but the plain one;
 #   - every other push, PR, review, comment or API write asks the operator first;
+#   - reading runs: a gh api call that only reads, --help, and a grep for the name of a command;
 #   - posting to expo/ or react/ repos as chrfalch-bot from elsewhere is denied.
 # Three of the things that ask are remembered once the operator approves them, until the chat ends:
 # force pushes of one feature branch, edits of one PR and marking one PR ready. Text that is new each
@@ -178,7 +179,7 @@ git_option="-[cC] +$value|--(git-dir|work-tree|namespace|config-env|attr-source)
 # gh takes -R and other flags between the group and the verb too.
 flags="( +(-R|--repo)( +|=)$value| +-[^ ]+)*"
 merge="gh +pr$flags +merge|gh +api .*/merge([^a-z]|\$)"
-post="git( +($git_option))* +push|gh +pr$flags +(create|comment|review|edit|close|reopen|ready)|gh +issue$flags +(create|comment|edit|close|reopen)|gh +api .*(-X *|--method[ =]*)(POST|PATCH|PUT|DELETE)|gh +api .*(^| )(-f|-F|--field|--raw-field|--input)( |=)"
+post="git( +($git_option))* +push|gh +pr$flags +(create|comment|review|edit|close|reopen|ready)|gh +issue$flags +(create|comment|edit|close|reopen)|gh +api .*(-X *|--method[ =]*)[\"']?(POST|PATCH|PUT|DELETE)|gh +api .*(^| )(-f|-F|--field|--raw-field|--input)( |=)"
 
 if $everywhere; then
   api_merge='/merge([^a-z]|$)|mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest'
@@ -190,8 +191,6 @@ if $everywhere; then
   verbs="$verbs|gh +(workflow|run)$flags +(run|enable|disable|rerun|cancel|delete)"
   verbs="$verbs|gh +(gist|label|secret|variable)$flags +(create|edit|delete|rename|set|remove|clone)"
   verbs="$verbs|gh +api .*mutation"
-  # Every write except the last kind in post, a field passed to gh api.
-  writes="${post%|gh +api *}|$verbs"
   post="$post|$verbs"
 fi
 
@@ -203,24 +202,85 @@ flat=${flat//$'\t'/ }
 flat=${flat//$'\n'/ }
 printf '%s' "$flat" | grep -qE "$merge|$post" || exit 0
 
+# What only reads GitHub is taken out of the text, and the checks above run again on the rest:
+#   - gh api with GET, or a GraphQL text that starts as a query. Without operationName, GitHub refuses
+#     a text with more than one operation, so nothing later in it can write;
+#   - gh <command> --help;
+#   - the quoted pattern of a grep, unless something in the command could run what grep prints.
+# The text is read from its start, one quoted string or comment at a time, so that none of these can
+# begin inside one quote and end in another and hide a command between them. Where that reading could
+# go wrong ("odd" below: here-documents, a substitution inside quotes, a quote in a comment), nothing
+# is taken out.
+reads='
+  def quotes: "\"(?>(?:[^\"$`\\\\]|\\\\[\\s\\S]|\\$(?![({])|\\$\\{\\w+\\})*)\"|\u0027[^\u0027]*\u0027";
+  def word: "(?>(?:[A-Za-z0-9._/:@=,%+~?*-]|\\{\\w+\\}|\\$\\w+|\\$\\{\\w+\\}|" + quotes + ")+)";
+  def redirect: "[0-9&]?>>?(?:&[0-9]| *" + word + ")";
+  def unquoted: gsub("\"(?<a>(?:[^\"\\\\]|\\\\[\\s\\S])*)\"|\u0027(?<b>[^\u0027]*)\u0027"; .a // .b);
+  def fields: "-f", "--raw-field", "-F", "--field";
+  def api_args: if length == 0 then empty
+    elif .[0] | test("\\A--(?:method|header|field|raw-field|jq|template|cache|preview)=") then (.[0] | capture("\\A(?<f>--[a-z-]+)=(?<v>[\\s\\S]*)") | [.f, .v]), (.[1:] | api_args)
+    elif .[0] | IN(fields, "-X", "--method", "-H", "--header", "-q", "--jq", "-t", "--template", "--cache", "-p", "--preview") then [.[0], .[1]], (.[2:] | api_args)
+    elif .[0] | test("\\A-X.") then ["-X", .[0][2:]], (.[1:] | api_args)
+    elif .[0] | IN("--paginate", "--slurp", "-i", "--include", "--silent", "--verbose") then (.[1:] | api_args)
+    elif .[0] | startswith("-") then ["unknown", .[0]]
+    else ["path", .[0]], (.[1:] | api_args) end;
+  # Whether every value the command gives the variable starts as a query, or goes on from itself.
+  def holds_query($name; $all):
+    ($all | gsub("(?:-f|-F|--field|--raw-field) +[\"\u0027]?\\w+="; "")
+      | [match("(?<![\\w$-])" + $name + "(?<more>\\+)?=(?<text>[\"\u0027]?\\s*(?:query\\b|\\{))?(?<self>[\"\u0027]?\\$(?:" + $name + "\\b|\\{" + $name + "\\}))?"; "g")
+        | [.captures[] | {key: .name, value: .string}] | from_entries]) as $given
+    | any($given[]; .text != null and .more == null) and all($given[]; .text != null or .self != null or .more != null)
+      and ($all | test("(?<![\\w$])" + $name + "\\[| -v" + $name + "\\b|\\b(?:eval|source|declare|typeset|local|nameref)\\b|(?:\\b(?:read|for|select|mapfile|readarray|getopts)\\b| -v)[^;\\n|&]*\\b" + $name + "\\b") | not);
+  def query_text($all): test("\\A\\s*(?:query\\b|\\{)")
+    or ((capture("\\A\\$\\{?(?<name>\\w+)\\}?\\z") | .name) // null | . != null and holds_query(.; $all));
+  def only_reads($all):
+    (test("\\bgh +[a-z]|\\bgit +[a-z-]|mutation"; "i") | not) and
+    ([match(" +(?:(?<out>" + redirect + ")|(?<in>" + word + "))"; "g") | .captures[1].string | strings | unquoted] | [api_args]) as $args
+    | ([$args[] | select(.[0] == "path") | .[1]]) as $paths
+    | ([$args[] | select(.[0] | IN("-X", "--method")) | .[1]]) as $methods
+    | ([$args[] | select(.[0] | IN(fields)) | .[1]]) as $given
+    | all($args[]; .[0] != "unknown" and .[1] != null) and ($paths | length) == 1 and ($paths[0] | startswith("$") | not)
+      and all($methods[]; . == "GET")
+      and all($args[] | select(.[0] | IN("-H", "--header")); .[1] | test("\\A(?:Accept|X-GitHub-Api-Version):"; "i"))
+      and all($args[] | select(.[0] | IN("-F", "--field")); .[1] | test("\\A[^=]*=@") | not)
+      and if $paths[0] == "graphql" then
+          ([$given[] | select(startswith("query=")) | .[6:]]) as $queries
+          | ($queries | length) == 1 and $methods == []
+            and all($given[]; test("\\A\\w+(?:\\[\\w*\\])*=") and (startswith("operationName") | not)) and ($queries[0] | query_text($all))
+        else ($paths[0] | startswith("graphql") | not) and ($given == [] or $methods != []) end;
+  def runs_text: test("(?<![.\\w-])(?:ba|z|da|k)?sh(?![\\w.])|\\b(?:xargs|eval|source|parallel|ssh|t?csh)\\b|`|<\\(|(?<!=)\\$\\([^)]*\\b(?:[ef]?grep|rg)\\b");
+  def start: "(?:(?<=[\\s|;&(])|\\A)";
+  def comment: "(?:(?<=[\\s|;&()<>])|\\A)#";
+  def parts: "(?<grep>" + start + "(?:[ef]?grep|rg)(?: +(?!--pre)-[A-Za-z0-9=-]+)* +(?:\"(?:[^\"$`\\\\]|\\\\[^\\n])*\"|\u0027[^\u0027]*\u0027)(?=\\z|[\\s;|&)]))"
+    + "|(?<help>" + start + "gh(?: +[a-z]+){1,2} +--help(?= *(?:\\z|[;|&)\\n]|[0-9]?>)))"
+    + "|(?<api>" + start + "gh +api(?<args>(?>(?: +(?:" + redirect + "|" + word + "))+))(?= *(?:\\z|[;|&)\\n])))"
+    + "|(?<same>" + quotes + "|" + comment + "[^\\n\"\u0027`]*(?=\\n|\\z)|\\\\[\\s\\S]|\\$\\{\\w+\\})"
+    + "|(?<odd>[\"\u0027`]|<<|\\$\u0027|\\$\\{|" + comment + "|" + start + "gh +api\\b)";
+  gsub("(?<pair>\\\\\\\\)|\\\\\n"; .pair // "") | gsub("\t"; " ")
+  | . as $all | runs_text as $runs
+  | (if any(match(parts; "g") | .captures[]; .name == "odd" and .string != null) then . else
+      gsub(parts;
+        if .grep then (if $runs then .grep else "PATTERN" end)
+        elif .help then "HELP"
+        elif .api then (.args as $args | if $args | only_reads($all) then "READ" else .api end)
+        else .same end) end)
+  | gsub("\n"; " ")'
+# A long command keeps all its text, and with it the stricter answer: a hook that runs out of time
+# would let it run.
+acts=$flat
+[ "${#command}" -gt 8192 ] || acts=$(jq -rn --arg text "$command" "\$text | $reads") || unreadable
+printf '%s' "$acts" | grep -qE "$merge|$post" || exit 0
+
 if $everywhere; then
-  # A GraphQL query passes its text as a field, as a write would. It only reads when that text is
-  # right here, holds no mutation, and nothing else in the command posts.
-  unseen='--input|query=["'\'']?[@$]|\$\(|`'
-  if printf '%s' "$flat" | grep -qE 'gh +api +graphql( |$)' &&
-    [ "$(printf '%s' "$flat" | grep -oE 'gh +api' | wc -l)" -eq 1 ] &&
-    ! printf '%s' "$flat" | grep -qE -e "$merge|$writes" -e "$unseen"; then
-    exit 0
-  fi
   # A plain merge of one chrfalch/ledger PR asks, so the operator approves each merge in the chat.
   # Only this exact form, with nothing chained before or after it; every other merge is still denied.
   if printf '%s' "$flat" | grep -qE '^ *gh +pr +merge +[0-9]+ +(-R|--repo)[ =]+chrfalch/ledger( +--(merge|squash|rebase|delete-branch)| +--match-head-commit[ =]+[0-9a-f]{7,40})* *$'; then
     decide ask "This merges a chrfalch/ledger pull request as chrfalch. Approve only if this is the PR you meant to merge."
   fi
   # Naming a merge inside quotes, as a search or a commit message does, asks. Running one is denied.
-  bare=$(printf '%s' "$flat" | sed -E "s/'[^']*'//g; s/\"[^\"]*\"//g")
+  bare=$(printf '%s' "$acts" | sed -E "s/'[^']*'//g; s/\"[^\"]*\"//g")
   if printf '%s' "$bare" | grep -qE "$merge" ||
-    { printf '%s' "$bare" | grep -qE 'gh +api' && printf '%s' "$flat" | grep -qE "gh +api .*($api_merge)"; }; then
+    { printf '%s' "$bare" | grep -qE 'gh +api' && printf '%s' "$acts" | grep -qE "gh +api .*($api_merge)"; }; then
     decide deny "$no_merge If this command only mentions a merge in text, write that text with the file tools instead."
   fi
 fi
@@ -229,7 +289,7 @@ alone="Run \`git push\` or \`gh pr create --draft …\` as a Bash call of its ow
 plain_draft="A draft PR runs without asking only in its plain form, with nothing after the flags but an optional 2>&1. Write the PR body to a file inside the repo and pass --body-file <path>, a relative path with no .. in it. Put the title in single quotes, or in double quotes with no \$, \` or \\ inside. Use only these flags or their one-letter forms: --draft, --title, --body, --body-file, --base, --head, --milestone, --project, --repo, --template, --fill, --fill-first, --fill-verbose, --no-maintainer-edit, --dry-run, --editor, --web. To add reviewers, assignees or labels, leave out --draft: the operator is then asked to approve."
 
 # Grammar A, one push: git[ -C <path>] push[ <flag>]...[ <remote>[ <src>[:<dst>]]][ 2>&1].
-name='[A-Za-z0-9._/][A-Za-z0-9._/-]*'
+name='[A-Za-z0-9._/@][A-Za-z0-9._/@-]*'
 push_grammar="\\Agit(?: -C (?<path>[A-Za-z0-9._/~-]+))? push(?: (?:-u|--set-upstream|-q|--quiet|-v|--verbose|--progress|--no-progress))*(?: (?<remote>$name)(?: (?<refspec>$name(?::$name)?))?)?(?: 2>&1)?\\z"
 
 # The same push with force. Flags may also follow the remote or the branch.
@@ -348,10 +408,10 @@ inside_repo() {
 # pushed_branch and the remote in pushed_remote.
 feature_push() {
   local dir=$1 remote=$2 refspec=$3 settings ref branch pushed
-  # Push refspecs, a push URL or a mirror on a remote, a URL rewrite, a push.default
+  # Push refspecs, a push URL or a mirror on a remote, a push.default
   # such as matching, tags that follow the branch and pushes into submodules all send the push
   # elsewhere or send more than the branch.
-  settings=$(git -C "$dir" config --get-regexp '^(remote\..*\.(push|pushurl|mirror)|url\..*\.(pushinsteadof|insteadof)|push\.(default|followtags|recursesubmodules)|submodule\.recurse)$' 2>/dev/null)
+  settings=$(git -C "$dir" config --get-regexp '^(remote\..*\.(push|pushurl|mirror)|push\.(default|followtags|recursesubmodules)|submodule\.recurse)$' 2>/dev/null)
   [ -z "$remote" ] || git -C "$dir" remote 2>/dev/null | grep -qxF -- "$remote" || return 1
   case ${refspec%%:*} in
     "" | HEAD) ref=$(git -C "$dir" symbolic-ref -q HEAD 2>/dev/null) || return 1 ;;
@@ -373,13 +433,25 @@ feature_push() {
     *) return 1 ;;
   esac
   pushed_branch=$branch pushed_remote=$remote
-  [ -z "$refspec" ] || return 0
+  if [ -n "$refspec" ]; then
+    own_url "$dir" "$remote"
+    return
+  fi
   # @{push} names the remote-tracking branch, which a fetch refspec can file under any name,
   # so it confirms the remote but the branch itself comes from HEAD above.
   pushed=$(git -C "$dir" rev-parse --abbrev-ref --symbolic-full-name '@{push}' 2>/dev/null) || return 1
   case $pushed in */"$branch") ;; *) return 1 ;; esac
   pushed_remote=${pushed%"/$branch"}
-  [ -z "$remote" ] || [ "$pushed" = "$remote/$branch" ]
+  [ -z "$remote" ] || [ "$pushed" = "$remote/$branch" ] || return 1
+  own_url "$dir" "$pushed_remote"
+}
+
+# own_url <dir> <remote>: whether a push to the remote goes to the URL set on it, with no
+# url.<base>.insteadOf or pushInsteadOf that sends it elsewhere.
+own_url() {
+  local set
+  set=$(git -C "$1" config --get-all "remote.$2.url" 2>/dev/null) && [ -n "$set" ] &&
+    [ "$(git -C "$1" remote get-url --push --all "$2" 2>/dev/null)" = "$set" ]
 }
 
 # repo_here <dir>: the GitHub repo that gh, run in <dir>, takes a bare PR number from. With more than
@@ -400,7 +472,7 @@ $everywhere && as_chrfalch=true
 under_work "$cwd" && as_chrfalch=true
 printf '%s' "$flat" | grep -qiE 'work/+(\.?/+)*(expo|react)' && as_chrfalch=true
 
-if $as_chrfalch && printf '%s' "$flat" | grep -qE "$merge"; then
+if $as_chrfalch && printf '%s' "$acts" | grep -qE "$merge"; then
   $everywhere && decide ask "$ask"
   decide deny "$no_merge"
 fi
