@@ -55,7 +55,8 @@ by a **fresh agent**, never its author. Review is mandatory, not a judgement cal
 Reviews go to `reviewer`.
 <!-- /needs -->
 <!-- needs: astra-reviewer, reviewer, gpt-6.3-astra -->
-`astra-reviewer` reviews after `reviewer` on critical work.
+On critical work, start `reviewer` and `astra-reviewer` at the same time. Neither
+sees the other's verdict.
 <!-- /needs -->
 <!-- needs: astra-reviewer, gpt-6.3-astra -->
 For user-facing, architectural, security-relevant, or astra-implemented work, add

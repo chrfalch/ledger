@@ -21,6 +21,13 @@ the operator asks. Ambiguity about intent → ask; about technique →
 resolve at higher effort. In a repo with `llp/`, read `~/.claude/notes/llp.md`
 first. When work ships as two or more PRs, read `~/.claude/notes/parent-tasks.md`.
 
+### Parallel work
+Run independent work in parallel by default, across agents and linked machines.
+Start it together, without asking whether to. Work in order only when one part
+needs another's result, when both change the same files, or when they share
+something only one can use, such as a simulator. When you work in order, name
+that reason. Approvals still apply.
+
 ### Test-first gate
 Behavior-changing work runs test-first: tests for the acceptance criteria are
 **seen failing**, then the implementation makes them pass. A bug fix starts with
@@ -37,6 +44,10 @@ Reviews go to `reviewer`.
 <!-- needs: astra-reviewer, gpt-6.3-astra -->
 For critical work, add `astra-reviewer` as a blind cross-check. Where reviews
 disagree, you decide.
+<!-- /needs -->
+<!-- needs: astra-reviewer, reviewer, gpt-6.3-astra -->
+On critical work, start `reviewer` and `astra-reviewer` at the same time. Neither
+sees the other's verdict.
 <!-- /needs -->
 
 ### Failure gate

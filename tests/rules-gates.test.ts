@@ -385,15 +385,26 @@ for (const models of [['opus-5.5', 'sonnet-5.5'], ['opus-5.5', 'gpt-6.2-sol', 'h
   });
 }
 
-test('rule 10 and the operating-model note send reviews to reviewer, and astra-reviewer after it, only where both are deployed', (t) => {
+test('rule 10 and the operating-model note start reviewer and astra-reviewer together, only where both are deployed', (t) => {
   const reviews = 'Reviews go to `reviewer`.';
-  const astraAfter = '`astra-reviewer` reviews after `reviewer` on critical work.';
+  const together = 'On critical work, start `reviewer` and `astra-reviewer` at the same time. Neither sees the other\'s verdict.';
+  const flat = (text: string) => text.replace(/\s+/g, ' ');
   const full = render(t, deployFeatures({})).get('10-operating-model.md') ?? '';
-  assert.ok(full.includes(reviews));
-  assert.ok(noteSource('operating-model.md').includes(astraAfter));
+  assert.ok(full.includes(reviews) && flat(full).includes(together));
+  assert.ok(flatNote('operating-model.md').includes(together));
   const astraOnlyFeatures = deployFeatures({ agents: ['astra-reviewer'] });
   const astraOnly = [render(t, astraOnlyFeatures).get('10-operating-model.md') ?? '', renderNotes(astraOnlyFeatures).get('operating-model.md') ?? ''];
-  for (const text of astraOnly) assert.ok(!text.includes(reviews) && !text.includes(astraAfter));
+  for (const text of astraOnly) assert.ok(!text.includes(reviews) && !flat(text).includes(together));
+});
+
+test('rule 10 runs independent work in parallel by default and says when to work in order', () => {
+  const parallel = ruleSource('10-operating-model.md').match(/### Parallel work.*?(?=###)/s)?.[0] ?? '';
+  assert.match(parallel, /in parallel by default/);
+  assert.match(parallel, /in\s+order only when/);
+});
+
+test('the astra-reviewer agent does not wait for the first reviewer', () => {
+  assert.doesNotMatch(readFileSync('agents/astra-reviewer.md', 'utf8'), /runs first|after `reviewer` passes|and the Claude reviewer's verdict/);
 });
 
 test('the stacked-prs note points to ledger tree --help for making a parent task', () => {
