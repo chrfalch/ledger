@@ -4,6 +4,7 @@ import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, rea
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { agentPolicyFile, hookCommands, readJsonPolicy } from './apply-policy.js';
 import { buildRules } from './build-rules.js';
 import { isMain } from './cli.js';
 import { modsLines } from './deploy-mods-lines.js';
@@ -853,11 +854,21 @@ export function deploy(opts: DeployOptions): number {
       }
       const skipped = ALL_AGENTS.filter((agent) => !agents.includes(agent));
       if (skipped.length) console.log(`agents   not deployed: ${skipped.join(' ')}`);
+      const settingsFile = path.join(claude, 'settings.json');
+      const overlayCommands = hookCommands(readJsonPolicy(agentPolicyFile())).map(({ command: line }) => line);
+      const ownHookCommands = machine === 'human' && existsSync(settingsFile)
+        ? hookCommands(readJsonPolicy(settingsFile)).map(({ command: line }) => line).filter((line) => !overlayCommands.includes(line))
+        : [];
       // A link into any ledger checkout, or a copy equal to the repo one, is what an earlier setup placed; anything else may be yours.
       for (const hook of machine === 'human' ? agentHookNames : []) {
         const dst = path.join(hooks, hook);
         const stat = lstatSync(dst, { throwIfNoEntry: false });
         if (!stat) continue;
+        // Without the file, Claude Code runs on with the hook silently off.
+        if (ownHookCommands.some((own) => own.includes(`/hooks/${hook}`))) {
+          console.log(`kept     ${short(dst)}   (your settings.json calls it)`);
+          continue;
+        }
         const placed = stat.isSymbolicLink() ? readlinkSync(dst).endsWith(`/hooks/agent/${hook}`) : stat.isFile() && readFileSync(dst).equals(readFileSync(path.join(agentHooks, hook)));
         if (!placed) {
           console.log(`warning  ${short(dst)} is neither a link to nor a copy of hooks/agent/${hook}; left as it is.`);
