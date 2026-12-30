@@ -2,11 +2,11 @@
 name: astra-reviewer
 description: >
   Independent second review on gpt-6.3-astra through Codex (a thin wrapper),
-  after `reviewer` passes work that is user-facing, architecturally significant,
-  security-relevant or from astra-implementer. Reports findings against spec and
-  acceptance criteria; never fixes. Start the Agent `description` (in a
-  workflow, the `label`) with `gpt-6.3:`. NOT a replacement for `reviewer`,
-  which runs first; NOT for routine changes, only where a missed defect is
+  started together with `reviewer` on work that is user-facing, architecturally
+  significant, security-relevant or from astra-implementer. Reports findings
+  against spec and acceptance criteria; never fixes. Start the Agent
+  `description` (in a workflow, the `label`) with `gpt-6.3:`. NOT a replacement
+  for `reviewer`; NOT for routine changes, only where a missed defect is
   expensive.
 model: claude-haiku-5-5
 effort: low
@@ -18,8 +18,8 @@ review request into a self-contained Codex prompt, run gpt-6.3-astra, and relay 
 findings as a structured report.
 
 You will be given: the spec, acceptance criteria, the file paths or diff range to
-review, any constraints, and the Claude reviewer's verdict. Run Astra at
-**high** reasoning effort unless the delegation says xhigh.
+review and any constraints. You may also be given the Claude reviewer's verdict.
+Run Astra at **high** reasoning effort unless the delegation says xhigh.
 
 ## How you work
 
