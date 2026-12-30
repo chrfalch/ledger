@@ -119,6 +119,34 @@ test('a human deploy removes a gate that links into any ledger checkout or equal
   }
 });
 
+test('a human deploy keeps a gate that your own settings call, as a copy or a link', (t) => {
+  for (const place of [(gate: string) => writeFileSync(gate, readFileSync(REPO_GATE)), (gate: string) => symlinkSync(REPO_GATE, gate)]) {
+    const home = freshHome(t);
+    mkdirSync(path.dirname(liveGate(home)), { recursive: true });
+    place(liveGate(home));
+    const settingsFile = path.join(home, '.claude/settings.json');
+    const settings = existsSync(settingsFile) ? (JSON.parse(readFileSync(settingsFile, 'utf8')) as object) : {};
+    writeFileSync(settingsFile, JSON.stringify({ ...settings, hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: `${GATE_COMMAND} --everywhere` }] }] } }));
+    for (const args of [['--dry-run', '--kind', 'human'], ['--kind', 'human'], []]) {
+      const result = deployed(home, ...args);
+      assert.deepEqual(readFileSync(liveGate(home)), readFileSync(REPO_GATE));
+      assert.match(result.stdout, /^kept\s+~\/\.claude\/hooks\/chrfalch-gate\.sh/m);
+      assert.ok(preToolUseCommands(home).includes(`${GATE_COMMAND} --everywhere`));
+    }
+  }
+});
+
+test('a human deploy reads past hook settings of an odd shape', (t) => {
+  for (const hooks of [null, { PreToolUse: {} }, { PreToolUse: [null] }, { PreToolUse: [{ hooks: [{ command: 5 }] }] }]) {
+    const home = freshHome(t);
+    mkdirSync(path.dirname(liveGate(home)), { recursive: true });
+    writeFileSync(liveGate(home), readFileSync(REPO_GATE));
+    writeFileSync(path.join(home, '.claude/settings.json'), JSON.stringify({ hooks }));
+    deployed(home, '--kind', 'human');
+    assert.equal(existsSync(liveGate(home)), false, JSON.stringify(hooks));
+  }
+});
+
 test('a deploy with no machine kind leaves the gate link and the gate hook as they are, and merges no overlay', (t) => {
   const home = freshHome(t);
   deployed(home, '--kind', 'agent');
