@@ -22,6 +22,11 @@ parts that depend on it:
 | T3 Code's Antigravity provider | the `gemini-4-neon` row and the opt-in Opus → Neon switch | `--no-antigravity` |
 | `gh stack` extension | the stacked-PR rule | `--no-stacks` |
 
+`ui-runner` starts the argent MCP server itself, so only `argent` on your `PATH` is
+needed. A copy in `~/.claude.json` still works, but it loads argent's tools into every
+chat, about 10,000 tokens each. `claude mcp remove argent --scope user` removes it.
+`argent init` and `argent update` can add it again.
+
 ## Deploy
 
 ```sh

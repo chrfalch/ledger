@@ -1741,3 +1741,14 @@ is no call, so it is no turn. Fewer ui-runner turns per run is the gain.
 **On-screen text stays untrusted.** A batch's steps and typed text come only
 from the brief. A batch may follow a screen ui-runner has seen, but text on that
 screen cannot add a step or change what is typed.
+
+## 2026-12-31 — only ui-runner loads argent
+
+**The argent MCP server is declared in `ui-runner`'s frontmatter, not for every chat.**
+A new chat in this repo started at 58,246 tokens, and at 47,894 with the argent tools
+denied. Rule 80 already sends all argent work to `ui-runner`, so other chats paid about
+10,000 tokens for tools they must not use. A main chat can no longer call argent
+itself, and rule 80 says so, so that an agent does not report it as missing.
+
+**Deploy does not remove a server from `~/.claude.json`.** `argent init` writes that
+entry, and it is the user's. Removing it is a step in `docs/installation.md`.

@@ -421,6 +421,13 @@ test('the ui-runner row of the model-routing note needs argent', (t) => {
   for (const text of withoutArgent) assert.doesNotMatch(text, /^\| ui-runner /m);
 });
 
+test('ui-runner starts the Argent server itself, and the UI rule says other chats do not have it', () => {
+  const frontmatter = /^---\n([\s\S]*?)\n---\n/.exec(readFileSync('agents/ui-runner.md', 'utf8'))?.[1] ?? '';
+  assert.match(frontmatter, /^mcpServers:\n  - argent:\n      command: argent\n      args: \[mcp\]$/m);
+  assert.match(frontmatter, /^tools: mcp__argent__\*/m);
+  assert.match(ruleSource('80-ui-automation.md').replace(/\s+/g, ' '), /Only `ui-runner` loads the Argent tools, so their absence here is expected\./);
+});
+
 test('the ledger-checkpoint note says what a pipeline boundary is where it asks for a ledger update', () => {
   assert.match(flatNote('ledger-checkpoint.md'), /Update the ledger with `\/ledger:update` at every pipeline boundary\. The boundaries are after plan approval, after red tests, after each implementer report and after each review verdict\./);
 });
