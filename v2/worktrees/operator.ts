@@ -54,9 +54,16 @@ export function build(task: Task, project: string, tool: string, args: string[])
       status(task)
       paths(task, name, internal)
       const result = { name, internal, tool, output, success, sha: task.sha, generation: randomUUID(), ...receipt(output) }
-      const temp = record + '.tmp'
-      writeFileSync(temp, JSON.stringify(result), { flag: 'wx', mode: 0o600, flush: true })
-      renameSync(temp, record)
+      // A new name each time: a temp file left by a build that stopped here
+      // must not block the next one. listBuilds skips every .tmp file.
+      const temp = record + '.' + randomUUID() + '.tmp'
+      try {
+        writeFileSync(temp, JSON.stringify(result), { flag: 'wx', mode: 0o600, flush: true })
+        renameSync(temp, record)
+      } catch (error) {
+        try { unlinkSync(temp) } catch { /* Never created, or already moved. */ }
+        throw error
+      }
     }
     return inspectBuild(task, name)
   })
