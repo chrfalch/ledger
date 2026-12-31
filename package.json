@@ -12,6 +12,7 @@
     "build:web": "vite build",
     "demo:graph": "tsx docs/graph-demo/record.ts",
     "eval:rules": "tsx tools/eval-rules.ts",
+    "eval:ledger": "tsx tools/eval-ledger.ts",
     "llp": "tsx tools/llp-refs.ts",
     "test": "files=$(tsx tools/quick-tests.ts) && tsx --test $files",
     "test:full": "tsx --test tests/*.test.ts web/src/*.test.ts docs/graph-demo/*.test.ts",

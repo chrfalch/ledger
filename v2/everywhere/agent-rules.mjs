@@ -14,6 +14,7 @@ export const rule = `# Ledger
 - When work in this chat has a Ledger task, keep that task updated without being asked. The \`ledger-everywhere\` skill explains how.
 - Update it when work starts, a PR opens, something gets blocked, the plan changes or work finishes. Do it before you tell me about it.
 - If you split the work, give each part its own task. The agent that splits it keeps all of them updated. If another agent gave you the work, report to that agent instead.
+- When you name a task to me, link it by its title to the canvas URL that Ledger returns for it. A bare task ID is not a link.
 - Keep the task links in your summary when the chat is compacted.
 - After a compaction, load the \`ledger-everywhere\` skill again before you use Ledger. The copy in your context can be old or missing.
 - If you don't already know of a task for the work, don't check for one. If the work grows into several parts or PRs, ask me once if I want it tracked.`;

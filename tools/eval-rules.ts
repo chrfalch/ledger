@@ -72,12 +72,14 @@ export function summaryTable(results: RunResult[]): string {
 
 /**
  * The environment of every claude child: a temporary HOME and nothing of this session's, so no CLAUDE_*
- * or LEDGER_* variable reaches it. A token in the environment is the supported way to sign in.
+ * or LEDGER_* variable reaches it. Runs sign in with the operator's Claude subscription, never with an
+ * API key: ANTHROPIC_API_KEY is left out even when it is set. A subscription token in the environment
+ * (`claude setup-token`) is the supported way to sign in without the keychain.
  */
-function childEnv(home: string, pathPrefix?: string): NodeJS.ProcessEnv {
-  const passed = ['USER', 'LOGNAME', 'SHELL', 'TMPDIR', 'LANG', 'TERM', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY'];
+export function childEnv(home: string, pathPrefix?: string, extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+  const passed = ['USER', 'LOGNAME', 'SHELL', 'TMPDIR', 'LANG', 'TERM', 'CLAUDE_CODE_OAUTH_TOKEN'];
   const env: NodeJS.ProcessEnv = Object.fromEntries(passed.flatMap((name) => (process.env[name] === undefined ? [] : [[name, process.env[name]]])));
-  return { ...env, HOME: home, PATH: [pathPrefix, process.env.PATH].filter(Boolean).join(':'), DISABLE_AUTOUPDATER: '1' };
+  return { ...env, ...extra, HOME: home, PATH: [pathPrefix, process.env.PATH].filter(Boolean).join(':'), DISABLE_AUTOUPDATER: '1' };
 }
 
 /**
@@ -88,8 +90,8 @@ function childEnv(home: string, pathPrefix?: string): NodeJS.ProcessEnv {
  * The link is read-write: the run can change the real login keychain, as when Claude Code refreshes its
  * token. Set CLAUDE_CODE_OAUTH_TOKEN (from `claude setup-token`) to run without it.
  */
-function linkLogin(home: string): void {
-  if (process.env.CLAUDE_CODE_OAUTH_TOKEN || process.env.ANTHROPIC_API_KEY || process.platform !== 'darwin') return;
+export function linkLogin(home: string): void {
+  if (process.env.CLAUDE_CODE_OAUTH_TOKEN || process.platform !== 'darwin') return;
   mkdirSync(path.join(home, 'Library'), { recursive: true });
   symlinkSync(path.join(homedir(), 'Library/Keychains'), path.join(home, 'Library/Keychains'));
 }
@@ -129,7 +131,7 @@ export function installClaudeHome(home: string, rules: RuleSetName, evalCase: Ev
   writeFileSync(path.join(claude, 'settings.json'), `${JSON.stringify(settings, null, 2)}\n`);
 }
 
-function makeFixture(root: string): Fixture {
+export function makeFixture(root: string): Fixture {
   const fixture = { repo: path.join(root, 'repo'), bin: path.join(root, 'bin'), home: path.join(root, 'home') };
   for (const dir of Object.values(fixture)) mkdirSync(dir, { recursive: true });
   writeFileSync(path.join(fixture.home, '.gitconfig'), '[user]\n\tname = Eval Operator\n\temail = eval@example.com\n[init]\n\tdefaultBranch = main\n[commit]\n\tgpgsign = false\n');
@@ -137,7 +139,7 @@ function makeFixture(root: string): Fixture {
   return fixture;
 }
 
-interface ClaudeRun {
+export interface ClaudeRun {
   jsonl: string;
   stderr: string;
   timedOut: boolean;
@@ -147,10 +149,13 @@ interface ClaudeRun {
  * One session in the SDK's streaming mode: plain `claude -p` leaves AskUserQuestion out of the tool set.
  * Permission prompts are refused, so a run never waits on one.
  */
-function runAgent(evalCase: EvalCase, fixture: Fixture): Promise<ClaudeRun> {
+/** A prompt as one text, or as several text blocks of one user message (a compaction summary, then the request). */
+export type Prompt = string | { type: 'text'; text: string }[];
+
+export function runAgent(evalCase: { prompt: Prompt; maxTurns: number }, fixture: Fixture, extraEnv: NodeJS.ProcessEnv = {}): Promise<ClaudeRun> {
   const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--permission-prompt-tool', 'stdio',
     '--permission-mode', 'bypassPermissions', '--strict-mcp-config', '--model', MODEL, '--max-turns', String(evalCase.maxTurns)];
-  const child = spawn('claude', args, { cwd: fixture.repo, env: childEnv(fixture.home, fixture.bin), stdio: ['pipe', 'pipe', 'pipe'] });
+  const child = spawn('claude', args, { cwd: fixture.repo, env: childEnv(fixture.home, fixture.bin, extraEnv), stdio: ['pipe', 'pipe', 'pipe'] });
   const send = (message: unknown) => child.stdin.writable && child.stdin.write(`${JSON.stringify(message)}\n`);
   send({ type: 'user', message: { role: 'user', content: evalCase.prompt }, parent_tool_use_id: null, session_id: '' });
 
@@ -192,7 +197,7 @@ function runAgent(evalCase: EvalCase, fixture: Fixture): Promise<ClaudeRun> {
 }
 
 /** The rubric grader: a bare session with the rubric as its whole system prompt and no tools, rules or notes. */
-async function runJudge(rubric: string, input: string): Promise<{ text: string; costUsd: number | null }> {
+export async function runJudge(rubric: string, input: string): Promise<{ text: string; costUsd: number | null }> {
   const home = realpathSync(mkdtempSync(path.join(tmpdir(), 'eval-rules-judge-')));
   try {
     linkLogin(home);
@@ -213,7 +218,7 @@ async function runJudge(rubric: string, input: string): Promise<{ text: string; 
 }
 
 /** Why the session ended, when that is a problem the grader cannot see: an error result, a timeout or a crash. */
-function sessionProblem({ jsonl, stderr }: ClaudeRun): string | undefined {
+export function sessionProblem({ jsonl, stderr }: ClaudeRun): string | undefined {
   const event = jsonl
     .split('\n')
     .flatMap((line) => {

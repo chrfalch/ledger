@@ -7,3 +7,4 @@ dist/
 evals/rules/results/
 
 /.ledger-worktrees/
+evals/ledger/results/

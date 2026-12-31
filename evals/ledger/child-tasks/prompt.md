@@ -1,0 +1,1 @@
+This chat's Ledger task is `dispatch` in the `ledger` space. Split it into three child tasks under it: "Write the dispatcher lock", "Add the CLI adapter" and "Add the T3 adapter". The T3 adapter can only start after the CLI adapter. Don't start any of the work.
