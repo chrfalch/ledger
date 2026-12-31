@@ -1,5 +1,5 @@
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite';
-import { newest, type Home, type Span, type TaskEvent } from '../core/activity-feed.js';
+import { newest, newestOf, type Home, type Span, type TaskEvent } from '../core/activity-feed.js';
 import type { PrLink } from '../core/pr-requirements.js';
 import { pullDetail, type Detail } from '../follow/detail.js';
 import type { Feedback } from '../follow/evidence.js';
@@ -81,11 +81,14 @@ function taskSaid(event: TaskEvent): Said {
 /** What the stored events before this one prove about its check result. */
 export type CheckPast = { again?: true; same?: true };
 
-export function checkPasts(db: DatabaseSync): Map<number, CheckPast> {
+export function checkPasts(db: DatabaseSync, numbers?: number[]): Map<number, CheckPast> {
   const found = new Map<number, CheckPast>();
   type Last = { head: string; checks: string; jobs?: string; failed: boolean; since: boolean };
   const last = new Map<string, Last>();
-  for (const { cursor, body } of db.prepare("SELECT cursor, body FROM github_changes WHERE kind IN ('observe','reconnect') ORDER BY cursor").iterate()) {
+  // SQLite skips the other pull requests faster than they can be parsed here.
+  const some = numbers ? "AND json_extract(body,'$.number') IN (SELECT value FROM json_each(?))" : '';
+  for (const { cursor, body } of db.prepare(`SELECT cursor, body FROM github_changes WHERE kind IN ('observe','reconnect') ${some} ORDER BY cursor`)
+    .iterate(...numbers ? [JSON.stringify(numbers)] : [])) {
     const { repoId, number, observation: o } = JSON.parse(String(body)) as Followed;
     if (!o) continue;
     const id = repoId + '#' + number;
@@ -168,9 +171,10 @@ export function pullSaid(d: Detail, past: CheckPast = {}): Said[] {
 function pullEvents(db: DatabaseSync, links: PrLink[], tasks: ReadonlyMap<string, Home>, span: Span): FeedEvent[] {
   routeChanges(db, links);
   const at = "COALESCE(json_extract(body,'$.gapAt'), json_extract(body,'$.observation.at'), json_extract(body,'$.at'))";
-  const rows = newest(db, `SELECT DISTINCT cursor, kind, body, task, ${at} AS at FROM (${githubRows})`, JSON.stringify([...tasks.keys()]), span);
+  const rows = newestOf(db, `SELECT cursor AS id, ${at} AS at FROM github_changes WHERE kind IN ('observe','gap','reconnect','issue')`, 'c.cursor',
+    only => `SELECT DISTINCT cursor, kind, body, task, ${at} AS at FROM (${githubRows} ${only})`, JSON.stringify([...tasks.keys()]), span);
   if (!rows.length) return [];
-  const pasts = checkPasts(db);
+  const pasts = checkPasts(db, [...new Set(rows.map(row => Number(JSON.parse(String(row.body)).number)))]);
   return rows.flatMap(row => {
     const { detail } = pullDetail(row as Record<string, SQLOutputValue>);
     const task = String(row.task);

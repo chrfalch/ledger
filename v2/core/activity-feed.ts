@@ -19,20 +19,47 @@ export type TaskEvent = { at: number; space: string; task: string } & (
  * times, and the next one starts there without losing or repeating a row.
  */
 export function newest(db: DatabaseSync, query: string, scope: string, { before = Number.MAX_SAFE_INTEGER, limit }: Span,
-  more: Record<string, SQLInputValue> = {}) {
+  more: Record<string, SQLInputValue> = {}, order = '') {
   return db.prepare(`WITH found AS MATERIALIZED (SELECT * FROM (${query}) WHERE at < $before AND task IN (SELECT value FROM json_each($scope)))
-    SELECT * FROM found WHERE at >= COALESCE((SELECT at FROM found ORDER BY at DESC LIMIT 1 OFFSET $limit), 0) ORDER BY at DESC`)
+    SELECT * FROM found WHERE at >= COALESCE((SELECT at FROM found ORDER BY at DESC LIMIT 1 OFFSET $limit), 0) ORDER BY at DESC${order}`)
     .all({ $before: before, $scope: scope, $limit: limit, ...more });
+}
+
+/**
+ * The same rows as `newest`, for a journal that keeps all its history. `times`
+ * selects only the `id` and `at` of each entry, which is cheap. `read` gets a
+ * condition for that id and does the rest for the newest entries alone. Those
+ * hold every row after the oldest time among them. If that is not a full page,
+ * more entries are read, and in the end all of them.
+ */
+export function newestOf(db: DatabaseSync, times: string, id: string, read: (only: string) => string, scope: string, span: Span,
+  more: Record<string, SQLInputValue> = {}, order = '') {
+  const few = 4 * (span.limit + 1), many = 10 * few;
+  const latest = db.prepare(`SELECT id, at FROM (${times}) WHERE at < $before ORDER BY at DESC LIMIT $many`)
+    .all({ $before: span.before ?? Number.MAX_SAFE_INTEGER, $many: many, ...more });
+  for (const count of [few, many]) {
+    // Entries at the oldest time can be missing here, so only later ones count.
+    const oldest = latest.length < count ? undefined : Number(latest[count - 1].at);
+    const ids = latest.filter((row, i) => i < count && (oldest === undefined || Number(row.at) > oldest)).map(row => row.id);
+    const rows = newest(db, read(`AND ${id} IN (SELECT value FROM json_each($ids))`), scope, span, { ...more, $ids: JSON.stringify(ids) }, order);
+    if (oldest === undefined || rows.length > span.limit) return rows;
+  }
+  return newest(db, read(''), scope, span, more, order);
 }
 
 /** Every task in these spaces. A shared task belongs where it was reported on last. */
 export function homes(db: DatabaseSync, spaces: string[]) {
-  const last = hasTable(db, 'progress') ? '(SELECT max(at) FROM progress p WHERE p.spaceId=l.spaceId AND p.itemId=l.itemId)' : 'NULL';
+  const reported = hasTable(db, 'progress') ? db.prepare('SELECT max(at) AS at FROM progress WHERE spaceId=? AND itemId=?') : undefined;
+  const last = (space: string, task: string) => Number(reported?.get(space, task)?.at ?? -Infinity);
   const found = new Map<string, Home>();
   for (const row of db.prepare(`SELECT l.spaceId AS space, l.itemId AS task, i.title FROM placements l
     JOIN items i ON i.id=l.itemId AND i.kind='task'
-    WHERE l.removed=0 AND l.spaceId IN (SELECT value FROM json_each(?)) ORDER BY ${last} DESC, l.rowid`).iterate(JSON.stringify(spaces)))
-    if (!found.has(String(row.task))) found.set(String(row.task), { space: String(row.space), title: String(row.title) });
+    WHERE l.removed=0 AND l.spaceId IN (SELECT value FROM json_each(?)) ORDER BY l.rowid`).all(JSON.stringify(spaces))) {
+    const space = String(row.space), task = String(row.task);
+    const home = found.get(task);
+    // Only a shared task has reports to compare. The first placement wins a tie.
+    if (!home || last(space, task) > last(home.space, task)) found.set(task, { space, title: String(row.title) });
+  }
   return found;
 }
 
@@ -48,11 +75,14 @@ export function taskEvents(db: DatabaseSync, spaces: string[], tasks: ReadonlyMa
       WHERE c.spaceId=${row}.spaceId AND c.itemId=${row}.itemId AND c.hidden=${row}.revision)` : '';
     const marked = (table: string, match: string) => hasTable(db, table) ? `EXISTS (SELECT 1 FROM ${table} m WHERE ${match})` : '0';
     const readers = new Map<string, ReturnType<typeof detailReader>>();
-    for (const { space, task, current, automatic, imported, ...row } of newest(db, `SELECT spaceId AS space, itemId AS task, revision, agent, stage, note, at,
+    const times = 'SELECT rowid AS id, at FROM progress WHERE spaceId IN (SELECT value FROM json_each($spaces))';
+    const read = (only: string) => `SELECT spaceId AS space, itemId AS task, revision, agent, stage, note, at,
         NOT EXISTS (SELECT 1 FROM progress n WHERE n.spaceId=p.spaceId AND n.itemId=p.itemId AND n.revision>p.revision ${shown('n')}) AS current,
         ${marked('automatic_reports', 'm.spaceId=p.spaceId AND m.itemId=p.itemId AND m.revision=p.revision')} AS automatic,
         ${marked('imported_history', 'm.space=p.spaceId AND m.item=p.itemId AND p.revision=1')} AS imported
-      FROM progress p WHERE ${placed} ${shown('p')}`, scope, span, { $spaces })) {
+      FROM progress p WHERE ${placed} ${shown('p')} ${only}`;
+    for (const { space, task, current, automatic, imported, ...row } of
+        newestOf(db, times, 'p.rowid', read, scope, span, { $spaces }, ', space, task, revision')) {
       const report = row as unknown as Update;
       if (!readers.has(String(space))) readers.set(String(space), detailReader(db, String(space)));
       readers.get(String(space))!(String(task), [report]);
@@ -62,7 +92,7 @@ export function taskEvents(db: DatabaseSync, spaces: string[], tasks: ReadonlyMa
   }
   // Only a change from open to done. Other edits of a finished subtask are not news.
   if (hasEventTimes(db, 'events')) for (const row of newest(db, `SELECT sequence, at, item AS task, json_extract(result, '$.title') AS text
-      FROM events e WHERE at IS NOT NULL AND rowId IS NOT NULL AND json_extract(result, '$.completed')=1
+      FROM events e WHERE at IS NOT NULL AND rowId IS NOT NULL AND revision>1 AND json_extract(result, '$.completed')=1
         AND json_extract(request, '$.action')='edit-row' AND (SELECT json_extract(o.result, '$.completed') FROM events o
           WHERE o.rowId=e.rowId AND o.revision=e.revision-1)=0`, scope, span))
     events.push({ type: 'checked', at: Number(row.at), space: tasks.get(String(row.task))!.space, task: String(row.task),
