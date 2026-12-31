@@ -216,7 +216,9 @@ detect records absent from the snapshot unless a gap was recorded.
     new dispatch with `stop-and-checkpoint` and overrun reporting at expiry until an explicit
     extension is recorded.
   - Refusal of hard token caps when `providerEnforceable` is false, and strict separation of
-    observed usage from excluded estimates.
+    observed usage from excluded estimates. A hard token cap blocks while token coverage is
+    incomplete (`ambiguous-parent`, `missing-usage`, `unuploaded-offline-gap`,
+    `unresolved-attempt`, `unmetered-attempt`, `unfinished-stream` or `unsupported-provider`).
   - Refusal to infer remaining subscription capacity from estimated USD cost, and fail-closed
     hard cost decisions when cost coverage is incomplete (`unknown-price`, `missing-usage`,
     `unuploaded-offline-gap`, or `unresolved-attempt`).
