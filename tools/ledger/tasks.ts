@@ -121,7 +121,7 @@ export const newestCopyFirst = (a: Pick<Task, 'name'>, b: Pick<Task, 'name'>): n
   (parseArchiveName(b.name)?.date ?? '').localeCompare(parseArchiveName(a.name)?.date ?? '') || b.name.localeCompare(a.name, 'en', { numeric: true });
 
 /** The archive copies of `slug` among `archived`, newest first. */
-const copiesOf = (archived: Task[], slug: string): Task[] => archived.filter((copy) => copy.slug === slug).sort(newestCopyFirst);
+const copiesOf = (archived: Task[], slug: string): Task[] => [...withSlug(archived, slug)].sort(newestCopyFirst);
 
 /** The archive copies of `slug` in the repo whose key or old key is `repo`, under every key of it, newest first. */
 export const archiveCopiesOf = (store: LedgerStore, repo: string, slug: string): Task[] => copiesOf(archivedTasks(store, store.aliases.read().get(repo) ?? repo), slug);
@@ -157,7 +157,7 @@ export function retiredCopies(tasks: Task[]): Map<Task, Task> {
   const archived = tasks.filter(({ place }) => place === 'archive');
   return new Map(
     tasks.flatMap((task) => {
-      const copy = task.place === 'backlog' ? leftoverOf(notesOf(task), copiesOf(archived.filter((each) => keyOf(each) === keyOf(task)), task.slug)[0]) : undefined;
+      const copy = task.place === 'backlog' ? leftoverOf(notesOf(task), copiesOf(archived, task.slug).find((each) => keyOf(each) === keyOf(task))) : undefined;
       return copy === undefined ? [] : [[task, copy] as const];
     }),
   );
@@ -340,9 +340,30 @@ export function storedRepoOf(tasks: Task[], known?: { main: string; key: string 
 /** For a task whose ledger names no main: the main its parent in another repo names it by under ## Children, if any. */
 export function mainNamedByParent(tasks: Task[], task: Task): string | undefined {
   const { slug, main } = task.ledger.location.parent ?? {};
-  if (main === undefined) return undefined;
-  const parent = tasks.find((each) => each.place !== 'archive' && each.slug === slug && each.main !== undefined && samePath(each.main, main));
+  if (slug === undefined || main === undefined) return undefined;
+  const parent = withSlug(tasks, slug).find((each) => each.place !== 'archive' && each.main !== undefined && samePath(each.main, main));
   return parent?.ledger.children.find((line) => line.slug === task.slug)?.main;
+}
+
+const slugIndexes = new WeakMap<readonly Task[], { size: number; bySlug: ReadonlyMap<string, readonly Task[]> }>();
+
+/**
+ * The tasks of `tasks` with `slug`, in the order of `tasks`. A walk over a task tree asks this once per child, so the
+ * index is built once per list. A list that has grown or shrunk since is indexed again.
+ */
+function withSlug(tasks: readonly Task[], slug: string): readonly Task[] {
+  let index = slugIndexes.get(tasks);
+  if (index === undefined || index.size !== tasks.length) {
+    const bySlug = new Map<string, Task[]>();
+    for (const task of tasks) {
+      const named = bySlug.get(task.slug);
+      if (named === undefined) bySlug.set(task.slug, [task]);
+      else named.push(task);
+    }
+    index = { size: tasks.length, bySlug };
+    slugIndexes.set(tasks, index);
+  }
+  return index.bySlug.get(slug) ?? [];
 }
 
 const PRECEDENCE: Place[] = ['active', 'backlog', 'archive'];
@@ -360,7 +381,7 @@ function namesParent(task: Task, parent: Required<TaskRef>, repoOf: RepoOf): boo
  * names this parent or no parent.
  */
 export function locateChild(tasks: Task[], child: Required<TaskRef>, parent: Required<TaskRef>, repoOf: RepoOf = repoKey): Task | undefined {
-  const named = tasks.filter((task) => task.slug === child.slug && inRepo(task, child.main, repoOf));
+  const named = withSlug(tasks, child.slug).filter((task) => inRepo(task, child.main, repoOf));
   const counts = (task: Task): boolean => task.place !== 'archive' || namesParent(task, parent, repoOf) || task.ledger.location.parent === undefined;
   for (const place of PRECEDENCE) {
     const found = named.filter((task) => task.place === place && counts(task)).sort((a, b) => b.mtimeMs - a.mtimeMs)[0];
@@ -570,7 +591,7 @@ export function sameTask(a: Required<TaskRef>, b: Required<TaskRef>, repoOf: Rep
  * those of each repo that had no remote and has its folder name, whose path is no checkout here: another machine's.
  */
 function namedTasks(tasks: Task[], { slug, main }: Required<TaskRef>, repoOf: RepoOf): { named: Task[]; byFolderName: boolean } {
-  const ofSlug = tasks.filter((task) => task.slug === slug);
+  const ofSlug = withSlug(tasks, slug);
   const own = ofSlug.filter((task) => inRepo(task, main, repoOf));
   if (own.length > 0 || repoOf(main) !== main) return { named: own, byFolderName: false };
   return { named: ofSlug.filter((task) => hadNoRemote(task) && !exists(path.join(keyOf(task), '.git')) && sharesFolderName(main, keyOf(task))), byFolderName: true };
@@ -595,7 +616,7 @@ export function namedChildren(parent: Task, tasks: Task[]): Child[] {
   // Any repo on purpose: a bare bullet may name a child whose ledger is elsewhere; it then shows as missing, not vanishes.
   // A retired mark with no ledger left is a child whose archive copy was deleted: done, so it must not block the parent.
   return parent.ledger.children.filter(
-    (line) => line.main !== undefined || line.mark?.kind === 'started' || tasks.some(({ slug }) => slug === line.slug),
+    (line) => line.main !== undefined || line.mark?.kind === 'started' || withSlug(tasks, line.slug).length > 0,
   );
 }
 
@@ -668,7 +689,7 @@ export const dependenciesOf = (task: Task): Required<Dependency>[] => (task.ledg
  * of each. A dependency written before its repo was renamed names the old key, an alias of the task's repo now.
  */
 export function dependencyTask(tasks: Task[], { slug, repo }: Required<Dependency>): Task | undefined {
-  const named = tasks.filter((task) => task.slug === slug && task.repoKeys.includes(repo)).sort((a, b) => b.mtimeMs - a.mtimeMs);
+  const named = withSlug(tasks, slug).filter((task) => task.repoKeys.includes(repo)).sort((a, b) => b.mtimeMs - a.mtimeMs);
   return PRECEDENCE.map((place) => named.find((task) => task.place === place)).find((task) => task !== undefined);
 }
 
