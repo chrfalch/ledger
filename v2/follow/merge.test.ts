@@ -57,6 +57,15 @@ test('a merge wait survives restart, close, duplicate delivery, reopen and recon
   assert.equal(evaluate().outcome, 'unknown');
 });
 
+// GitHub keeps the draft flag when the commits of a draft land through another pull request.
+test('a draft that was merged counts as merged, also later on', () => {
+  const record = { ...ref, observation: { ...observation, state: 'merged' as const, merged: true }, tasks: [], standalone: true, active: true, gapAt: null };
+  for (const now of [30, observation.at + mergeFreshnessMs + 1]) {
+    const { state, outcome } = evaluateMerge(record, expected, now);
+    assert.deepEqual([state, outcome], ['merged', 'satisfied']);
+  }
+});
+
 test('a stale, legacy, future, inactive or ambiguous record cannot establish a link', t => {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());

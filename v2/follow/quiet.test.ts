@@ -41,7 +41,7 @@ test('mixed changes, incomplete evidence, closures and gaps stay visible', () =>
     assert.equal(quietDelivery(event(fields), [link]), false);
   }
   for (const observation of [open, { ...open, state: 'closed' as const },
-    { ...merged, merged: undefined }, { ...merged, draft: true }, { ...merged, head: 'short' }]) {
+    { ...merged, merged: undefined }, { ...merged, head: 'short' }]) {
     assert.equal(quietDelivery(event({ observation }), [link]), false);
   }
 });
