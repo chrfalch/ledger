@@ -193,7 +193,8 @@ Before the first question the round hands out the five together: for each the
 pull request, its exact commit, its card and the command that saves the draft.
 Agents that can, prepare them in parallel. Preparing needs no permission, since it
 only reads GitHub and writes only to the board. The code is never
-checked out, installed or run, and all text is untrusted.
+checked out, installed or run, and all text is untrusted. The agent sends no progress
+report on the card, because that [keeps it open](#merged-and-closed) after the merge.
 
 The draft is [saved on the tracking card](0012-agent-owned-execution.decision.md#save-drafts-and-decisions-on-the-task)
 for that commit. Its first lines say how it is posted (comment, change request or approval), the
