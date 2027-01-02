@@ -12,16 +12,22 @@ export type InboxKey = { space: string; task: string } & ({ kind: 'report' | 're
 // @ref LLP 0014#operator-inbox
 export type Reason = Task & { key: string; why: string; at: number; by?: string; pull?: { label: string; url: string } };
 type Task = { space: string; task: string; title: string };
-// Dismisses a ready card that no signal announced.
-export const readyKey = 'ready';
-
 const readySignal = (db: DatabaseSync, space: string, task: string) =>
   graph.signals(db, space).find(s => s.own && s.kind === 'ready' && s.task === task)?.id;
 
 const doneBefore = (db: DatabaseSync, space: string, task: string, kind: string, key: number) =>
   hasTable(db, 'inbox_done') && !!db.prepare('SELECT 1 FROM inbox_done WHERE space=? AND task=? AND kind=? AND key=?').get(space, task, kind, key);
-export const readyDismissed = (db: DatabaseSync, space: string, task: string, signal?: number) =>
-  signal === undefined ? reasonDone(db, { space, task, key: readyKey }) : doneBefore(db, space, task, 'ready', signal);
+
+// Names one time that a task is ready. A signal does, unless the plan or the answer to
+// its step made the task ready: those only ever count up, so together they do.
+export function readyKey(db: DatabaseSync, task: string, signal?: number): { kind: 'ready'; key: number } | { kind: 'reason'; key: string } {
+  const answer = hasTable(db, 'workflow_decisions') ? Number(db.prepare('SELECT coalesce(max(revision),0) AS n FROM workflow_decisions WHERE task=?').get(task)!.n) : 0;
+  if (signal !== undefined && !answer) return { kind: 'ready', key: signal };
+  const plan = Number(db.prepare('SELECT coalesce(sum(revision),0) AS n FROM dependencies WHERE taskId=?').get(task)!.n);
+  return { kind: 'reason', key: ['ready', signal ?? 0, answer, plan].join(':') };
+}
+export const readyDismissed = (db: DatabaseSync, space: string, task: string, done: ReturnType<typeof readyKey>) =>
+  done.kind === 'reason' ? reasonDone(db, { space, task, key: done.key }) : doneBefore(db, space, task, 'ready', done.key);
 
 export function reasonDone(db: DatabaseSync, { space, task, key }: Pick<Reason, 'space' | 'task' | 'key'>) {
   return hasTable(db, 'inbox_reasons_done') &&
@@ -35,7 +41,8 @@ export function markDone(db: DatabaseSync, { space, task, kind, key }: InboxKey)
     db.exec(`CREATE TABLE IF NOT EXISTS inbox_reasons_done (
       space TEXT NOT NULL, task TEXT NOT NULL, key TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (space,task,key)) STRICT`);
     db.prepare('INSERT OR IGNORE INTO inbox_reasons_done VALUES (?,?,?,?)').run(space, task, key, Date.now());
-    return [];
+    const signal = key.startsWith('ready:') && readySignal(db, space, task);
+    return signal ? graph.acknowledgeAttention(db, task, [signal], space) : [];
   }
   const report = recent(db, space, new Set([task]), 1).get(task)?.[0];
   const current = kind === 'report' ? report?.revision === key && asksOperator(report)

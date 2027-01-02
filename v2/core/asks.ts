@@ -18,7 +18,8 @@ export const asks = (entry: Entry, byId: ReadonlyMap<string, Entry>): readonly A
 export function asking(entry: Entry, byId: ReadonlyMap<string, Entry>, report: Update | undefined = entry.updates?.[0]): Ask[] {
   const { stepState: state, item: { kind, step } } = entry;
   const stage = effectiveStage(entry);
-  if (kind !== 'task' || entry.template || isFinished(stage) || inFinishedRun(entry, byId)) return [];
+  // A finished step that was renamed waits for an approval that decideStep no longer takes.
+  if (kind !== 'task' || entry.template || isFinished(stage) || isFinished(report?.stage) || inFinishedRun(entry, byId)) return [];
   const found: Ask[] = [];
   if (asksOperator(report) && !report!.operatorDone && ['Working', 'Review', 'Waiting', 'Blocked'].includes(report!.stage)) found.push('Report');
   if (entry.unmetPrerequisites) return found;

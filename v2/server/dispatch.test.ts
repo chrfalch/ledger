@@ -189,7 +189,8 @@ test('an unanswered start keeps its own row and button beside other requests abo
   const needs = (await get('/api/inbox')).needs as { task: string; why: string; attempt?: { action: string }; also?: { task: string; why: string }[] }[];
   const rows = needs.map(r => [r.task, r.why, r.attempt?.action, r.also]);
   assert.deepEqual(rows.find(([, , action]) => action), ['keyboard', 'Did the agent start?', sheet.action, undefined]);
-  assert.deepEqual(rows.find(([, why]) => why === 'Pick a layout'), ['shared-layout', 'Pick a layout', undefined, [{ task: 'keyboard', why: 'Pick a key' }]]);
+  assert.deepEqual(rows.find(([, why]) => why === 'Pick a layout'), ['shared-layout', 'Pick a layout', undefined,
+    [{ task: 'keyboard', title: 'Add keyboard navigation between canvas cards', why: 'Pick a key' }]]);
 });
 
 // @ref LLP 0026#activity

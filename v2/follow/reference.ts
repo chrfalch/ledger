@@ -24,6 +24,9 @@ export function parseReference(input: string): {repo: string; number: number; ur
 const mentions = /(?:([\w.-]+\/[\w.-]+)#|\bgithub\.com\/([\w.-]+\/[\w.-]+)\/pull\/|(?<![\w/])#)(\d+)\b/gi;
 /** Whether the text names a pull request by its number, linked or not. */
 export const namesPull = (text: string) => text.search(mentions) >= 0;
+/** Whether the text names a pull request other than this one, linked or not. */
+export const namesOther = (text: string, pr: { repo: string; number: number }) => [...text.matchAll(mentions)].some(([, short, url, number]) =>
+  Number(number) !== pr.number || (short ?? url ?? pr.repo).toLowerCase() !== pr.repo.toLowerCase());
 
 // "Mark #123 ready" is about a linked PR. Without a number, only a single
 // linked PR can be meant. Never guess between two.

@@ -1,7 +1,7 @@
-import { readyKey, type InboxKey } from '../core/inbox.js';
+import type { InboxKey } from '../core/inbox.js';
 import type { PlanningStore } from '../core/planning.js';
 import type { Detail } from '../follow/detail.js';
-import { namesPull, parseReference, pullFor } from '../follow/reference.js';
+import { namesOther, namesPull, parseReference, pullFor } from '../follow/reference.js';
 import { changes, clearChanges, restoreChanges, type Receipt, type SeenUndo, type Sources } from './changes.js';
 import { observedPrs } from './pr-inbox.js';
 import { pullReasons } from '../rounds/reasons.js';
@@ -26,7 +26,7 @@ export type InboxRow = {
   // The other reasons of this task or pull request under "Needs you". @ref LLP 0026#the-inbox
   more?: number;
   // Those on another card, so that each can be read and opened from here.
-  also?: { task: string; why: string }[];
+  also?: { task: string; title: string; why: string }[];
   // A dispatched start: its receipt's link, and which attempt and reason this is.
   thread?: string;
   attempt?: { action: string; number: number; reason: NeedsReason };
@@ -111,7 +111,7 @@ function sections({ store, inboxFile, dispatchers }: Sources) {
     const made: InboxRow = { space, task, title: own, revision: itemOf(task).revision, why, ...rest, ...(pull && { pull }) };
     const only = pulls.size === 1 ? [...pulls.values()][0] : undefined;
     const pr = exact ? { repo: '', ...exact } : pull ? parseReference(pull.label) : namesPull(why) ? undefined : only;
-    if (pr && only && key(pr) === key(only)) about.set(made, space + ':' + key(pr));
+    if (pr && only && key(pr) === key(only) && !namesOther(why, only)) about.set(made, space + ':' + key(pr));
     if (run) {
       const card = pr && cards.get(key(pr));
       made.title = (card && itemOf(card).title) ?? run.title;
@@ -143,7 +143,7 @@ function sections({ store, inboxFile, dispatchers }: Sources) {
       const shared = pull && pulls.get(pull);
       if (shared) {
         shared.more = (shared.more ?? 0) + own.length;
-        (shared.also ??= []).push(...own.map(({ task, why }) => ({ task, why })));
+        (shared.also ??= []).push(...own.map(({ task, why }) => ({ task, title: itemOf(task).title, why })));
         continue;
       }
       if (own.length > 1) first.more = own.length - 1;
@@ -173,9 +173,8 @@ function sections({ store, inboxFile, dispatchers }: Sources) {
     ...pullReasons(store, inboxFile).map(({ key, by, at, pull, ...r }) =>
       named(r, r.why, { ...(by && { by }), at, ...(pull && { pull }), observed: true, done: { kind: 'reason', key } }, r)),
   ], true);
-  const planned = once(ready.map(({ signal, at, start, approved, skipped, ...r }) =>
-    named(r, approved ? 'You approved it' : skipped ? 'Everything before it is done or skipped' : 'Everything before it is done', { name: r.title, at, ...(start && { start }),
-      done: signal === undefined ? { kind: 'reason', key: readyKey } : { kind: 'ready', key: signal } })));
+  const planned = once(ready.map(({ done, at, start, approved, skipped, ...r }) =>
+    named(r, approved ? 'You approved it' : skipped ? 'Everything before it is done or skipped' : 'Everything before it is done', { name: r.title, at, ...(start && { start }), done })));
   const stuck = once(blocked.map(({ report, ...r }) => named(r, report.note, { by: report.agent, at: report.at })));
   return { spaces: spaces.map(({ id, title }) => ({ id, title })), needs, ready: planned, stuck, signals, shown };
 }

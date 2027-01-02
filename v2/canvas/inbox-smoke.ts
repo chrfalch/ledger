@@ -167,7 +167,7 @@ try {
   report('website', 'print', 'Waiting', -0.01, { needs: 'Choose the paper' });
   const shared = needs.locator('li').filter({ hasText: '#431 Proofread the release notes' });
   await shared.getByText('Check the spelling and 1 more').waitFor({ timeout: 9000 });
-  await shared.getByRole('button', { name: 'Choose the paper' }).click();
+  await shared.getByRole('button', { name: 'Print the release notes · Choose the paper' }).click();
   await sheet.getByText('Print the release notes').first().waitFor();
   await page.goBack();
   await panel.waitFor();

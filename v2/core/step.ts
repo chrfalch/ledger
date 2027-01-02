@@ -5,6 +5,7 @@ import type { Followed } from '../follow/store.js';
 import { readNpmObservation } from '../follow/npm-observer.js';
 import { prSnapshot } from '../follow/merge.js';
 import { evaluateReview } from '../follow/review-gate.js';
+import { isFinished } from './completion.js';
 import type { PrLink } from './pr-requirements.js';
 import type { SpaceView } from './planning.js';
 import type { Report } from './progress.js';
@@ -402,7 +403,7 @@ export function decideStep(db: DatabaseSync, view: SpaceView, operator: string, 
   check(r.revision === state.revision, 'Workflow changed. Preview again.');
   prerequisites(view, e);
   check(
-    !['Verified', 'Archived', 'Abandoned'].includes(e.updates?.[0]?.stage ?? ''),
+    !isFinished(e.updates?.[0]?.stage),
     'Workflow step already finished',
   );
   const scope = scopes.get(e);

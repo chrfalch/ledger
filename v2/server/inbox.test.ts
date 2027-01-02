@@ -124,6 +124,24 @@ test('ready lists only planned tasks without newer work, until started or dismis
   assert.deepEqual(f.ids(), [[], [], []]);
 });
 
+test('dismissing a ready task without a signal covers only that time it is ready', t => {
+  const f = setup(t);
+  f.report('a', 'Verified');
+  f.store.apply({ action: 'add-dependency', taskId: 'b', dependsOn: 'a', revision: 0, operation: 'ab' });
+  const dismiss = () => changeInbox(f.sources, { action: 'done', space: 'one', task: 'b', ...f.read().ready[0].done });
+  const { undo } = dismiss();
+  assert.deepEqual(f.ids()[1], []);
+  changeInbox(f.sources, undo);
+  assert.deepEqual(f.ids()[1], ['b']);
+  dismiss();
+  // A new report on the finished work before it changes nothing.
+  f.report('a', 'Verified');
+  assert.deepEqual(f.ids()[1], []);
+  f.store.apply({ action: 'remove-dependency', taskId: 'b', dependsOn: 'a', revision: 1, operation: 'not-ab' });
+  f.store.apply({ action: 'add-dependency', taskId: 'b', dependsOn: 'a', revision: 2, operation: 'ab-again' });
+  assert.deepEqual(f.ids()[1], ['b']);
+});
+
 test('other updates are counted in plain sentences, and mark seen can be undone exactly', t => {
   const f = setup(t);
   f.follow.follow(pr, 'a');
@@ -204,8 +222,8 @@ function review7(t: TestContext, tracking = true, more: Definition['plan']['chil
       { repoId: pr.repoId, number: pr.number, ...(tracking && { trackingTaskId: 'a' }) });
   });
   const step = Object.fromEntries(Object.entries(run.keys).map(([id, key]) => [key, id])) as Record<'root' | 'check' | 'merged' | 'draft' | 'post' | 'notes' | 'undo' | 'send', string>;
-  function decide(task: string, decision: 'skip' | 'approve') {
-    const request = { action: 'decide', taskId: task, revision: 0, decision, reason: 'Seen' };
+  function decide(task: string, decision: 'skip' | 'approve', revision = 0) {
+    const request = { action: 'decide', taskId: task, revision, decision, reason: 'Seen' };
     const { digest } = repeat(f.store, 'operator', 'one', request, 'operator') as Preview;
     repeat(f.store, 'operator', 'one', { ...request, confirm: digest }, 'operator');
   }
@@ -302,12 +320,13 @@ test('a pull request has one row in a space, which keeps every request within re
   const rows = f.read().needs;
   assert.deepEqual(rows.map(r => [r.task, r.title, r.step, r.more]), [
     [f.step.draft, '#7 Keep the rain map sharp', 'Draft the answer', 2], ['x', '#7 Task x', undefined, undefined], ['c', '#9 Task c', undefined, undefined]]);
-  assert.deepEqual(rows[0].also, [{ task: f.step.root, why: 'Say if this is still wanted' }, { task: 'a', why: 'Pick a reviewer' }]);
+  assert.deepEqual(rows[0].also, [{ task: f.step.root, title: 'Review', why: 'Say if this is still wanted' },
+    { task: 'a', title: 'Keep the rain map sharp', why: 'Pick a reviewer' }]);
   // Its unread signals stay with the row.
   assert.ok(!f.read().updates.some(u => u.task === 'a'));
   const { undo } = changeInbox(f.sources, { action: 'done', space: 'one', task: f.step.draft, ...rows[0].done });
   const [next] = f.read().needs;
-  assert.deepEqual([next.task, next.title, next.step, next.more, next.also], [f.step.root, '#7 Keep the rain map sharp', undefined, 1, [{ task: 'a', why: 'Pick a reviewer' }]]);
+  assert.deepEqual([next.task, next.title, next.step, next.more, next.also], [f.step.root, '#7 Keep the rain map sharp', undefined, 1, [{ task: 'a', title: 'Keep the rain map sharp', why: 'Pick a reviewer' }]]);
   assert.ok(!f.store.latestReports('one', ['a', f.step.root]).some(r => r.report.operatorDone));
   changeInbox(f.sources, undo);
   assert.deepEqual(f.read().needs, rows);
@@ -352,7 +371,7 @@ test('cards in two spaces never share a row', t => {
   f.report('x', 'Waiting', { needs: 'Tell the other team' });
   assert.deepEqual(f.read().needs.map(r => [r.space, r.task, r.why, r.more, r.also]), [
     ['one', 'c', 'Pick a date', undefined, undefined],
-    ['two', 'c', 'Pick a place', 1, [{ task: 'x', why: 'Tell the other team' }]]]);
+    ['two', 'c', 'Pick a place', 1, [{ task: 'x', title: 'Task x', why: 'Tell the other team' }]]]);
   const { needs } = inboxSummary(f.store, f.sources.inboxFile, r => r.space + '/' + r.task);
   assert.deepEqual(needs.map(r => [r.link, r.also?.map(other => other.link)]), [['one/c', undefined], ['two/c', ['two/x']]]);
   f.report('c', 'Blocked', {}, 'one');
@@ -374,7 +393,7 @@ test('every row that a card loses to another card is written out with its own li
   f.report(other, 'Waiting', { needs: 'Pick a date' });
   f.report('a', 'Blocked');
   const { needs, stuck } = f.read();
-  assert.deepEqual(needs.map(r => [r.task, r.why, r.more, r.also]), [[other, 'Pick a date', 1, [{ task: watched, why }]]]);
+  assert.deepEqual(needs.map(r => [r.task, r.why, r.more, r.also]), [[other, 'Pick a date', 1, [{ task: watched, title: 'Task ' + watched, why }]]]);
   assert.deepEqual(stuck.map(r => r.task), ['a']);
 });
 
@@ -385,7 +404,7 @@ test('a step that waits for an answer in the workflow keeps its own row', t => {
   f.report('a', 'Waiting', { needs: 'Pick a reviewer' });
   f.report(f.step.draft, 'Waiting', { needs: 'Read the draft' });
   assert.deepEqual(f.read().needs.map(r => [r.task, r.also]), [
-    [f.step.check, undefined], ['a', [{ task: f.step.draft, why: 'Read the draft' }]]]);
+    [f.step.check, undefined], ['a', [{ task: f.step.draft, title: 'Draft the answer', why: 'Read the draft' }]]]);
 });
 
 test('what someone asked goes first on a card with several pull requests', t => {
@@ -459,6 +478,56 @@ test('a step that changes after its approval asks again, in the inbox too', t =>
   assert.deepEqual(f.ids()[0], []);
   f.store.apply({ action: 'rename', id: f.step.send, title: 'Send the answer twice', revision: f.store.get(f.step.send)!.revision, operation: 'send-twice' });
   assert.deepEqual([f.card(f.step.send).state, f.ids()[0]], ['approval', [f.step.send]]);
+});
+
+test('a finished step that is renamed after its approval asks nothing, as no answer is accepted', t => {
+  const f = review7(t, true, [{ key: 'send', title: 'Send the answer', step: { approvalRequired: true } }]);
+  f.skip(f.step.check);
+  f.decide(f.step.send, 'approve');
+  f.report(f.step.send, 'Verified');
+  f.store.apply({ action: 'rename', id: f.step.send, title: 'Send the answer twice', revision: f.store.get(f.step.send)!.revision, operation: 'send-twice' });
+  assert.throws(() => f.decide(f.step.send, 'approve', 1), /Workflow step already finished/);
+  assert.notEqual(f.card(f.step.send).tone, 'needs');
+  assert.deepEqual(f.ids()[0], []);
+});
+
+test('a dismissed step that is approved again is ready to start again', t => {
+  for (const dependsOn of [undefined, ['draft']]) {
+    const f = review7(t, true, [{ key: 'send', title: 'Send the answer', step: { approvalRequired: true }, ...(dependsOn && { dependsOn }) }]);
+    // Ready steps are listed only for a run that was started without the repository's ID.
+    const db = new DatabaseSync(f.file);
+    db.exec('UPDATE run_summary SET repoId=NULL');
+    db.close();
+    f.report(f.step.draft, 'Verified');
+    const row = () => f.read().ready.find(r => r.task === f.step.send);
+    f.decide(f.step.send, 'approve');
+    const { undo } = changeInbox(f.sources, { action: 'done', space: 'one', task: f.step.send, ...row()!.done });
+    assert.equal(row(), undefined);
+    // Its unread signal went with the row, and comes back with it.
+    assert.ok(!f.read().updates.some(u => u.task === f.step.send));
+    changeInbox(f.sources, undo);
+    assert.ok(row());
+    changeInbox(f.sources, { action: 'done', space: 'one', task: f.step.send, ...row()!.done });
+    f.store.apply({ action: 'rename', id: f.step.send, title: 'Send the answer twice', revision: f.store.get(f.step.send)!.revision, operation: 'send-twice' });
+    assert.ok(f.ids()[0].includes(f.step.send));
+    f.decide(f.step.send, 'approve', 1);
+    assert.ok(row());
+  }
+});
+
+test('a request that also names another pull request keeps its own row, linked or not', t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => ++now);
+  const f = review7(t);
+  f.skip(f.step.check);
+  f.report('a', 'Waiting', { needs: 'Merge #7' });
+  f.link('b', 7);
+  for (const needs of ['Merge #8 before #7', 'Merge #7 after other/app#7', 'Merge https://github.com/team/app/pull/8 before #7']) {
+    f.report('b', 'Waiting', { needs });
+    assert.deepEqual(f.read().needs.map(r => [r.why, r.also]), [['Merge #7', undefined], [needs, undefined]]);
+  }
+  f.report('b', 'Waiting', { needs: 'Merge team/app#7 today' });
+  assert.deepEqual(f.read().needs.map(r => r.also?.map(other => other.why)), [['Merge team/app#7 today']]);
 });
 
 test('a card with two pull requests is not joined, and its row, text and link name the same one', t => {

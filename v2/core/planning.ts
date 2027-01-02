@@ -24,7 +24,7 @@ import { effectiveStage, inFinishedRun, isFinished } from './completion.js';
 import { asking, asks, operatorDelivery, type Ask } from './asks.js';
 import { templateTrees } from '../procedures/templates.js';
 import { homes, taskEvents, type Span } from './activity-feed.js';
-import { markDone, readyDismissed, reasonDone, undoDone, type InboxKey, type Reason } from './inbox.js';
+import { markDone, readyDismissed, readyKey, reasonDone, undoDone, type InboxKey, type Reason } from './inbox.js';
 import { audit, report, recent, type Update } from './progress.js';
 import { requirements } from './requirements.js';
 import { createHash } from 'node:crypto';
@@ -1482,6 +1482,7 @@ export class PlanningStore {
         const templates = new Set([...templateTrees(sources.filter(id => !entries.get(id)?.workflowRun), entries).values()].flatMap(tree => [...tree]));
         return listed.map(({ entry, needs, report, stuck }) => {
           const task = entry.item.id, run = runs.get(task), signal = ready.get(space + ':' + task);
+          const done = entry.ready && readyKey(this.#db, task, signal?.id);
           const about = { space, task, title: entry.item.title, run };
           const turn = needs.some(n => n === 'Merge' || n === 'Publish') ? operatorDelivery(entry) : undefined;
           return {
@@ -1491,8 +1492,8 @@ export class PlanningStore {
               text: n === 'Decision' ? entry.item.step?.when : entry.stepState?.request?.summary })),
             deliveries: turn ? [{ ...about, ...turn, at: graph.raisedAt(this.#db, space, task, 'order:' + targetKey(turn.source)) }] : [],
             // A ready step of a pinned review belongs to its run and its round. @ref LLP 0014#evidence-and-delivery
-            ready: entry.ready && !busy.has(task) && !templates.has(task) && !run?.repoId && !readyDismissed(this.#db, space, task, signal?.id)
-              ? [{ ...about, signal: signal?.id, at: signal?.at, start: entry.getsStart, approved: entry.stepState?.approval === 'approved' && !entry.dependencyIds?.length,
+            ready: done && !busy.has(task) && !templates.has(task) && !run?.repoId && !readyDismissed(this.#db, space, task, done)
+              ? [{ ...about, done, at: signal?.at, start: entry.getsStart, approved: entry.stepState?.approval === 'approved' && !entry.dependencyIds?.length,
                   skipped: !!entry.dependencyIds?.some(id => effectiveStage(entries.get(id)!) === 'Skipped') }] : [],
           };
         });
