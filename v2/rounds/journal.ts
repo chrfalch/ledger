@@ -85,6 +85,10 @@ export class RoundLog {
     const row = this.exists() && this.db.prepare("SELECT roundId FROM round_sessions WHERE scope=? AND status='active'").get(scope);
     if (row) this.append(String(row.roundId), at, 'finish', undefined, outcome);
   }
+  /** The operator wants more after the summary. Only the latest round can go on. */
+  reopen(roundId: string) {
+    this.db.prepare("UPDATE round_sessions SET status='active' WHERE roundId=?").run(roundId);
+  }
   append(roundId: string, at: number, kind: string, i?: Subject, outcome?: string) {
     const closure = kind === 'cancel' || kind === 'finish';
     const fields = [
@@ -123,6 +127,18 @@ export class RoundLog {
       const [operator, space, , repoId] = JSON.parse(String(row.scope).slice(0, -':alias'.length));
       return { operator, space, repoId, repo: JSON.parse(String(row.body)) };
     });
+  }
+  /** When a round first found each pull request after its latest answer. */
+  waitingSince(space: string, repoId: string): Map<number, number> {
+    const since = new Map<number, number>();
+    if (!this.exists()) return since;
+    const answered = this.decisions(space, repoId);
+    for (const row of this.db.prepare(`SELECT e.number, e.at FROM round_events e JOIN round_sessions s ON s.roundId=e.roundId
+      WHERE s.repoId=? AND json_extract(s.scope,'$[1]')=? AND e.subjectKind='pr' AND e.kind='discover' ORDER BY e.id`).all(repoId, space)) {
+      const number = Number(row.number), at = Number(row.at);
+      if (!since.has(number) && at >= (answered.get(number)?.at ?? 0)) since.set(number, at);
+    }
+    return since;
   }
   decisions(space: string, repoId: string): Map<number, Decision> {
     if (!this.exists()) return new Map();

@@ -187,7 +187,7 @@ test('a new round keeps unanswered pull requests, finds new ones and never repea
   assert.equal(close.waitingForAnswer, 3);
   assert.equal(f.reads.at(-2), 'since ' + at, 'discovery goes on from the last window');
   let answer = await f.run('next', close.token);
-  assert.equal(answer.pullRequest.why, 'Carried over without an answer');
+  assert.equal(answer.pullRequest.why, 'Small change, waiting 1 h');
   const asked = [];
   while (answer.phase === 'question') { asked.push(answer.pullRequest.url.at(-1)); answer = await f.run('skip', answer.token); }
   assert.deepEqual(asked, ['2', '3', '4']);
@@ -580,6 +580,158 @@ test('a round from the previous order keeps its answers, its queue and its windo
     db.function('ledger_review_writer', () => 1);
     assert.throws(() => db.exec("INSERT OR REPLACE INTO on_call_rounds VALUES('x','{}')"), /ledger_round_order/);
   } finally { db.close(); }
+});
+
+const numberOf = (answer: any) => Number(answer.pullRequest.url.split('/').at(-1));
+
+test('a round offers five, says how many more wait, and offers the next five only when asked', async t => {
+  const f = setup(t);
+  for (let n = 1; n <= 12; n++) f.pull(n);
+  const close = await f.run('continue', (await f.run()).token);
+  assert.match(close.next.join(), /go through the 5 pull requests that come first.*"7 more are waiting"/);
+  f.reads.length = 0;
+  let answer = await f.run('next', close.token);
+  assert.deepEqual(f.reads, ['pulls 1,2,3,4,5'], 'facts are read for the five only');
+  assert.deepEqual([answer.left, answer.moreWaiting], [5, 7]);
+  const asked: number[] = [];
+  while (answer.phase === 'question') { asked.push(numberOf(answer)); answer = await f.run('skip', answer.token); }
+  assert.deepEqual(asked, [1, 2, 3, 4, 5]);
+  assert.deepEqual(f.reads, ['pulls 1,2,3,4,5']);
+  assert.deepEqual([answer.phase, answer.left, answer.moreWaiting], ['done', 0, 7]);
+  assert.match(answer.next[0], new RegExp('finish ' + answer.token));
+  // Going on without a wish for more changes nothing.
+  answer = await f.run('next', answer.token);
+  assert.equal(answer.phase, 'done');
+
+  const summary = await f.run('finish', answer.token);
+  assert.deepEqual([summary.skipped, summary.carriedOver], [5, 7]);
+  assert.match(summary.next.join(), new RegExp('"7 more are waiting".*on-call-round team/garden more ' + summary.token));
+  assert.doesNotMatch(JSON.stringify(summary), /pull\/(6|7|8|9|10|11|12)\b/);
+  // A summary that got lost can be read again.
+  const again = await f.run('finish', summary.token);
+  assert.equal(again.carriedOver, 7);
+
+  answer = await f.run('more', again.token);
+  asked.length = 0;
+  while (answer.phase === 'question') { asked.push(numberOf(answer)); answer = await f.run('skip', answer.token); }
+  assert.deepEqual(asked, [6, 7, 8, 9, 10]);
+  const end = await f.run('finish', answer.token);
+  assert.deepEqual([end.skipped, end.carriedOver], [10, 2]);
+  const { rounds } = roundHistory(f.sources.store, operator, space, { repo });
+  assert.deepEqual(rounds.map(r => r.status), ['finished'], 'it was one round');
+  // The next round has its own five and ends the offer of more.
+  f.items.length = 0;
+  const open = await f.run();
+  assert.equal(open.waitingForAnswer, 2);
+  await assert.rejects(f.run('more', end.token), /Stale round/);
+  const last = await f.run('next', (await f.run('continue', open.token)).token);
+  assert.deepEqual([numberOf(last), last.left, last.moreWaiting], [11, 2, undefined]);
+});
+
+test('the order follows what Ledger knows, and every offer says why it comes now', async t => {
+  const f = setup(t);
+  for (let n = 1; n <= 7; n++) f.pull(n);
+  f.pulls.set(1, { ...f.pulls.get(1)!, additions: 900 });
+  await f.run('finish', (await f.first()).token);
+  f.items.length = 0;
+  f.later(9 * 86_400_000);
+  f.pull(8);
+  f.observe(6, { triage: { decision: { value: 'ready', at: Date.now() - 2 * 86_400_000, head: A } } });
+  f.observe(7, { triage: { team: Date.now() - 5 * 86_400_000, author: Date.now() - 3 * 86_400_000 } });
+  let answer = await f.first();
+  const offers: unknown[] = [];
+  while (answer.phase === 'question') { offers.push([numberOf(answer), answer.pullRequest.why]); answer = await f.run('skip', answer.token); }
+  assert.deepEqual(offers, [
+    [6, 'The review bot said it is ready 2 days ago'], [7, 'The author answered 3 days ago'],
+    [2, 'Small change, waiting 9 days'], [3, 'Small change, waiting 9 days'], [4, 'Small change, waiting 9 days'],
+  ]);
+  assert.equal(answer.moreWaiting, 3);
+});
+
+test('a resumed round goes on with the same pull requests in the same order', async t => {
+  const f = setup(t);
+  for (let n = 1; n <= 9; n++) f.pull(n, n === 2 ? { additions: 900 } : {});
+  const first = await f.first();
+  const second = await f.run('skip', first.token);
+  const rest = f.journal().round.batch;
+  assert.equal(rest.length, 4);
+  // The chat is lost. Another machine starts again.
+  f.reopen();
+  f.items.length = 0;
+  f.later(60_000);
+  f.reads.length = 0;
+  let answer = await f.first();
+  assert.equal(numberOf(answer), numberOf(second));
+  assert.equal(f.reads.at(-1), 'pulls 6', 'only the one that fills the free place is read');
+  const asked: number[] = [];
+  while (answer.phase === 'question') { asked.push(numberOf(answer)); answer = await f.run('skip', answer.token); }
+  assert.deepEqual(asked, [3, 4, 5, 6, 2]);
+});
+
+test('a round that never got to a question makes room for what matters more now', async t => {
+  const f = setup(t);
+  for (let n = 1; n <= 7; n++) f.pull(n);
+  // The operator said "Not now" to the first message.
+  await f.run('continue', (await f.run()).token);
+  f.items.length = 0;
+  f.later(60_000);
+  f.observe(7, { triage: { team: Date.now() - 2000, author: Date.now() - 1000 } });
+  const question = await f.first();
+  assert.deepEqual([numberOf(question), question.left, question.moreWaiting], [7, 5, 2]);
+});
+
+test('what closed while it waited leaves without a question and is not counted', async t => {
+  const f = setup(t);
+  for (let n = 1; n <= 9; n++) f.pull(n);
+  await f.run('finish', (await f.run('continue', (await f.run()).token)).token);
+  f.items.length = 0;
+  f.later(60_000);
+  f.observe(1, { state: 'merged', merged: true });
+  f.observe(8, { state: 'closed' });
+  const open = await f.run();
+  assert.equal(open.waitingForAnswer, 7);
+  // GitHub knows about one more than Ledger has seen. Another one takes its place.
+  f.pulls.set(2, { ...f.pulls.get(2)!, state: 'merged' });
+  let answer = await f.run('next', (await f.run('continue', open.token)).token);
+  assert.deepEqual([numberOf(answer), answer.left, answer.moreWaiting], [3, 5, 1]);
+  // The observer sees the offered one close before the answer.
+  f.later(60_000);
+  f.observe(3, { state: 'merged', merged: true });
+  answer = await f.run('skip', answer.token);
+  assert.match(answer.changed, /closed/);
+  const asked: number[] = [];
+  while (answer.phase === 'question') { asked.push(numberOf(answer)); answer = await f.run('skip', answer.token); }
+  assert.deepEqual(asked, [4, 5, 6, 7, 9]);
+  const summary = await f.run('finish', answer.token);
+  assert.deepEqual([summary.skipped, summary.carriedOver], [5, 0]);
+  // One that opens again is new work.
+  f.later(60_000);
+  f.pulls.set(1, { ...f.pulls.get(1)!, state: 'open' });
+  f.pull(1); f.items.at(-1)!.event = 'updated-' + f.items.at(-1)!.at;
+  delete f.items.at(-1)!.arrivalAt;
+  f.later(1000);
+  assert.equal(numberOf(await f.first()), 1);
+});
+
+test('a round saved before the limit of five keeps its question, queue, answers and window', async t => {
+  const f = setup(t);
+  for (let n = 1; n <= 8; n++) f.pull(n);
+  const question = await f.run('skip', (await f.first()).token);
+  const { store } = f.sources, { round, ...saved } = f.journal();
+  const { batch, room, ...older } = round;
+  // The old order put the offered one first and knew no waiting time.
+  store.writeBatch(() => store.roundCheckpoint(scope, JSON.stringify({ ...saved, round: older, queue: saved.queue.map(({ since, readAt, ...pull }: any) => pull) })));
+  f.later(60_000);
+  const done = await f.run('setup', question.token);
+  assert.deepEqual([done.phase, done.pullRequest], ['set-up', 'https://github.com/team/garden/pull/2']);
+  let answer = await f.run('next', done.token);
+  const asked: number[] = [];
+  while (answer.phase === 'question') { asked.push(numberOf(answer)); answer = await f.run('skip', answer.token); }
+  assert.deepEqual(asked, [3, 4, 5, 6]);
+  const summary = await f.run('finish', answer.token);
+  assert.deepEqual([summary.started.length, summary.skipped, summary.carriedOver], [1, 5, 2]);
+  assert.equal(f.journal().through, saved.through);
+  assert.ok(f.journal().queue.every((p: any) => p.since === at), 'waiting since the round that found it');
 });
 
 test('a tracking link is made once the observer has read the subject, with no round running', async t => {

@@ -137,7 +137,7 @@ test('on-call-round history parses exact filters and routes through the signed w
 test('round steps carry the latest token and the order this client knows', () => {
   const token = '12345678-1234-4321-8123-123456789abc', base = ['on-call-round', 'Example/App'];
   assert.deepEqual(roundArgs(base), { repo: 'example/app', action: 'open', order: 2 });
-  for (const action of ['continue', 'next', 'setup', 'skip', 'finish']) {
+  for (const action of ['continue', 'next', 'setup', 'skip', 'finish', 'more']) {
     assert.deepEqual(roundArgs([...base, action, token]), { repo: 'example/app', action, token, order: 2 });
     assert.throws(() => roundArgs([...base, action]));
   }

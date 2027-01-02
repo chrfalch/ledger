@@ -284,12 +284,12 @@ function parseSubjectRef(value, kind) {
   return { repo: (owner + '/' + name).toLowerCase(), number };
 }
 
-const roundSteps = ['continue', 'next', 'setup', 'skip', 'finish'];
+const roundSteps = ['continue', 'next', 'setup', 'skip', 'finish', 'more'];
 const roundParts = ['bot', 'ci', 'draft'], roundResults = ['started', 'done', 'failed', 'yes', 'no'];
 const roundSchema = {
   usage: '--space SPACE on-call-round OWNER/REPO [' + roundSteps.join(' TOKEN | ') + ' TOKEN | left NUMBER | record NUMBER HEAD ' + roundParts.join('|') + ' ' + roundResults.join('|') + ' [REASON] | --since ISO_UTC | history [--pr REF | --issue REF] [--round ID] [--cursor CURSOR] [--limit N]]',
   round: 'Without more arguments, start a round. Every answer has a `next` with the exact command that follows. Do what it says, in that order. All-spaces planning required.',
-  order: 'What moved, then new work (continue), close candidates, one question for each pull request (next, setup or skip), and a summary (finish).',
+  order: 'What moved, then new work (continue), close candidates, one question for each of at most five pull requests (next, setup or skip), and a summary (finish). The rest stay saved as one number. more offers the next five, only when the operator asks.',
   token: 'Each answer gives a new token. A lost answer, a stale token or a new chat: start again without a token. Unanswered pull requests are kept and nothing decided is asked again.',
   record: 'What became of a part of an agreed set-up: the review bot, CI, our draft. failed needs a short REASON. yes and no answer the separate CI question. left NUMBER lists what is still to do. Both work without a token, also after the round.',
   history: 'Read indexed round history for this registered repository without GitHub requests or changes to the round. Filter by --pr or --issue (number, #number, owner/repo#number or exact GitHub URL) or --round ID for round events. Default 20 rows, cap 100. Pass --cursor to continue. Restart from page one if membership changes. All-spaces planning required.',
