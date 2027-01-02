@@ -253,17 +253,17 @@ The receipt is the thread ID, the reported mode, and the provider instance
 label as the account label. It has no log ID.
 
 Its `link` is the thread's `https://app.t3.codes/threads/<environment
-ID>/<thread ID>` link, only when the launch reply carries one and
-`t3 mcp url --json` reports `connect: true`. From 0.1.18 T3 gives the
-link as Markdown, `[<title>](<url>)`. The title is task text, so the
-receipt keeps only the URL after the last `](`, with no brackets in it.
-T3 gives outside clients that hosted link in the launch reply, `t3_thread_list` and
-`t3_thread_read`, also while Connect is off. It opens in a browser on
-another machine only when that machine reaches this environment through
-T3 Connect, so the reply's link alone does not decide. With Connect off
-the receipt has no link, and the canvas shows the thread ID only. A
-`t3-thread://` link, which T3 gives callers inside threads, opens only in
-the T3 app, so it is never used.
+ID>/<thread ID>` link, only when the launch reply carries one and `t3
+mcp url --json` reports `connect: true`. From 0.1.18 T3 gives the link
+as Markdown, `[<title>](<url>)`. The title is task text, so the receipt
+keeps only the URL after the last `](`, with no brackets in it. T3 gives
+outside clients that hosted link in the launch reply, `t3_thread_list`
+and `t3_thread_read`, also while Connect is off. It opens in a browser
+on another machine only when that machine reaches this environment
+through T3 Connect, so the reply's link alone does not decide. With
+Connect off the receipt has no link, and the canvas shows the thread ID
+only. A `t3-thread://` link, which T3 gives callers inside threads,
+opens only in the T3 app, so it is never used.
 
 The account label is the provider instance's `displayName` from
 `orchestrator_capabilities`, such as `Claude`.
@@ -281,8 +281,8 @@ them again every 5 minutes, and a launch checks them first:
 
 It then offers each provider instance that `orchestrator_capabilities`
 lists with models and no `constraints`, at most 8, with the short model
-list T3 gives and the modes up to the ceiling, narrowest first. A project that matches the
-checkout is checked at launch.
+list T3 gives and the modes up to the ceiling, narrowest first. A
+project that matches the checkout is checked at launch.
 
 ## Probes
 
