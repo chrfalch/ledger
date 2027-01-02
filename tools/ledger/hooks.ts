@@ -2,12 +2,13 @@ import { statSync, type Stats } from 'node:fs';
 import path from 'node:path';
 import { openTreesReport, sessionReport, taskTitle } from './awareness.js';
 import { claimClock, otherClaim, type ClaimClock } from './claims.js';
+import { startDailyClean, takeDailyFreed } from './cleanup.js';
 import { clonePaths, limitCloneGitCalls } from './clone.js';
 import { diskSpace, diskWarnLevel, diskWarning } from './disk.js';
 import { Failure } from './failure.js';
 import { fileStoreRoots } from './file-store.js';
 import { folderEntries } from './files.js';
-import { logHookFailure, markHookFailuresReported, unreportedHookFailures } from './hook-failures.js';
+import { logHookFailure, markHookFailuresReported, oneLine, unreportedHookFailures } from './hook-failures.js';
 import { parseLedger, type Claim } from './format.js';
 import { labelPainter, type PaintLabels } from './labels.js';
 import { checkoutRoot, gitTimedOut, inMainCheckout, limitGitCalls, mainCheckout, worktrees } from './git.js';
@@ -99,7 +100,7 @@ export function answerHook(event: HookEvent, stdin: string, context: HookContext
     case 'session-start':
       return json(sessionStart(input, context, deadline));
     case 'safeguard-report':
-      return json(safeguardReport(context));
+      return json(safeguardStart(input, context));
     case 'prompt-submit':
       return json(promptSubmit(input, context));
     case 'pre-compact':
@@ -288,6 +289,20 @@ export function safeguardReport({ paths }: Pick<HookContext, 'paths'>): SessionS
   if (failures !== undefined) markHookFailuresReported(paths.home, failures);
   if (allowed !== undefined) markRootActionsReported(paths.home, allowed);
   return { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext } };
+}
+
+/** safeguardReport, which also starts the daily clean-up and tells the operator what the last one freed. A failure of either never costs the report. */
+function safeguardStart(input: HookInput, context: HookContext): (Partial<SessionStartOutput> & { systemMessage?: string }) | undefined {
+  const report = safeguardReport(context);
+  const { home } = context.paths;
+  let freed: string | undefined;
+  try {
+    freed = takeDailyFreed(home);
+    startDailyClean(home, { session: input.sessionId || undefined, folder: folderOf(input, context) });
+  } catch (error) {
+    logHookFailure(home, 'ledger hook safeguard-report', oneLine(error instanceof Error ? error.message : String(error)));
+  }
+  return freed === undefined ? report : { ...report, systemMessage: freed };
 }
 
 /** `mtimeMs` of an active task is when its record was last written. */
