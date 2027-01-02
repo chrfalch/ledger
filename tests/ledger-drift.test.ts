@@ -96,7 +96,7 @@ test('a policy hook command absent from its live event is named, also when anoth
   });
   assert.deepEqual(issues(h), [
     'hook missing: PermissionDenied "$HOME"/.claude/hooks/logged.sh denied-read-retry.sh',
-    'hook missing: SessionStart "$HOME"/.claude/bin/ledger hook session-start',
+    'hook missing: SessionStart "$HOME"/.claude/bin/ledger hook safeguard-report',
   ]);
 });
 
@@ -104,7 +104,7 @@ test('an agent Mac without the gate hook in its settings or linked is told both'
   const h = deployedHome(t, 'human');
   setKind(h, 'agent');
   editSettings(h, (settings) => {
-    settings.enabledPlugins = { 'ledger@ledger': true, 'mac-use@mac-use-skills': true };
+    settings.enabledPlugins = { 'ledger@ledger': false, 'ledger-t3@ledger': false, 'mac-use@mac-use-skills': true };
     settings.extraKnownMarketplaces = readJson(AGENT_POLICY).extraKnownMarketplaces;
   });
   assert.deepEqual(issues(h), [`hook missing: PreToolUse ${GATE}`, 'agent hook not linked: chrfalch-gate.sh']);
@@ -194,7 +194,7 @@ test('a policy key whose live value differs is named, compared exactly and not a
     settings.tui = 'compact';
     (settings.statusLine as Json).command = '"$HOME"/.claude/hooks/statusline.sh --wide';
     (settings.attribution as Json).extra = 'kept';
-    settings.enabledPlugins = { 'ledger@ledger': true, 'mac-use@mac-use-skills': false, 'other@x': true };
+    settings.enabledPlugins = { 'ledger@ledger': false, 'ledger-t3@ledger': false, 'mac-use@mac-use-skills': false, 'other@x': true };
   });
   assert.deepEqual(issues(h), ['policy not applied: statusLine', 'policy not applied: tui', 'policy not applied: enabledPlugins']);
 });

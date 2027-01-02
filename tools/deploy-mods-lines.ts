@@ -1,17 +1,13 @@
 /**
  * The lines tools/deploy.ts prints about what it did to the Claude Code plugins, and the reading of them by `ledger
  * deploy --latest`. One module, so a change to the wording reaches both. It imports nothing: deploy runs on Node 20.12,
- * and must not load the ledger.
+ * and must not load the ledger. Deploy installs no plugin while the v1 task list is off, but an older `ledger deploy
+ * --latest` loads this file after its fast-forward and expects every field of ModsChanges.
  */
 
 const PREFIX = 'mods     ';
 
 export const modsLines = {
-  installed: (mod: string, name: string): string => `${PREFIX}installed ${mod} (/${name})`,
-  reinstalled: (mod: string, name: string): string => `${PREFIX}reinstalled ${mod} (installed copy differed from mods/${name})`,
-  marketplaceElsewhere: (marketplace: string, location: string): string =>
-    `${PREFIX}marketplace ${marketplace} points at ${location}, not this repo; to fix: claude plugin marketplace remove ${marketplace}, then run deploy again`,
-  skippedInstall: (mods: string[]): string => `${PREFIX}skipped install of ${mods.join(', ')} until the marketplace points at this repo`,
   noClaude: (): string => `${PREFIX}skipped (no claude CLI on PATH)`,
 };
 

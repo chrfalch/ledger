@@ -15,7 +15,7 @@ const COMPONENTS = [
   { value: 'antigravity', label: 'Gemini through T3 Antigravity', flag: '--no-antigravity' },
   { value: 'stacks', label: 'Stacked-PR rule', flag: '--no-stacks' },
   { value: 'githooks', label: 'Git hook guard', flag: '--no-githooks' },
-  { value: 'mods', label: 'Ledger mod (/ledger)', flag: '--no-mods' },
+  { value: 'mods', label: 'Uninstall the v1 /ledger plugins', flag: '--no-mods' },
 ] as const;
 const ALL_MODELS = MODELS.split(',');
 

@@ -54,13 +54,9 @@ type MergeChild = (key: string, liveValue: unknown, policyValue: unknown) => unk
 
 const takePolicy: MergeChild = (_key, _liveValue, policyValue) => policyValue;
 
-// Earlier deploys wrote these events as inline scripts, so they are replaced
-// whole rather than merged entry by entry.
-const ASSERTED_HOOK_EVENTS = new Set(['PreCompact', 'SessionStart']);
-
-// Earlier deploys wired these bash ledger hooks, which `ledger hook` replaced, and these hook
-// scripts without logged.sh. They are removed from any entry, also one with hooks of your own,
-// so that no hook runs twice.
+// Earlier deploys wired these bash ledger hooks, which `ledger hook` replaced, these hook scripts
+// without logged.sh, and the two hooks of the v1 task list, which is off. They are removed from any
+// entry, also one with hooks of your own, so that no hook runs twice and v1 stays off.
 const RETIRED_HOOK_COMMANDS = new Set([
   '"$HOME"/.claude/hooks/worktree-gate.sh',
   '"$HOME"/.claude/hooks/ledger-gate.sh',
@@ -71,6 +67,8 @@ const RETIRED_HOOK_COMMANDS = new Set([
   '"$HOME"/.claude/hooks/denied-read-retry.sh',
   '"$HOME"/.claude/hooks/deploy-drift.sh',
   '"$HOME"/.claude/hooks/usage-pace.sh',
+  '"$HOME"/.claude/bin/ledger hook session-start',
+  '"$HOME"/.claude/bin/ledger hook pre-compact',
 ]);
 
 const isRetiredHook = (hook: unknown, retired: ReadonlySet<string>): boolean => isObject(hook) && typeof hook.command === 'string' && retired.has(hook.command);
@@ -91,8 +89,8 @@ function withoutRetiredEntries(entries: unknown, retired: ReadonlySet<string>): 
   return kept.length === 0 ? undefined : kept;
 }
 
-const mergeHookEvent = (retired: ReadonlySet<string>): MergeChild => (event, liveEntries, policyEntries) => {
-  if (ASSERTED_HOOK_EVENTS.has(event) || !Array.isArray(liveEntries) || !Array.isArray(policyEntries)) {
+const mergeHookEvent = (retired: ReadonlySet<string>): MergeChild => (_event, liveEntries, policyEntries) => {
+  if (!Array.isArray(liveEntries) || !Array.isArray(policyEntries)) {
     return policyEntries;
   }
   const isOwned = (entry: unknown): boolean => policyEntries.some((ownedEntry) => isDeepStrictEqual(entry, ownedEntry));
