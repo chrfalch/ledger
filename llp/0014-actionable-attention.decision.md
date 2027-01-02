@@ -94,11 +94,13 @@ keeps its start time.
 A request ends with the next report without it, or when the task finishes.
 Finished is the task's effective state, not the stage in its last report: a
 skipped step, or Verified, Archived or Abandoned, also when Ledger completed
-it. A finished or abandoned workflow run ends the requests, the decisions and
-the stuck reports of its steps too. This is worked out on each read and
-nothing is written, so a step that applies again gets its request back. The
-card follows the same rule. A skipped step whose earlier work is open again
-says what it waits for, and does not repeat its old request.
+it. A step whose last report is one of these asks nothing either, even when a
+rename undid its approval: no answer is accepted any more. A finished or
+abandoned workflow run ends the requests, the decisions and the stuck reports
+of its steps too. This is worked out on each read and nothing is written, so
+a step that applies again gets its request back. The card follows the same
+rule. A skipped step whose earlier work is open again says what it waits for,
+and does not repeat its old request.
 
 A row shows what an agent or a workflow asked for before what Ledger observed,
 and then the oldest. The others are counted as "and *n* more".
@@ -110,14 +112,14 @@ in doubt a card keeps its own row. Cards share a row only when:
 - they are in the same space;
 - there is only one pull request on each card, counting every link that tracks
   or delivers one and the recorded subject of its run, and the text names no
-  other;
+  other, linked or not;
 - everything they ask can be marked done. A workflow decision or approval and
   a start are answered in a place of their own, so they stay apart.
 
 Everything from the other cards is written out below the row, whatever its
-kind, and opens its own card. Done covers only the request that the row shows.
-The next one then takes its place. **Ready to start** and **Stuck** keep one
-row for each task.
+kind, with the title of its card, and opens that card. Done covers only the
+request that the row shows. The next one then takes its place. **Ready to
+start** and **Stuck** keep one row for each task.
 
 A row about a pull request starts with its number and the title of its
 tracking card, or of the run when it has no card. A step adds its own title
@@ -128,7 +130,9 @@ The operator can also mark it done. That covers one exact report revision,
 and agents see it on the report and in `changes`. It proves nothing and
 changes no task state. A later report with the same request asks again.
 A workflow decision or approval has no Done, because its answer is the
-record. Dismissing a ready task covers that one signal.
+record. Dismissing a ready task covers that one time it is ready. It is
+listed again after a new signal, a new answer to its step or a change to
+what it waits for.
 
 Done, dismiss and marking updates as seen can be undone. The page keeps the
 exact rows that its request changed and sends them back, so an undo cannot
