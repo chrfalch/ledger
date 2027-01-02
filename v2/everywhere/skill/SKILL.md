@@ -86,7 +86,9 @@ operator in the same turn, without being asked. Saving is never permission to po
 ~/.local/bin/ledger-v2 --space SPACE save-decision TASK --agent Claude 'What was decided'
 ```
 
-After posting, run `save-draft TASK --posted`. `read-saved TASK` reads both.
+The save answers with the draft's ID as `operation`. After posting that exact
+text, run `save-draft TASK --posted ID`. `read-saved TASK` reads both, with the
+ID as `draft.id`.
 
 ## On-call round
 

@@ -180,15 +180,19 @@ need all-spaces planning and a host with the same feature. See
 
 ```sh
 ledger-v2 --space SPACE save-draft TASK [--head SHA] TEXT|-
-ledger-v2 --space SPACE save-draft TASK --posted|--dropped
+ledger-v2 --space SPACE save-draft TASK --posted ID|--dropped ID
 ledger-v2 --space SPACE save-decision TASK TEXT|-
-ledger-v2 --space SPACE read-saved TASK [--history]
+ledger-v2 --space SPACE read-saved TASK [--history [COUNT]]
 ```
 
 A task keeps one current draft of up to 20000 characters of Markdown and a list
 of the operator's decisions, up to 1000 characters each. Saving a draft again
-replaces it and keeps the older one in the history. `--posted` and `--dropped`
-mean that it no longer waits. Add `--agent NAME` to say who reports it,
+replaces it and keeps the older one in the history. `--history` shows the newest
+10 saves, or `COUNT`, and `older` says how many more there are.
+
+`--posted ID` and `--dropped ID` mean that this draft no longer waits. The ID is
+`operation` in the answer to the save and `draft.id` in `read-saved`. If a newer
+draft has replaced it, nothing is marked and the command says so. Add `--agent NAME` to say who reports it,
 `--operation ID` to repeat a save safely and `--dry-run` to try it.
 
 All of them need all-spaces planning and a host with the same feature. `show`

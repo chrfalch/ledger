@@ -58,11 +58,19 @@ test('the installed client saves, reads and closes a draft and saves decisions',
   assert.deepEqual(recap.recent[0].saved, shown.saved);
   assert.doesNotMatch(JSON.stringify(recap), /漢字|Ask for a test/);
 
-  await remote('save-draft', 't', '--posted');
+  const { id } = read.draft;
+  assert.equal(id, receipt.operation);
+  await remote('save-draft', 't', 'A newer draft', '--operation', 'newer');
+  await assert.rejects(remote('save-draft', 't', '--posted', id), /save-draft.*not the draft that waits.*read-saved/);
+  assert.equal((await remote('read-saved', 't')).draft.state, 'waiting');
+  await remote('save-draft', 't', '--posted', 'newer');
   assert.equal((await remote('read-saved', 't')).draft.state, 'posted');
   assert.equal((await remote('show', 't')).saved.draft, undefined);
-  await assert.rejects(remote('save-draft', 't', '--dropped'), /No draft is waiting/);
-  assert.equal((await remote('read-saved', 't', '--history')).history.length, 3);
+  await assert.rejects(remote('save-draft', 't', '--dropped', 'newer'), /No draft is waiting/);
+  const past = await remote('read-saved', 't', '--history');
+  assert.deepEqual([past.history.length, past.older], [4, 0]);
+  const latest = await remote('read-saved', 't', '--history', '1');
+  assert.deepEqual([latest.history.length, latest.older], [1, 3]);
   await assert.rejects(remote('save-draft', 'missing', 'x'), /Expected a placed task/);
 });
 
@@ -85,7 +93,7 @@ test('the local wrapper has the same commands', async t => {
   const saved = local('read-saved', 't');
   assert.deepEqual([saved.draft.text, saved.decisions[0].text], ['From stdin', '- keep this line as it is']);
   assert.ok(local('show', 't').saved.draft);
-  local('save-draft', 't', '--dropped');
+  local('save-draft', 't', '--dropped', saved.draft.id);
   assert.equal(local('read-saved', 't').draft.state, 'dropped');
 });
 
@@ -129,11 +137,24 @@ test('an old host and a lost answer get a clear message', async t => {
   await assert.rejects(run('save-decision', 't', 'x', '--operation', 'op-9'), /may be saved.*--operation op-9/);
 });
 
+test('without a key the client says that nothing was sent', async t => {
+  const { dir, remote, store } = await fixture(t);
+  rmSync(join(dir, 'planning-key.pem'));
+  for (const args of [['save-draft', 't', 'x'], ['save-decision', 't', 'x'], ['read-saved', 't']])
+    await assert.rejects(remote(...args), (error: Error) => /planning key.*Nothing was sent/.test(error.message) && !/may be saved/.test(error.message));
+  assert.equal(store.readSaved('s', 't').draft, null);
+});
+
 test('arguments are checked before any request', () => {
   const parse = (...args: string[]) => savedArgs(args, () => '');
   assert.equal(savedArgs(['show', 't']), undefined);
   assert.deepEqual(parse('read-saved', 't'), { taskId: 't' });
+  assert.deepEqual(parse('read-saved', 't', '--history', '25'), { taskId: 't', history: 25 });
+  const { kind, id } = parse('save-draft', 't', '--posted', 'op-1');
+  assert.deepEqual([kind, id], ['posted', 'op-1']);
   for (const args of [['save-draft'], ['save-draft', 't'], ['save-draft', 't', 'x', 'y'], ['save-draft', 't', 'x', '--posted'],
+    ['save-draft', 't', '--posted'], ['save-draft', 't', '--dropped'], ['save-draft', 't', '--posted', '../x'],
+    ['save-draft', 't', '--posted', 'a', '--dropped', 'a'], ['read-saved', 't', '--history', '0'],
     ['save-draft', 't', '--posted', '--dropped'], ['save-draft', 't', 'x', '--head', 'abc'], ['save-decision', 't', 'x', '--head', head],
     ['save-draft', 't', '--unknown'], ['read-saved', 't', 'x'], ['save-draft', '../t', 'x']])
     assert.throws(() => parse(...args), /Expected \[--space SPACE\]/, args.join(' '));

@@ -33,7 +33,13 @@ const warning = planWarning(forecast, { hoursAhead: 12, includeTomorrowMorning: 
 No, that fits better in [a later change](https://example.org/garden/issues/7).
 
 ![chart](https://example.org/chart.png)
-<img src="https://example.org/track.png" onerror="window.hacked = true">`;
+<img src="https://example.org/track.png" onerror="window.hacked = true">
+
+\`\`\`approve this\`\`\` and remove the old beds
+
+[example.org/plan](https://other.example/plan) is \u202Etxet siht
+
+123456789. Water the beds`;
 let count = 0;
 const scope = () => ({ spaceId: 's', taskId: 'review', agent: 'Claude', operation: 'op-' + ++count });
 store.saveText({ ...scope(), kind: 'draft', text: 'An older draft' });
@@ -62,6 +68,11 @@ async function check(page: Page, name: string) {
   await draft.getByRole('heading', { name: '1. The evening check runs twice' }).waitFor();
   assert.match(await draft.innerText(), /Draft, not posted[\s\S]*Claude · just now · for commit 4f4f4f4f/);
   assert.equal(await draft.getByText('An older draft').count(), 0);
+  // Nothing may be hidden from the person who approves.
+  await draft.locator('pre small', { hasText: 'ts' }).waitFor();
+  for (const shown of ['and remove the old beds', '(https://other.example/plan)', '⟨U+202E⟩']) await draft.getByText(shown).waitFor();
+  const long = draft.locator('ol').last();
+  assert.ok(await long.evaluate(element => parseFloat(getComputedStyle(element).paddingLeft)) >= 80);
   assert.equal(await draft.locator('li li').innerText(), 'the screen can read lastWarning');
   // Untrusted: no HTML, no pictures, and links that open elsewhere.
   assert.equal(await draft.locator('img, script, iframe').count(), 0);
@@ -97,7 +108,8 @@ try {
   await check(page, 'phone');
 
   // A posted draft leaves the open card by itself. The decisions stay.
-  store.saveText({ ...scope(), kind: 'posted' });
+  const { id } = store.readSaved('s', 'review').draft!;
+  store.saveText({ ...scope(), kind: 'posted', id });
   await page.getByRole('region', { name: 'Draft' }).waitFor({ state: 'detached', timeout: 10_000 });
   assert.equal(await page.getByRole('region', { name: 'Decisions' }).count(), 1);
   assert.deepEqual(errors, []);

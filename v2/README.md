@@ -376,7 +376,9 @@ stays a link. See
 
 When an agent saved a draft, the task sheet shows it in full, with a **Copy**
 button that copies the Markdown. Nothing in it is run or loaded: HTML stays
-text and a picture becomes a link. Below it are the decisions you made, newest
+text and a picture becomes a link. Nothing is hidden either: words after a code
+fence, invisible characters and a link address that differs from its label are
+shown. Below it are the decisions you made, newest
 first. A task with neither shows nothing. See
 [LLP 0012](../llp/0012-agent-owned-execution.decision.md#save-drafts-and-decisions-on-the-task).
 

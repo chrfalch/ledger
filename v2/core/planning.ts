@@ -692,7 +692,7 @@ export class PlanningStore {
 
   saveText(input: SaveText) { return this.#transaction(() => saveText(this.#db, input)); }
 
-  readSaved(spaceId: string, taskId: string, history = false) {
+  readSaved(spaceId: string, taskId: string, history: boolean | number = false) {
     return this.#transaction(() => readSaved(this.#db, spaceId, taskId, history), 'read');
   }
 
