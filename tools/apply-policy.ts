@@ -2,8 +2,11 @@ import {
   chmodSync,
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
+  readlinkSync,
+  realpathSync,
   statSync,
   utimesSync,
   writeFileSync,
@@ -14,6 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { parse as parseToml } from 'smol-toml';
 import { isMain, parseArguments } from './cli.js';
+import { writeAtomic } from './ledger/files.js';
 import { isMachineKind, MACHINE_KINDS, type MachineKind } from './machine-kind.js';
 
 const REPO = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -40,6 +44,17 @@ function backup(source: string, backupDir: string): void {
 }
 
 type JsonObject = Record<string, unknown>;
+
+/** The file that `file` names through its symbolic links, which may not exist yet. */
+function linkedFile(file: string): string {
+  const isLink = lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink();
+  return isLink ? linkedFile(path.resolve(realpathSync(path.dirname(file)), readlinkSync(file))) : file;
+}
+
+/** Writes settings.json whole or not at all: half a file turns every hook off. A symbolic link stays, and its target is replaced. */
+export function writeSettings(file: string, settings: JsonObject): void {
+  writeAtomic(linkedFile(file), `${JSON.stringify(settings, null, 2)}\n`);
+}
 
 function isObject(value: unknown): value is JsonObject {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -211,10 +226,7 @@ export function applyJson(
     policy.enabledPlugins = Object.fromEntries(Object.entries(policy.enabledPlugins).filter(([plugin]) => !plugin.endsWith('@ledger')));
   }
   if (!existsSync(target)) {
-    if (!dry) {
-      mkdirSync(path.dirname(target), { recursive: true });
-      writeFileSync(target, `${JSON.stringify(policy, null, 2)}\n`);
-    }
+    if (!dry) writeSettings(target, policy);
     return [Object.keys(policy).sort(), []];
   }
   const retiredHooks = new Set([...RETIRED_HOOK_COMMANDS, ...retiredHookCommands]);
@@ -244,7 +256,7 @@ export function applyJson(
   if (changed.length === 0) return [[], kept.sort()];
   if (!dry) {
     backup(target, backupDir);
-    writeFileSync(target, `${JSON.stringify(Object.fromEntries(merged), null, 2)}\n`);
+    writeSettings(target, Object.fromEntries(merged));
   }
   return [changed.sort(), kept.sort()];
 }

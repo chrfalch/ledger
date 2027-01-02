@@ -1,7 +1,7 @@
 // Proves foreign hooks and local keys survive, policy keys apply, repeat runs
 // change nothing, and absent settings are created from the policy alone.
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -43,6 +43,48 @@ function policyReport(stdout: string): { changed: string[]; kept: string[] } {
     changed: applied[1] === 'already current' ? [] : applied[1].split(', '),
     kept: kept ? kept[1].split(', ') : [],
   };
+}
+
+test('settings.json is replaced whole, never written in place, and keeps its mode', (t) => {
+  const home = freshHome(t);
+  const target = path.join(home, '.claude/settings.json');
+  const before = JSON.stringify(LIVE);
+  writeFileSync(target, before);
+  chmodSync(target, 0o600);
+  // A second name of the old file: a write in place would show here, as it would to a session that reads it meanwhile.
+  const oldFile = path.join(home, 'old-settings.json');
+  linkSync(target, oldFile);
+
+  applyJson(POLICY, target, path.join(home, 'backup'));
+
+  assert.equal(readFileSync(oldFile, 'utf8'), before);
+  assert.ok(hookEntries(readSettings(target), 'PreToolUse').length > 1);
+  assert.equal(statSync(target).mode & 0o777, 0o600);
+  assert.deepEqual(readdirSync(path.dirname(target)), ['settings.json']);
+});
+
+for (const [what, existing] of [['its target', true], ['a target that does not exist yet', false]] as const) {
+  test(`a settings.json that is a symbolic link stays one, and ${what} is written whole`, (t) => {
+    const home = freshHome(t);
+    const link = path.join(home, '.claude/settings.json');
+    const target = path.join(home, 'dotfiles/settings.json');
+    const oldFile = path.join(home, 'old-settings.json');
+    mkdirSync(path.dirname(target));
+    if (existing) {
+      writeFileSync(target, JSON.stringify(LIVE));
+      linkSync(target, oldFile);
+    }
+    unlinkSync(link);
+    symlinkSync('../dotfiles/settings.json', link);
+
+    applyJson(POLICY, link, path.join(home, 'backup'));
+
+    assert.ok(lstatSync(link).isSymbolicLink());
+    assert.ok(lstatSync(target).isFile());
+    assert.ok(hookEntries(readSettings(target), 'PreToolUse').length > 0);
+    assert.deepEqual(readdirSync(path.dirname(target)), ['settings.json']);
+    if (existing) assert.equal(readFileSync(oldFile, 'utf8'), JSON.stringify(LIVE));
+  });
 }
 
 test('policy merge preserves foreign hooks and local keys while applying owned keys', (t) => {

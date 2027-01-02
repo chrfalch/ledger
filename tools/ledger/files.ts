@@ -30,7 +30,7 @@ import path from 'node:path';
 function throughTemporary<T>(file: string, text: string, mode: number | undefined, finish: (temporary: string) => T): T {
   mkdirSync(path.dirname(file), { recursive: true });
   const temporary = `${file}.tmp-${process.pid}`;
-  const descriptor = openSync(temporary, 'wx');
+  const descriptor = openSync(temporary, 'wx', mode);
   try {
     try {
       writeFileSync(descriptor, text);
