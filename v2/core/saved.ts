@@ -8,16 +8,19 @@ import { hasTable } from './progress.js';
 
 export const draftLimit = 20_000;
 export const decisionLimit = 1000;
+const shownHistory = 10;
 
 export type SaveText = { spaceId: string; taskId: string; operation: string; agent: string } & (
   | { kind: 'draft'; text: string; head?: string }
-  | { kind: 'posted' | 'dropped' }
+  /** `id` is the draft's save operation, so that a newer draft is never closed by mistake. */
+  | { kind: 'posted' | 'dropped'; id: string }
   | { kind: 'decision'; text: string });
 export type SavedReceipt = { taskId: string; operation: string; kind: SaveText['kind']; agent: string; at: number; head?: string };
-export type SavedDraft = { text: string; head: string | null; agent: string; at: number; state: 'waiting' | 'posted' | 'dropped'; closedAt?: number };
+export type SavedDraft = { id: string; text: string; head: string | null; agent: string; at: number; state: 'waiting' | 'posted' | 'dropped'; closedAt?: number };
 export type SavedDecision = { text: string; agent: string; at: number };
 type Row = { operation: string; kind: SaveText['kind']; text: string | null; head: string | null; agent: string; at: number };
-export type SavedTexts = { taskId: string; draft: SavedDraft | null; decisions: SavedDecision[]; history?: Row[] };
+export type SavedTexts = { taskId: string; draft: SavedDraft | null; decisions: SavedDecision[]; history?: Row[];
+  /** Saves that `history` leaves out. */ older?: number };
 /** What a task shows about its saved texts. Dates only, so that reads stay small. */
 export type SavedSummary = { draft?: string; decisions?: number; decidedAt?: string };
 
@@ -37,8 +40,9 @@ function body(value: unknown, kind: 'draft' | 'decision') {
   return text;
 }
 
-const rowsOf = (db: DatabaseSync, taskId: string) => (hasTable(db, 'saved_texts')
-  ? db.prepare('SELECT operation, kind, text, head, agent, at FROM saved_texts WHERE itemId=? ORDER BY sequence DESC').all(taskId) : []) as Row[];
+const rowsOf = (db: DatabaseSync, taskId: string, where = '1', limit = -1) => (hasTable(db, 'saved_texts')
+  ? db.prepare(`SELECT operation, kind, text, head, agent, at FROM saved_texts WHERE itemId=? AND ${where} ORDER BY sequence DESC LIMIT ?`)
+    .all(taskId, limit) : []) as Row[];
 
 /** Call inside a planning transaction. */
 export function saveText(db: DatabaseSync, input: SaveText): SavedReceipt {
@@ -46,44 +50,56 @@ export function saveText(db: DatabaseSync, input: SaveText): SavedReceipt {
   for (const [key, value] of Object.entries({ spaceId, taskId, operation })) if (!validId(value)) throw Error('Invalid ID: ' + key);
   if (!['draft', 'posted', 'dropped', 'decision'].includes(kind)) throw Error('Invalid kind');
   if (typeof agent !== 'string' || !/^[a-zA-Z0-9 ._-]{1,24}$/.test(agent) || !agent.trim()) throw Error('Invalid agent');
-  const fields = ['spaceId', 'taskId', 'operation', 'agent', 'kind', ...(kind === 'draft' ? ['text', 'head'] : kind === 'decision' ? ['text'] : [])];
+  const fields = ['spaceId', 'taskId', 'operation', 'agent', 'kind', ...(kind === 'draft' ? ['text', 'head'] : kind === 'decision' ? ['text'] : ['id'])];
   if (Object.entries(input).some(([key, value]) => value !== undefined && !fields.includes(key))) throw Error('Unexpected field');
   const text = kind === 'draft' || kind === 'decision' ? body(input.text, kind) : null;
   const head = (kind === 'draft' && input.head) || null;
   if (head !== null && !/^[a-f0-9]{40}$/.test(head)) throw Error('Invalid head');
+  const closes = kind === 'posted' || kind === 'dropped' ? input.id : null;
+  if (closes !== null && !validId(closes)) throw Error('Invalid ID: id');
   authorize(db, spaceId, taskId);
+  // The index answers a summary without the rows, and the text comes last, so
+  // that reading dates never walks through long drafts.
   db.exec(`CREATE TABLE IF NOT EXISTS saved_texts (
     sequence INTEGER PRIMARY KEY, itemId TEXT NOT NULL REFERENCES items(id), operation TEXT UNIQUE NOT NULL,
     kind TEXT NOT NULL CHECK (kind IN ('draft', 'posted', 'dropped', 'decision')),
-    text TEXT, head TEXT, agent TEXT NOT NULL, at INTEGER NOT NULL
+    at INTEGER NOT NULL, agent TEXT NOT NULL, head TEXT, closes TEXT, text TEXT
   ) STRICT;
-  CREATE INDEX IF NOT EXISTS saved_texts_item ON saved_texts(itemId, sequence)`);
+  CREATE INDEX IF NOT EXISTS saved_texts_item ON saved_texts(itemId, sequence, kind, at)`);
   const receipt = (at: number): SavedReceipt => ({ taskId, operation, kind, agent, at, ...(head && { head }) });
-  const prior = db.prepare('SELECT itemId, kind, text, head, agent, at FROM saved_texts WHERE operation=?').get(operation);
+  const prior = db.prepare('SELECT itemId, kind, text, head, closes, agent, at FROM saved_texts WHERE operation=?').get(operation);
   if (prior) {
-    if (prior.itemId !== taskId || prior.kind !== kind || prior.text !== text || prior.head !== head || prior.agent !== agent)
+    if (prior.itemId !== taskId || prior.kind !== kind || prior.text !== text || prior.head !== head || prior.closes !== closes || prior.agent !== agent)
       throw Error('Operation reused with different inputs');
     return receipt(Number(prior.at));
   }
-  if (text === null && rowsOf(db, taskId).find(row => row.kind !== 'decision')?.kind !== 'draft') throw Error('No draft is waiting on this task');
+  if (closes !== null) {
+    const [latest] = rowsOf(db, taskId, "kind!='decision'", 1);
+    if (latest?.kind !== 'draft') throw Error('No draft is waiting on this task. Nothing was marked. Run read-saved to see its state.');
+    if (latest.operation !== closes)
+      throw Error('That ID is not the draft that waits now. Nothing was marked. Run read-saved and mark the newer draft only if its own text was posted or dropped.');
+  }
   const at = Date.now();
-  db.prepare('INSERT INTO saved_texts(itemId, operation, kind, text, head, agent, at) VALUES(?,?,?,?,?,?,?)')
-    .run(taskId, operation, kind, text, head, agent, at);
+  db.prepare('INSERT INTO saved_texts(itemId, operation, kind, at, agent, head, closes, text) VALUES(?,?,?,?,?,?,?,?)')
+    .run(taskId, operation, kind, at, agent, head, closes, text);
   return receipt(at);
 }
 
-/** The latest draft with its state, and the decisions, newest first. */
-export function readSaved(db: DatabaseSync, spaceId: string, taskId: string, history = false): SavedTexts {
+/** The latest draft with its state, and the decisions, newest first. `history` adds the newest saves, ten unless it is a number. */
+export function readSaved(db: DatabaseSync, spaceId: string, taskId: string, history: boolean | number = false): SavedTexts {
   authorize(db, spaceId, taskId);
-  const rows = rowsOf(db, taskId);
-  const drafts = rows.filter(row => row.kind !== 'decision');
-  const draft = drafts.find(row => row.kind === 'draft');
-  const closed = drafts[0]?.kind === 'posted' || drafts[0]?.kind === 'dropped' ? drafts[0] : undefined;
+  const limit = history === true ? shownHistory : history;
+  if (limit !== false && (!Number.isSafeInteger(limit) || limit < 1)) throw Error('Invalid history');
+  const [draft] = rowsOf(db, taskId, "kind='draft'", 1);
+  const [latest] = rowsOf(db, taskId, "kind!='decision'", 1);
+  const closed = latest?.kind === 'posted' || latest?.kind === 'dropped' ? latest : undefined;
+  const past = limit === false ? [] : rowsOf(db, taskId, '1', limit);
+  const count = () => hasTable(db, 'saved_texts') ? Number(db.prepare('SELECT count(*) AS n FROM saved_texts WHERE itemId=?').get(taskId)!.n) : 0;
   return { taskId,
-    draft: draft ? { text: draft.text!, head: draft.head, agent: draft.agent, at: draft.at,
+    draft: draft ? { id: draft.operation, text: draft.text!, head: draft.head, agent: draft.agent, at: draft.at,
       state: closed ? closed.kind as 'posted' | 'dropped' : 'waiting', ...(closed && { closedAt: closed.at }) } : null,
-    decisions: rows.filter(row => row.kind === 'decision').map(({ text, agent, at }) => ({ text: text!, agent, at })),
-    ...(history && { history: rows.map(row => ({ ...row })) }) };
+    decisions: rowsOf(db, taskId, "kind='decision'").map(({ text, agent, at }) => ({ text: text!, agent, at })),
+    ...(limit !== false && { history: past.map(row => ({ ...row })), older: count() - past.length }) };
 }
 
 /** Summaries by task for a whole space. */

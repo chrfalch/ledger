@@ -104,9 +104,9 @@ Commands (planning only — no task launches or execution):
   caption-image TASK_ID IMAGE_ID TEXT          Set or clear ("") a caption
   remove-image | restore-image TASK_ID IMAGE_ID   Remove an image, or undo that
   save-draft TASK_ID [--head SHA] TEXT|-       Keep the full draft on the task, replacing the last one
-  save-draft TASK_ID --posted | --dropped      The draft no longer waits
+  save-draft TASK_ID --posted ID | --dropped ID  That draft no longer waits. read-saved gives its ID
   save-decision TASK_ID TEXT|-                 Add a decision of the operator
-  read-saved TASK_ID [--history]               Read the draft and the decisions
+  read-saved TASK_ID [--history [COUNT]]       Read the draft and the decisions, and the newest 10 or COUNT saves
   --space SPACE stage-v1 JSON|-    Stage named roots and preview without importing
   --space SPACE import-v1 --dry-run | --commit DIGEST  Preview or apply staged history
   --space SPACE v1-history TASK_ID  Read an imported task's historical evidence
@@ -170,7 +170,7 @@ export function workspace(
   if (action === 'saved') {
     const input = parseJsonObject(arg ?? '', 'saved');
     const spaceId = resolveSpace(store, spaceRef).id;
-    return 'kind' in input ? store.saveText({ ...input, spaceId }) : store.readSaved(spaceId, String(input.taskId), input.history === true);
+    return 'kind' in input ? store.saveText({ ...input, spaceId }) : store.readSaved(spaceId, String(input.taskId), input.history);
   }
   if (action === 'inbox') {
     if (arg !== undefined) throw Error('Unexpected argument for inbox');

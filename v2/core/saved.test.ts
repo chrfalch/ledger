@@ -40,17 +40,55 @@ test('a draft holds a long comment, replaces the last one and keeps it in histor
 
 test('a posted or dropped draft no longer waits, and a new one does', t => {
   const { store, scope, shown } = fixture(t);
-  assert.throws(() => store.saveText({ ...scope, operation: 'early', kind: 'posted' }), /No draft is waiting/);
+  assert.throws(() => store.saveText({ ...scope, operation: 'early', kind: 'posted', id: 'one' }), /No draft is waiting/);
   store.saveText({ ...scope, operation: 'one', kind: 'draft', text: 'Looks good' });
   assert.match(shown()!.draft!, /^\d{4}-\d\d-\d\dT.*Z$/);
-  store.saveText({ ...scope, operation: 'posted', kind: 'posted' });
+  store.saveText({ ...scope, operation: 'posted', kind: 'posted', id: 'one' });
   assert.equal(shown(), undefined);
   assert.deepEqual([store.readSaved('a', 't').draft?.text, store.readSaved('a', 't').draft?.state], ['Looks good', 'posted']);
-  assert.throws(() => store.saveText({ ...scope, operation: 'again', kind: 'dropped' }), /No draft is waiting/);
+  assert.throws(() => store.saveText({ ...scope, operation: 'again', kind: 'dropped', id: 'one' }), /No draft is waiting/);
   store.saveText({ ...scope, operation: 'two', kind: 'draft', text: 'One more thing' });
   assert.equal(store.readSaved('a', 't').draft?.state, 'waiting');
-  store.saveText({ ...scope, operation: 'dropped', kind: 'dropped' });
+  store.saveText({ ...scope, operation: 'dropped', kind: 'dropped', id: 'two' });
   assert.equal(store.readSaved('a', 't').draft?.state, 'dropped');
+});
+
+test('marking names the exact draft and never closes a newer one', t => {
+  const { store, scope } = fixture(t);
+  store.saveText({ ...scope, operation: 'one', kind: 'draft', text: 'First' });
+  const { id } = store.readSaved('a', 't').draft!;
+  assert.equal(id, 'one');
+  store.saveText({ ...scope, agent: 'Codex', operation: 'two', kind: 'draft', text: 'Newer' });
+  for (const kind of ['posted', 'dropped'] as const)
+    assert.throws(() => store.saveText({ ...scope, operation: 'late-' + kind, kind, id }), /not the draft that waits.*Nothing was marked.*read-saved/);
+  assert.deepEqual([store.readSaved('a', 't').draft?.id, store.readSaved('a', 't').draft?.state], ['two', 'waiting']);
+  store.saveText({ ...scope, operation: 'done', kind: 'posted', id: 'two' });
+  assert.throws(() => store.saveText({ ...scope, operation: 'done', kind: 'posted', id: 'one' }), /Operation reused/);
+  const { draft } = store.readSaved('a', 't');
+  assert.deepEqual([draft?.id, draft?.text, draft?.state], ['two', 'Newer', 'posted']);
+});
+
+test('history gives the newest ten saves and counts the rest', t => {
+  const { store, scope } = fixture(t);
+  for (let n = 1; n <= 13; n++) store.saveText({ ...scope, operation: 'n' + n, kind: 'draft', text: 'Draft ' + n });
+  const short = store.readSaved('a', 't', true);
+  assert.deepEqual(short.history?.map(row => row.operation), Array.from({ length: 10 }, (_, n) => 'n' + (13 - n)));
+  assert.equal(short.older, 3);
+  const all = store.readSaved('a', 't', 50);
+  assert.deepEqual([all.history?.length, all.older], [13, 0]);
+  assert.equal('older' in store.readSaved('a', 't'), false);
+});
+
+test('a summary of many drafts is read without their rows', t => {
+  const { file, store, scope } = fixture(t);
+  store.saveText({ ...scope, operation: 'one', kind: 'draft', text: 'x' });
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    const plan = db.prepare("EXPLAIN QUERY PLAN SELECT sequence, kind, at FROM saved_texts WHERE itemId='t'").all();
+    assert.match(String(plan[0].detail), /USING COVERING INDEX/);
+    // The latest row is read itself, so its date must come before the text.
+    assert.equal(db.prepare("SELECT name FROM pragma_table_info('saved_texts')").all().at(-1)?.name, 'text');
+  } finally { db.close(); }
 });
 
 test('decisions are a list, newest first, and the view carries only dates', t => {
@@ -74,10 +112,10 @@ test('a repeated operation returns the first result and never saves twice', t =>
   assert.throws(() => store.saveText({ ...input, text: 'Other' }), /Operation reused with different inputs/);
   assert.throws(() => store.saveText({ ...input, taskId: 'other' }), /Operation reused with different inputs/);
   store.saveText({ ...scope, operation: 'draft', kind: 'draft', text: 'One' });
-  store.saveText({ ...scope, operation: 'close', kind: 'posted' });
+  store.saveText({ ...scope, operation: 'close', kind: 'posted', id: 'draft' });
   store.saveText({ ...scope, operation: 'next', kind: 'draft', text: 'Two' });
   // A late retry must not close the newer draft.
-  store.saveText({ ...scope, operation: 'close', kind: 'posted' });
+  store.saveText({ ...scope, operation: 'close', kind: 'posted', id: 'draft' });
   assert.equal(store.readSaved('a', 't').draft?.state, 'waiting');
 });
 
@@ -91,7 +129,9 @@ test('bad input and tasks outside the space are refused', t => {
   store.saveText({ ...scope, operation: 'edge', kind: 'decision', text: 'x'.repeat(1000) });
   assert.throws(save({ head: 'abc1234' }), /Invalid head/);
   assert.throws(save({ kind: 'decision', head }), /Unexpected field/);
-  assert.throws(save({ kind: 'posted' }), /Unexpected field/);
+  assert.throws(save({ kind: 'posted', id: 'x' }), /Unexpected field/);
+  assert.throws(save({ kind: 'posted', text: undefined }), /Invalid ID: id/);
+  assert.throws(save({ id: 'x' }), /Unexpected field/);
   assert.throws(save({ kind: 'note' }), /Invalid kind/);
   assert.throws(save({ agent: 'a\nb' }), /Invalid agent/);
   assert.throws(save({ operation: '../x' }), /Invalid ID: operation/);

@@ -2,23 +2,42 @@ import { createElement as h, Fragment, type ReactNode } from 'react';
 
 // Untrusted text. It becomes React elements from the short list below and never
 // HTML. An image becomes a link, so nothing outside this canvas is fetched.
-// Anything not known here stays as it was written.
+// Anything not known here stays as it was written. The operator approves from
+// this view, so text that markup would hide is shown.
+
+const hidden = new RegExp([
+  /(?<=\p{Extended_Pictographic})\uFE0F|(?<=[0-9#*])\uFE0F(?=\u20E3)/u, // part of an emoji
+  /(?<=\p{Extended_Pictographic}\uFE0F?|\p{Emoji_Modifier})\u200D(?=\p{Extended_Pictographic})/u, // part of an emoji
+  /([\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800]|[^\P{Cc}\n\t])/u, // 1 shown by its code
+].map(part => part.source).join('|'), 'gu');
+
+/** Names the characters that cannot be seen or that turn the reading direction. */
+export const showInvisible = (text: string) => text.replace(hidden, (whole: string, found?: string) =>
+  found ? `⟨U+${found.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}⟩` : whole);
+
+/** The label reads as an address, and not as the one it opens. */
+function misleads(label: string, url: string) {
+  const text = label.replace(/⟨U\+[0-9A-F]+⟩/g, '').normalize('NFKC').replaceAll('。', '.');
+  const bare = url.replace(/\/$/, '');
+  return /:\/\/|[\p{L}\p{N}]\.\p{L}{2}|\d+\.\d+\.\d+\.\d+/u.test(text) &&
+    ![bare, bare.replace(/^https?:\/\//, '')].includes(label.replace(/\/$/, ''));
+}
 
 const inlineToken = new RegExp([
   /\\([\\`*_{}[\]()#+.!|<>~-])/, // 1 escaped character
   /`([^`\n]+)`/, // 2 code
-  /(!?)\[([^[\]]+)\]\((https?:\/\/[^\s()<>]+)(?: "[^"\n]*")?\)/, // 3 image mark, 4 text, 5 address
-  /(https?:\/\/[^\s<>()[\]"'`*]*[^\s<>()[\]"'`*.,:;!?])/, // 6 bare address
-  /\*\*([^\s*](?:[^*]*[^\s*])?)\*\*/, // 7 bold
-  /\*([^\s*](?:[^*]*[^\s*])?)\*(?!\*)/, // 8 emphasis
-  /(?<!\w)_([^\s_](?:[^_]*[^\s_])?)_(?!\w)/, // 9 emphasis
+  /(!?)\[([^[\]]+)\]\((https?:\/\/[^\s()<>⟨]+)( "[^"\n]*")?\)/, // 3 image mark, 4 text, 5 address, 6 title
+  /(https?:\/\/[^\s<>()[\]"'`*⟨]*[^\s<>()[\]"'`*.,:;!?⟨])/, // 7 bare address
+  /\*\*([^\s*](?:[^*]*[^\s*])?)\*\*/, // 8 bold
+  /\*([^\s*](?:[^*]*[^\s*])?)\*(?!\*)/, // 9 emphasis
+  /(?<!\w)_([^\s_](?:[^_]*[^\s_])?)_(?!\w)/, // 10 emphasis
 ].map(part => part.source).join('|'), 'g');
 
 function inline(text: string): ReactNode[] {
   const parts: ReactNode[] = [];
   let end = 0;
   for (const match of text.matchAll(inlineToken)) {
-    const [whole, escaped, code, image, label, address, bare, bold, star, underscore] = match;
+    const [whole, escaped, code, image, label, address, title, bare, bold, star, underscore] = match;
     if (match.index > end) parts.push(text.slice(end, match.index));
     end = match.index + whole.length;
     const url = address ?? bare;
@@ -27,6 +46,8 @@ function inline(text: string): ReactNode[] {
     else if (url) {
       if (image) parts.push('Image: ');
       parts.push(h('a', { href: url, target: '_blank', rel: 'noreferrer' }, label ?? url));
+      if (label && misleads(label, url)) parts.push(` (${url})`);
+      if (title) parts.push(title);
     } else if (bold) parts.push(h('strong', null, ...inline(bold)));
     else parts.push(h('em', null, ...inline(star ?? underscore)));
   }
@@ -34,7 +55,8 @@ function inline(text: string): ReactNode[] {
   return parts;
 }
 
-const fence = /^ {0,3}(`{3,}|~{3,})/;
+// Backticks after a backtick fence make it ordinary text, as in CommonMark.
+const fence = /^ {0,3}(`{3,}(?!.*`)|~{3,})(.*)$/;
 const heading = /^ {0,3}(#{1,6})[ \t]+(\S.*)$/;
 const rule = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
 const quote = /^ {0,3}> ?/;
@@ -54,11 +76,13 @@ function blocks(lines: string[], depth = 0): ReactNode[] {
   while (at < lines.length) {
     const line = lines[at];
     if (!line.trim()) { at++; continue; }
-    const open = fence.exec(line)?.[1];
+    const open = fence.exec(line);
     if (open) {
-      const [, ...code] = take(next => !(next.trim().startsWith(open) && !next.trim().replaceAll(open[0], '')));
+      const close = new RegExp(`^ {0,3}${open[1]}${open[1][0]}*[ \\t]*$`);
+      const [, ...code] = take(next => !close.test(next));
       at++;
-      found.push(h('pre', null, h('code', null, code.join('\n'))));
+      const info = open[2].trim();
+      found.push(h('pre', null, info && h('small', null, info), h('code', null, code.join('\n'))));
       continue;
     }
     const title = heading.exec(line);
@@ -78,6 +102,8 @@ function blocks(lines: string[], depth = 0): ReactNode[] {
     if (first) {
       const ordered = /\d/.test(first[2]);
       const items: ReactNode[] = [];
+      let count = parseInt(first[2]);
+      let digits = 0;
       for (let mark: RegExpExecArray | null = first; mark && /\d/.test(mark[2]) === ordered && !rule.test(lines[at]);) {
         const width = mark[0].length;
         const base = indentOf(lines[at]);
@@ -90,10 +116,17 @@ function blocks(lines: string[], depth = 0): ReactNode[] {
         });
         content[0] = content[0].slice(width);
         const inner = blocks(content.map((next, index) => index ? next.slice(Math.min(width, indentOf(next))) : next), depth + 1);
-        items.push(h('li', null, ...inner.map((child, index) => !index && isParagraph(child) ? h(Fragment, null, ...child.props.children) : child)));
+        const number = parseInt(mark[2]);
+        // A number out of order stays as written.
+        const value = ordered && number !== count ? number : undefined;
+        count = number + 1;
+        digits = Math.max(digits, mark[2].length - 1);
+        items.push(h('li', { value }, ...inner.map((child, index) => !index && isParagraph(child) ? h(Fragment, null, ...child.props.children) : child)));
         mark = at < lines.length ? item.exec(lines[at]) : null;
       }
-      found.push(ordered ? h('ol', { start: parseInt(first[2]) === 1 ? undefined : parseInt(first[2]) }, ...items) : h('ul', null, ...items));
+      // A long number stands outside the list and would be cut off.
+      const style = digits > 2 ? { paddingLeft: `${digits + 2}ch` } : undefined;
+      found.push(ordered ? h('ol', { start: parseInt(first[2]) === 1 ? undefined : parseInt(first[2]), style }, ...items) : h('ul', null, ...items));
       continue;
     }
     const text = take(next => !!next.trim() && !startsBlock(next));
@@ -107,5 +140,5 @@ const isParagraph = (node: ReactNode): node is React.ReactElement<{ children: Re
   !!node && typeof node === 'object' && 'type' in node && node.type === Paragraph;
 
 export function Markdown({ text }: { text: string }) {
-  return h(Fragment, null, ...blocks(text.split('\n')));
+  return h(Fragment, null, ...blocks(showInvisible(text).split('\n')));
 }

@@ -200,6 +200,8 @@ arguments. Files are streamed into `images/` beside `planning.sqlite`.
 
 `save-draft`, `save-decision` and `read-saved` take an exact task ID and work
 as in the [installed client](../everywhere/README.md#drafts-and-decisions-on-tasks).
+`save-draft TASK_ID --posted ID` and `--dropped ID` name the exact draft by the
+`draft.id` that `read-saved` gives.
 
 ### Install / update instructions
 

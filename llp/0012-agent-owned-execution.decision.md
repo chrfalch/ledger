@@ -152,7 +152,9 @@ in the same turn without being asked.
 
 - **Draft.** One current draft for each task, in Markdown, with the pull
   request commit it was written for when there is one. Saving again replaces
-  it. It waits until it is marked as posted or dropped.
+  it. It waits until it is marked as posted or dropped. Marking names the exact
+  draft by its save operation, and is refused when a newer draft has replaced
+  it. Otherwise one agent could record another agent's unread draft as posted.
 - **Decision.** What the operator decided, when, and which agent reported it.
   The list only grows. A changed decision is a new one that says so.
 
@@ -163,7 +165,9 @@ the task and follow it into every space, like its images.
 
 Reads of a task or a space carry dates only. The text is read on its own, by an
 agent with planning access or by the open card. The card treats it as untrusted:
-it shows formatted text, never HTML, and never loads a picture.
+it shows formatted text, never HTML, and never loads a picture. The operator
+approves from this view, so it may not hide anything: words after a code fence,
+invisible characters and an address that differs from its label are shown.
 
 The continuation memory was not used for this. Its entries share one small
 budget that is read whole when work resumes, and a full draft would fill it.

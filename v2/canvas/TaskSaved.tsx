@@ -3,7 +3,7 @@ import type { SavedDraft, SavedSummary, SavedTexts } from '../core/saved.js';
 import { Ago } from './Ago';
 import { loadSaved } from './api';
 import { Icon } from './icons';
-import { Markdown } from './Markdown';
+import { Markdown, showInvisible } from './Markdown';
 import './task-saved.css';
 
 const shownDecisions = 5;
@@ -30,7 +30,7 @@ export function TaskSaved({ space, task, saved }: { space: string; task: string;
     {error ? <p role="alert" className="saved-error">Could not load the draft and decisions. {error}{' '}
       <button type="button" className="secondary" onClick={() => setAttempt(attempt + 1)}>Retry</button></p>
       : !texts && <p role="status">Loading {saved.draft ? 'the draft' : 'decisions'}…</p>}
-    {draft && <Draft key={draft.at} draft={draft} />}
+    {draft && <Draft key={draft.id} draft={draft} />}
     {decisions.length > 0 && <section className="saved-decisions" aria-label="Decisions">
       <h3>Decisions</h3>
       <Decisions list={decisions.slice(0, shownDecisions)} />
@@ -44,7 +44,7 @@ export function TaskSaved({ space, task, saved }: { space: string; task: string;
 
 function Decisions({ list }: { list: SavedTexts['decisions'] }) {
   return <ul>{list.map((decision, index) => <li key={index}>
-    <p>{decision.text}</p>
+    <p>{showInvisible(decision.text)}</p>
     <small>Reported by {decision.agent} · <Ago at={decision.at} /></small>
   </li>)}</ul>;
 }

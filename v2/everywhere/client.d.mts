@@ -20,8 +20,8 @@ export type ImageCommand = { taskId: string } & (
 export function isImageCommand(name?: string): boolean;
 export function imageArgs(args: string[]): ImageCommand | undefined;
 export function findImage<T extends { id: string }>(list: { images: T[]; removed: T[] }, input: { action: string; imageId: string }): T;
-export type SavedCommand = { taskId: string; history?: true; kind?: undefined }
-  | { taskId: string; kind: 'draft' | 'posted' | 'dropped' | 'decision'; operation: string; agent: string; text?: string; head?: string };
+export type SavedCommand = { taskId: string; history?: true | number; kind?: undefined }
+  | { taskId: string; kind: 'draft' | 'posted' | 'dropped' | 'decision'; operation: string; agent: string; text?: string; head?: string; id?: string };
 export function isSavedCommand(name?: string): boolean;
 export function savedArgs(args: string[], readStdin?: () => string): SavedCommand | undefined;
 export const GITHUB_WAIT_MS: number;

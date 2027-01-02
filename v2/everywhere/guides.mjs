@@ -421,9 +421,15 @@ ledger-v2 --space SPACE read-saved TASK
 \`\`\`
 
 A task has one draft, in Markdown, up to 20000 characters. Saving again
-replaces it. \`read-saved TASK --history\` shows the older ones. Leave out
-\`--head\` when the draft is not about a commit. After it was posted run
-\`save-draft TASK --posted\`. When it will not be used run \`--dropped\`.
+replaces it. \`read-saved TASK --history\` shows the newest 10 saves, and
+\`--history COUNT\` shows more. Leave out
+\`--head\` when the draft is not about a commit. 
+Each draft has an ID: \`operation\` in the answer to the save, \`draft.id\` in
+\`read-saved\`. Keep the ID of the text you show the operator. After that text
+was posted run \`save-draft TASK --posted ID\`. When it will not be used run
+\`save-draft TASK --dropped ID\`. If this is refused, another draft is current:
+run \`read-saved TASK\`, and never mark a draft whose own text was not posted
+or dropped.
 
 Save what the operator decided in the same turn, without being asked. Write it
 so that it makes sense without the chat, in up to 1000 characters. To change a
