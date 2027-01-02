@@ -125,7 +125,9 @@ export function Inbox({ feed, failed, returnTo, open, start, close, changed }: {
       <div className="inbox-copy">
         <button type="button" className="inbox-title" data-inbox-row={task} aria-describedby={'inbox-why-' + task}
           onClick={() => open(row)}>{title}</button>
-        <p id={'inbox-why-' + task}>{row.why}{row.more ? ` and ${row.more} more` : ''}</p>
+        <p id={'inbox-why-' + task}>{row.step && row.step + ' · '}{row.why}{row.more ? ` and ${row.more} more` : ''}</p>
+        {row.also?.map(other => <p key={other.task + other.why}>Also: <button type="button" className="inbox-link inbox-also"
+          onClick={() => open({ space, task: other.task })}>{other.why}</button></p>)}
         {copied?.task === task && copied.text && <textarea aria-label="T3 reference" readOnly rows={4} value={copied.text}
           onFocus={event => event.currentTarget.select()} />}
       </div>

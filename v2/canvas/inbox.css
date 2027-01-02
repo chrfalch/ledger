@@ -44,6 +44,7 @@
 .inbox-copy p { color: light-dark(#434b5a, #c5cbd6); overflow-wrap: anywhere; }
 .inbox-copy p a { position: relative; color: inherit; text-decoration: none; }
 .inbox-copy p a:hover { text-decoration: underline; }
+.inbox-copy .inbox-also { position: relative; min-height: 0; padding: 0; background: none; text-align: left; white-space: normal; overflow-wrap: anywhere; }
 .inbox-copy textarea { position: relative; width: 100%; margin-top: 6px; }
 .inbox-meta { grid-column: 2; font-size: 12px; }
 .inbox-meta time { position: relative; }

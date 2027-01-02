@@ -69,6 +69,9 @@ test('what only the operator can do comes before a block and before what is wait
   assert.equal(answered.state, 'answered');
   assert.match(answered.text, /Claude has not reported since then/);
 
+  // A finished task asks nothing, whatever its last report says. The inbox agrees.
+  assert.equal(say('a', at, entry => { entry.completion!.stage = 'Skipped'; }).state, 'skipped');
+
   task('checked');
   report('checked', 'Review', { review: { reviewer: 'operator', check: 'Look at the colours', evidence: 'preview' } });
   assert.deepEqual([say('checked').state, say('checked').title], ['review-you', 'Waiting for your review']);

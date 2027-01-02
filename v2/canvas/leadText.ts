@@ -115,8 +115,8 @@ export function lead(view: SpaceView, entry: Entry, now = Date.now()): Lead {
     const alone = completion.reasons.length === 1;
 
     const asked = asksOperator(report) && ['Working', 'Review', 'Waiting', 'Blocked'].includes(report!.stage) ? report : undefined;
-    if (asked && !asked.operatorDone) return asks(asked);
     if (over) return finished(over);
+    if (asked && !asked.operatorDone) return asks(asked);
     const own = !first.hidden && needsOperator(entry, tasks);
     if (own) return decide(own);
     for (const other of children) {
