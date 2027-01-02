@@ -54,8 +54,6 @@ export type Followed = Ref & {
   feedback?: Feedback[];
   standalone: boolean; tasks: string[]; active: boolean;
   observation: Observation | null; gapAt: number | null;
-  // The last read that showed it open. It stays when the PR ends.
-  openAt?: number;
 };
 export type Change = {
   cursor: number; kind: 'follow' | 'unfollow' | 'observe' | 'gap' | 'reconnect'; record: Followed;
@@ -226,7 +224,7 @@ export class FollowStore {
             ? newFeedback(old.feedback, next.feedback, old.at) : [];
           const observation = next && { ...next, feedback: undefined, triage: undefined, headSeen: undefined, commentsDue: undefined, nextCheckAt: undefined };
           this.db.prepare('INSERT INTO github_changes(kind,body) VALUES (?,?)')
-            .run(kind, JSON.stringify({ ...record, openAt: undefined, observation, changes, changedReviews, ...(added.length && { feedback: added }),
+            .run(kind, JSON.stringify({ ...record, observation, changes, changedReviews, ...(added.length && { feedback: added }),
               ...(kind === 'observe' && old && next && changes && ownActivity(old, next, changes) && { own: true }),
               ...(old?.state === 'closed' && next?.state === 'open' && { reopened: true }) }));
         }
@@ -357,7 +355,6 @@ export class FollowStore {
       if (old && old.at === at && changed) throw Error('Conflicting observations at the same time');
       if (old?.state === 'merged' && state !== 'merged') throw Error('Cannot reopen a merged PR');
       record.observation = next;
-      if (state === 'open') record.openAt = at;
       if (record.gapAt !== null) {
         record.gapAt = null;
         return 'reconnect';

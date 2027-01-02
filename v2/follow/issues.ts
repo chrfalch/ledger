@@ -12,8 +12,6 @@ export type IssueSnapshot = {
   comments: string;
   others?: string;
   at: number;
-  // The last read that showed it open. It stays when the issue closes.
-  openAt?: number;
 };
 export type IssueLink = Ref & {
   taskId: string;
@@ -26,7 +24,6 @@ export type IssueLink = Ref & {
   labels: string[];
   assignees: string[];
   observedAt?: number;
-  openAt?: number;
   fresh: boolean;
 };
 
@@ -45,8 +42,6 @@ type Result = {
   status: 'pending' | 'linked' | 'removed' | 'preview';
   unresolved?: boolean;
   revision: number;
-  // When the link changed. Absent when it already was as asked.
-  at?: number;
 };
 
 export function hasIssues(db: DatabaseSync) {
@@ -103,21 +98,9 @@ export function issueLinks(db: DatabaseSync, taskId?: string): IssueLink[] {
         labels: snapshot?.labels ?? [],
         assignees: snapshot?.assignees ?? [],
         observedAt: snapshot?.at,
-        openAt: snapshot?.openAt,
         fresh: row.gapAt === null && fresh(snapshot, now),
       };
     });
-}
-
-export const issueLinkKey = (l: { taskId: string; repo: string; number: number }) => [l.taskId, l.repo, l.number].join(' ');
-
-/** When each issue was last linked. Links made before this was recorded are left out. */
-export function issueLinkTimes(db: DatabaseSync) {
-  if (!hasIssues(db)) return new Map<string, number>();
-  return new Map(db.prepare(`SELECT json_extract(binding,'$[2]') AS taskId, json_extract(binding,'$[3]') AS repo,
-      json_extract(binding,'$[4]') AS number, MAX(json_extract(result,'$.at')) AS at FROM issue_operations
-    WHERE json_extract(result,'$.at') IS NOT NULL GROUP BY 1,2,3`).all()
-    .map(row => [issueLinkKey(row as { taskId: string; repo: string; number: number }), Number(row.at)]));
 }
 
 // Caller holds the inbox write transaction and reauthorises every retry.
@@ -196,7 +179,6 @@ export function issueEdit(db: DatabaseSync, input: Input, dryRun: boolean): Resu
     status: removed ? 'removed' : 'linked',
     operation,
     revision: revision + Number(change),
-    ...(change && { at: now }),
   };
   db.prepare('UPDATE issue_operations SET result=? WHERE operation=?').run(JSON.stringify(result), operation);
   return result;

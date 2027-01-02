@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { openFixture } from '../server/fixture.js';
 import { minute } from './budget.js';
-import { hasIssues, issueLinkKey, issueLinks, issueLinkTimes, issueEdit } from './issues.js';
+import { hasIssues, issueLinks, issueEdit } from './issues.js';
 import { tick } from './observer.js';
 import { withObserverState } from './observer-state.js';
 import { FollowStore } from './store.js';
@@ -76,7 +76,6 @@ test('issue intents, shared baseline, close, reopen, refresh, gap, detach and re
   assert.deepEqual(issueLinks(db), []);
   assert.equal(issueEdit(db, input, false).status, 'linked');
   assert.equal(issueLinks(db, input.taskId)[0].fresh, true);
-  const opened = now;
   assert.equal(store.cursor(), 0);
   const events = () =>
     db
@@ -98,8 +97,6 @@ test('issue intents, shared baseline, close, reopen, refresh, gap, detach and re
   assert.deepEqual(events()[0].tasks, [input.taskId]);
   assert.equal(issueEdit(db, second, false).status, 'linked');
   assert.equal(issueLinks(db, second.taskId)[0].afterCursor, 1);
-  assert.deepEqual(issueLinks(db).map(l => [l.state, l.openAt]), [['closed', opened], ['closed', opened]]);
-  assert.deepEqual([input, second].map(l => issueLinkTimes(db).get(issueLinkKey(l))), [opened, now]);
   assert.equal(store.unread('agent').unread, 0);
   item.state = 'OPEN';
   item.stateReason = 'REOPENED';

@@ -283,9 +283,9 @@ events stay unread, and correcting a report brings its events back.
   required check, an unknown result, a new head or any other change stays
   unread. So does the first settled result at a head.
 - **Finished task.** A Verified or Abandoned report covers what was observed
-  up to that report. When Ledger ends a card made by hand, its report covers
-  only an event with nothing but the end. An observed merge or close covers the earlier events of
-  that PR or issue, and is itself news.
+  up to that report. When Ledger finishes a card because its subject ended, the
+  report covers only the end itself. An observed merge or close covers the
+  earlier events of that PR or issue, and is itself news.
 - **Round decision.** Workflow, Skip or Done for a PR at a head covers events
   observed up to that decision, no further than the last one seen at that
   head. It applies to tasks in the round's space. Imported decisions carry

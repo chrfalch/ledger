@@ -173,8 +173,9 @@ export function reportBatch(db: DatabaseSync, space: string, inputs: Report[],
       const causes: Cause[] = [];
       for (const id of gate.pending) {
         if (gate.inside.has(id)) continue;
-        // A tree that opens again shows what its end kept quiet.
-        const news = (had: Set<string>) => !had.has(id) || prior.inside.has(id);
+        // A tree that opens again shows what its end kept quiet. So does a card
+        // that was verified when its prerequisite went away.
+        const news = (had: Set<string>) => !had.has(id) || prior.inside.has(id) || prior.stage === 'Verified';
         if (gate.gone.has(id) && news(prior.gone)) causes.push({ id, reason: 'gone' });
         else if (gate.blocked.has(id) && news(prior.blocked)) causes.push({ id, reason: 'blocked' });
         else if (!prior.pending.has(id)) causes.push({ id, reason: 'regressed' });

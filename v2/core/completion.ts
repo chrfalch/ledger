@@ -15,8 +15,6 @@ export type CompletionContext = {
   resolve?: ReturnType<typeof import('./delivery-steps.js').deliveryResolver>;
   reports: Map<string, {revision: number; stage: string; proof?: string}>;
   protectedTask: (id: string) => boolean;
-  /** Ledger opened the card again because what it tracks reopened. */
-  reopened?: (id: string) => boolean;
   proofs: Map<string, string>;
 };
 
@@ -87,7 +85,6 @@ export function completion(entry: Entry, context: CompletionContext, automatic: 
   }
   if (local) reasons.push('Local work is not marked complete');
   if (context.protectedTask(item.id)) reasons.push('Coordinator verification required');
-  if (context.reopened?.(item.id)) reasons.push('What it tracks was reopened on GitHub');
   if (!hasWork) reasons.push('No remaining completion evidence');
   const eligible = reasons.length === 0;
   let stage = projected;

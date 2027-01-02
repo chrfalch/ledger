@@ -242,3 +242,23 @@ test('a prerequisite that is put away before it finished is news, whoever report
     assert.deepEqual(rows(), ['one:b:blocked']);
   }
 });
+
+test('an archived prerequisite is not lost on a card that Ledger had verified', t => {
+  const { store, edge, send, rows } = fixture(t);
+  const tick = () => store.settleCompletion('one', () => []);
+  const stage = () => store.latestReports('one', ['b'])[0]?.report.stage;
+  store.apply({ action: 'create-row', operation: 'row', rowId: 'row', parentId: 'b', title: 'Only step', revision: 0 });
+  store.apply({ action: 'edit-row', operation: 'tick', rowId: 'row', parentId: 'b', revision: 1, completed: true });
+  edge('b', 'a');
+  send('a', 0, 'Verified');
+  tick();
+  assert.equal(stage(), 'Verified');
+  send('a', 1, 'Archived');
+  assert.deepEqual(rows(), []);
+  tick();
+  assert.equal(stage(), 'Waiting');
+  assert.deepEqual(rows(), ['one:b:blocked']);
+  store.acknowledgeAttention('b', [store.attention()[0].id], 'one');
+  tick();
+  assert.deepEqual(rows(), []);
+});

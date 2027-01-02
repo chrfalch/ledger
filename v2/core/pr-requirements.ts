@@ -182,17 +182,6 @@ export function readPrEvents(db: DatabaseSync, tasks: string) {
     ORDER BY sequence DESC LIMIT 60`).all(tasks);
 }
 
-export const prLinkKey = (taskId: string, { repoId, number }: Key) => [taskId, repoId, number].join(' ');
-
-/** When each pull request was last linked. Links made before times were recorded are left out. */
-export function prLinkTimes(db: DatabaseSync, spaceId: string) {
-  if (!exists(db, 'pr_events') || !hasEventTimes(db, 'pr_events')) return new Map<string, number>();
-  return new Map(db.prepare(`SELECT e.taskId, json_extract(e.result,'$.pr.repoId') AS repoId, json_extract(e.result,'$.pr.number') AS number,
-      MAX(e.at) AS at FROM pr_events e JOIN placements p ON p.itemId=e.taskId
-    WHERE p.spaceId=? AND p.removed=0 AND e.edge<>'handoff' AND e.at IS NOT NULL GROUP BY e.taskId, e.edge`).all(spaceId)
-    .map(row => [prLinkKey(String(row.taskId), { repoId: String(row.repoId), number: Number(row.number) }), Number(row.at)]));
-}
-
 // Tombstones supply the revision for reattachment. Consumers must omit
 // removed links from graph nodes and readiness. Never expose request scopes.
 export function readPrRequirements(db: DatabaseSync, spaceId: string, taskId?: string): PrRequirements {

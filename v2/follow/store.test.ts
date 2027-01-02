@@ -97,16 +97,3 @@ test('invalid input and failed event commits leave the projection untouched', t 
   assert.deepEqual(s.list()[0].observation, snap);
   assert.equal(s.changes().cursor, 2);
 });
-
-test('the last read that showed a pull request open stays when it ends', t => {
-  const db = new DatabaseSync(':memory:');
-  t.after(() => db.close());
-  const s = new FollowStore(db);
-  s.follow(ref);
-  for (const at of [10, 20]) s.observe(ref, { ...snap, at });
-  for (const at of [30, 40]) s.observe(ref, { ...snap, at, state: 'closed' });
-  assert.equal(s.get(ref)!.openAt, 20);
-  s.follow({ ...ref, number: 9 });
-  s.observe({ ...ref, number: 9 }, { ...snap, state: 'merged' });
-  assert.equal(s.get({ ...ref, number: 9 })!.openAt, undefined);
-});

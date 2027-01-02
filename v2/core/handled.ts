@@ -3,7 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 // Times only. The caller compares them with the append-only GitHub journal, so
 // later news stays unread and nothing here writes a read receipt.
 export type Decision = { space: string; repoId: string; number: number; head: string; at: number };
-// `ended`: cards made by hand that Ledger ended with what they track.
+// `ended`: cards that Ledger finished because their subject ended.
 export type Handled = { reports: Map<string, number>; ended: Map<string, number>; decisions: Decision[] };
 
 export function readHandled(db: DatabaseSync): Handled {
@@ -16,14 +16,13 @@ export function readHandled(db: DatabaseSync): Handled {
     const visible = exists('progress_corrections')
       ? `AND NOT EXISTS (SELECT 1 FROM progress_corrections c WHERE c.spaceId=r.spaceId
           AND c.itemId=r.itemId AND c.hidden=r.revision)` : '';
-    // A card that ended by itself has news that nobody saw. For a card that a
-    // round made, the round shows it.
-    const byGithub = exists('github_reports') ? `(r.itemId NOT LIKE 'round-%' AND EXISTS (SELECT 1 FROM github_reports g
-      WHERE g.spaceId=r.spaceId AND g.itemId=r.itemId AND g.revision=r.revision))` : '0';
-    for (const row of db.prepare(`SELECT r.itemId, MAX(r.at) AS at, ${byGithub} AS byGithub FROM progress r
+    // Nobody has seen the other news of a card that ended by itself.
+    const itself = exists('round_reports') ? `EXISTS (SELECT 1 FROM round_reports g
+      WHERE g.space=r.spaceId AND g.taskId=r.itemId AND g.revision=r.revision)` : '0';
+    for (const row of db.prepare(`SELECT r.itemId, MAX(r.at) AS at, ${itself} AS itself FROM progress r
       JOIN placements p ON p.spaceId=r.spaceId AND p.itemId=r.itemId AND p.removed=0
-      WHERE r.stage IN ('Verified','Abandoned') ${archived('r.spaceId')} ${visible} GROUP BY r.itemId, byGithub`).all())
-      (row.byGithub ? ended : reports).set(String(row.itemId), Number(row.at));
+      WHERE r.stage IN ('Verified','Abandoned') ${archived('r.spaceId')} ${visible} GROUP BY r.itemId, itself`).all())
+      (row.itself ? ended : reports).set(String(row.itemId), Number(row.at));
   }
   // An imported decision carries the import time, not the time of the decision.
   const decisions = exists('round_events') ? db.prepare(`SELECT json_extract(s.scope,'$[1]') AS space,

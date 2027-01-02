@@ -179,25 +179,13 @@ commit is the same.
 
 ### Merged and closed
 
-In a space with a registered repository, the host finishes a card when every
-pull request and issue it tracks has ended, whoever made the card. One merged
-pull request or closed issue makes it Verified. Only pull requests closed
-without a merge make it Abandoned.
-
-Two things keep a card open, because forgetting work is worse than an extra
-card:
-
-- **Other work.** An open row or child, local work marked incomplete, a delivery
-  requirement, a workflow step, a container-only card, or a report that asks the
-  operator for something.
-- **Something newer.** Ledger must have read a subject as open after the card's
-  last report and after the link was made. Otherwise the report or link can be
-  about what is left, such as a release or a backport. Ledger's own reports do
-  not count, and a card that a round made needs no open read after its link.
-
-A reopened subject puts a card that the host finished back to Waiting, and it
-stays open until the subject ends again. A card that someone else finished keeps
-their report. Stored provenance tells the two apart.
+When a subject ends on GitHub, the host finishes the card that a round recorded
+making for it: Verified when it merged or the issue closed, Abandoned when the
+pull request closed without a merge. It does so only while the card tracks that
+one subject, with nothing added and no unfinished report by anyone else. A
+reopened subject puts a card that the host finished back to Waiting. Cards made
+by hand are left to whoever works on them, because Ledger cannot tell whether
+the end of a pull request is the end of their work.
 
 An unfinished review of a merged or closed pull request ends: every open step
 and the root become Abandoned with that reason. A step cannot be skipped behind
