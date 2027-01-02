@@ -30,21 +30,13 @@ and the scratchpad root held 23 GB.
 - Never put a build folder in the session scratchpad, in `/tmp`, or anywhere else in
   a worktree or the main checkout.
 - A clean build is `xcodebuild clean` in the shared folder, not a new folder.
-- `/ledger:retire <slug>` deletes the worktree's `cc-dd-path` build folder
-  after it removes the worktree. `ledger worktrees prune-orphans` deletes the
-  folders of worktrees that no longer exist.
-- `ledger task pr` sheds the task's worktree, which keeps a task cheap while it
-  waits for review. It deletes the build folders and only the package folders
-  that come back on their own: the root `node_modules` and `ios/Pods`, plus the
-  nested `node_modules` in a workspace repo. The next `ledger go` brings the
-  packages back. The next build brings the build folder back. Do not reinstall
-  by hand.
+- After you remove a worktree, `ledger worktrees prune-orphans` deletes the
+  build folders of worktrees that no longer exist.
 - A line that says disk space is low only warns. Choose what to free:
-  `ledger worktrees shed <name>`, `ledger worktrees prune --all`, or retire a
-  finished task. Ask the operator before you free anything in a task that is not
-  yours.
+  `ledger worktrees prune --all` deletes the build folders of every worktree.
+  Ask the operator before you free anything in a task that is not yours.
 - Repo tooling that computes its own build folder path is out of scope. Do not
   override it.
 
 A `PreToolUse` hook denies any other `-derivedDataPath`. The deny message names the
-path to use. When the operator types `/ledger:root`, the hook allows it for a while.
+path to use. When the operator runs `ledger root on` in a terminal, the hook allows it for a while.

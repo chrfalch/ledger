@@ -1,33 +1,24 @@
 # Asking the operator
 
-Read before an approval question, a gate question with autonomy, a multi-select or finalize question, or a document walkthrough.
+Read before an approval or multi-select question, or a document walkthrough.
 
 Ask every question that has fixed answers with the question widget (the
 AskUserQuestion tool), not as text. This includes yes/no questions, such as
 whether to commit and open a PR.
-- At a gate that `ledger task gate` knows (`plan`, `pr`, `merge`, `goal`, `abandon`,
-  `retro` and `finalize` today), show the question it prints as JSON. Do not write its options yourself. Write any
-  other gate yourself, with at most three actions, plus Close.
+- At a gate, give at most three actions, plus Close.
 - A request for approval of one proposed action ("Shall I commit, push and
   open the PR?", "Proceed?") is a yes/no question. It has fixed answers, so it
   goes in the widget. Give it three options: the action, labelled with what it
-  does; "Not yet", which stops and waits; and Close, which saves where the task
-  stands and stops. A task's autonomy setting can replace this question for
-  the commit, push and PR. `ledger task gate pr` says which of them run
-  without asking.
-- A task's autonomy setting applies only once verify and review have passed.
-  A task of kind `docs` needs only a passed review. When the JSON of
-  `ledger task gate pr` has `autonomy.run`, run those actions first, in order. Then, whenever the JSON has a question, ask it. Action
-  `pr` means: open the pull request, then record it with
-  `ledger task pr <url>`. The operator picks the level at plan approval.
-  Run `ledger notes autonomy <level>` for the picked option. Otherwise, set
-  the autonomy only when the operator asks.
+  does; "Not yet", which stops and waits; and Close, which saves where the work
+  stands and stops. Do not ask for what the operator already allowed, such as
+  in the plan approval or a rule. That permission counts only once verify and
+  review have passed; work that changes only docs needs only a passed review.
 - In a multi-select widget, Close ticked with other options runs those
   options, then stops. Close ticked alone runs nothing and stops.
-  At the retro question, Close goes on to the finalize question instead of
-  stopping.
-- The finalize gate's Retire or Keep question has no Close. Keep stops for
-  that task just as Close does.
+  At the question which lessons to save, Close goes on to the next question
+  instead of stopping.
+- The question to remove or keep a worktree has no Close. Keep stops just as
+  Close does.
 - During an operator walkthrough of a document, ask in plain text, one point
   at a time. The widget returns at the next gate.
 - When your report ends with a question that has fixed answers, end the turn with the widget

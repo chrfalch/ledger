@@ -143,24 +143,22 @@ function flatRule10(): string {
 const OLD_CLEAR_POINT = 'Clear point. Ledger updated.';
 
 /**
- * The ledger policy in full: the notes that hold the former Checkpoint gate and Archiving sections of rule 10, and its
+ * How work is saved, split, resumed and ended, in full: the notes behind the Checkpoint gate of rule 10, and its
  * Compact Instructions. The short Checkpoint gate rule 10 keeps points to these notes, so it is not counted twice.
  */
 function ledgerPolicy(): string {
   return [
     section(noteSource('ledger-checkpoint.md'), '### Checkpoint gate'),
-    from(noteSource('parent-tasks.md'), '- **Hard rule:**'),
-    from(noteSource('resume.md'), '- **Resume.**'),
+    from(noteSource('parent-tasks.md'), '**Split work'),
+    from(noteSource('resume.md'), '- Continue'),
     from(noteSource('end-of-task.md'), '- **Merge.**'),
     section(ruleSource('10-operating-model.md'), '## Compact Instructions'),
   ].join('\n');
 }
 
-test('the ledger notes and the Compact Instructions of rule 10 state policy in 300 to 750 words and point to ledger --help', () => {
-  const sections = ledgerPolicy().replace(/^<!--.*-->$/gm, '');
-  const words = sections.split(/\s+/).filter(Boolean).length;
-  assert.ok(words >= 300 && words <= 750, `the ledger sections hold ${words} words`);
-  assert.match(sections, /`ledger --help`/);
+test('the checkpoint, parent, resume and end-of-task notes and the Compact Instructions of rule 10 hold at most 750 words', () => {
+  const words = ledgerPolicy().replace(/^<!--.*-->$/gm, '').split(/\s+/).filter(Boolean).length;
+  assert.ok(words >= 300 && words <= 750, `they hold ${words} words`);
 });
 
 test('neither the ledger-checkpoint note nor rule 10 types the clear point as a sentence or requires the clear-point question', () => {
@@ -170,37 +168,19 @@ test('neither the ledger-checkpoint note nor rule 10 types the clear point as a 
   }
 });
 
-test('the ledger-checkpoint note continues after each review verdict with work left, rejected ones included', () => {
-  const checkpoint = flatNote('ledger-checkpoint.md');
-  assert.match(checkpoint, /after each review verdict with work left, a rejected verdict too[^.]*continue/i);
+test('the ledger-checkpoint note saves and continues after each review verdict with work left, rejected ones included', () => {
+  assert.match(flatNote('ledger-checkpoint.md'), /After each review verdict with work left, a rejected verdict too, save and continue\./);
 });
 
-test('rule 10 answers a size reminder with one closing line that suggests /ledger:next', () => {
-  assert.match(flatRule10(), /size reminder[^.]*one line[^.]*`\/ledger:next`/i);
-});
-
-test('rule 10 names the three clear-point options in order', () => {
-  const rule = flatRule10();
-  const labels = ['"Save, clear and continue (Recommended)"', '"Not now"', '"Close"'];
-  const positions = labels.map((label) => rule.indexOf(label));
-  assert.ok(positions.every((position) => position >= 0), `missing a label: ${positions}`);
-  assert.deepEqual([...positions].sort((a, b) => a - b), positions);
-});
-
-test('the ledger-checkpoint note names the three clear-point options in order', () => {
+test('rule 10 saves the state of the work before the context clears, and its note says what and where', () => {
+  assert.match(flatRule10(), /Save the state of the work before the context clears: decisions, reports, worktree, branch and next step\./);
   const note = flatNote('ledger-checkpoint.md');
-  const labels = ['"Save, clear and continue (Recommended)"', '"Not now"', '"Close"'];
-  const positions = labels.map((label) => note.indexOf(label));
-  assert.ok(positions.every((position) => position >= 0), `missing a label: ${positions}`);
-  assert.deepEqual([...positions].sort((a, b) => a - b), positions);
-});
-
-test('the ledger-checkpoint note has the agent run /ledger:next on "Save, clear and continue"', () => {
-  assert.match(flatNote('ledger-checkpoint.md'), /"Save, clear and continue \(Recommended\)"[^.]*runs `\/ledger:next` with the Skill tool/);
-});
-
-test('rule 10 has the operator type /ledger:close on "Close"', () => {
-  assert.match(flatRule10(), /"Close"[^.]*tell the operator to type `\/ledger:close`/);
+  for (const sentence of [
+    'Save the goal, the status of each plan step, reports, open questions, worktree, branch and next step. Save each decision with its reason as you make it.',
+    'Work with a Ledger task: report the progress on the task, and keep decisions and context in its description.',
+    "Work without one: write it to one file in the worktree's `.claude/evidence/` and name that file in your reply. Never commit it.",
+    'When the operator asks to stop or clear, save first. Then tell them to type `/clear`, and after it `go` with the task link or the file.',
+  ]) assert.ok(note.includes(sentence), `notes/ledger-checkpoint.md lacks: ${sentence}`);
 });
 
 /** The sentences of the ledger policy and of the Checkpoint gate rule 10 keeps, without headings and list markers. */
@@ -219,10 +199,6 @@ test('each sentence of the Checkpoint gate of rule 10 and of the ledger notes is
   assert.deepEqual(long, []);
 });
 
-test('the ledger-checkpoint note accepts and finishes after the last review verdict, with no clear point', () => {
-  assert.match(flatNote('ledger-checkpoint.md'), /After the last review verdict, accept; no clear point\./);
-});
-
 test('/ledger:update asks no clear-point question, writes one line saying the ledger is updated, and leaves the last line for the size advice', () => {
   const update = readFileSync(path.join(REPO, 'mods/ledger/commands/update.md'), 'utf8').replace(/\s+/g, ' ');
   assert.ok(!update.includes(OLD_CLEAR_POINT));
@@ -232,46 +208,11 @@ test('/ledger:update asks no clear-point question, writes one line saying the le
   assert.doesNotMatch(update, /end your reply with one line saying the ledger is updated/i);
 });
 
-test('the ledger-checkpoint note tells the operator how to clear when /ledger:next cannot', () => {
-  assert.match(flatNote('ledger-checkpoint.md'), /If `\/ledger:next` or `\/ledger:close` fails to clear, tell the operator to type `\/clear`, then `go`\./);
-});
-
-test('the ledger-checkpoint and end-of-task notes state each ledger rule in exact words', () => {
-  for (const [note, sentences] of [
-    ['ledger-checkpoint.md', [
-      'The ledger lives in the ledger store.',
-      'Write it with `ledger notes batch`, one per update.',
-      '`stage` and `label` still run as separate commands.',
-      "Keep cited files small, in the worktree's `.claude/evidence/`, never in the session scratchpad.",
-      'Keep the ledger under ~4k tokens.',
-      'Past that, first move long reports, logs and lists to `.claude/evidence/` and cite them.',
-      'Split into child tasks only when the work itself splits.',
-    ]],
-    ['end-of-task.md', [
-      'Never pass `--force`.',
-      'Never remove or delete a worktree whose ledger is unarchived.',
-      "Each chosen option is the operator's approval to run it; Keep retires nothing.",
-    ]],
-  ] as const) {
-    const text = flatNote(note);
-    for (const sentence of sentences) assert.ok(text.includes(sentence), `notes/${note} lacks: ${sentence}`);
-  }
-  assert.ok(ruleSource('10-operating-model.md').split('\n').includes('## Compact Instructions'));
-});
-
-test('rule 70 batches the items of one ledger update and keeps stage and label separate', () => {
-  const rule = ruleSource('70-context.md').replace(/\s+/g, ' ');
-  for (const sentence of ['Put all the items of one update in one `ledger notes batch`.', '`stage` and `label` still run as separate commands.']) {
-    assert.ok(rule.includes(sentence), `rule 70 lacks: ${sentence}`);
-  }
-});
-
-test('rule 70 leaves whole-file reads and editing scripts to judgment, and reads one ledger section with --section', () => {
+test('rule 70 leaves whole-file reads and editing scripts to judgment', () => {
   const rule = ruleSource('70-context.md').replace(/\s+/g, ' ');
   for (const sentence of [
     'Read the whole file when you need most of it, else a range.',
     'Default to `Edit`; a short script fits where it replaces many edits.',
-    'Run `ledger show --section <name>` only for a part you need, or when a `/ledger:` command says to.',
   ]) {
     assert.ok(rule.includes(sentence), `rule 70 lacks: ${sentence}`);
   }
@@ -296,11 +237,11 @@ test('no rule or note sets a fixed line limit for reading, editing or working in
   assert.deepEqual(found, []);
 });
 
-test('the Plan gate of rule 10 records the autonomy level the approval picks, which the operating-model note states in full', () => {
+test('the Plan gate of rule 10 asks for approval with the widget, and the operating-model note lets the answer say how far to go', () => {
   const plan = section(ruleSource('10-operating-model.md'), '### Plan gate').replace(/\s+/g, ' ');
-  assert.ok(plan.includes('record the autonomy level it picks with `ledger notes autonomy <level>`; change it only when the operator asks.'), plan);
+  assert.ok(plan.includes('needs approval: show it in full, then ask with the question widget.'), plan);
   assert.ok(flatNote('operating-model.md').includes(
-    'For a task with no autonomy level and a PR stage, the answer picks the level; record it with `ledger notes autonomy <level>`.',
+    'Let the operator say in the same answer how far you may go without asking again, such as opening the PR. Go further only when they ask.',
   ));
 });
 
@@ -323,7 +264,7 @@ test('the Plan gate of rule 10 points to the llp note, which reads the design re
   assert.ok(section(rule, '### Plan gate').includes('`~/.claude/notes/llp.md`'), 'the Plan gate does not point to the LLP note');
   const llp = flatNote('llp.md');
   for (const sentence of [
-    "Before you write the plan, read the LLPs in the ledger's design refs.",
+    'Before you write the plan, read the LLPs the Ledger task links.',
     'With `llp/` in the repo, a lasting design decision goes in an LLP document in the same PR.',
     'Review checks that the LLP records it.',
   ]) {
@@ -331,15 +272,6 @@ test('the Plan gate of rule 10 points to the llp note, which reads the design re
   }
   assert.doesNotMatch(section(rule, '### Checkpoint gate'), /LLP/);
   assert.doesNotMatch(section(noteSource('ledger-checkpoint.md'), '### Checkpoint gate'), /LLP/);
-});
-
-test('rule 10 and the ledger notes write every /ledger:go, /ledger:parent, /ledger:task and /ledger:retire with its argument', () => {
-  const texts = [ruleSource('10-operating-model.md'), ...['ledger-checkpoint.md', 'parent-tasks.md', 'resume.md', 'end-of-task.md'].map((note) => noteSource(note))];
-  for (const text of texts) {
-    assert.doesNotMatch(text, /`\/ledger:(go|parent|task|retire)`/);
-    assert.doesNotMatch(text, /"go <slug>"/);
-  }
-  assert.match(flatNote('ledger-checkpoint.md'), /`\/ledger:task <what the task is>`/);
 });
 
 test('the model-routing note keeps the rows of deployed agents whose lines HEAD did not gate on a model', (t) => {
@@ -407,11 +339,10 @@ test('the astra-reviewer agent does not wait for the first reviewer', () => {
   assert.doesNotMatch(readFileSync('agents/astra-reviewer.md', 'utf8'), /runs first|after `reviewer` passes|and the Claude reviewer's verdict/);
 });
 
-test('the stacked-prs note points to ledger tree --help for making a parent task', () => {
-  const stacks = noteSource('stacked-prs.md');
-  assert.doesNotMatch(ruleSource('30-stacked-prs.md'), /Checkpoint gate says how/);
-  assert.doesNotMatch(stacks, /Checkpoint gate says how/);
-  assert.match(stacks, /`ledger tree --help`/);
+test('the stacked-prs note makes one parent task per stack, with one worktree per PR', () => {
+  const stacks = flatNote('stacked-prs.md');
+  assert.match(stacks, /One worktree per stack entry\./);
+  assert.match(stacks, /One parent Ledger task per stack\. Each stacked PR is a child task of it/);
 });
 
 test('the ui-runner row of the model-routing note needs argent', (t) => {
@@ -428,22 +359,14 @@ test('ui-runner starts the Argent server itself, and the UI rule says other chat
   assert.match(ruleSource('80-ui-automation.md').replace(/\s+/g, ' '), /Only `ui-runner` loads the Argent tools, so their absence here is expected\./);
 });
 
-test('the ledger-checkpoint note says what a pipeline boundary is where it asks for a ledger update', () => {
-  assert.match(flatNote('ledger-checkpoint.md'), /Update the ledger with `\/ledger:update` at every pipeline boundary\. The boundaries are after plan approval, after red tests, after each implementer report and after each review verdict\./);
-});
-
-test('the ledger-checkpoint note keeps durable facts out of the ledger', () => {
-  assert.match(flatNote('ledger-checkpoint.md'), /A fact still true next week goes in a rule file or auto memory, not the ledger\./);
+test('the ledger-checkpoint note puts durable facts in a rule file or auto memory', () => {
+  assert.match(flatNote('ledger-checkpoint.md'), /A fact still true next week goes in a rule file or auto memory\./);
 });
 
 test('the parent-tasks note sends one subagent per child task in another repo', () => {
   const parents = flatNote('parent-tasks.md');
   assert.match(parents, /Send a child task in another repo to its own subagent, with that worktree's absolute path\./);
   assert.match(parents, /`EnterWorktree` cannot enter another repo\./);
-});
-
-test('the end-of-task note says retire updates the parent ledger, so the child report is written first', () => {
-  assert.match(flatNote('end-of-task.md'), /Retiring a child updates the parent ledger\. Write its `## Report` first\./);
 });
 
 test('no rule names the retired ledger scripts or the dashboard', () => {
@@ -471,7 +394,7 @@ test('the model-routing and gemini notes rank gemini-4-neon and offers the Opus 
 test('the Opus → Neon switch keeps untrusted input, review and the orchestrator on Opus, and is never a retry', () => {
   const neon = section(noteSource('gemini.md'), '### Opus → Neon switch').replace(/\s+/g, ' ');
   for (const phrase of [
-    '`ledger notes decide "Route opus-implementer work to gemini-4-neon" --because "operator asked" --tag observed`',
+    '"Route opus-implementer work to gemini-4-neon (operator asked)"',
     'until the operator says otherwise',
     '`delegate_task`',
     'untrusted or externally-sourced input',
@@ -529,18 +452,13 @@ test('rule 10 reads the same with and without t3, it and its notes name no T3 to
   assert.ok(operatingModel.includes([
     'the text above it, so show the full plan before the widget.',
     'If the host has a tool that shows a message in full, you can send the plan with it instead.',
-    'Then ask with `ledger task gate plan`',
-  ].join('\n')));
-  assert.ok(endOfTask.includes([
-    '  3. Retire each ticked task, this task first.',
-    '     Send any printed wake line.',
-    '  4. Start the next task, if ticked.',
+    'Then ask with the question widget;',
   ].join('\n')));
   const steps = endOfTask.match(/^ {2}\d+\. /gm)?.map((step) => step.trim());
-  assert.deepEqual(steps, ['1.', '2.', '3.', '4.']);
+  assert.deepEqual(steps, ['1.', '2.', '3.']);
 });
 
-const PIPELINE = 'Pipeline: investigate → resolve ambiguity → plan → ledger → red tests → implement (effort stated) → verify (runner) → review (reviewer) → next step if more remains → you accept.';
+const PIPELINE = 'Pipeline: investigate → resolve ambiguity → plan → red tests → implement (effort stated) → verify (runner) → review (reviewer) → next step if more remains → you accept.';
 
 test('the model-routing note holds exactly one pipeline line, with its stages and agents in order', () => {
   const sources = [...[...ruleSources()].map(([name, text]) => [`rules/${name}`, text]), ...[...noteSources()].map(([name, text]) => [`notes/${name}`, text])];
@@ -608,63 +526,21 @@ test('docs/fleet.md links to rules 10 and 40 instead of copying the agent table'
   assert.ok(!fleetLines.filter((line) => line.startsWith('|')).map(tableHeaderCells).includes(tableHeaderCells(agentHeader)), 'docs/fleet.md copies the agent table of rule 40');
 });
 
-test('the end-of-task note ends a task with the questions ledger task gate finalize prints, and a child never finalizes its parent', () => {
+test('a PR opens only with permission, merges only on "Merge now", and work with no PR ends only on "Goal met" (D4, D15)', () => {
+  assert.match(flatRule10(), /Every plan step done: ask before you commit, push and open the PR\. Skip the question when the operator already allowed it\./);
   const endOfTask = flatNote('end-of-task.md');
-  assert.match(endOfTask, /End of task\.[^]*ask the questions `ledger task gate finalize` prints/);
-  assert.match(endOfTask, /`\/ledger:retire <slug> --dry-run` for each ticked retire/);
-  assert.match(endOfTask, /A child retires, sends any printed wake line and stops; it starts no sibling and finalizes no parent\./);
-  assert.match(endOfTask, /No parent and no child left: say the tree is done\./);
-  for (const text of [flatRule10(), endOfTask]) {
-    assert.doesNotMatch(text, /Finalize <parent>/);
-    assert.doesNotMatch(text, /Without a parent, say the tree is done/);
-    assert.doesNotMatch(text, /one option per other finished task/);
-  }
-});
-
-test('the asking-the-operator note names every gate ledger task gate knows', () => {
-  assert.match(flatNote('asking-the-operator.md'), /\(`plan`, `pr`, `merge`, `goal`, `abandon`, `retro` and `finalize` today\)/);
-});
-
-test('the resume and end-of-task notes merge a PR only on "Merge now", and end a task with no PR only on "Goal met" (D4, D15)', () => {
-  const resume = flatNote('resume.md');
-  assert.ok(resume.includes('When every plan step is done, run `ledger task gate pr` and its `autonomy.run`, before any question. A task with no PR asks `ledger task gate goal` instead.'), resume);
-  const endOfTask = flatNote('end-of-task.md');
-  assert.match(endOfTask, /- \*\*Merge\.\*\* When the PR check says a task's checks and review passed, ask the question `ledger task gate merge` prints\. Merge only on "Merge now": merge the PR, run `ledger task done <slug>`, then follow End of task\./);
-  assert.ok(
-    endOfTask.includes(
-      '- **Goal met.** A task with no PR is done only when the operator answers "Goal met". When its last stage passes, or the operator calls it finished, ask the question `ledger task gate goal` prints. On "Goal met", run `ledger task done`, then follow End of task.',
-    ),
-  );
+  assert.ok(endOfTask.includes('- **Merge.** When a PR\'s checks and review passed, ask whether to merge it. Merge only on "Merge now", and only where you may merge.'), endOfTask);
+  assert.ok(endOfTask.includes('- **Goal met.** Work with no PR is done only when the operator answers "Goal met". When its last step passes, or the operator calls it finished, ask.'), endOfTask);
   const [merge, goal, end] = ['- **Merge.**', '- **Goal met.**', '- **End of task.**'].map((bullet) => endOfTask.indexOf(bullet));
   assert.ok(merge < goal && goal < end, 'the Merge and Goal met bullets come right before End of task');
-  assert.match(endOfTask, /- \*\*End of task\.\*\* When a task becomes done, [^*]*ask the questions `ledger task gate finalize` prints, in one widget\. Each chosen option is the operator's approval to run it; Keep retires nothing\./);
 });
 
-test('the resume note runs the autonomy actions of the pr gate before any question, as a full grant prints none (D59)', () => {
-  const resume = from(flatNote('resume.md'), '- **Resume.**');
-  assert.ok(resume.includes('run `ledger task gate pr` and its `autonomy.run`, before any question. A task with no PR asks'), resume);
-  assert.doesNotMatch(resume, /ask with `ledger task gate pr`/);
-});
-
-test('the asking-the-operator note says the autonomy setting can replace the approval question, runs autonomy.run first, records the PR it opens, and changes only when the operator asks (D59)', () => {
+test('the asking-the-operator note lets an earlier permission replace the approval question, once verify and review have passed (D59)', () => {
   const asking = flatNote('asking-the-operator.md');
   for (const sentence of [
-    "A task's autonomy setting can replace this question for the commit, push and PR.",
-    '`ledger task gate pr` says which of them run without asking.',
-    "A task's autonomy setting applies only once verify and review have passed.",
-    'A task of kind `docs` needs only a passed review.',
-    'When the JSON of `ledger task gate pr` has `autonomy.run`, run those actions first, in order.',
-    'Then, whenever the JSON has a question, ask it.',
-    'Action `pr` means: open the pull request, then record it with `ledger task pr <url>`.',
-    'The operator picks the level at plan approval.',
-    'Run `ledger notes autonomy <level>` for the picked option.',
-    'Otherwise, set the autonomy only when the operator asks.',
-  ]) {
-    assert.ok(asking.includes(sentence), sentence);
-  }
-  for (const text of [asking, section(ruleSource('20-writing.md'), '### Asking the operator')]) {
-    assert.doesNotMatch(text, /prints no question/, 'a task the autonomy does not apply to still gets a question at level pr');
-  }
+    'Do not ask for what the operator already allowed, such as in the plan approval or a rule.',
+    'That permission counts only once verify and review have passed; work that changes only docs needs only a passed review.',
+  ]) assert.ok(asking.includes(sentence), sentence);
 });
 
 test('the README and the usage guide say that autonomy pr opens the PR and records it with ledger task pr (D59)', () => {
@@ -683,29 +559,21 @@ test('the README and the usage guide say a task of kind docs needs only a passed
   assert.match(gateRow ?? '', /When it runs all three, `pr` prints no question\./);
 });
 
-test('the end-of-task note asks the retro question before the finalize question, and saves lessons outside the ledger (D56)', () => {
+test('the end-of-task note asks which lessons to save before the question on the worktree, and saves them outside the task (D56)', () => {
   const end = from(flatNote('end-of-task.md'), '- **End of task.**');
-  const [retro, finalize] = ['`ledger task gate retro', '`ledger task gate finalize`'].map((command) => end.indexOf(command));
-  assert.ok(retro >= 0 && retro < finalize, 'the retro question comes before the finalize question');
-  const step = end.slice(0, finalize);
-  assert.match(step, /--lesson "<label> — <description>"/);
-  assert.match(step, /at most three/);
-  assert.match(step, /Saving nothing is a normal result/);
-  assert.match(step, /auto memory, or to a rule file/);
-  assert.match(step, /never [^.]*ledger/i);
-  assert.match(end, /Then always ask the questions `ledger task gate finalize` prints, in one widget\./);
+  const [lessons, worktree] = ['ask which lessons to save, at most three', 'ask whether to remove the worktree'].map((question) => end.indexOf(question));
+  assert.ok(lessons >= 0 && lessons < worktree, end);
+  assert.match(end, /Saving nothing is a normal result\. Save each ticked lesson to auto memory, or to a rule file; never to the Ledger task\./);
 });
 
 /** The Failure gate in full, from the note rule 10 points to, with each run of whitespace collapsed to one space. */
 const failureGate = (): string => section(noteSource('review-verdicts.md'), '### Failure gate').replace(/\s+/g, ' ');
 const failureGateSentence = (pattern: RegExp): string | undefined => failureGate().split(/(?<=\.)\s+/).find((sentence) => pattern.test(sentence));
 
-test('the Failure gate of the review-verdicts note sends a rejected review back with ledger notes stage, which counts the rounds (D22)', () => {
-  const sentence = failureGateSentence(/`ledger notes stage review fail --back build`/);
-  assert.ok(sentence, 'no sentence names `ledger notes stage review fail --back build`');
-  assert.match(sentence, /counts?\b[^]*\brounds?\b/i);
-  assert.ok(sentence.includes('`--back investigate`'), sentence);
-  assert.match(sentence, /investigation task/, sentence);
+test('the Failure gate of the review-verdicts note sends a rejected review back, counts the rounds, and stops after the third (D22)', () => {
+  const gate = failureGate();
+  assert.match(gate, /A rejected review sends the work back to build, or back to the investigation when there is nothing to build\. Count the rounds\./);
+  assert.match(gate, /After the second, run the next round at higher effort and tell the operator\. After the third, stop and ask the operator\./);
 });
 
 test('the Failure gate of the review-verdicts note tells the operator what failed in a subagent and asks what to do in the widget, with no retry (D23)', () => {
@@ -717,16 +585,12 @@ test('the Failure gate of the review-verdicts note tells the operator what faile
 test('the Failure gate of the review-verdicts note sends a merge conflict back to build, then runs verify and review again (D24)', () => {
   const sentence = failureGateSentence(/merge conflict/i);
   assert.ok(sentence, 'no sentence names a merge conflict');
-  assert.ok(sentence.includes('--back build'), sentence);
+  assert.ok(sentence.includes('back to build'), sentence);
   assert.match(failureGate(), /merge conflict[^]*\bverify\b[^]*\breview\b/i);
 });
 
-test('the Failure gate of the review-verdicts note names ledger task gate abandon, then ledger task abandon (D25)', () => {
-  const gate = failureGate();
-  const [question, abandon] = [gate.indexOf('`ledger task gate abandon'), gate.indexOf('`ledger task abandon')];
-  assert.ok(question !== -1, gate);
-  assert.ok(abandon !== -1, gate);
-  assert.ok(question < abandon, `the gate's question must come before the abandon: ${gate}`);
+test('the Failure gate of the review-verdicts note asks the operator before work is dropped (D25)', () => {
+  assert.match(failureGate(), /To drop work, ask the operator first\. Then mark its Ledger task, if it has one, as Abandoned and say why\./);
 });
 
 test('rule 80 sends argent work to ui-runner and has it briefed as steps with expected results', () => {
@@ -759,7 +623,7 @@ test('the gemini note lets the orchestrator only propose the switch, never for r
   for (const phrase of [
     'Propose only; the operator switches.',
     'deletes files, builds sandboxes, handles auth or parses untrusted input',
-    '`ledger notes note "neon: <role> <outcome>"`',
+    'Name every Neon run in your report to the operator: `neon: <role> <outcome>`.',
   ]) assert.ok(gemini.includes(phrase), `notes/gemini.md lacks: ${phrase}`);
 });
 

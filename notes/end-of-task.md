@@ -1,39 +1,25 @@
 # End of a task
 
-Read before a merge, goal, retro or finalize question, or before you retire or archive a task.
+Read before a merge, before you call work without a PR done, or before you remove a worktree.
 
-- **Merge.** When the PR check says a task's checks and review passed, ask
-  the question `ledger task gate merge` prints. Merge only on "Merge now":
-  merge the PR, run `ledger task done <slug>`, then follow End of task.
-- **Goal met.** A task with no PR is done only when the operator answers
-  "Goal met". When its last stage passes, or the operator calls it
-  finished, ask the question `ledger task gate goal` prints. On "Goal met",
-  run `ledger task done`, then follow End of task.
-- **End of task.** When a task becomes done, look back. Did the
-  operator correct you, did a decision change the workflow, or was a mistake
-  costly? If so, ask the question
-  `ledger task gate retro --lesson "<label> — <description>"` prints, with at
-  most three lessons. Saving nothing is a normal result. Save each ticked
-  lesson to auto memory, or to a rule file; never to the ledger.
-  Then always ask the questions `ledger task gate finalize` prints, in one
-  widget. Each chosen option is the operator's approval to run it; Keep
-  retires nothing.
-  1. Run `/ledger:retire <slug> --dry-run` for each ticked retire. Stop on any
-     problem it names, and say what is missing. Ask before you discard any
-     change.
-  2. `ExitWorktree` with `keep`, if a retire removes this session's worktree.
-  3. Retire each ticked task, this task first.
-     Send any printed wake line.
-  4. Start the next task, if ticked.
-
-  Retiring a child updates the parent ledger. Write its `## Report` first.
-  A child retires, sends any printed wake line and stops; it starts no
-  sibling and finalizes no parent. No parent and no child left: say the tree
-  is done.
-- Never commit a ledger.
-
-### Archiving a ledger
-Never pass `--force`. Retire a parent
-task only after all its child tasks are retired. Never remove or delete a
-worktree whose ledger is unarchived. Archive the ledger unchanged.
-
+- **Merge.** When a PR's checks and review passed, ask whether to merge it. Merge
+  only on "Merge now", and only where you may merge. Otherwise give the link.
+- **Goal met.** Work with no PR is done only when the operator answers
+  "Goal met". When its last step passes, or the operator calls it finished, ask.
+- **End of task.** When work becomes done, bring its Ledger task up to date, then
+  look back. Did the operator correct you, did a decision change the workflow,
+  or was a mistake costly? If so, ask which lessons to save, at most three, in a
+  multi-select question. Saving nothing is a normal result. Save each ticked
+  lesson to auto memory, or to a rule file; never to the Ledger task.
+  Then always ask whether to remove the worktree and its branch, or keep them.
+  The chosen option is the operator's approval to do it; Keep removes nothing.
+  1. Look for uncommitted changes, commits that are not merged or pushed, and
+     ignored files that do not come back. Stop on any of them, and say what is
+     missing. Ask before you discard any change.
+  2. `ExitWorktree` with `keep`, if this session is in the worktree.
+  3. Remove the worktree, then the branch. Never pass `--force`.
+- A hook denies the removal of a worktree that still holds an old v1 task. Do not
+  work around it: tell the operator which task it names.
+- An agent on a child task reports to its parent's agent and stops. It starts no
+  sibling and closes no parent.
+- When the last child of a parent is done, say that the whole tree is done.

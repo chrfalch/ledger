@@ -12,12 +12,10 @@ Before you implement anything yourself, skip test-first, or run a verbose
 command in-thread, read `~/.claude/notes/operating-model.md`.
 
 ### Plan gate
-Write a plan before any non-trivial delegation: steps with `ledger notes plan add`,
-and a summary of at most two sentences with `ledger notes plan summary`.
-State assumptions. A plan touching more than three files or a design choice needs approval:
-show it in full, ask the `ledger task gate plan` question, and record the
-autonomy level it picks with `ledger notes autonomy <level>`; change it only when
-the operator asks. Ambiguity about intent → ask; about technique →
+Write a plan before any non-trivial delegation: a summary of at most two
+sentences, then the steps. State assumptions. A plan touching more than three
+files or a design choice needs approval: show it in full, then ask with the
+question widget. Ambiguity about intent → ask; about technique →
 resolve at higher effort. In a repo with `llp/`, read `~/.claude/notes/llp.md`
 first. When work ships as two or more PRs, read `~/.claude/notes/parent-tasks.md`.
 
@@ -51,39 +49,31 @@ sees the other's verdict.
 <!-- /needs -->
 
 ### Failure gate
-- Record every review verdict with `ledger notes stage review pass --runs <n>`
-  or `fail --back build`. Before a fail, a verdict after several runs, a merge
-  conflict or an abandon, read `~/.claude/notes/review-verdicts.md`.
+- A rejected review goes back to build. Before you send it back, and on a merge
+  conflict or dropped work, read `~/.claude/notes/review-verdicts.md`.
 - A subagent run fails, times out or comes back empty: ask the operator. Do not
   retry it.
 - A `ledger` command exits 6: show its message and ask the operator. Never rerun
-  it or add `--force`, `--revive` or `--take-over` on your own.
+  it or add `--force` on your own.
 
 ### Execution gate
 Wide investigation and verbose commands (builds, full suites, logs, installs)
 run in a throwaway context that returns a verdict.
 
 ### Checkpoint gate
-Every non-trivial task has a ledger (`ledger --help`). Update it with
-`/ledger:update` after plan approval, failing tests, each implementer report and
-each review verdict. Never commit it. Work outside its goal is a new task. When
-you cite files in it or it passes ~4k tokens, read `~/.claude/notes/ledger-checkpoint.md`.
-- **Clear point.** Ask the clear-point question only when the operator asks to
-  stop or clear. "Save, clear and continue (Recommended)" runs `/ledger:next`.
-  "Not now" continues. On "Close", tell the operator to type `/ledger:close`.
-  On a size reminder, end with one line suggesting `/ledger:next`.
-- **Resume.** On "go" or `go <slug>`, read `~/.claude/notes/resume.md`.
-- When every plan step is done, run `ledger task gate pr`. A task with no PR
-  runs `ledger task gate goal` instead.
-- Before a merge, goal, retro or finalize question, or a retire, read
-  `~/.claude/notes/end-of-task.md`.
+Save the state of the work before the context clears: decisions, reports,
+worktree, branch and next step. Read `~/.claude/notes/ledger-checkpoint.md` for
+where, and when the operator asks to stop or clear.
+- **Resume.** On "go" or "continue", read `~/.claude/notes/resume.md`.
+- Every plan step done: ask before you commit, push and open the PR. Skip the
+  question when the operator already allowed it.
+- Before a merge, before you call work without a PR done, or before you remove a
+  worktree, read `~/.claude/notes/end-of-task.md`.
 
 ### New work
-- A plain new-task request: ask one widget question. "Start now (Recommended)"
-  writes and starts it, in a new session where possible. Run
-  `/ledger:task <request> --start`. "Backlog" only writes it: run
-  `/ledger:task <request>`.
-- Quick work: run `/ledger:quick <request>`.
+Work outside the current goal is new work. Ask one widget question: "Start now
+(Recommended)" starts it, in a new session where possible; "Backlog" only makes
+a Ledger task for it.
 
 ### Delegation contract
 Every delegation gives the complete spec, acceptance criteria, file paths,
@@ -96,4 +86,4 @@ Before delegating to Codex, or touching a commit you did not make, read
 
 ## Compact Instructions
 
-Preserve the worktree path, branch, ledger path, and anything the ledger lacks.
+Preserve the worktree path, branch, decisions, reports, open questions and next step.
