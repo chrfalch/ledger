@@ -19,6 +19,7 @@ import { DescriptionEditor } from './Description';
 import { EditBar, EditField, SaveStatus, useKeyboardInset } from './InPlace';
 import { textEdits, useEdits } from './textEdits';
 import { TaskImages } from './TaskImages';
+import { TaskSaved } from './TaskSaved';
 import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react';
 import type { FixtureCommand } from '../server/commands.js';
 import type { Item, Space, SpaceView } from '../core/planning.js';
@@ -392,6 +393,7 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
               return stage !== 'Verified' && stage !== 'Skipped';
             })} />}
         {details && entry && <ReviewHandoff entry={entry} />}
+        {details && item && space && <TaskSaved key={'saved-' + item.id} space={space.id} task={item.id} saved={entry?.saved} />}
         {asks.length > 0 && <section className="run-waiting" aria-label="Waiting for you">
           {asks.map(step => <button type="button" key={step.item.id} disabled={disabled} onClick={() => navigate(step.item.id)}>
             <span>{step.item.title}</span><span className="chip run-needs">Needs you</span></button>)}

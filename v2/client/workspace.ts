@@ -8,7 +8,7 @@ import { github } from '../server/github.js';
 import { repeat } from '../procedures/repeat.js';
 import { preference } from '../preferences/store.js';
 import { runImages } from './images.js';
-import { imageArgs, isImageCommand, githubArgs, githubWait, githubRetry, GITHUB_WAIT_MS, workflowArgs, workflowResult, schema, preferenceArgs, publishPreferences } from '../everywhere/client.mjs';
+import { savedArgs, isSavedCommand, imageArgs, isImageCommand, githubArgs, githubWait, githubRetry, GITHUB_WAIT_MS, workflowArgs, workflowResult, schema, preferenceArgs, publishPreferences } from '../everywhere/client.mjs';
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { currentAttention, recent, handle } from '../follow/recent.js';
@@ -103,6 +103,10 @@ Commands (planning only — no task launches or execution):
   get-image TASK_ID IMAGE_ID --out FILE        Save an image to a new file
   caption-image TASK_ID IMAGE_ID TEXT          Set or clear ("") a caption
   remove-image | restore-image TASK_ID IMAGE_ID   Remove an image, or undo that
+  save-draft TASK_ID [--head SHA] TEXT|-       Keep the full draft on the task, replacing the last one
+  save-draft TASK_ID --posted | --dropped      The draft no longer waits
+  save-decision TASK_ID TEXT|-                 Add a decision of the operator
+  read-saved TASK_ID [--history]               Read the draft and the decisions
   --space SPACE stage-v1 JSON|-    Stage named roots and preview without importing
   --space SPACE import-v1 --dry-run | --commit DIGEST  Preview or apply staged history
   --space SPACE v1-history TASK_ID  Read an imported task's historical evidence
@@ -162,6 +166,11 @@ export function workspace(
     const spaceId = resolveSpace(store, spaceRef).id;
     if (verb === 'list-images') return store.readImages(spaceId, String(input.taskId));
     return store.editImage({ ...input, action: verb, spaceId });
+  }
+  if (action === 'saved') {
+    const input = parseJsonObject(arg ?? '', 'saved');
+    const spaceId = resolveSpace(store, spaceRef).id;
+    return 'kind' in input ? store.saveText({ ...input, spaceId }) : store.readSaved(spaceId, String(input.taskId), input.history === true);
   }
   if (action === 'inbox') {
     if (arg !== undefined) throw Error('Unexpected argument for inbox');
@@ -431,6 +440,10 @@ export function runLocal(
       positionals.push(token);
       continue;
     }
+    if (isSavedCommand(positionals[0]) && token !== '--dry-run') {
+      positionals.push(token);
+      continue;
+    }
     if (isImageCommand(positionals[0]) && ['--caption', '--out'].includes(token)) {
       positionals.push(token, ...rest.slice(++i, i + 1));
       continue;
@@ -535,6 +548,15 @@ export function runLocal(
     if (canvasRef || limit || before || revision !== undefined || dryRun) throw Error('Use --space SPACE for task images');
     const store = ['list-images', 'get-image'].includes(image.action) ? PlanningStore.openReadOnly(file) : PlanningStore.open(file);
     try { return { data: runImages(store, resolveSpace(store, spaceOverride ?? defaultSpace ?? '').id, image) }; }
+    finally { store.close(); }
+  }
+  const saved = savedArgs(positionals, readStdin);
+  if (saved) {
+    if (canvasRef || limit || before || revision !== undefined) throw Error('Use --space SPACE for saved texts');
+    if (dryRun && !saved.kind) throw Error('Unsupported --dry-run action');
+    const store = saved.kind ? PlanningStore.open(file) : PlanningStore.openReadOnly(file);
+    const run = () => workspace(store, spaceOverride ?? defaultSpace ?? '', 'saved', JSON.stringify(saved));
+    try { return { data: dryRun ? store.preview(run) : run() }; }
     finally { store.close(); }
   }
   const registration = githubWait(positionals, dryRun);

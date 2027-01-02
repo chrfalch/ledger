@@ -383,7 +383,7 @@ function App() {
               // request invalidates even a decision preview already on screen.
               // Other tasks have no open form, so a listed run can follow its steps.
               const linkedApproval = panel.approval || panel.id !== entry.item.id;
-              return { ...entry, item: textOnly(entry.item, recent?.item) ? recent!.item : entry.item, ...(linkedApproval && {stepState: recent?.stepState}), images: recent?.images, npmLinks: recent?.npmLinks, delivery: recent?.delivery, foldedState: recent?.foldedState,
+              return { ...entry, item: textOnly(entry.item, recent?.item) ? recent!.item : entry.item, ...(linkedApproval && {stepState: recent?.stepState}), images: recent?.images, saved: recent?.saved, npmLinks: recent?.npmLinks, delivery: recent?.delivery, foldedState: recent?.foldedState,
                 deliverySteps: recent?.deliverySteps, completion: recent?.completion, childrenProgress: recent?.childrenProgress,
                 updates: recent?.updates, reviewSubject: recent?.reviewSubject, template: recent?.template, run: recent?.run };
             });

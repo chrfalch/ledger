@@ -248,6 +248,9 @@ export async function loadIssues(space: string, task: string, signal?: AbortSign
     prPath(space, task, 'issue-links'), { signal })).data.links;
 }
 
+export const loadSaved = async (space: string, task: string, signal?: AbortSignal) =>
+  (await request<import('../core/saved.js').SavedTexts>(prPath(space, task, 'saved'), { signal })).data;
+
 export type { TaskImage } from '../core/images.js';
 type ImageReceipt = import('../core/images.js').ImageReceipt;
 export type ImageEdit = { operation: string; revision: number } & (

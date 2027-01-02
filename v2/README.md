@@ -372,6 +372,14 @@ size. A link to an image on the same canvas host is shown too. Any other link
 stays a link. See
 [LLP 0022](../llp/0022-task-images.decision.md).
 
+### Drafts and decisions on tasks
+
+When an agent saved a draft, the task sheet shows it in full, with a **Copy**
+button that copies the Markdown. Nothing in it is run or loaded: HTML stays
+text and a picture becomes a link. Below it are the decisions you made, newest
+first. A task with neither shows nothing. See
+[LLP 0012](../llp/0012-agent-owned-execution.decision.md#save-drafts-and-decisions-on-the-task).
+
 ### Choose tasks for an agent
 
 Opening a task from the graph selects it for agents and replaces the previous

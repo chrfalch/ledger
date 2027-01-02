@@ -15,7 +15,7 @@ after a compaction. After a compaction, load this skill again too.
 
 | Before you | Read |
 | --- | --- |
-| report progress, ask for a review, ask the operator, finish a task | `reports` |
+| report progress, save a draft or decision, ask for a review, ask the operator, finish a task | `reports` |
 | create, change or reorganise tasks, rows, trees or descriptions | `planning` |
 | link a PR or issue, read its status, wait for it, check notifications | `pull-requests` |
 | order PRs and releases, or link an npm release | `delivery` |
@@ -77,6 +77,16 @@ must do or decide something, add `"needs":"Mark #123 ready and pick a reviewer"`
 and repeat it in later reports while it applies. Before you say work is
 finished, run `reconcile TASK`. Read `schema guide reports` for a review
 request, a correction or anything it flags.
+
+Save a draft on the task as soon as it is written, and a decision of the
+operator in the same turn, without being asked. Saving is never permission to post.
+
+```sh
+~/.local/bin/ledger-v2 --space SPACE save-draft TASK --agent Claude - < draft.md
+~/.local/bin/ledger-v2 --space SPACE save-decision TASK --agent Claude 'What was decided'
+```
+
+After posting, run `save-draft TASK --posted`. `read-saved TASK` reads both.
 
 ## On-call round
 
