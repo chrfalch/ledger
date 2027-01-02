@@ -6,7 +6,10 @@ also from an approved outside MCP client session, the adapter's tests
 against a fake T3 for every item below, and one real dispatch through the
 dispatcher on a throwaway repository. The dispatch to another machine is
 left to stage 3 of the protocol qualification (real machines). See
-[Qualification results](#qualification-results).
+[Qualification results](#qualification-results). Offered on 0.1.18 after
+probes 1 and 3 to 7 and the parts of probe 2 that need no session. Its
+launch from the outside session is the stage 3 dispatch. See
+[Probe results on 0.1.18](#probe-results-on-0118).
 **Date:** 2026-12-25
 **Related:** LLP 0004, LLP 0011, LLP 0023
 
@@ -75,8 +78,10 @@ Read on 2026-12-24 from T3 v0.1.17, from the W1a notes on v0.1.16 in
 The dispatcher runs outside any thread, so it calls T3 as an outside MCP
 client. The `/mcp` endpoint takes only a bearer token from an MCP client
 session. T3 issues that session through OAuth with PKCE, after the
-operator approves the client in T3 with an approval code. A bearer token
-from `t3 auth session issue` is refused there.
+operator approves the client in T3 with an approval code. The operator
+gets that code on the same machine, from `t3 auth pairing create` or
+Settings → Sharing & access in T3, and pastes it into the approval page.
+A bearer token from `t3 auth session issue` is refused there.
 
 So the operator approves the dispatcher once on each machine, with
 `machine dispatch t3 approve [--ceiling MODE]`. The command registers the
@@ -102,6 +107,10 @@ lower of the two, and the offer never goes above either. It never asks for a
 mode above the stored ceiling. A launch above it is refused anyway (see
 [Runtime mode](#runtime-mode)), so a wrong stored ceiling costs a failed
 attempt, never a wider mode.
+
+The adapter needs the `t3` CLI with the `mcp` command. The T3 desktop
+app alone, as on a Mac with no CLI installed, has neither `t3 mcp` nor
+`~/.t3/runtime/versions/`, so the adapter is not available there.
 
 At setup the adapter records its session ID: the `sessionId` of the
 entry with `subject: mcp-client` whose `client.label` is the label it gave
@@ -244,15 +253,17 @@ The receipt is the thread ID, the reported mode, and the provider instance
 label as the account label. It has no log ID.
 
 Its `link` is the thread's `https://app.t3.codes/threads/<environment
-ID>/<thread ID>` link, only when the launch reply carries one and
-`t3 mcp url --json` reports `connect: true`. T3 gives outside clients
-that hosted link in the launch reply, `t3_thread_list` and
-`t3_thread_read`, also while Connect is off. It opens in a browser on
-another machine only when that machine reaches this environment through
-T3 Connect, so the reply's link alone does not decide. With Connect off
-the receipt has no link, and the canvas shows the thread ID only. A
-`t3-thread://` link, which T3 gives callers inside threads, opens only in
-the T3 app, so it is never used.
+ID>/<thread ID>` link, only when the launch reply carries one and `t3
+mcp url --json` reports `connect: true`. From 0.1.18 T3 gives the link
+as Markdown, `[<title>](<url>)`. The title is task text, so the receipt
+keeps only the URL after the last `](`, with no brackets in it. T3 gives
+outside clients that hosted link in the launch reply, `t3_thread_list`
+and `t3_thread_read`, also while Connect is off. It opens in a browser
+on another machine only when that machine reaches this environment
+through T3 Connect, so the reply's link alone does not decide. With
+Connect off the receipt has no link, and the canvas shows the thread ID
+only. A `t3-thread://` link, which T3 gives callers inside threads,
+opens only in the T3 app, so it is never used.
 
 The account label is the provider instance's `displayName` from
 `orchestrator_capabilities`, such as `Claude`.
@@ -269,9 +280,9 @@ them again every 5 minutes, and a launch checks them first:
 - the thread ID formula has not failed on that version.
 
 It then offers each provider instance that `orchestrator_capabilities`
-lists with models, at most 8, with the short model list T3 gives and the
-modes up to the ceiling, narrowest first. A project that matches the
-checkout is checked at launch.
+lists with models and no `constraints`, at most 8, with the short model
+list T3 gives and the modes up to the ceiling, narrowest first. A
+project that matches the checkout is checked at launch.
 
 ## Probes
 
@@ -394,6 +405,44 @@ conditions remain:
 - the dispatcher needs the operator's approval before it can call T3 at
   all, and again every 30 days;
 - the receipt has a `link` only on a machine with T3 Connect on.
+
+## Probe results on 0.1.18
+
+Run on 2027-01-02 on the second machine of stage 3. The T3 server and the
+`t3` CLI were both v0.1.18. As on 0.1.16, the caller was an agent thread,
+against a throwaway repository with a local bare `origin` registered as a
+throwaway T3 project, and everything was removed afterwards. Probes 3, 4,
+5 and 7 gave the same answers as on 0.1.16, and the thread ID formula held
+for all 8 threads. These differ:
+
+- **Probe 1, key on read.** `t3_thread_list` now takes `clientRequestId` and
+  returned the one thread launched with that key. No reply carries the
+  key as a field. The adapter still looks up by derived ID, then by
+  marker.
+- **Probe 2, outside caller.** Only the parts that need no session were run: the
+  401 with the OAuth resource description, and the refused
+  `t3 auth session issue` token. The server's binary listed the
+  dispatcher's approved session with `subject: mcp-client` and
+  `expiresAt` 30 days after `issuedAt`. The launch from that session is
+  the stage 3 dispatch.
+- **Probe 6, decoy.** The decoy was not chosen, as before. `t3_thread_search` now
+  finds a thread by a loose title match, which is not a marker match.
+  The adapter does not use search.
+
+Two replies changed shape:
+
+- **Link.** The launch reply, `t3_thread_list` and `t3_thread_read` give
+  `link` as Markdown, `[<title>](<url>)`, so the adapter takes the URL out
+  of it.
+- **Disabled providers.** `orchestrator_capabilities` lists provider
+  instances that are turned off, with `constraints` such as "Provider
+  instance is disabled." and sometimes with models. The adapter skips any
+  provider with a constraint.
+
+The first `t3` call after a CLI update downloads the runtime for that
+version, about 160 MB, with no output when it is not on a terminal. That
+took longer than `mcpUrl`'s 20 s limit, which killed it, and the command
+reported only "Command failed". A later call answered in about 0.2 s.
 
 ## Qualification
 
