@@ -6,10 +6,10 @@ Read before a merge, before you call work without a PR done, or before you remov
   only on "Merge now", and only where you may merge. Otherwise give the link.
 - **Goal met.** Work with no PR is done only when the operator answers
   "Goal met". When its last step passes, or the operator calls it finished, ask.
-- **End of task.** When work becomes done, bring its Ledger task up to date, if
-  it has one. Look back. Did the operator correct you, a decision change the
-  workflow, or a mistake cost much? If so, ask which lessons to save, at most three, in a
-  multi-select question. Saving nothing is a normal result. Save each ticked
+- **End of task.** When work becomes done, update its Ledger task, if any.
+  Did the operator correct you, a decision change the workflow, or a mistake
+  cost much? If so, ask which lessons to save, at most three, in a multi-select
+  question. Saving nothing is a normal result. Save each ticked
   lesson to auto memory, or to a rule file; never to the Ledger task.
   Then always ask whether to remove the worktree and its branch, or keep them.
   The chosen option is the operator's approval to do it; Keep removes nothing.
