@@ -443,8 +443,12 @@ The first `t3` call after a CLI update downloads the runtime for that
 version, about 160 MB, with no output when it is not on a terminal. That
 took longer than `mcpUrl`'s 20 s limit, which killed it, and the command
 reported only "Command failed". A later call answered in about 0.2 s. So
-`t3 mcp url` now gets 120 s, and a kill is reported as the download, with
-the advice to run `t3 mcp url` once in a terminal.
+a kill is now reported as the download, with the advice to run
+`t3 mcp url` once in a terminal, and `machine dispatch t3 approve`, which
+the operator runs by hand, waits 120 s. The availability check and the
+launch keep 20 s: they run inside the dispatcher's poll cycle, and a
+longer wait there would let the host drop the machine from Start and let
+claims for every adapter expire.
 
 **Reports from a Codex thread.** The first dispatch to the second machine
 ran on `codex` in `auto-accept-edits`. Codex's network sandbox refused

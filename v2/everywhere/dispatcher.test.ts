@@ -387,11 +387,14 @@ test('machine dispatch add keeps the path on the machine and checks it', async t
   assert.deepEqual(await machine(['dispatch', 'add', 'owner/y', w.checkout, '--adapter', 'cli', '--adapter', 't3'], context),
     { repository: 'owner/y', adapters: ['cli', 't3'] });
   assert.deepEqual(readConfig(w.root).repositories?.['owner/y']?.adapters, ['cli', 't3']);
-  // Each add sets the whole list.
-  assert.deepEqual(await machine(['dispatch', 'add', 'owner/y', w.checkout, '--adapter', 't3'], context), { repository: 'owner/y', adapters: ['t3'] });
+  assert.deepEqual(await machine(['dispatch', 'add', 'owner/y', w.checkout, '--adapter', 't3'], context), { repository: 'owner/y', adapters: ['t3'] },
+    'each add sets the whole list');
   await assert.rejects(machine(['dispatch', 'add', 'owner/y', w.checkout, '--adapter', 'cli', '--adapter', 'cli'], context), /once/);
   await assert.rejects(machine(['dispatch', 'add', 'owner/y', w.checkout, '--adapter', 'cli', '--adapter'], context), /Expected machine dispatch/);
   await assert.rejects(machine(['dispatch', 'add', 'owner/y', w.checkout, '--adapter', 'cli', 't3'], context), /Expected machine dispatch/);
+  await assert.rejects(machine(['dispatch', 'add', 'owner/y', w.checkout, '--adapter', 'cli', '--adapter', 'codex'], context), /Expected adapter record or cli or t3/);
+  await assert.rejects(machine(['dispatch', 'add', 'owner/y', w.checkout, '--adapter', '--adapter'], context), /Expected adapter/);
+  await assert.rejects(machine(['dispatch', 'add', 'owner/y', '--adapter', 'cli'], context), /Expected machine dispatch/);
   assert.deepEqual(readConfig(w.root).repositories?.['owner/y']?.adapters, ['t3']);
   assert.deepEqual(await machine(['dispatch', 'forget', 'owner/y'], context), { forgotten: true });
   assert.deepEqual(await machine(['dispatch', 'add', 'Owner/X', w.checkout], context), { repository: 'owner/x', adapters: ['record'] });

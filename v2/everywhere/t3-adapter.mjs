@@ -136,8 +136,12 @@ function parseJsonLine(text) {
   return null;
 }
 // The first run after a t3 update downloads its runtime, about 160 MB, silently.
-export const urlTimeout = 120_000;
-export async function mcpUrl(t3, env, timeout = urlTimeout) {
+// Only approve, which the operator runs by hand, waits for it: the check runs
+// inside the dispatcher's poll cycle, and a long wait there would let the host
+// drop this machine from Start and let claims for every adapter expire.
+export const checkUrlTimeout = 20_000;
+export const approveUrlTimeout = 120_000;
+export async function mcpUrl(t3, env, timeout = checkUrlTimeout) {
   const out = parseJsonLine(await run(t3, ['mcp', 'url', '--json'], { env, cwd: tmpdir(), timeout }).catch(error => {
     if (!error.killed) throw error;
     throw Error('t3 mcp url did not answer within ' + timeout / 1000 + ' s. The first run after a t3 update downloads its runtime: run t3 mcp url once in a terminal.');
@@ -195,7 +199,7 @@ export async function approve({ dir, label, ceiling, print, ...deps }) {
   if (!plainLabel(label)) throw Error('Expected a plain client label');
   const env = baseEnv(deps.env ?? process.env), home = deps.home ?? homedir(), fetcher = deps.fetch ?? fetch;
   const now = deps.now ?? Date.now, wait = deps.wait ?? 15 * 60_000;
-  const { url } = deps.url ? { url: deps.url } : await mcpUrl(deps.t3 ?? 't3', env, deps.urlTimeout);
+  const { url } = deps.url ? { url: deps.url } : await mcpUrl(deps.t3 ?? 't3', env, deps.urlTimeout ?? approveUrlTimeout);
   const issuer = new URL(url).origin, resource = url;
   const started = now();
   const verifier = randomBytes(32).toString('base64url');

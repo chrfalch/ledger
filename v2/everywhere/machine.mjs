@@ -269,8 +269,8 @@ async function dispatchCommand(args, context) {
   const { root } = context;
   const [verb, repository, path, ...rest] = args;
   if (verb === 'add' && args.length === 3) return addRepository(root, repository, path);
-  if (verb === 'add' && rest.length && rest.length % 2 === 0 && rest.every((word, i) => i % 2 || word === '--adapter')) {
-    const adapters = rest.filter((_, i) => i % 2);
+  const flags = rest.filter((_, i) => i % 2 === 0), adapters = rest.filter((_, i) => i % 2 === 1);
+  if (verb === 'add' && rest.length && flags.length === adapters.length && flags.every(flag => flag === '--adapter')) {
     if (new Set(adapters).size !== adapters.length) throw Error('Name each adapter once');
     return addRepository(root, repository, path, adapters);
   }

@@ -11,7 +11,7 @@ import { PlanningStore } from '../core/planning.js';
 import { startFixtureServer } from '../server/server.js';
 import { addRepository, createDispatcher, localRecords, saveConfig, t3Dir } from './dispatcher.mjs';
 import { machine } from './machine.mjs';
-import { approve, findOwnSession, providersFrom, readStore, storePath, t3Adapter, t3Modes, threadId, titleFrom, urlTimeout, writeStore } from './t3-adapter.mjs';
+import { approve, findOwnSession, providersFrom, readStore, storePath, t3Adapter, t3Modes, threadId, titleFrom, approveUrlTimeout, checkUrlTimeout, writeStore } from './t3-adapter.mjs';
 
 // LLP 0024 qualification items and the LLP 0023 adapter contract for the T3
 // adapter, against a fake T3: an MCP server on streamable HTTP that answers
@@ -241,8 +241,9 @@ test('describe: nothing before a check, then the providers with the modes up to 
     { providerInstanceId: 'on', models: [{ id: 'm' }], constraints: [] }] }, 'auto-accept-edits').map(p => p.provider), ['on']);
 });
 
-test('t3 mcp url gets 120 s, for the runtime download on the first run after a t3 update', () => {
-  assert.equal(urlTimeout, 120_000);
+test('t3 mcp url gets 120 s in approve, for the runtime download after a t3 update, and 20 s in the poll cycle', () => {
+  assert.equal(approveUrlTimeout, 120_000);
+  assert.equal(checkUrlTimeout, 20_000);
 });
 
 test('availability: no approval, an expired or revoked session, a refused token, another server version, T3 down', async t => {
