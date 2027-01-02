@@ -1,4 +1,4 @@
-import { isInternal, type PlanningStore, type Space } from '../core/planning.js';
+import { isInternal, type PlanningStore, type Space, type SpaceView } from '../core/planning.js';
 import type { Reason } from '../core/inbox.js';
 import type { Observation } from '../follow/store.js';
 import { coverage, reviewPatience } from '../follow/triage.js';
@@ -8,7 +8,7 @@ import { describeUnfinished, unfinished, type SetUp } from './setup.js';
 
 export type Group = 'ready' | 'author' | 'wrong';
 export type Fact = { id: string; group: Group; why: string; at: number };
-export type PullReason = Reason & { group: Group; number: number; url: string };
+export type PullReason = Reason & { group: Group; repoId: string; number: number; url: string };
 
 /** What the checks of a commit really say. Runs that wait for approval have not run. */
 export function ciState(o: Pick<Observation, 'checks' | 'awaiting' | 'failed'>): string {
@@ -139,15 +139,25 @@ export function pullReasons(store: PlanningStore, inboxFile: string | undefined,
     const tasks = new Map(links.map(link => [link.pr.number, link.taskId]));
     for (const { repo, number, observation: o } of observedPrs(inboxFile, links)) {
       const task = tasks.get(number)!;
-      const item = store.get(task);
-      if (!o || !item || (o.author && isInternal(settings, o.author))) continue;
+      if (!o || (o.author && isInternal(settings, o.author))) continue;
       const url = 'https://github.com/' + repo + '/pull/' + number;
       const reasons = pullFacts(o, decisions.get(number), !!settings.logins?.reviewBots?.length, now, setUps.get(number))
-        .map(({ id, ...fact }) => ({ ...fact, space, task, title: item.title, number, url, key: ['pr', repoId, number, id, fact.at].join(':'),
+        .map(({ id, ...fact }) => ({ ...fact, space, task, repoId, number, url, key: ['pr', repoId, number, id, fact.at].join(':'),
           pull: { label: repo + '#' + number, url } }));
       const open = reasons.find(reason => !store.reasonDone(reason));
-      if (open) found.push(open);
+      // Reading a task is slow, so only when it has something to say.
+      const item = open && store.get(task);
+      if (item) found.push({ ...open, title: item.title });
     }
   }
   return found;
+}
+
+/** The same reasons on the cards, so that a card says what the inbox lists. */
+export function markReasons(store: PlanningStore, view: SpaceView, inboxFile: string | undefined) {
+  const entries = new Map(view.entries.map(entry => [entry.item.id, entry]));
+  for (const { task, why, at, url } of pullReasons(store, inboxFile, Date.now(), view.space.id)) {
+    const entry = entries.get(task);
+    if (entry && (!entry.observed || at < entry.observed.at)) entry.observed = { why, at, url };
+  }
 }

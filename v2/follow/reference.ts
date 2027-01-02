@@ -21,12 +21,19 @@ export function parseReference(input: string): {repo: string; number: number; ur
   return {repo, number, url: 'https://github.com/' + repo + '/pull/' + number};
 }
 
+const mentions = /(?:([\w.-]+\/[\w.-]+)#|\bgithub\.com\/([\w.-]+\/[\w.-]+)\/pull\/|(?<![\w/])#)(\d+)\b/gi;
+/** Whether the text names a pull request by its number, linked or not. */
+export const namesPull = (text: string) => text.search(mentions) >= 0;
+/** Whether the text names a pull request other than this one, linked or not. */
+export const namesOther = (text: string, pr: { repo: string; number: number }) => [...text.matchAll(mentions)].some(([, short, url, number]) =>
+  Number(number) !== pr.number || (short ?? url ?? pr.repo).toLowerCase() !== pr.repo.toLowerCase());
+
 // "Mark #123 ready" is about a linked PR. Without a number, only a single
 // linked PR can be meant. Never guess between two.
 export function pullFor(text: string, links: { removed?: boolean; pr: { repo: string; number: number | null } }[]) {
   const active = [...new Map(links.filter(l => !l.removed && l.pr.number !== null)
     .map(l => [(l.pr.repo + '#' + l.pr.number).toLowerCase(), l.pr])).values()];
-  const named = [...text.matchAll(/(?:([\w.-]+\/[\w.-]+)#|\bgithub\.com\/([\w.-]+\/[\w.-]+)\/pull\/|(?<![\w/])#)(\d+)\b/gi)];
+  const named = [...text.matchAll(mentions)];
   const hits = new Set(named.flatMap(([, short, url, number]) => active.filter(pr => String(pr.number) === number &&
     (!(short ?? url) || (short ?? url).toLowerCase() === pr.repo.toLowerCase()))));
   const found = named.length ? [...hits] : /\b(PR|pull request)\b/i.test(text) ? active : [];

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { SpaceView } from '../core/planning.js';
 import { cardStates, defaultStates } from '../core/preferences.js';
-import { carriers, isDefault, quickFilter, quickFilters, standsFor } from './filters.js';
+import { carriers, isDefault, neededIn, quickFilter, quickFilters, standsFor } from './filters.js';
 import { runRows } from './runRows.js';
 
 const states = (name: string) => quickFilters.find(filter => filter.name === name)!.states;
@@ -41,4 +41,10 @@ test('shows what needs the operator on its own card, on the owner of its run, or
   assert.deepEqual(cards([]), ['roses', 'fence']);
   assert.deepEqual(cards(['garden']), ['garden', 'roses', 'fence']);
   assert.equal(standsFor('garden', undefined, places, true), false);
+});
+
+test('"Needs me" lists a shared card only in the space where it asks', () => {
+  const needs = [{ space: 'two', task: 'shared', also: [{ task: 'other', why: 'Pick a date' }] }, { space: 'one', task: 'local' }];
+  assert.deepEqual(neededIn(needs, 'one'), ['local']);
+  assert.deepEqual(neededIn(needs, 'two'), ['shared', 'other']);
 });

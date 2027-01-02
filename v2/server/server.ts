@@ -31,6 +31,7 @@ import { RequestError } from './request-error.js';
 import { assetSender, digest, sendPolled } from './reply.js';
 import { preference } from '../preferences/store.js';
 import { repeat, markRuns, markTemplates } from '../procedures/repeat.js';
+import { markReasons } from '../rounds/reasons.js';
 import { PlanningGraphError, type ActivityQuery, type PlanningStore, type SpaceView } from '../core/planning.js';
 import { readUsage } from '../meter/usage-report.js';
 import { lstatSync } from 'node:fs';
@@ -189,6 +190,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
     if(view && grantFile) markTemplates(store, view);
     if(view) withholdTemplates(view);
     if(view) markStarts(store, view, dispatchers);
+    if(view) markReasons(store, view, inboxFile);
     return view;
   }
   // The same host facts that the canvas view uses, for the Start checks.
@@ -338,12 +340,6 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       }
       if (path === '/api/inbox') {
         const feed = readOperatorInbox({ store, inboxFile, workFile, handledFile, dispatchers });
-        // Ready rows offer Start only when the host's own check says so. @ref LLP 0026#where-start-appears
-        const getsStart = new Map<string, Set<string>>();
-        for (const row of feed.ready) {
-          if (!getsStart.has(row.space)) getsStart.set(row.space, store.tasksGettingStart(row.space, startPrepare));
-          if (getsStart.get(row.space)!.has(row.task)) row.start = true;
-        }
         return sendPolled(response, JSON.stringify(feed));
       }
       // Only the verified operator or the local fixture reads across spaces.

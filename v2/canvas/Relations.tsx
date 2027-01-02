@@ -6,7 +6,7 @@ import { prerequisite, promoteRow, uuid } from './api';
 import { PullLink } from './Changes';
 import { stateLabel } from './delivery';
 import { before } from './ruleText';
-import { needsOperator } from './runRows';
+import { asks } from '../core/asks';
 import { Icon } from './icons';
 import './relations.css';
 
@@ -131,7 +131,7 @@ export function Subtasks({ entry, entries, disabled, save, visit }: Props) {
         {row.promoted ? <button className="relation-target" disabled={!child}
           onClick={() => childId && visit(childId)}>
           <Icon name="branch" /><span>{child ? child.item.title : title}</span>
-          {child && needsOperator(child, byId) ? <span className="chip run-needs">Needs you</span> :
+          {child && asks(child, byId).length ? <span className="chip run-needs">Needs you</span> :
             <small>{child ? stateLabel(child) : 'Outside space'}</small>}
         </button> : <>
           <label className="relation-check">

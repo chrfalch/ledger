@@ -31,14 +31,17 @@ function report(spaceId: string, itemId: string, stage: Report['stage'], hours: 
   if (extra.review) db.prepare('UPDATE progress_reviews SET since=? WHERE itemId=? AND revision=?').run(at, itemId, revision);
   return revision;
 }
+const reference = (number: number) => ({ repo: 'demo/weather', repoId: 'R_demo', number });
+const track = (spaceId: string, taskId: string, number: number) => store.applyPrRequirement({ action: 'link-pr', operation: op(), spaceId, taskId,
+  revision: 0, pr: { forge: 'github.com', ...reference(number) }, kind: 'tracking' });
 function pull(spaceId: string, taskId: string, number: number, changes: Partial<Observation>[]) {
-  const ref = { repo: 'demo/weather', repoId: 'R_demo', number };
+  const ref = reference(number);
   const seen: Observation = { at: Date.now() - 7_200_000, state: 'open', head: 'abc12345', checks: 'PENDING', reviews: 'a', comments: 'a',
     reviewStates: [], reviewFingerprints: [] };
   follow.follow(ref, taskId);
   follow.observe(ref, seen);
   changes.forEach((change, i) => follow.observe(ref, { ...seen, ...change, at: seen.at + (i + 1) * 60_000 }));
-  store.applyPrRequirement({ action: 'link-pr', operation: op(), spaceId, taskId, revision: 0, pr: { forge: 'github.com', ...ref }, kind: 'tracking' });
+  track(spaceId, taskId, number);
 }
 space('weather', 'Weather app');
 space('website', 'Website');
@@ -49,6 +52,8 @@ task('tokens', 'Move colours to design tokens', 'website');
 task('dark', 'Add dark mode to every page', 'website');
 task('maps', 'Update the map library', 'weather');
 task('docs', 'Write the release notes', 'website');
+task('proof', 'Proofread the release notes', 'website');
+task('print', 'Print the release notes', 'website');
 pull('weather', 'widget', 412, [{ checks: 'FAILURE' }, { checks: 'SUCCESS', comments: 'b' }]);
 pull('website', 'docs', 420, [{ checks: 'FAILURE' }]);
 store.apply({ action: 'add-dependency', taskId: 'dark', dependsOn: 'tokens', revision: 0, operation: op() });
@@ -92,7 +97,7 @@ try {
   const section = (name: RegExp) => panel.getByRole('region', { name });
   const needs = section(/^Needs you/);
   await needs.getByText('Mark #412 ready and pick a reviewer').waitFor();
-  assert.deepEqual(await panel.locator('.inbox-title').allTextContents(), ['Add a rain widget to the Home Screen',
+  assert.deepEqual(await panel.locator('.inbox-title').allTextContents(), ['#412 Add a rain widget to the Home Screen',
     'Install a signed build on a real phone', 'Choose the new app icon', 'Add dark mode to every page', 'Update the map library']);
   assert.match(await needs.locator('li').first().innerText(), /Weather app · Claude asked 11 h ago/);
   assert.ok(await needs.locator('.ago').first().getAttribute('title'));
@@ -155,6 +160,22 @@ try {
   assert.deepEqual(await needs.locator('li').first().boundingBox(), before);
   report('website', 'docs', 'Working', 0);
   await needs.getByText('Approve the wording').waitFor({ state: 'detached', timeout: 9000 });
+
+  // Two requests about one pull request share a row, and each opens its own card.
+  for (const id of ['proof', 'print']) track('website', id, 431);
+  report('website', 'proof', 'Waiting', 0, { needs: 'Check the spelling' });
+  report('website', 'print', 'Waiting', -0.01, { needs: 'Choose the paper' });
+  const shared = needs.locator('li').filter({ hasText: '#431 Proofread the release notes' });
+  await shared.getByText('Check the spelling and 1 more').waitFor({ timeout: 9000 });
+  await shared.getByRole('button', { name: 'Print the release notes · Choose the paper' }).click();
+  await sheet.getByText('Print the release notes').first().waitFor();
+  await page.goBack();
+  await panel.waitFor();
+  await sheet.waitFor({ state: 'detached' });
+  assert.ok(await fits(page));
+  await shoot(page, 'desktop-shared-pull');
+  for (const id of ['proof', 'print']) report('website', id, 'Working', 0);
+  await shared.waitFor({ state: 'detached', timeout: 9000 });
 
   await panel.getByRole('button', { name: 'Show', exact: true }).click();
   await panel.getByText('Checks passed on #412').waitFor();

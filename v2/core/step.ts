@@ -5,6 +5,7 @@ import type { Followed } from '../follow/store.js';
 import { readNpmObservation } from '../follow/npm-observer.js';
 import { prSnapshot } from '../follow/merge.js';
 import { evaluateReview } from '../follow/review-gate.js';
+import { isFinished } from './completion.js';
 import type { PrLink } from './pr-requirements.js';
 import type { SpaceView } from './planning.js';
 import type { Report } from './progress.js';
@@ -105,7 +106,8 @@ export function assertStepEditable(db: DatabaseSync, id: string) {
     );
 }
 
-// Read the recorded rule and latest answer only. A signal can be met at any
+// Only for the unread badge of a pinned review's step. asks() decides what needs the
+// operator. Read the recorded rule and latest answer only. A signal can be met at any
 // time, so an unapproved step with one counts as waiting for the operator.
 export function awaitsOperator(db: DatabaseSync, task: string): boolean {
   const row = db.prepare(`SELECT json_extract(result,'$.step') AS step,
@@ -116,16 +118,6 @@ export function awaitsOperator(db: DatabaseSync, task: string): boolean {
   const rule = JSON.parse(String(row.step)) as StepRule;
   if (rule.when && rule.decider === 'operator' && row.decision !== 'apply') return true;
   return !!rule.approvalRequired && (!rule.when || !!rule.signal || row.decision !== null);
-}
-
-// A cheap first filter for the inbox. The projection decides for certain.
-export function operatorSteps(db: DatabaseSync, spaces: string[]) {
-  if (!installed(db)) return [];
-  const rows = db.prepare(`SELECT space, task FROM workflow_run_tasks JOIN placements p
-    ON p.spaceId=space AND p.itemId=task AND p.removed=0 WHERE space IN (SELECT value FROM json_each(?))`)
-    .all(JSON.stringify(spaces)).filter(row => awaitsOperator(db, String(row.task)));
-  return spaces.map(space => ({ space, tasks: rows.filter(r => r.space === space).map(r => String(r.task)) }))
-    .filter(s => s.tasks.length);
 }
 
 // An approval is asked for by its request. A decision is asked for once the
@@ -411,7 +403,7 @@ export function decideStep(db: DatabaseSync, view: SpaceView, operator: string, 
   check(r.revision === state.revision, 'Workflow changed. Preview again.');
   prerequisites(view, e);
   check(
-    !['Verified', 'Archived', 'Abandoned'].includes(e.updates?.[0]?.stage ?? ''),
+    !isFinished(e.updates?.[0]?.stage),
     'Workflow step already finished',
   );
   const scope = scopes.get(e);

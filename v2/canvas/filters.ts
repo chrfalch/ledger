@@ -17,6 +17,10 @@ const same = (a: StateFilter, b: StateFilter) => a.length === b.length && a.ever
 export const isDefault = (filter: StateFilter) => same(filter, defaultStates);
 export const quickFilter = (filter: StateFilter) => quickFilters.find(({ states }) => same(filter, states))?.name;
 
+/** The tasks that the inbox lists or names for one space. A shared task can ask in another one only. */
+export const neededIn = (needs: { space: string; task: string; also?: { task: string }[] }[], space: string) =>
+  needs.filter(row => row.space === space).flatMap(row => [row, ...row.also ?? []]).map(row => row.task);
+
 /** Each task with its parents and, for a run, its owner. A folded card shows what is inside it. */
 export function carriers(tasks: Iterable<string>, entries: Entry[] = []) {
   const carried = new Map<string, string[]>();

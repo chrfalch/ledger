@@ -4,6 +4,8 @@ import { Icon } from './icons';
 import { runDate, tallRow, type RunList, type RunRow } from './runRows';
 import './run-rows.css';
 
+const needed = { Report: 'Answer', Decision: 'Decision', Approval: 'Approval', Merge: 'Merge', Publish: 'Publication' };
+
 type Props = {
   runs: RunList; disabled: boolean; open: (id: string) => void; toggle: () => void;
   board?: boolean; active?: ReadonlySet<string>;
@@ -13,7 +15,7 @@ function Row({ run, disabled, open, board, active }: Omit<Props, 'runs' | 'toggl
   const { agentSelected, multiple, toggle } = useAgentSelection(run.id);
   const unread = !!useChanges().marked.get(run.id)?.length;
   const running = run.tasks.some(id => active?.has(id));
-  const details = [runDate(run.startedAt), run.needs && run.needs + ' needed', running && 'Active now',
+  const details = [runDate(run.startedAt), run.needs && needed[run.needs] + ' needed', running && 'Active now',
     run.superseded && 'older head', run.progress].filter(Boolean).join(' · ');
   const name = [run.name, run.head?.slice(0, 8)].filter(Boolean).join(' · ');
   return <button type="button" id={board ? 'card-' + run.id : undefined} className="owned-run" data-run={run.id} disabled={disabled}

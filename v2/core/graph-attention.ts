@@ -23,6 +23,13 @@ export function raised(db: DatabaseSync) {
     WHERE causes IS NOT NULL OR ${source} IS NOT NULL`;
 }
 
+// Since when a delivery step has been somebody's turn. Nothing when no host tick noted it.
+export function raisedAt(db: DatabaseSync, space: string, task: string, source: string): number | undefined {
+  if (!exists(db) || !supportsIncidents(db)) return;
+  const row = db.prepare('SELECT at FROM graph_attention WHERE space=? AND task=? AND source=? AND resolved=0').get(space, task, source);
+  return row && Number(row.at);
+}
+
 // Every open signal, seen or not. `own` marks a task's own signal, which has no
 // separate source such as an npm incident or a delivery step.
 export function signals(db: DatabaseSync, space?: string) {

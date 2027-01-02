@@ -68,8 +68,8 @@ export function startable(facts: StartFacts) {
 }
 
 // Templates are marked by the host after the view is read.
-export function withholdTemplates(view: { entries: { template?: string; startable?: boolean; getsStart?: boolean }[] }) {
-  for (const entry of view.entries) if (entry.template) { entry.startable = false; entry.getsStart = false; }
+export function withholdTemplates(view: { entries: { template?: string; startable?: boolean; getsStart?: boolean; ready?: boolean }[] }) {
+  for (const entry of view.entries) if (entry.template) { entry.startable = false; entry.getsStart = false; delete entry.ready; }
 }
 
 export const marker = (action: string, attempt: number) => `#dispatch:${action}.${attempt}`;

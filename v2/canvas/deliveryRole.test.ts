@@ -7,7 +7,7 @@ test('a merge badge only suppresses wording for the satisfied owner and conditio
   const owner = structuredClone(sourceExamples.fix.cards[0].entry);
   const pr: ExternalNode = { repo: 'example/app', repoId: '1', number: 42, state: 'merged', fresh: true,
     links: [{ taskId: owner.item.id, condition: 'merge' }] };
-  const gate = { repo: pr.repo, number: pr.number, condition: 'merge', outcome: 'satisfied', reason: 'Merged' } as const;
+  const gate = { repo: pr.repo, repoId: pr.repoId, number: pr.number, condition: 'merge', outcome: 'satisfied', reason: 'Merged' } as const;
   owner.delivery = { localWorkComplete: true, requirements: [gate] };
   assert.deepEqual(deliveryRole(pr, owner), { label: 'Requires merge', satisfied: true });
   for (const change of [{ outcome: 'blocked' }, { condition: 'review' }, { repo: 'other/app' }, { number: 43 }] as const) {
