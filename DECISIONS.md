@@ -1768,8 +1768,10 @@ deploy that stops halfway then has the GitHub gate wired, and a plain retry fini
 uninstall deletes the plugin's key in `settings.json`, so deploy sets it to `false` again.
 
 **A plugin of your own stays.** When the marketplace named `ledger` is not this repo, deploy
-neither uninstalls its plugins nor turns them off, and says so. The drift check then still
-names `enabledPlugins`, as it cannot see where a marketplace points.
+neither uninstalls its plugins nor turns them off, and says so. With `--no-mods` or without
+the `claude` CLI, deploy reads where it points from
+`~/.claude/plugins/known_marketplaces.json`. The drift check then still names
+`enabledPlugins`, as it cannot see where a marketplace points.
 
 **`SessionStart` and `PreCompact` merge entry by entry, as every other event does.** Deploy
 replaced both whole, because September's deploys wrote them as inline scripts. That also

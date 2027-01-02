@@ -4,7 +4,7 @@ import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, rea
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { agentPolicyFile, hookCommands, readJsonPolicy } from './apply-policy.js';
+import { agentPolicyFile, hookCommands, readJsonPolicy, writeSettings } from './apply-policy.js';
 import { buildRules } from './build-rules.js';
 import { isMain } from './cli.js';
 import { modsLines } from './deploy-mods-lines.js';
@@ -189,19 +189,31 @@ function samePath(first: string, second: string): boolean {
   return real(first) === real(second);
 }
 
+type Marketplace = { path?: string; installLocation?: string };
+
+/** Where the marketplace `ledger` points when that is not this repo. */
+function pointsElsewhere(marketplace: Marketplace | undefined): string | undefined {
+  const location = marketplace?.path ?? marketplace?.installLocation;
+  return !marketplace || (location && samePath(location, REPO)) ? undefined : location ?? 'an unknown source';
+}
+
+/** The marketplace `ledger` in the file the claude CLI keeps, for a deploy that does not run the CLI. */
+function savedMarketplace(home: string): Marketplace | undefined {
+  const file = path.join(home, '.claude/plugins/known_marketplaces.json');
+  return existsSync(file) ? (readJsonPolicy(file) as { ledger?: Marketplace }).ledger : undefined;
+}
+
 /**
  * The v1 plugins that earlier deploys installed, which was at user scope only; an install at another scope is the
  * operator's own. `elsewhere` is where the marketplace `ledger` points when that is not this repo: its plugins are then
  * the operator's own too.
  */
-function installedV1Plugins(opts: DeployOptions): { installed: string[]; elsewhere?: string } {
-  if (opts.noMods) {
-    console.log('mods     skipped (--no-mods)');
-    return { installed: [] };
-  }
-  if (!command('sh', ['-c', 'command -v claude'], true)) {
-    console.log(modsLines.noClaude());
-    return { installed: [] };
+function installedV1Plugins(opts: DeployOptions, home: string): { installed: string[]; elsewhere?: string } {
+  if (opts.noMods || !command('sh', ['-c', 'command -v claude'], true)) {
+    console.log(opts.noMods ? 'mods     skipped (--no-mods)' : modsLines.noClaude());
+    const elsewhere = pointsElsewhere(savedMarketplace(home));
+    if (elsewhere !== undefined) console.log(modsLines.marketplaceElsewhere(elsewhere));
+    return { installed: [], elsewhere };
   }
   const plugins = claudeList<{ id: string; scope?: string }>(['plugin']);
   const installed = V1_PLUGINS.filter((plugin) => plugins.some(({ id, scope }) => id === plugin && scope === 'user'));
@@ -209,10 +221,8 @@ function installedV1Plugins(opts: DeployOptions): { installed: string[]; elsewhe
     console.log('mods     the v1 plugins are not installed');
     return { installed };
   }
-  const marketplace = claudeList<{ name: string; path?: string; installLocation?: string }>(['plugin', 'marketplace']).find(({ name }) => name === 'ledger');
-  const location = marketplace?.path ?? marketplace?.installLocation;
-  if (!marketplace || (location && samePath(location, REPO))) return { installed };
-  const elsewhere = location ?? 'an unknown source';
+  const elsewhere = pointsElsewhere(claudeList<Marketplace & { name: string }>(['plugin', 'marketplace']).find(({ name }) => name === 'ledger'));
+  if (elsewhere === undefined) return { installed };
   console.log(modsLines.marketplaceElsewhere(elsewhere));
   return { installed: [], elsewhere };
 }
@@ -224,7 +234,7 @@ function uninstallV1Plugins(installed: string[], settingsFile: string, dry = fal
       runClaude(['plugin', 'uninstall', plugin, '--scope', 'user', '--keep-data']);
       const settings = readJsonPolicy(settingsFile);
       const enabledPlugins = { ...(isRecord(settings.enabledPlugins) ? settings.enabledPlugins : {}), [plugin]: false };
-      writeFileSync(settingsFile, `${JSON.stringify({ ...settings, enabledPlugins }, null, 2)}\n`);
+      writeSettings(settingsFile, { ...settings, enabledPlugins });
     }
     console.log(`mods     ${dry ? 'would uninstall' : 'uninstalled'} ${plugin} (the v1 task list is off)`);
   }
@@ -851,7 +861,7 @@ export function deploy(opts: DeployOptions): number {
   let v1: ReturnType<typeof installedV1Plugins> = { installed: [] };
   let listFailure: unknown;
   try {
-    v1 = installedV1Plugins(opts);
+    v1 = installedV1Plugins(opts, home);
   } catch (error) {
     listFailure = error;
   }

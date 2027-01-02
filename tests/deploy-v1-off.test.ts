@@ -2,11 +2,11 @@
 // does not bring it back. See DECISIONS.md, 2027-01-02.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { readModsLines } from '../tools/deploy-mods-lines.js';
-import { deployHere, deployHereWithoutClaude } from './deploy-here.js';
+import { deployHere, deployHereWith, deployHereWithoutClaude } from './deploy-here.js';
 import { driftLines } from './deploy-shared.js';
 import { claudeCalls, claudeLists, claudeState, failClaude, freshHome, REPO, runEnv, snapshot } from './helpers.js';
 
@@ -200,6 +200,32 @@ test('the backup of a deploy that uninstalls v1 holds the settings from before i
   assert.equal(readFileSync(path.join(backups, readdirSync(backups)[0], '.claude/settings.json'), 'utf8'), before);
 });
 
+test('turning a plugin off again after its uninstall replaces settings.json whole, and keeps it a symbolic link', (t) => {
+  const home = freshHome(t);
+  deployed(home);
+  const target = path.join(home, 'settings.json');
+  renameSync(settingsFile(home), target);
+  symlinkSync(target, settingsFile(home));
+  // The policy is applied already, so the uninstalls alone write. This uninstall leaves the settings as they are.
+  const bin = path.join(home, 'bin-of-test');
+  mkdirSync(bin);
+  const lists = JSON.stringify([{ id: 'ledger@ledger', scope: 'user' }]);
+  writeFileSync(path.join(bin, 'claude'), `#!/bin/sh\ncase "$*" in "plugin list"*) echo '${lists}' ;; *list*) echo '[]' ;; esac\n`, { mode: 0o755 });
+  const compact = JSON.stringify(settingsOf(home));
+  writeFileSync(target, compact);
+  const oldFile = path.join(home, 'old-settings.json');
+  linkSync(target, oldFile);
+
+  const result = deployHereWith(home, { env: { PATH: `${bin}:${runEnv(home).PATH}` } }, '--no-githooks');
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /uninstalled ledger@ledger/);
+  assert.equal(readFileSync(oldFile, 'utf8'), compact);
+  assert.notEqual(readFileSync(target, 'utf8'), compact);
+  assert.equal(settingsOf(home).enabledPlugins['ledger@ledger'], false);
+  assert.ok(lstatSync(settingsFile(home)).isSymbolicLink());
+});
+
 test('a deploy that uninstalls v1 warns deploy --latest that open sessions keep it; one with nothing to uninstall does not', (t) => {
   const home = freshHome(t);
   claudeLists(home, { plugins: V1_INSTALLED });
@@ -230,6 +256,35 @@ test('without claude on PATH deploy turns the plugins off in the settings, and d
   assert.deepEqual(readModsLines(result.stdout), { installed: [], reinstalled: [], warnings: ['skipped (no claude CLI on PATH)'] });
   assert.equal(settingsOf(home).enabledPlugins['ledger@ledger'], false);
 });
+
+/** Writes the file the claude CLI keeps its marketplaces in, with `ledger` at `location`. */
+function savedMarketplace(home: string, location: string): void {
+  const file = path.join(home, '.claude/plugins/known_marketplaces.json');
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, JSON.stringify({ ledger: { source: { source: 'directory', path: location }, installLocation: location } }));
+}
+
+const withoutTheCli: [string, (home: string) => ReturnType<typeof deployHere>][] = [
+  ['--no-mods', (home) => deployHere(home, '--no-githooks', '--no-mods')],
+  ['a deploy without claude on PATH', (home) => deployHereWithoutClaude(home, '--no-githooks')],
+];
+
+for (const [what, deploy] of withoutTheCli) {
+  test(`${what} leaves a plugin from a marketplace of your own named ledger turned on, and turns it off when the marketplace is this repo`, (t) => {
+    for (const [location, on] of [['/elsewhere/ledger', true], [REPO, false]] as const) {
+      const home = freshHome(t);
+      writeFileSync(settingsFile(home), JSON.stringify(V1_ON));
+      savedMarketplace(home, location);
+
+      const result = deploy(home);
+
+      assert.equal(result.status, 0, result.stderr);
+      assert.deepEqual(claudeCalls(home), []);
+      assert.equal(settingsOf(home).enabledPlugins['ledger@ledger'], on, location);
+      assert.equal(result.stdout.includes('marketplace ledger points at /elsewhere/ledger, not this repo'), on, location);
+    }
+  });
+}
 
 const claudeFailures: [string, (home: string) => void, RegExp][] = [
   ['an uninstall that fails', (home) => failClaude(home, 'uninstall'), /claude plugin uninstall ledger-t3@ledger .*failed/],
