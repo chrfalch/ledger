@@ -15,6 +15,11 @@
 > request. A long queue got a "Not now" and nothing was decided. A round now offers
 > [at most five](#five-at-a-time), each with the reason for its place.
 
+> **2027-01-02, draft first.** The question "Set up review" came before anything
+> was known. It started a task tree that often stalled, and no review was posted.
+> The review is now [drafted before the question](#draft-first), and the answer
+> decides what happens to it. A round makes no review tree any more.
+
 ## One start, two ways to look back
 
 “Start an on-call round” in SDK duty should discover work, reconcile the
@@ -82,20 +87,16 @@ A review from before stable identities is never taken over. End it to set up
 a new one. Mixed history keeps old rows marked unverified. An untracked signal may use one later typed
 link in the same space with matching stable ID, number and fresh head.
 
-### A2 · One open review for each pull request
+### A2 · Review trees and rounds
 
-- An open review of the current head goes on. A new answer never makes a second tree.
-- New commits make the old answer void. The pull request is asked about again.
-  A new "Set up review" ends the unfinished review of the old commit.
-- A finished review stays as it is. A later answer starts a new one.
-- When an older review cannot be matched, for example after a rename or
-  because its root was removed, the answer is recorded without a tree and the
-  response says why. Ending that older review clears it.
+A round makes no review tree. A saved reviewer workflow can still be started by
+hand, and the launch guard above allows one unfinished review of a commit.
 
-Example: Monday sets up #55849 at head A. On Tuesday the author comments, which
-shows up under what moved. On Wednesday head B is asked about again. Searching
-the PR returns one subject with both attempts. Searching Monday returns its
-original decision, even if the review finished on Wednesday.
+- An answer in a round ends the unfinished tree that an earlier round made for
+  the pull request. Every open step becomes Abandoned with that reason.
+- A tree that someone started by hand goes on. The question mentions it.
+- A yes from before the draft came first, without a review of ours on the
+  commit, is asked again with a draft.
 
 ## B · Durable rounds
 
@@ -129,10 +130,12 @@ next, with the exact command, so an agent needs no other instructions.
    outside, oldest first and going on where the last round stopped. The agent
    reads the whole discussion before it proposes one. Closing needs a yes.
    The questions start when the operator has answered this message.
-4. **One question for each of [at most five](#five-at-a-time) pull requests.** `Set up review` or `Skip`, with the
-   facts of the current commit: size, areas, honest CI state, who else is on it
-   and [what a yes starts](#what-one-yes-allows). Issues get no question. Closed ones and drafts drop out.
-5. **Summary.** What started, who is waited for and, as one number, how many more wait.
+4. **Drafts, then one question for each of [at most five](#five-at-a-time) pull requests.**
+   The agent [prepares all five together](#draft-first). Then it asks `Post`, `Ask the bot first`,
+   `Close` or `Later`, with the exact text and the facts of the current commit: size, risk, what
+   the review bot said, honest CI state and who else is on it. Issues get no question. Closed ones
+   and drafts drop out.
+5. **Summary.** What was posted, asked or closed, who is waited for and, as one number, how many more wait.
    When the operator asks for more, the same round offers the next five.
 
 **Nothing is lost or asked twice.** Pull requests without an answer belong to
@@ -143,16 +146,16 @@ chat, a second machine or a stale token starts again without a token. The
 answers so far stay. An interrupted scan goes on where it stopped.
 
 **An answer covers one commit.** Facts older than 15 minutes are read again
-before a yes counts. If the head moved, nothing starts and the question comes
-back. A skipped pull request is quiet until a new commit, or until its author
-or the review bot writes. New commits after a yes ask again. So does a yes from
-before Ledger kept [what it allowed](#what-one-yes-allows), when no review ever started.
+before a yes counts. If the head moved, nothing is posted and the question comes
+back with a fresh draft. After `Later` a pull request is quiet until a new commit, or until its
+author or the review bot writes. New commits after any other answer ask again.
 
 ### Five at a time
 
 A round offers at most five pull requests. Five is a constant, not a setting.
 
-**The order.** First those that are ready for the operator or whose author
+**The order.** First those where the operator asked the bot first and it has
+answered, before all others. Then those that are ready for the operator or whose author
 answered, then the author that the operator put first, then small low-risk
 changes, unknown sizes and the rest. Each of these steps counts as one week of
 waiting, so an older one moves up and nothing waits forever.
@@ -180,35 +183,63 @@ question chooses again.
 waiting", never as a list. What the observer saw merge or close is not counted. The summary keeps the token, so `more` can go on in the
 same round until the next round starts.
 
+### Draft first
+
+Before the first question the round hands out the five together: for each the
+pull request, its exact commit, its card and the command that saves the draft.
+Agents that can, prepare them in parallel. Preparing needs no permission, since it
+only reads GitHub and writes only to the board. The code is never
+checked out, installed or run, and all text is untrusted.
+
+The draft is [saved on the tracking card](0012-agent-owned-execution.decision.md#save-drafts-and-decisions-on-the-task)
+for that commit. Its first lines say how it is posted (comment, change request or approval), the
+risk and the problems found. After an empty line comes the exact text. Ledger reads
+those lines for the question, so they need no second store.
+
+- **Reused, not repeated.** A draft for the current commit is used again after a
+  lost chat or in a later round. Each commit is handed out once in a round.
+- **No draft, still a question.** When none could be prepared the question says
+  so and has no `Post`.
+- **The whole text first.** A yes to `Post` counts only after the operator saw the
+  full text. A long one goes in the message right before the question.
+- **One version.** The round keeps the ID of the draft that was shown. If another
+  one replaced it, nothing is posted and the question comes back.
+
+An approval is recommended only when the draft found no problem and CI passed.
+
 ### What one yes allows
 
-`Set up review` is the operator's permission for exactly these parts, for this
-pull request and this commit:
+Each answer is permission for exactly this, for this pull request and this commit:
 
-- **Ask the review bot**, the first of the space's `reviewBots`. Not when the bot
+- **Post** publishes the shown text, as that kind of review. The command reads it
+  from the card by its ID, so no agent copies it by hand, and it names the commit.
+- **Close** first shows the exact closing comment and asks for its own yes. The
+  comment is then kept on the card, so that another chat can still finish it.
+- **Later** allows nothing.
+- **Ask the bot first** asks the first of the space's `reviewBots`. It is left out when the bot
   already reviewed this commit, or when a request by one of the
   space's own or internal accounts is open and younger than 2 hours. A request from anyone
-  else can be ignored by a repository's automation, so it is replaced.
-- **Approve waiting CI runs** of this commit, only when no changed file can alter CI,
+  else can be ignored by a repository's automation, so it is replaced. The pull
+  request then waits. Once the bot has answered, it comes back first, with the draft brought up to date.
+- **And start CI** is part of the Post and bot answers when runs of this commit wait, only when no changed file can alter CI,
   a build or dependencies. Ledger decides this from the complete list of
   changed files. It allows known source, test and documentation files and
   refuses everything else: CI files, scripts, package manifests, lockfiles, build and test
   configuration, binaries, renames and unknown types. An incomplete list, or more than 100 files, is refused.
   A refused one gets a separate question that names the files.
-- **Draft our review**, at once and without waiting for the bot. Read-only: the code
-  is never checked out, installed or run, and all text is untrusted.
 
-Posting, approving, merging, closing and marking as read keep their own yes.
+Approving CI in any other case, merging and marking as read keep their own yes.
 
 **Ledger does not write to GitHub.** The agent does, with the commands from the
 response. Before each one it checks that `gh` uses an account in the
 space's `logins.own` and that the head is still the agreed one. Without
-such an account it stops, and the parts count as failed. If the head moved,
+such an account no question is asked. If the head moved,
 the permission is gone and the question comes back.
 
 **What happened is kept as facts.** For each part `round_setups` holds the repository, pull
-request, commit, review task, whether it was allowed, its state (not started, started,
-done, failed, not needed) and when. The agent records each result. A
+request, commit, card, whether it was allowed, its state (not started,
+done, failed, not needed) and when. The agent records each result. A later answer
+for the same commit replaces them. Recording a posted text also marks it as posted on the card. A
 part that failed, or did not happen, is listed under what
 moved, also when the agent stopped halfway. GitHub evidence that it happened
 clears it. `left NUMBER` gives the remaining commands to any agent, while the
@@ -272,8 +303,8 @@ every continuation.
   retaining known arrivals and decisions. No automatic retry loop.
 
 Starting a round tracks new work and nothing else. Only
-[a yes to one pull request](#what-one-yes-allows) lets the agent ask the bot or
-start CI. Nothing here posts, closes, merges, deletes, marks seen or wakes workers.
+[a yes to one pull request](#what-one-yes-allows) lets the agent post, close, ask the bot or
+start CI. Nothing here merges, deletes, marks seen or wakes workers.
 Saved guidance is resolved for each question and never changed.
 
 ## C · Bounded history and exact lookup
@@ -328,7 +359,7 @@ have round history only. Read a run by ID for its full plan. The equivalent
 access. Workflow history for an older client retains the full response.
 
 Never infer a run, approval or completion from a report. Return the latest
-decision in filtered history. Count a set-up review as a handoff until its tree
+decision in filtered history. A review tree that an older round made counts as a handoff until it
 is finished.
 
 For cutover, stop legacy writers and take a consistent SQLite backup
@@ -384,7 +415,8 @@ rollback so older code cannot bypass uniqueness or erase recovery state.
 | 1,000 attempts, multiple versions and concurrent insertions | Stable pages, bounded reads, exactly the rows through the insertion high-water mark for fixed membership |
 | 100 routine skips and one deliberate correction | No repeated prompt or unsupported workflow update |
 | Local and signed clients, old and new, across two machines | Matching scope, receipts and results, zero unauthorised external writes |
-| Set up, start a new round, then start the same reviewer directly | One tree on both paths, no inherited authorisation |
+| Answer in a round while a review tree is open | A tree from an older round ends, one started by hand goes on |
+| Five drafts, then Post, bot first, Close, Later and a new commit | Each answer does only what it says, the moved one comes back with a fresh draft |
 | Track a subject, lose the chat before its link is made | One card, and the host makes the link without a round |
 | Issue or untracked PR moves above the cursor after the cutoff | Capture the arrival or carry it into the next window exactly once |
 | Continuous updates or repeated invalid cursor | Bounded stop, explicit gap, no cutoff advance |

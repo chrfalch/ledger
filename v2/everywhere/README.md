@@ -114,8 +114,8 @@ Use `schema stage-v1` for selection, `schema import-v1` for approval and `schema
 With all-spaces planning, run `ledger-v2 --space sdk-on-call on-call-round expo/expo`
 to start a [shared round](../rounds/README.md). Each answer says what comes
 next. The first scan covers 24 hours. Later scans start where the last completed
-scan stopped. Rounds need 0.48.0 on the host and on the client. An older client
-is told to update, and an older host refuses the command.
+scan stopped. The agent drafts each review before it asks about it. Update the host
+first and then every client. A client that does not know the drafts is told to update.
 Run `ledger-v2 --space sdk-on-call on-call-round expo/expo history` (with
 optional `--pr REF` or `--issue REF`, `--round ID`, `--cursor CURSOR`,
 `--limit N`) to read indexed round history without GitHub calls or active-round

@@ -65,8 +65,7 @@ on demand with `workflow run RUN_ID`. Its `nextSteps` are the steps that can
 move now, with `waiting` where a decision or approval is outstanding.
 
 To show the operator a workflow, send its canvas address. `workflow catalog`
-returns it as `url`, `workflow runs` as `workflowUrl` and an on-call round as
-`plan.url`. The form is `#SPACE?workflow=ID`. It opens the current definition,
+returns it as `url` and `workflow runs` as `workflowUrl`. The form is `#SPACE?workflow=ID`. It opens the current definition,
 including inherited and retired ones, and approves nothing. The host CLI needs
 `LEDGER_V2_CANVAS_URL` for a full address.
 
@@ -249,9 +248,8 @@ Choose steps, dependencies and acceptance criteria in the tree. Keep
 guidance separate. A previous fixed-step store is an offline archive.
 The app does not read it or create a replacement.
 
-In a [shared round](../rounds/README.md), show the PR and disclose tree
-creation when offering Workflow or Skip. Resume an existing
-`current.runTaskId`. Verify the PR head before proceeding. A run grants
+A [shared round](../rounds/README.md) does not start workflows. Start one by
+hand when a review needs its steps. Verify the PR head before proceeding. A run grants
 no permission to request a bot, trigger CI, post comments, approve, mark
 seen or merge. Each protected action requires its own approval.
 
