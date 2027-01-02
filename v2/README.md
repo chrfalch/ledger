@@ -400,7 +400,9 @@ intent only. It does not start work, grant access or approve changes.
 
 **Inbox** covers all spaces. Its number counts tasks that need you. The panel
 lists those first, then tasks that are ready to start and tasks that are
-stuck. Other unread updates are behind **Everything**. **Done** applies to one
+stuck. A request goes away when its step is skipped or its task or run is
+finished. All cards about one pull request share one row, which also links to
+any second request. Other unread updates are behind **Everything**. **Done** applies to one
 report, and agents can see it. Done, Dismiss, **Mark seen** and the ✓✓ button
 offer Undo. Use the arrow keys, Enter and Escape. See
 [LLP 0014](../llp/0014-actionable-attention.decision.md#operator-inbox).

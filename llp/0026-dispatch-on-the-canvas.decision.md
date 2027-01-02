@@ -173,8 +173,8 @@ A dismissed or lapsed action changes nothing in the lead box.
 ## The inbox
 
 An `unknown` attempt and each flag are reasons for a task to be under
-"Needs you". LLP 0014 shows each task once, with its oldest reason, and the
-Inbox button counts tasks. That stays. The row says "and *n* more" when the
+"Needs you". LLP 0014 shows each task once, with its oldest reason, and joins
+the cards of one pull request. The Inbox button counts these rows. The row says "and *n* more" when the
 task has other reasons, and the lead box lists them in its order.
 
 Each attempt row has:

@@ -78,6 +78,27 @@ its section, so the ones above it do not move. Repeating the same request
 keeps its start time.
 
 A request ends with the next report without it, or when the task finishes.
+Finished is the task's effective state, not the stage in its last report: a
+skipped step, or Verified, Archived or Abandoned, also when Ledger completed
+it. A finished or abandoned workflow run ends the requests, the decisions and
+the stuck reports of its steps too. This is worked out on each read and
+nothing is written, so a step that applies again gets its request back.
+
+**Needs you** has one row for each pull request in a space. It joins the
+tracking card, the root of a review run and the run's steps. The pull request
+comes from the run's recorded subject, or from the card's only tracking link,
+never from the text. The row shows what an agent or a workflow asked for
+before what Ledger observed, and then the oldest. The others are counted as
+"and *n* more". A request that someone made on another of these cards is also
+written out below the row and opens its own card, so a second decision is
+never hidden behind the first. Done covers only the request that the row
+shows. The next one then takes its place. **Stuck** keeps one row for each
+task.
+
+A row about a pull request starts with its number and the title of its
+tracking card, or of the run when it has no card. A step adds its own title
+before its request.
+
 The operator can also mark it done. That covers one exact report revision,
 and agents see it on the report and in `changes`. It proves nothing and
 changes no task state. A later report with the same request asks again.
@@ -90,8 +111,8 @@ touch later events. The store keeps no undo history.
 
 `needs` lives beside the progress table, because earlier installations read
 that table by position. The inbox reads the latest reports and signals. It
-projects a workflow step only if that step may wait for the operator, and
-it never contacts GitHub.
+projects only the tasks that ask for something or are stuck, with their run
+and what they depend on, and it never contacts GitHub.
 
 ### Reasons
 
@@ -99,7 +120,9 @@ A reason is a recorded fact that needs the operator although no agent asked.
 Each kind says when it begins, when it ends and what records the operator's
 answer. It begins at a fixed time and is listed while the facts hold. Nothing
 has to be written to start or end it. Its key names one occurrence, so an
-answer never covers a later one. A task with several entries shows the oldest.
+answer never covers a later one. A task with several entries shows the oldest,
+except that a [request about a pull request](#operator-inbox) goes first. The
+"what moved" part of an on-call round reads the same reasons.
 
 Unless a kind says otherwise, the answer is Done, kept in
 `inbox_reasons_done`, and it can be undone.
