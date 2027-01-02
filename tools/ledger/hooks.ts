@@ -597,8 +597,7 @@ function worktreeRemovalReason(input: HookInput, context: HookContext): string |
     return [
       `This would remove a worktree that more than one active task names. ${shared.join(' ')}`,
       '',
-      'Retire each of those tasks, or fix the record that names the wrong worktree, before the worktree is removed:',
-      `  ${context.ledgerBin} task retire <slug>`,
+      'Do not work around this. Tell the operator which tasks these are, and that the worktree stays until each is retired or its record is fixed.',
     ].join('\n');
   }
   const unmoved = named.filter((folder) => holdsUnmovedLedger(context.store, folder));
@@ -606,7 +605,7 @@ function worktreeRemovalReason(input: HookInput, context: HookContext): string |
     return [
       `This would remove a worktree whose task ledger is not yet moved into the ledger store:${unmoved.map((folder) => ` ${folder}`).join('')}`,
       '',
-      'Its .claude/ledger.md is the record of the task. Move it into the store, then retire the task, which archives the ledger and then removes the worktree:',
+      'Its .claude/ledger.md is the record of the task. Do not work around this. Tell the operator which worktree it is, and that these commands archive the task and then remove the worktree:',
       `  ${context.ledgerBin} store migrate --active`,
       `  ${context.ledgerBin} task retire <slug>`,
     ].join('\n');
@@ -619,8 +618,8 @@ function worktreeRemovalReason(input: HookInput, context: HookContext): string |
     `This would remove a worktree whose task ledger is not archived:${unarchived.map((folder) => ` ${folder}`).join('')}`,
     '',
     'The ledger is the record of the task. The worktree is not.',
-    'Retire it instead, which archives the ledger and then removes the worktree:',
-    `  ${context.ledgerBin} task retire <slug>`,
+    'Do not work around this. Tell the operator which task it is, and that this command archives the ledger and then removes the worktree:',
+    ...unarchived.map((folder) => `  ${context.ledgerBin} task retire ${context.store.active.byWorktree(folder)?.slug ?? '<slug>'}`),
     '',
     archiveHint(cwd, context),
   ].join('\n');
