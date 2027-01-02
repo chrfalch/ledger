@@ -34,7 +34,7 @@ export const checkUrlTimeout: number;
 export const approveUrlTimeout: number;
 export function mcpUrl(t3: string, env: Record<string, string>, timeout?: number): Promise<{ url: string; connect: boolean }>;
 export function serverBinary(home: string, version: string): string;
-export function sessionList(home: string, version: string, env: Record<string, string>): Promise<Record<string, any>[]>;
+export function sessionList(home: string, version: string, env: Record<string, string>, t3?: string): Promise<Record<string, any>[]>;
 export function findOwnSession(list: Record<string, any>[], label: string, since?: number): Record<string, any> | null;
 export function providersFrom(capabilities: unknown, ceiling: string): T3Provider[];
 export function titleFrom(prompt: string, key: string): string;

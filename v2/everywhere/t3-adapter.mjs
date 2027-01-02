@@ -7,7 +7,7 @@
 // @ref LLP 0024#method
 import { execFile } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -153,8 +153,16 @@ export const serverBinary = (home, version) => {
   if (!versionPattern.test(version ?? '')) throw Error('Expected a T3 server version');
   return join(home, '.t3', 'runtime', 'versions', version, 't3');
 };
-export async function sessionList(home, version, env) {
-  const text = await run(serverBinary(home, version), ['auth', 'session', 'list', '--json'], { env, cwd: tmpdir() });
+// The desktop app keeps no runtime binary. Its own t3 CLI lists the sessions,
+// but a CLI of another version is refused by the server's database.
+export async function sessionList(home, version, env, t3 = 't3') {
+  let binary = serverBinary(home, version);
+  if (!existsSync(binary)) {
+    const cli = (await run(t3, ['--version'], { env, cwd: tmpdir() }).catch(() => '')).trim().match(/^t3 v(\d+\.\d+\.\d+)$/)?.[1];
+    if (cli !== version) throw Error('T3 ' + version + ' has no runtime binary, and t3 on PATH is ' + (cli ?? 'unknown') + ', not ' + version);
+    binary = t3;
+  }
+  const text = await run(binary, ['auth', 'session', 'list', '--json'], { env, cwd: tmpdir() });
   let list;
   try { list = JSON.parse(text); } catch { throw Error('Could not read the T3 session list'); }
   if (!Array.isArray(list)) throw Error('Could not read the T3 session list');
@@ -239,7 +247,7 @@ export async function approve({ dir, label, ceiling, print, ...deps }) {
     if (!exchanged.ok || typeof token?.access_token !== 'string') throw Error('T3 did not give a token (HTTP ' + exchanged.status + ')');
     const mcp = await mcpConnect(url, token.access_token, { fetch: fetcher });
     const version = mcp.server.version;
-    const own = findOwnSession(await sessionList(home, version, env), label, started - 60_000);
+    const own = findOwnSession(await sessionList(home, version, env, deps.t3 ?? 't3'), label, started - 60_000);
     if (!own) throw Error('The approved session is not in the T3 session list');
     const expiresAt = time(own.expiresAt) ?? started + Number(token.expires_in) * 1000;
     // T3 reports the session's own mode; the lower of it and the operator's choice is stored.
@@ -287,7 +295,7 @@ export function t3Adapter({ dir, ...deps }) {
       if (!qualified.includes(version)) return { available: false, version, reason: 'T3 ' + version + ' has not passed qualification for this adapter' };
       if (store.formula?.[version] === 'mismatch')
         return { available: false, version, reason: 'The thread ID formula did not hold on T3 ' + version + '. Run machine dispatch t3 approve again.' };
-      const own = (await sessionList(home, version, env)).find(s => s.sessionId === store.sessionId && s.subject === 'mcp-client');
+      const own = (await sessionList(home, version, env, t3)).find(s => s.sessionId === store.sessionId && s.subject === 'mcp-client');
       if (!own) return { available: false, version, reason: 'T3 no longer lists the approved session. Run machine dispatch t3 approve again.' };
       if (!((time(own.expiresAt) ?? 0) > now())) return { available: false, version, reason: 'The T3 session expired. Run machine dispatch t3 approve again.' };
       const capabilities = (await mcp.tool('orchestrator_capabilities', {})).value;
