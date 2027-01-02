@@ -130,7 +130,7 @@ export function steps(setUp: SetUp, logins: Logins, ledger: { record: (part: str
   } else if (ready.length) {
     out.push(`Before each GitHub command: \`gh api user --jq .login\` must print ${own.join(' or ')}, and \`gh pr view ${url} --json headRefOid,state --jq '.state+" "+.headRefOid'\` must print OPEN ${head}. ` +
       'If the account is wrong, record the part as failed and tell the operator. If the rest differs, the yes is gone: do nothing.');
-    for (const { part, state, text } of ready) {
+    for (const { part, text } of ready) {
       if (part === 'post' || part === 'close') {
         const event = part === 'post' && text && text.as !== 'closing comment' ? events[text.as] : undefined;
         if (!text || (part === 'post' && !event)) out.push('The text that was agreed is not known. Do not write another one. Record the part as failed.');
@@ -141,9 +141,11 @@ export function steps(setUp: SetUp, logins: Logins, ledger: { record: (part: str
       }
       if (part === 'bot') {
         const path = pull + '/requested_reviewers', ask = `-f 'reviewers[]=${bot}'`;
-        // An old request can be ignored, so it is replaced, unless this yes may already have made it.
-        out.push(`Ask the review bot: \`${begin(part)}asked=$(gh api ${path} --jq '.users[].login | select(ascii_downcase=="${bot}")') && ` +
-          (state === 'started' ? `{ [ -n "$asked" ] || gh api -X POST ${path} ${ask}; }` : `{ [ -z "$asked" ] || gh api -X DELETE ${path} ${ask}; } && gh api -X POST ${path} ${ask}`) + done(part) + '`');
+        // The clocks of GitHub and the host differ a little. The bot is not offered while a request of ours is younger than 2 hours.
+        const since = new Date(setUp.agreedAt - 60_000).toISOString().slice(0, 19) + 'Z';
+        // An old request can be ignored, so it is replaced, unless this yes already made one.
+        out.push(`Ask the review bot. It first looks whether this yes already did: \`${begin(part)}found=$(gh api --paginate "repos/${repo}/issues/${number}/events?per_page=100" --jq '.[] | select(.event=="review_requested" and .created_at >= "${since}" and (.requested_reviewer.login // "" | ascii_downcase)=="${bot}" and ${byUs('.review_requester.login')}) | .created_at') && ` +
+          `{ [ -n "$found" ] || { asked=$(gh api ${path} --jq '.users[].login | select(ascii_downcase=="${bot}")') && { [ -z "$asked" ] || gh api -X DELETE ${path} ${ask}; } && gh api -X POST ${path} ${ask}; }; }` + done(part) + '`');
       }
       if (part === 'ci') out.push(`Approve the waiting CI runs of this commit: \`${begin(part)}ids=$(gh api --paginate "repos/${repo}/actions/runs?head_sha=${head}&status=action_required&per_page=100" --jq '.workflow_runs[].id') && ` +
         `(for id in $(printf '%s' "$ids"); do gh api -X POST "repos/${repo}/actions/runs/$id/approve" || exit 1; done)${done(part)}\``);

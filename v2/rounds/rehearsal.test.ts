@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, test, type TestContext } from 'node:test';
-import { A, B, commandIn, form, host, numberOf, setup, shell } from './fixture.js';
+import { A, B, commandIn, form, host, numberOf, setup, shell, type Hub } from './fixture.js';
 
 // The commands that a round returns, run as an agent runs them: the real signed
 // client against a real host, in a real shell. Only GitHub is a stand-in.
@@ -12,6 +12,9 @@ const closing = 'Solved by "#9". $(touch x) `y`\n\nThank you!';
 const last = (answer: any) => /ledger-v2 .+$/.exec([answer.next].flat().at(-1))![0];
 const choice = (answer: any, label: string) => answer.choices.find((c: any) => c.label.startsWith(label)).run;
 const todo = (answer: any) => answer.next.filter((line: string) => /^(Post the|Close it|Ask the review bot|Approve)/.test(line)).map(commandIn);
+const methods = (hub: Hub) => hub.writes.map(call => call.split(' ')[2]);
+const requested = (login: string, at: number): Hub['events'][string][number] =>
+  ({ event: 'review_requested', created_at: new Date(at).toISOString().slice(0, 19) + 'Z', review_requester: { login }, requested_reviewer: { login: 'garden-bot' } });
 
 async function rehearse(t: TestContext, count = 1, draft = form('comment', text)) {
   const f = setup(t);
@@ -215,6 +218,27 @@ describe('a round in a real shell', { concurrency: 4 }, () => {
     assert.equal((await r.run(ci)).code, 1);
     assert.deepEqual([r.hub().runs, r.hub().writes.length], [['11', '12'], 1]);
     assert.equal(done.phase, 'done');
+  });
+
+  test('a lost answer to the bot request is no reason to ask again', async t => {
+    const r = await rehearse(t);
+    const [bot] = todo(await r.cli(choice(await r.question(), 'Ask the bot first')));
+    r.hub({ lose: 'POST repos/team/garden/pulls/1/requested_reviewers' });
+    assert.notEqual((await r.run(bot)).code, 0);
+    await r.cli(`${base} record 1 ${A} bot failed "connection lost"`);
+    assert.equal((await r.run(todo(await r.state(1))[0])).code, 0);
+    assert.deepEqual([methods(r.hub()), (await r.state(1)).parts], [['POST'], { bot: 'done' }]);
+  });
+
+  test('a bot request from before the answer, or by someone else, does not count as ours', async t => {
+    const r = await rehearse(t);
+    await r.cli(choice(await r.question(), 'Ask the bot first'));
+    r.hub({ requested: { 1: ['garden-bot'] }, events: { 1: [requested('robin', Date.now() - 3 * 3600_000), requested('sprout', Date.now() + 1000)] } });
+    // It was begun and cut off before anything was sent.
+    await r.cli(`${base} record 1 ${A} bot started`);
+    r.wait();
+    assert.equal((await r.run(todo(await r.state(1))[0])).code, 0);
+    assert.deepEqual([methods(r.hub()), (await r.state(1)).parts], [['DELETE', 'POST'], { bot: 'done' }]);
   });
 
   test('without the agreed text nothing is sent', async t => {

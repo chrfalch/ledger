@@ -265,7 +265,8 @@ commands to any agent, while the commit is the same.
 refuses while another agent began less than 5 minutes ago, or when it is done. For a post or a
 close it names the agreed text, so the command of a replaced answer is refused before it sends. Then
 it looks on GitHub for the same text by one of the operator's accounts, for a review also of
-the same kind on the same commit, and sends only when there is none. Last it
+the same kind on the same commit, and sends only when there is none. For the bot it looks for a
+request by one of those accounts since the answer. An older one is replaced. Last it
 records `done`. Any step that fails stops it. Started without a result means that
 it is not known if it happened, and the next agent checks first. A late failure
 never replaces `done`. A colleague's review never counts as ours.
