@@ -41,6 +41,8 @@ export class RoundLog {
  BEGIN SELECT ledger_review_writer(); END;
  CREATE TRIGGER IF NOT EXISTS guard_round_order BEFORE INSERT ON on_call_rounds
  BEGIN SELECT ledger_round_order(); END;
+ CREATE TRIGGER IF NOT EXISTS guard_round_order_3 BEFORE INSERT ON on_call_rounds
+ WHEN ledger_round_order() < 3 BEGIN SELECT RAISE(ABORT, 'A newer Ledger keeps these rounds'); END;
  CREATE TABLE IF NOT EXISTS round_sessions (
  seq INTEGER PRIMARY KEY, scope TEXT NOT NULL, roundId TEXT UNIQUE NOT NULL, repoId TEXT NOT NULL,
  since INTEGER NOT NULL, until INTEGER NOT NULL, startedAt INTEGER NOT NULL,

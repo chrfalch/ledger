@@ -15,11 +15,11 @@ has [the same order](../../llp/0021-on-call-rounds.plan.md#the-round).
 | Step | Command | What happens |
 |---|---|---|
 | What moved | no arguments | Ready for you, the author replied or pushed, went wrong, and one line for what ended. No GitHub requests. |
-| New work | `continue TOKEN` | Finds and tracks new pull requests and issues. Lists them and five older ones to read for close candidates. |
+| New work | `continue TOKEN` | Finds and tracks new pull requests and issues. Lists them and five older ones to read for close candidates. `close TOKEN NUMBER - < FILE` keeps the comment for one and returns the command for the yes to it. |
 | Drafts | `next TOKEN` | Hands out [at most five](../../llp/0021-on-call-rounds.plan.md#five-at-a-time) pull requests to [draft together](../../llp/0021-on-call-rounds.plan.md#draft-first), each with its commit, card and save command. Skipped when the drafts exist. |
 | Questions | `next TOKEN` | The next pull request, why it comes now, its facts, the exact draft and the choices. |
-| Answer | `post TOKEN`, `bot TOKEN`, `close TOKEN` or `later TOKEN` | Records the answer for this commit and returns the commands for it. `close` first asks for the closing comment. After the yes, send it with `close TOKEN - < FILE`. `later` returns the next question. |
-| Follow-up | `left NUMBER`, `record NUMBER HEAD PART RESULT` | What an answer still has to do, and what became of each part: `post`, `close`, `bot` or `ci`. No token needed. |
+| Answer | `post TOKEN`, `bot TOKEN`, `close TOKEN` or `later TOKEN` | Records the answer for this commit and returns the commands for it. `close TOKEN - < FILE` closes nothing. It returns the exact comment to show, and the command for the yes to it. `later` returns the next question. |
+| Follow-up | `left NUMBER`, `record NUMBER HEAD PART RESULT` | What an answer still has to do, and what became of each part: `post`, `close`, `bot` or `ci`. The returned commands record it themselves. No token needed. |
 | Summary | `finish TOKEN` | What was posted, asked or closed, who is waited for, how many more wait. Works at any time. |
 | More | `more TOKEN` | The next five in the same round, only when the operator asks. |
 
@@ -30,7 +30,8 @@ read completely, `continue` goes on where the scan stopped.
 An answer covers
 [exactly what it says, for one commit](../../llp/0021-on-call-rounds.plan.md#what-one-yes-allows).
 The response has the exact commands. The agent runs them, since Ledger never
-writes to GitHub, and records each result. The space must list the operator's
+writes to GitHub. Each command stops when another agent is at it, looks whether
+the text is already there, and records the result. The space must list the operator's
 GitHub accounts in `logins.own` and the review bot in `logins.reviewBots`:
 
 ```sh
@@ -39,10 +40,9 @@ ledger-v2 schema apply rename-space
 
 New tasks sit under one folded card for each month. Ledger makes their tracking
 links when the observer has read the subject, and finishes the tasks when the
-subject closes. An unfinished review tree of a merged or closed pull request
-ends with it. The space needs a
-[registered reviewer](../procedures/README.md) for a tree. Without one, the
-answer is recorded and the response says so.
+subject closes. A round makes no review tree. One that an older round made ends
+with the answer, and one that someone started by hand ends when its pull request
+closes.
 
 GitHub reports a colleague with a private membership as an outside contributor.
 List such logins on the space as `logins.internal`. Their pull requests, and
@@ -60,8 +60,8 @@ ledger-v2 --space garden schema apply rename-space
 ```
 
 A subject-filtered history page includes each round's latest recorded
-decision for that subject when available. `handoffs` counts reviews that were
-set up and are not finished.
+decision for that subject when available. `handoffs` counts unfinished reviews
+that older rounds set up.
 
 ## Round history
 

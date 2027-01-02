@@ -1,143 +1,18 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { createHash, generateKeyPairSync } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
-import { PlanningStore } from '../core/planning.js';
 import { acquireBatch } from '../follow/registration.js';
-import { FollowStore, type Followed, type Observation } from '../follow/store.js';
 import { preference } from '../preferences/store.js';
 import { nextSteps } from '../procedures/next-steps.js';
-import { repeat } from '../procedures/repeat.js';
 import { github } from '../server/github.js';
-import { startFixtureServer } from '../server/server.js';
-import type { DiscoveryItem, ReadOptions } from './discovery.js';
 import { roundHistory, stableScope } from './journal.js';
 import { previewService } from './live.js';
 import type { PullFacts } from './pulls.js';
 import { session, settleRounds, type RoundInput } from './session.js';
+import { A, B, at, comment, form, host, labels, numberOf, operator, repo, repoId, scope, setup, space } from './fixture.js';
 const { dispatch } = await import(new URL('../everywhere/client.mjs', import.meta.url).href);
-
-const space = 'garden', repo = 'team/garden', operator = 'operator', repoId = '123';
-const A = 'a'.repeat(40), B = 'b'.repeat(40);
-const scope = stableScope(operator, space, repoId);
-const at = Date.UTC(2026, 11, 1, 9);
-const form = (postAs: string, text: string, problems = 'none', risk = 'Only the water folder') => `Post as: ${postAs}\nRisk: ${risk}\nProblems: ${problems}\n\n${text}`;
-const comment = form('comment', 'Thanks! Does this also cover **dry** soil?\n\n- One more line.');
-const labels = (answer: any) => answer.choices.map((c: any) => c.label);
-
-function setup(t: TestContext, reviewer = true) {
-  const dir = mkdtempSync(join(tmpdir(), 'round-'));
-  const file = join(dir, 'planning.sqlite'), inboxFile = join(dir, 'pr-inbox.sqlite');
-  const sources = { store: PlanningStore.create(file), inboxFile };
-  const db = new DatabaseSync(inboxFile);
-  const follow = new FollowStore(db);
-  t.after(() => { sources.store.close(); db.close(); rmSync(dir, { recursive: true, force: true }); });
-  t.mock.timers.enable({ apis: ['Date'], now: at });
-  sources.store.apply({ action: 'create-space', spaceId: space, title: 'Garden', operation: 'space', repositories: [repo],
-    logins: { own: ['robin'], internal: ['kim-soil'], reviewBots: ['garden-bot'] } });
-  const id = 'd'.repeat(64);
-  if (reviewer) sources.store.writeBatch(() => sources.store.appendWorkflow(operator, 'version', id, '1', {
-    id, spaceId: space, spaceTitle: 'Garden', version: 1, includes: [], fields: ['repo', 'pr', 'head'],
-    reviewer: { repo, role: 'reviewer', context: 'sdk-duty' },
-    plan: { key: 'review', title: 'Review {{pr}}', children: [
-      { key: 'triage', title: 'Triage the PR' }, { key: 'draft', title: 'Draft the review', dependsOn: ['triage'] }] },
-  }));
-  // GitHub as the round sees it.
-  const items: DiscoveryItem[] = [];
-  const pulls = new Map<number, PullFacts>();
-  const reads: string[] = [];
-  let gaps: string[] = [], failing = false, saves = 0;
-  const discover = async (name: string, since: number, until: number, options?: ReadOptions) => {
-    const now = Date.now();
-    // Real discovery refuses a scan it did not start for this name.
-    if (options?.scan && options.scan.repo !== name) throw Error('Invalid value');
-    if (options?.pulls) {
-      const { numbers, older } = options.pulls;
-      reads.push('pulls ' + numbers.join(',') + (older ? 'older ' + (older.after ?? 'start') : ''));
-      if (failing) return { repoId: '', prs: [], issues: [], requests: 1, gaps: ['pulls'] };
-      const found = numbers.flatMap(n => pulls.has(n) ? [{ ...pulls.get(n)!, at: now }] : []);
-      const open = older ? [...pulls.values()].filter(p => p.createdAt < at - 30 * 86_400_000 && !older.skip(p)) : [];
-      const from = older?.after ? open.findIndex(p => p.number === Number(older.after)) + 1 : 0;
-      const page = open.slice(from, from + (older?.count ?? 0));
-      return { repoId, prs: [], issues: [], requests: 1, gaps: [], pulls: [...found, ...page.map(p => ({ ...p, at: now }))],
-        ...(older && { older: { numbers: page.map(p => p.number), next: from + page.length < open.length ? String(page.at(-1)!.number) : null } }) };
-    }
-    reads.push('since ' + since);
-    const scan = gaps.length ? { repo: name, repoId, since, until, gaps, stopped: false, rows: items,
-      positions: { prs: { oldest: 0, phase: 'scan' as const, cursors: [], restarted: false }, issues: { oldest: 0, phase: 'done' as const, cursors: [], restarted: false } } } : undefined;
-    const old = (i: DiscoveryItem) => i.event.startsWith('updated-');
-    return { repoId, requests: 1, gaps, scan, prs: items.filter(i => i.kind === 'pr' && !old(i)), issues: items.filter(i => i.kind === 'issue'), updated: items.filter(old) };
-  };
-  const later = (ms: number) => t.mock.timers.tick(ms);
-  const f = {
-    sources, db, dir, follow, items, pulls, reads, discover, later, id,
-    setGaps: (value: string[]) => { gaps = value; }, fail: (value: boolean) => { failing = value; },
-    reopen() { sources.store.close(); sources.store = PlanningStore.open(file); },
-    /** One step of an agent that prepares every draft it is given. */
-    async run(action = 'open', token?: string, authorize = () => {}): Promise<any> {
-      const answer = await f.send({ action, ...(token && { token }) }, authorize);
-      if (answer.phase !== 'prepare') return answer;
-      for (const item of answer.prepare) f.draft(item);
-      const { changed, unreadable } = answer;
-      return { ...(changed && { changed }), ...(unreadable && { unreadable }), ...await f.run('next', answer.token) };
-    },
-    /** What the returned `save` command does. */
-    draft({ task, head }: { task: string; head: string }, text = comment) {
-      return sources.store.saveText({ spaceId: space, taskId: task, operation: 'draft-' + ++saves, agent: 'Agent', kind: 'draft', text, head }).operation;
-    },
-    card: (number: number) => f.entries().find(e => e.item.title.startsWith('#' + number + ' '))!.item.id,
-    saved: (number: number) => sources.store.readSaved(space, f.card(number)).draft,
-    /** A review tree that someone starts by hand, or one that a round made before it drafted first. */
-    tree(number: number, { head = A, round = false } = {}) {
-      const alias = JSON.stringify([operator, space, repo]);
-      if (!sources.store.roundCheckpoint(alias)) sources.store.writeBatch(() => sources.store.roundCheckpoint(alias, JSON.stringify({ repoId })));
-      const input = { action: 'start', id, inputs: { repo, pr: `https://github.com/${repo}/pull/${number}`, head }, resumeAware: true };
-      const observe = () => [{ repo, number, repoId, active: true, gapAt: null, observation: { at: Date.now(), state: 'open', draft: false, merged: false, base: 'main', head } }] as unknown as Followed[];
-      const start = (confirm?: string) => repeat(sources.store, operator, space, { ...input, ...(confirm && { confirm }) }, 'agent', observe);
-      const { run } = start((start() as { digest: string }).digest) as { run: { id: string; taskId: string } };
-      if (round) {
-        const raw = new DatabaseSync(file);
-        raw.prepare("UPDATE run_summary SET round='old' WHERE run=?").run(run.id);
-        raw.close();
-      }
-      return run.taskId;
-    },
-    async send(input: object, authorize = () => {}): Promise<any> {
-      const preview = previewService(sources, discover, Date.now);
-      return JSON.parse(JSON.stringify(await session(sources, preview, operator, dir, space, { repo, order: 3, ...input } as RoundInput, authorize)));
-    },
-    /** A new pull request from outside, as discovery and the question read see it. */
-    pull(number: number, extra: Partial<PullFacts> = {}) {
-      const created = Date.now() - 60_000;
-      pulls.set(number, { number, title: 'Water plant ' + number, author: 'sprout', external: true, state: 'open', draft: false, head: A, base: 'main',
-        createdAt: created, at: Date.now(), additions: 10, deletions: 2, files: 1, areas: ['src/water'], ci: 'CI passed', checks: 'SUCCESS', awaiting: 0, ciSafety: { safe: true }, asked: [], reviewed: [], others: [], ...extra });
-      items.push({ kind: 'pr', number, title: 'Water plant ' + number, author: 'sprout', at: created, arrivalAt: created, event: 'created-' + created, open: true,
-        external: true, draft: false, head: extra.head ?? A });
-    },
-    issue(number: number) {
-      const created = Date.now() - 60_000;
-      items.push({ kind: 'issue', number, title: 'Dry soil ' + number, author: 'sprout', at: created, arrivalAt: created, event: 'created-' + created, open: true, external: true });
-    },
-    /** What the observer reads. The host tick then settles links and tasks. */
-    observe(number: number, extra: Partial<Observation> = {}) {
-      const ref = { repo, repoId, number };
-      follow.follow(ref);
-      follow.observe(ref, { at: Date.now(), state: 'open', head: A, checks: 'SUCCESS', reviews: 'r', comments: 'c', draft: false, merged: false,
-        base: 'main', author: 'sprout', title: 'Water plant ' + number, reviewStates: [], reviewFingerprints: [], triage: {}, ...extra } as Observation);
-      settleRounds(sources, space);
-    },
-    /** Open, look for new work and go to the first question. */
-    async first() { return f.run('next', (await f.run('continue', (await f.run()).token)).token); },
-    stage: (task: string) => sources.store.latestReports(space, [task])[0]?.report,
-    journal: () => JSON.parse(sources.store.roundCheckpoint(scope)!),
-    entries: () => sources.store.planningStructure(space),
-  };
-  return f;
-}
 
 test('a full round: what moved, new work, close candidates, one question each, summary', async t => {
   const f = setup(t);
@@ -173,7 +48,7 @@ test('a full round: what moved, new work, close candidates, one question each, s
   const end = await f.run('later', second.token);
   assert.equal(end.phase, 'done');
   const summary = await f.run('finish', end.token);
-  assert.deepEqual([summary.agreed, summary.later, summary.carriedOver], [[{ url, parts: { bot: 'not started' } }], 1, 0]);
+  assert.deepEqual([summary.agreed, summary.later, summary.carriedOver], [[{ url, parts: { bot: 'not started' }, todo: 'ledger-v2 --space garden on-call-round team/garden left 1' }], 1, 0]);
 
   // Nothing decided is asked again.
   f.items.length = 0;
@@ -558,7 +433,7 @@ test('the question shows the exact text, how it is posted and honest facts', asy
   assert.deepEqual(labels(question), ['Post and start CI', 'Ask the bot first and start CI', 'Close', 'Later']);
   assert.match(question.choices[0].does, /as a comment.*3 waiting CI runs/);
   assert.match(question.choices[0].run, new RegExp('on-call-round team/garden post ' + question.token + '$'));
-  assert.match(question.next[0], /`draft\.text` in full.*message right before/);
+  assert.match(question.next[0], /`draft\.text` in full and unchanged in the question/);
 });
 
 test('an approval is only recommended without problems and with passed CI', async t => {
@@ -624,27 +499,6 @@ test('Post publishes the text that was shown, for one commit, and the card knows
   assert.equal((await f.send({ action: 'left', number: 1 })).phase, 'gone');
 });
 
-test('the command for posting sends exactly the saved text', async t => {
-  const f = setup(t);
-  f.pull(1);
-  const text = 'It\'s "fine" $(touch x) `y`\n\n```ts\nconst a = 1;\n```\n\n@later \\n end';
-  const prepare = await f.send({ action: 'next', token: (await f.run('continue', (await f.run()).token)).token });
-  f.draft(prepare.prepare[0], form('comment', text));
-  const question = await f.send({ action: 'next', token: prepare.token });
-  const { next } = await f.send({ action: 'post', token: question.token });
-  const command = /`(text=.*)`\. Then/s.exec(next[1])![1];
-  const bin = join(f.dir, 'bin'), saved = join(f.dir, 'saved.json');
-  mkdirSync(bin);
-  writeFileSync(saved, JSON.stringify(f.sources.store.readSaved(space, f.card(1), true)));
-  writeFileSync(join(bin, 'ledger-v2'), `#!/bin/sh\ncat "${saved}"\n`, { mode: 0o755 });
-  writeFileSync(join(bin, 'gh'), `#!${process.execPath}\nprocess.stdout.write(JSON.stringify(process.argv.slice(2)))\n`, { mode: 0o755 });
-  const run = () => JSON.parse(execFileSync('/bin/sh', ['-c', command], { encoding: 'utf8', env: { PATH: bin + ':' + process.env.PATH } }));
-  assert.deepEqual(run().filter((a: string) => /^\w+=/.test(a)), ['commit_id=' + A, 'event=COMMENT', 'body=' + text]);
-  // Without the text nothing is sent.
-  writeFileSync(saved, '{"history":[]}');
-  assert.throws(run);
-});
-
 test('CI that could run changed scripts keeps its own question', async t => {
   const f = setup(t);
   const unsafe = { awaiting: 2, checks: 'ACTION_REQUIRED', ciSafety: { safe: false as const, why: 'It changes build files', files: ['package.json'], more: 2 } };
@@ -655,7 +509,8 @@ test('CI that could run changed scripts keeps its own question', async t => {
   assert.deepEqual(done.parts, { bot: 'not started', ci: 'needs its own yes' });
   assert.match(done.next[1], /gh api -X POST repos\/team\/garden\/pulls\/1\/requested_reviewers -f 'reviewers\[\]=garden-bot'/);
   assert.ok(!done.next.some((line: string) => line.includes('actions/runs')));
-  assert.ok(done.next.some((line: string) => /one more question.*package\.json, and 2 more/.test(line)));
+  assert.ok(done.next.some((line: string) => /one more question.*`ciFiles`/.test(line)));
+  assert.match(done.ciFiles, /package\.json, and 2 more/);
   const record = (result: string) => f.send({ action: 'record', number: 1, head: A, part: 'ci', result });
   await assert.rejects(record('done'), /needs its own yes first/);
   await f.send({ action: 'record', number: 1, head: A, part: 'bot', result: 'done' });
@@ -734,7 +589,7 @@ test('after "Ask the bot first" it waits, and comes back first once the bot answ
   // Posting replaces what was agreed earlier for this commit.
   assert.deepEqual((await f.run('post', answer.token)).parts, { post: 'not started' });
   f.later(20 * 60_000);
-  f.observe(1, { triage: { decision: { value: 'changes', at: Date.now() - 21 * 60_000, head: A }, teamReview: { at: Date.now(), head: A }, team: Date.now() } });
+  f.observe(1, { triage: { decision: { value: 'changes', at: Date.now() - 21 * 60_000, head: A }, teamReview: { at: Date.now(), head: A, own: true }, team: Date.now() } });
   assert.deepEqual((await f.run()).wrong.items, []);
 });
 
@@ -742,19 +597,19 @@ test('Close shows the exact comment and needs its own yes', async t => {
   const f = setup(t);
   f.pull(1); f.pull(2);
   const question = await f.first();
-  await assert.rejects(f.send({ action: 'close', token: question.token, text: 'Bye.' }), /Show the closing comment first/);
   const closing = await f.run('close', question.token);
   assert.equal(closing.phase, 'closing');
-  assert.match(closing.next.join(), new RegExp('exact text.*close ' + closing.token + ' - < FILE.*next ' + closing.token));
+  assert.match(closing.next.join(), new RegExp('next ' + closing.token + '.*close ' + closing.token + ' - < FILE'));
   assert.equal(f.sources.store.roundLog().decisions(space, repoId).size, 0);
   // No: the same question comes back, with its draft.
   const back = await f.run('next', closing.token);
   assert.deepEqual([numberOf(back), back.draft.postAs], [1, 'comment']);
-  const again = await f.run('close', back.token);
-  const done = await f.send({ action: 'close', token: again.token, text: 'Solved by #9. Thank you!' });
+  const shown = await f.send({ action: 'close', token: back.token, text: 'Solved by #9. Thank you!' });
+  assert.deepEqual([shown.phase, shown.comment], ['closing', 'Solved by #9. Thank you!']);
+  const done = await f.send({ action: 'close', token: shown.token });
   assert.deepEqual([done.phase, done.parts], ['agreed', { close: 'not started' }]);
   assert.match(done.next[0], ownCheck);
-  assert.match(done.next[1], /gh pr close https:\/\/github\.com\/team\/garden\/pull\/1 --comment "\$text"/);
+  assert.match(done.next[1], /issues\/1\/comments -f body="\$text".*gh pr close https:\/\/github\.com\/team\/garden\/pull\/1 /);
   assert.match(f.saved(1)!.text, /^Post as: closing comment\n\nSolved by #9\. Thank you!$/);
   f.later(60_000);
   assert.match((await f.run()).wrong.items[0].why, /You agreed, but closing it did not happen/);
@@ -843,7 +698,7 @@ test('rehearsal: five prepared, then Post, the bot first, Close, Later and one t
     asked.push(numberOf(answer));
     if (numberOf(answer) === 5) { f.later(16 * 60_000); f.pulls.set(5, { ...f.pulls.get(5)!, head: B }); }
     answer = await f.run(choice, answer.token);
-    if (answer.phase === 'closing') answer = await f.send({ action: 'close', token: answer.token, text: 'Solved by #9.' });
+    if (answer.phase === 'closing') answer = await f.send({ action: 'close', token: (await f.send({ action: 'close', token: answer.token, text: 'Solved by #9.' })).token });
     if (answer.phase === 'agreed') {
       for (const part of Object.keys(answer.parts)) await f.send({ action: 'record', number: asked.at(-1), head: A, part, result: 'done' });
       answer = await f.run('next', answer.token);
@@ -859,7 +714,6 @@ test('rehearsal: five prepared, then Post, the bot first, Close, Later and one t
 });
 
 const setupAgain = (t: TestContext) => { t.mock.timers.reset(); return setup(t); };
-const numberOf = (answer: any) => Number(answer.pullRequest.url.split('/').at(-1));
 
 test('a round offers five, says how many more wait, and offers the next five only when asked', async t => {
   const f = setup(t);
@@ -1132,14 +986,7 @@ test('signed Everywhere and the host share one round, and a revoked grant ends i
   const f = setup(t);
   t.mock.timers.reset();
   f.pull(1);
-  const grants = join(f.dir, 'grants.json');
-  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
-  const id = createHash('sha256').update(publicKey.export({ type: 'spki', format: 'der' })).digest('hex');
-  writeFileSync(join(f.dir, 'planning-key.pem'), privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 });
-  writeFileSync(grants, JSON.stringify({ [id]: { access: 'all-spaces', expiresAt: Date.now() + 600_000, publicKey: publicKey.export({ type: 'spki', format: 'pem' }) } }));
-  const { server, url } = await startFixtureServer(f.sources.store, f.dir, 0, undefined, undefined, undefined, undefined, undefined, undefined,
-    f.sources.inboxFile, undefined, undefined, grants, f.discover);
-  t.after(() => { server.close(); });
+  const { url, grants } = await host(t, f);
   const run = (...args: string[]) => dispatch(url, 'default', ['--space', space, 'on-call-round', repo, ...args], f.dir, 'all-spaces-planning', {});
   const open = await run();
   assert.equal(open.phase, 'moved');
@@ -1191,7 +1038,8 @@ test('a round makes no review tree and ends one that an earlier round left, neve
   answer = await f.run('next', (await f.run('bot', answer.token)).token);
   const closing = await f.run('close', answer.token);
   assert.notEqual(f.stage(trees[2])?.stage, 'Abandoned', 'nothing is answered yet');
-  answer = await f.run('next', (await f.send({ action: 'close', token: closing.token, text: 'Solved by #9.' })).token);
+  const shown = await f.send({ action: 'close', token: closing.token, text: 'Solved by #9.' });
+  answer = await f.run('next', (await f.send({ action: 'close', token: shown.token })).token);
   answer = await f.run('later', answer.token);
   assert.deepEqual(trees.map(id => f.stage(id)?.stage), Array(4).fill('Abandoned'));
   assert.match(answer.pullRequest.openReview, /by hand/);

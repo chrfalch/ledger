@@ -128,7 +128,8 @@ next, with the exact command, so an agent needs no other instructions.
    used as it is. A card that the operator removed does not come back.
 3. **Close candidates.** The new arrivals and five older open pull requests from
    outside, oldest first and going on where the last round stopped. The agent
-   reads the whole discussion before it proposes one. Closing needs a yes.
+   reads the whole discussion before it proposes one. Closing needs a yes to
+   [the exact comment](#what-one-yes-allows), here too.
    The questions start when the operator has answered this message.
 4. **Drafts, then one question for each of [at most five](#five-at-a-time) pull requests.**
    The agent [prepares all five together](#draft-first). Then it asks `Post`, `Ask the bot first`,
@@ -144,6 +145,9 @@ last complete window and keeps the unanswered ones. The window moves once
 discovery is complete, since everything found is then on the board. A lost
 chat, a second machine or a stale token starts again without a token. The
 answers so far stay. An interrupted scan goes on where it stopped.
+
+**A token allows only what its own response offered.** It names one pull request, one
+draft or comment and the choices that were shown. Any other step is refused.
 
 **An answer covers one commit.** Facts older than 15 minutes are read again
 before a yes counts. If the head moved, nothing is posted and the question comes
@@ -198,10 +202,15 @@ those lines for the question, so they need no second store.
 
 - **Reused, not repeated.** A draft for the current commit is used again after a
   lost chat or in a later round. Each commit is handed out once in a round.
+- **Never older than the last word.** When the bot, the author or the team wrote after the
+  draft, it is handed out once more to be brought up to date. If that fails, the
+  question says that the draft is older, and Post is not recommended. If someone writes
+  between the question and the yes, nothing is posted or closed and the question comes back.
 - **No draft, still a question.** When none could be prepared the question says
   so and has no `Post`.
 - **The whole text first.** A yes to `Post` counts only after the operator saw the
-  full text. A long one goes in the message right before the question.
+  full text. Above 1000 characters the response tells the agent to end its turn with
+  the text and to ask in the next one, because text between commands can get lost.
 - **One version.** The round keeps the ID of the draft that was shown. If another
   one replaced it, nothing is posted and the question comes back.
 
@@ -213,14 +222,20 @@ Each answer is permission for exactly this, for this pull request and this commi
 
 - **Post** publishes the shown text, as that kind of review. The command reads it
   from the card by its ID, so no agent copies it by hand, and it names the commit.
-- **Close** first shows the exact closing comment and asks for its own yes. The
-  comment is then kept on the card, so that another chat can still finish it.
+- **Close** first shows the exact closing comment and asks for its own yes. Ledger gets
+  the comment before the operator sees it, and the returned command stands for that text only.
+  Another text, a push or a new comment in between asks again. A close candidate in the
+  first message works the same way. After the yes the comment is kept on the card,
+  so that another chat can still finish it. Issues have no commit or card text, so there
+  the agent posts the shown comment itself.
 - **Later** allows nothing.
 - **Ask the bot first** asks the first of the space's `reviewBots`. It is left out when the bot
   already reviewed this commit, or when a request by one of the
   space's own or internal accounts is open and younger than 2 hours. A request from anyone
   else can be ignored by a repository's automation, so it is replaced. The pull
   request then waits. Once the bot has answered, it comes back first, with the draft brought up to date.
+  A decision that names another commit is no answer. When the request is gone and no
+  decision can be read, the pull request comes back too and says so.
 - **And start CI** is part of the Post and bot answers when runs of this commit wait, only when no changed file can alter CI,
   a build or dependencies. Ledger decides this from the complete list of
   changed files. It allows known source, test and documentation files and
@@ -238,12 +253,21 @@ the permission is gone and the question comes back.
 
 **What happened is kept as facts.** For each part `round_setups` holds the repository, pull
 request, commit, card, whether it was allowed, its state (not started,
-done, failed, not needed) and when. The agent records each result. A later answer
+started, done, failed, not needed) and when. A post or a close also holds the ID of the
+agreed text and how it is published. Recovery reads only that and never works it out from
+times, so a newer draft is never sent in its place. A later answer
 for the same commit replaces them. Recording a posted text also marks it as posted on the card. A
 part that failed, or did not happen, is listed under what
-moved, also when the agent stopped halfway. GitHub evidence that it happened
-clears it. `left NUMBER` gives the remaining commands to any agent, while the
-commit is the same.
+moved, also when the agent stopped halfway. `left NUMBER` gives the remaining
+commands to any agent, while the commit is the same.
+
+**Nothing is sent twice.** Each part is one command. It first records `started`, which Ledger
+refuses while another agent began less than 5 minutes ago, or when it is done. Then
+it looks on GitHub for the same text by one of the operator's accounts, for a review also of
+the same kind on the same commit, and sends only when there is none. Last it
+records `done`. Any step that fails stops it. Started without a result means that
+it is not known if it happened, and the next agent checks first. A late failure
+never replaces `done`. A colleague's review never counts as ours.
 
 ### Merged and closed
 
@@ -268,7 +292,8 @@ tokens or guidance. Reads are limited to the owning scope.
 
 A checkpoint from before this order is converted on first use. Its answers,
 unanswered pull requests and window are kept. A client from before this order
-gets a refusal that names the update, and a database trigger stops an older
+gets a refusal that names the update, and a new client tells the operator when the host is
+the old one. A database trigger compares the number of the order and stops an older
 program from writing.
 
 ### B2 · Bounded discovery across requests

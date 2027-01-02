@@ -412,7 +412,7 @@ grants merge authority.
 ### Save drafts and decisions
 
 Save a draft on the task as soon as it is written, without being asked. That
-covers a review comment, a reply or any longer text the operator must read.
+covers a review, a reply or any longer text the operator must read.
 
 \`\`\`sh
 ledger-v2 --space SPACE save-draft TASK --head FULL_COMMIT_SHA --agent Claude - < draft.md
@@ -427,17 +427,17 @@ replaces it. \`read-saved TASK --history\` shows the newest 10 saves, and
 Each draft has an ID: \`operation\` in the answer to the save, \`draft.id\` in
 \`read-saved\`. Keep the ID of the text you show the operator. After that text
 was posted run \`save-draft TASK --posted ID\`. When it will not be used run
-\`save-draft TASK --dropped ID\`. If this is refused, another draft is current:
+\`save-draft TASK --dropped ID\`. If refused, another draft is current:
 run \`read-saved TASK\`, and never mark a draft whose own text was not posted
-or dropped.
+or dropped. An on-call round marks its own drafts.
 
 Save what the operator decided in the same turn, without being asked. Write it
-so that it makes sense without the chat, in up to 1000 characters. To change a
+to make sense without the chat, in up to 1000 characters. To change a
 decision, save a new one that says so. Save only what the operator said,
 never your own conclusion.
 
 Saving is never permission to post. Posting needs its own yes to the exact
-text. \`show\` and \`recap\` say only that a draft or decisions exist, with
+text. \`show\` and \`recap\` say only that they exist, with
 the date. Read them with \`read-saved\` before you continue someone's work.
 
 ### Waiting and corrections

@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { events, type PostAs } from './draft.js';
+import { events, type Agreed } from './draft.js';
 import type { PullFacts } from './pulls.js';
 import type { Observation } from '../follow/store.js';
 import { coverage, reviewPatience } from '../follow/triage.js';
@@ -12,8 +12,8 @@ import type { SpaceLogins } from '../core/planning.js';
 export const partNames = ['post', 'close', 'bot', 'ci', 'draft'] as const;
 export type PartName = typeof partNames[number];
 export type PartState = 'not started' | 'started' | 'done' | 'failed' | 'not needed';
-/** `allowed` is false for a part that still needs its own yes. */
-export type Part = { part: PartName; allowed: boolean; state: PartState; at: number; note?: string };
+/** `allowed` is false for a part that still needs its own yes. `started` means that an agent began it, so it may have happened. `text` is what a post or a close publishes. */
+export type Part = { part: PartName; allowed: boolean; state: PartState; at: number; note?: string; text?: Agreed };
 export type SetUp = { space: string; repoId: string; repo: string; number: number; head: string; agreedAt: number; roundId: string; taskId?: string; parts: Part[] };
 
 export class SetUps {
@@ -24,23 +24,25 @@ export class SetUps {
  repo TEXT NOT NULL, roundId TEXT NOT NULL, taskId TEXT, agreedAt INTEGER NOT NULL,
  allowed INTEGER NOT NULL, state TEXT NOT NULL, at INTEGER NOT NULL, note TEXT,
  PRIMARY KEY (space, repoId, number, head, part)) STRICT`);
+    const columns = this.db.prepare("SELECT name FROM pragma_table_info('round_setups')").all().map(c => c.name);
+    for (const name of ['textId', 'textAs']) if (!columns.includes(name)) this.db.exec(`ALTER TABLE round_setups ADD COLUMN ${name} TEXT`);
   }
   /** Replaces what was agreed before for this commit. */
   save({ space, repoId, repo, number, head, agreedAt, roundId, taskId, parts }: SetUp) {
+    this.provision();
     this.db.prepare('DELETE FROM round_setups WHERE space=? AND repoId=? AND number=? AND head=?').run(space, repoId, number, head);
-    const insert = this.db.prepare('INSERT INTO round_setups VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)');
-    for (const p of parts) insert.run(space, repoId, number, head, p.part, repo, roundId, taskId ?? null, agreedAt, Number(p.allowed), p.state, p.at, p.note ?? null);
+    const insert = this.db.prepare('INSERT INTO round_setups VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
+    for (const p of parts) insert.run(space, repoId, number, head, p.part, repo, roundId, taskId ?? null, agreedAt, Number(p.allowed), p.state, p.at, p.note ?? null, p.text?.id ?? null, p.text?.as ?? null);
   }
   /** What was agreed last for each pull request, or for one. */
   latest(space: string, repoId: string, number?: number): Map<number, SetUp> {
     const found = new Map<number, SetUp>();
     if (!this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='round_setups'").get()) return found;
-    const rows = this.db.prepare(`SELECT * FROM round_setups WHERE space=? AND repoId=? ${number === undefined ? '' : 'AND number=?'}`).all(...[space, repoId, ...(number === undefined ? [] : [number])]) as any[];
-    rows.sort((a, b) => a.agreedAt - b.agreedAt || partNames.indexOf(a.part) - partNames.indexOf(b.part));
-    for (const { part, allowed, state, at, note, taskId, ...row } of rows) {
+    const rows = this.db.prepare(`SELECT * FROM round_setups WHERE space=? AND repoId=? ${number === undefined ? '' : 'AND number=?'} ORDER BY rowid`).all(...[space, repoId, ...(number === undefined ? [] : [number])]) as any[];
+    for (const { part, allowed, state, at, note, taskId, textId, textAs, ...row } of rows) {
       let setUp = found.get(row.number);
       if (!setUp || setUp.head !== row.head) found.set(row.number, setUp = { ...row, ...(taskId && { taskId }), parts: [] } as SetUp);
-      setUp.parts.push({ part, allowed: !!allowed, state, at, ...(note && { note }) });
+      setUp.parts.push({ part, allowed: !!allowed, state, at, ...(note && { note }), ...(textId && { text: { id: textId, as: textAs } }) });
     }
     return found;
   }
@@ -50,6 +52,10 @@ type Logins = SpaceLogins | undefined;
 export const botOf = (logins: Logins) => logins?.reviewBots?.[0];
 const colleague = (logins: Logins, login: string) => [...logins?.own ?? [], ...logins?.internal ?? []].includes(login.toLowerCase());
 const plural = (n: number, one: string, many: string) => n + ' ' + (n === 1 ? one : many);
+
+// How long a part that an agent began counts as running. Sending takes seconds.
+export const runsFor = 5 * 60_000;
+export const running = (p: Part, now: number) => p.state === 'started' && now - p.at < runsFor;
 
 /** What can be agreed to now: whether the bot can still be asked, what it said, and how CI can start. */
 export function offers(facts: PullFacts, o: Observation | undefined, logins: Logins, now: number): { bot: boolean; botSaid?: string; ci: Part; runs: string } {
@@ -75,11 +81,12 @@ export function unfinished(setUp: SetUp, o: Observation | undefined): Part[] {
   return setUp.parts.filter(p => {
     if (p.state === 'done' || p.state === 'not needed' || p.part === 'draft') return false;
     if (!p.allowed) return !!o?.awaiting;
-    // GitHub shows that it happened, whoever did it.
-    const t = o?.triage;
-    if (p.part === 'bot' && o && (coverage(o) === 'current' || (t?.pending && (t.asked?.[0]?.at ?? 0) >= setUp.agreedAt - reviewPatience))) return false;
+    // GitHub shows that it happened. The bot can be asked by anyone, but a review
+    // counts only when it is ours. A colleague's says nothing about our text.
+    const t = o?.triage, asked = t?.asked?.[0]?.at ?? 0;
+    if (p.part === 'bot' && o && (coverage(o) === 'current' || asked >= setUp.agreedAt || (t?.pending && asked >= setUp.agreedAt - reviewPatience))) return false;
     if (p.part === 'ci' && o && o.at > setUp.agreedAt && o.awaiting === 0 && !['unknown', 'EXPECTED', 'ACTION_REQUIRED'].includes(o.checks)) return false;
-    return p.part !== 'post' || t?.teamReview?.head !== setUp.head;
+    return !(p.part === 'post' && t?.teamReview?.own && t.teamReview.head === setUp.head && t.teamReview.at > setUp.agreedAt);
   });
 }
 
@@ -87,44 +94,64 @@ const said: Record<PartName, string> = { post: 'posting our review', close: 'clo
 export function describeUnfinished(parts: Part[]) {
   const agreed = parts.filter(p => p.allowed);
   if (!agreed.length) return 'CI has not run. Starting it needs your own yes, because of the files it changes';
-  const failed = agreed.filter(p => p.state === 'failed'), rest = agreed.filter(p => p.state !== 'failed');
+  const by = (...states: PartState[]) => agreed.filter(p => states.includes(p.state));
+  const failed = by('failed'), rest = by('not started'), unknown = by('started');
   const names = (list: Part[]) => list.map(p => said[p.part]).join(' and ');
   return 'You agreed, but ' + [
     failed.length && names(failed) + ' failed' + (failed[0].note ? ` (${failed[0].note})` : ''),
     rest.length && names(rest) + ' did not happen',
+    unknown.length && `it is not known if ${names(unknown)} happened`,
   ].filter(Boolean).join(', and ');
 }
 
 // The exact commands for the parts that are left. Ledger never writes to GitHub.
 // The agent does, as an account that the space lists, for this commit only.
-// `agreed` is the saved text that the operator said yes to.
-export function steps(setUp: SetUp, logins: Logins, agreed: { id: string; postAs?: PostAs } | undefined, record: (part: PartName, result: string) => string, only?: PartName[]) {
+// Each part is one chain. It claims the part, so that of two agents one goes on,
+// and looks for the text on GitHub, because a lost reply looks like a failure. Any
+// failing link stops it, so nothing is recorded as done that was not.
+export function steps(setUp: SetUp, logins: Logins, ledger: { record: (part: string, result: string) => string; left: string }, now: number, only?: PartName[]) {
   const { repo, number, head, taskId, space } = setUp;
-  const url = `https://github.com/${repo}/pull/${number}`, bot = botOf(logins), own = logins?.own ?? [];
-  const open = setUp.parts.filter(p => (!only || only.includes(p.part)) && p.state !== 'done' && p.state !== 'not needed');
-  const has = (part: PartName) => open.some(p => p.part === part && p.allowed);
-  const github = open.some(p => p.allowed && p.part !== 'draft');
+  const url = `https://github.com/${repo}/pull/${number}`, pull = `repos/${repo}/pulls/${number}`, bot = botOf(logins), own = logins?.own ?? [];
+  const open = setUp.parts.filter(p => (!only || only.includes(p.part)) && p.state !== 'done' && p.state !== 'not needed' && p.part !== 'draft');
+  const allowed = open.filter(p => p.allowed), ready = allowed.filter(p => !running(p, now));
   const out: string[] = [];
-  if (github && !own.length) {
+  const begin = (part: PartName) => ledger.record(part, 'started') + ' && ';
+  const done = (part: PartName) => ' && ' + ledger.record(part, 'done');
+  const same = (value: string) => `(${value} | gsub("[[:space:]]+"; " "))`;
+  // Publishes the agreed text once. It comes from the card by its ID and is never copied by hand.
+  const publish = ({ id }: Agreed, part: PartName, list: string, matches: string, send: string) =>
+    `text=$(ledger-v2 --space ${space} read-saved ${taskId} --history 100 | jq -j '.history[] | select(.operation=="${id}").text | split("\\n\\n")[1:] | join("\\n\\n")') && [ -n "$text" ] && export text && ${begin(part)}` +
+    `found=$(gh api --paginate "${list}" --jq '.[] | select(${matches}(.user.login // "" | ascii_downcase | IN(${own.map(login => `"${login}"`).join(',')})) and ${same('.body // ""')} == ${same('env.text')}) | .html_url') && ` +
+    `{ [ -n "$found" ] || ${send}; }`;
+  if (ready.length && !own.length) {
     out.push('Do not write to GitHub. This space lists no account of the operator (`logins.own`), so nothing says which account may act. Tell the operator.');
-  } else if (github) {
+  } else if (ready.length) {
     out.push(`Before each GitHub command: \`gh api user --jq .login\` must print ${own.join(' or ')}, and \`gh pr view ${url} --json headRefOid,state --jq '.state+" "+.headRefOid'\` must print OPEN ${head}. ` +
-      'If the account is wrong, stop, record the part as failed and tell the operator. If the commit is another one, the yes is gone: do nothing, the pull request is asked about again.');
-    // The text comes from the card and is never copied by hand. The ID names the exact version.
-    const send = (command: string) => agreed && `\`text=$(ledger-v2 --space ${space} read-saved ${taskId} --history 100 | ` +
-      `jq -j '.history[] | select(.operation=="${agreed.id}").text | split("\\n\\n")[1:] | join("\\n\\n")') && [ -n "$text" ] && ${command}\``;
-    const gone = 'The text that was agreed is no longer on the card. Do not write another one. Record the part as failed.';
-    if (has('post')) out.push(!agreed?.postAs ? gone :
-      `Post the review: ${send(`gh api -X POST repos/${repo}/pulls/${number}/reviews -f commit_id=${head} -f event=${events[agreed.postAs]} -f body="$text" --jq .html_url`)}. Then: ${record('post', 'done')}`);
-    if (has('close')) out.push(!agreed ? gone : `Close it with the comment: ${send(`gh pr close ${url} --comment "$text"`)}. Then: ${record('close', 'done')}`);
-    if (has('bot')) {
-      const path = `repos/${repo}/pulls/${number}/requested_reviewers -f 'reviewers[]=${bot}'`;
-      out.push(`Ask the review bot. If \`gh pr view ${url} --json reviewRequests\` already lists it, first remove the old request: \`gh api -X DELETE ${path}\`. Then: \`gh api -X POST ${path}\`. Then: ${record('bot', 'done')}`);
+      'If the account is wrong, record the part as failed and tell the operator. If the rest differs, the yes is gone: do nothing.');
+    for (const { part, state, text } of ready) {
+      if (part === 'post' || part === 'close') {
+        const event = part === 'post' && text && text.as !== 'closing comment' ? events[text.as] : undefined;
+        if (!text || (part === 'post' && !event)) out.push('The text that was agreed is not known. Do not write another one. Record the part as failed.');
+        else if (event) out.push('Post the review. It first looks whether it is already there: `' +
+          publish(text, part, pull + '/reviews', `.commit_id=="${head}" and .state=="${reviewed[event]}" and `, `gh api -X POST ${pull}/reviews -f commit_id=${head} -f event=${event} -f body="$text" --jq .html_url`) + done(part) + '`');
+        else out.push('Close it with the comment. It first looks whether that is already there: `' +
+          publish(text, part, `repos/${repo}/issues/${number}/comments`, '', `gh api -X POST repos/${repo}/issues/${number}/comments -f body="$text" --jq .html_url`) + ` && gh pr close ${url}` + done(part) + '`');
+      }
+      if (part === 'bot') {
+        const path = pull + '/requested_reviewers', ask = `-f 'reviewers[]=${bot}'`;
+        // An old request can be ignored, so it is replaced, unless this yes may already have made it.
+        out.push(`Ask the review bot: \`${begin(part)}asked=$(gh api ${path} --jq '.users[].login | select(ascii_downcase=="${bot}")') && ` +
+          (state === 'started' ? `{ [ -n "$asked" ] || gh api -X POST ${path} ${ask}; }` : `{ [ -z "$asked" ] || gh api -X DELETE ${path} ${ask}; } && gh api -X POST ${path} ${ask}`) + done(part) + '`');
+      }
+      if (part === 'ci') out.push(`Approve the waiting CI runs of this commit: \`${begin(part)}ids=$(gh api --paginate "repos/${repo}/actions/runs?head_sha=${head}&status=action_required&per_page=100" --jq '.workflow_runs[].id') && ` +
+        `(for id in $(printf '%s' "$ids"); do gh api -X POST "repos/${repo}/actions/runs/$id/approve" || exit 1; done)${done(part)}\``);
     }
-    if (has('ci')) out.push(`Approve the waiting CI runs of this commit: \`for id in $(gh api --paginate "repos/${repo}/actions/runs?head_sha=${head}&status=action_required&per_page=100" --jq '.workflow_runs[].id'); do gh api -X POST "repos/${repo}/actions/runs/$id/approve" || { echo "failed $id"; break; }; done\`. No output means that none wait. When all worked: ${record('ci', 'done')}`);
   }
-  const ci = open.find(p => p.part === 'ci' && !p.allowed);
-  if (ci) out.push(`Ask one more question: may the waiting CI runs of this commit start? Give this reason and name the files: ${ci.note}. Yes: ${record('ci', 'yes')}. No: ${record('ci', 'no')}`);
-  if (github) out.push(`If a part fails: ${record('PART' as PartName, 'failed "REASON"')}. Do not work around it. It comes back in Needs you.`);
+  const busy = allowed.filter(p => running(p, now));
+  if (busy.length) out.push(`Another agent began ${busy.map(p => said[p.part]).join(' and ')} less than 5 minutes ago. Do not repeat it. See later what became of it: \`${ledger.left}\``);
+  if (open.some(p => p.part === 'ci' && !p.allowed))
+    out.push(`Ask one more question: may the waiting CI runs of this commit start? Give the reason and the file names from \`ciFiles\`. Yes: \`${ledger.record('ci', 'yes')}\`. No: \`${ledger.record('ci', 'no')}\``);
+  if (ready.length) out.push(`If one fails: \`${ledger.record('PART', 'failed "REASON"')}\`. If one was cut off, it may have happened: run \`${ledger.left}\`, which checks first.`);
   return out;
 }
+const reviewed = { COMMENT: 'COMMENTED', REQUEST_CHANGES: 'CHANGES_REQUESTED', APPROVE: 'APPROVED' } as const;

@@ -19,9 +19,12 @@ export type Triage = {
   // colleague listed on a space asked. `pending` while GitHub still lists one.
   asked?: { at: number; trusted: boolean }[];
   pending?: true;
+  // When each of them last wrote, whether or not Ledger could read a decision.
   author?: number;
   team?: number;
-  teamReview?: { at: number; head: string };
+  bot?: number;
+  // `own` when an account that a space lists as the operator's own wrote it.
+  teamReview?: { at: number; head: string; own?: true };
   committed?: number;
 };
 type Item = { id: string; at: number; bot?: string; state?: string; head?: string };
@@ -85,7 +88,8 @@ export function readTriage(pr: any, reviews: any, { own, internal, bots }: Login
       ...(requests.length && { asked: requests }),
       ...(pending.some(node => isBot(node.requestedReviewer)) && { pending: true as const }),
       ...(lastAuthor !== undefined && { author: lastAuthor }), ...(lastTeam !== undefined && { team: lastTeam }),
-      ...(review?.at !== undefined && { teamReview: { at: review.at, head: review.node.commit.oid } }),
+      ...(review?.at !== undefined && { teamReview: { at: review.at, head: review.node.commit.oid, ...(own.has(name(review.node.author) ?? '') && { own: true as const }) } }),
+      ...(bot.length && { bot: bot[0].at }),
       ...(committed !== undefined && { committed }),
     },
     ...(bot.length && { unread: { source, items: bot } }),
@@ -178,8 +182,8 @@ export function coverage({ head, headSeen, triage }: Observation): 'current' | '
 const natural = (value: unknown) => value === undefined || (Number.isSafeInteger(value) && (value as number) >= 0);
 export function validTriage(value: unknown): value is Triage {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const { decision, unread, source, asked, pending, author, team, teamReview, committed, ...rest } = value as Triage;
-  return !Object.keys(rest).length && [author, team, committed].every(natural) &&
+  const { decision, unread, source, asked, pending, author, team, bot, teamReview, committed, ...rest } = value as Triage;
+  return !Object.keys(rest).length && [author, team, bot, committed].every(natural) &&
     [unread, pending].every(flag => flag === undefined || flag === true) &&
     (source === undefined || /^[a-f0-9]{32}$/.test(source)) &&
     (decision === undefined || (decisions.includes(decision?.value) && Number.isSafeInteger(decision.at) &&

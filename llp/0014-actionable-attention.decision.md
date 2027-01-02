@@ -119,7 +119,8 @@ Other tracked PRs only report changes. A PR shows its first reason in this order
 | The author replied | the author's latest comment | a colleague or the bot writes |
 | New commits after a review | Ledger first sees the commit | a review of this commit, a new request to the bot, a new decision in a round |
 | No result from the bot | 2 hours after the request | the bot decides, the request is gone |
-| Agreed, but a part failed or did not happen | its failure, or the decision, shown after 15 minutes | it is recorded as done, GitHub shows it, a new commit |
+| The bot is done, its answer could not be read | the bot's last text after the operator asked it in a round | a decision on this commit, a colleague's review, a new commit |
+| Agreed, but a part failed or did not happen | its failure, or the decision, shown after 15 minutes | it is recorded as done, GitHub shows it, a new commit. A review shows it only when the operator's own account wrote it after the answer |
 | Agreed to ask the bot, never asked | the decision in the round, shown after 15 minutes | a request, a review of this commit |
 
 Every one also ends when the PR closes and with Done. Failed checks count here

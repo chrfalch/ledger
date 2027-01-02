@@ -109,7 +109,10 @@ test('a set-up part that did not happen shows until it is done, GitHub shows it 
   assert.deepEqual(shown(open({}), setUp('bot', 'done', before(20))), []);
   assert.deepEqual(shown(open({ pending: true, asked: [{ at: before(10), trusted: true }] }), setUp('bot', 'not started', before(20))), []);
   assert.deepEqual(shown(open({}), setUp('post', 'not started', before(20))), ['setup']);
-  assert.deepEqual(shown(open({ teamReview: { at: before(1), head } }), setUp('post', 'failed', before(20))), []);
+  // Only our own review of this commit, written after the answer, shows that it was posted.
+  const reviewed = (teamReview: NonNullable<Observation['triage']>['teamReview']) => shown(open({ teamReview }), setUp('post', 'failed', before(20)));
+  assert.deepEqual(reviewed({ at: before(1), head, own: true }), []);
+  for (const other of [{ at: before(1), head }, { at: before(300), head, own: true as const }, { at: before(1), head: older, own: true as const }]) assert.ok(reviewed(other).includes('setup'));
   assert.deepEqual(shown(open({}), setUp('close', 'not started', before(20))), ['setup']);
   // A draft is no promise any more. The pull request is asked about again.
   assert.deepEqual(shown(open({}), setUp('draft', 'not started', before(130))), []);
