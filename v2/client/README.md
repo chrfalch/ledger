@@ -196,6 +196,11 @@ the identical request with the same operation ID.
 `restore-image` take an exact task ID. Run the CLI with `--help` for the
 arguments. Files are streamed into `images/` beside `planning.sqlite`.
 
+### Drafts and decisions
+
+`save-draft`, `save-decision` and `read-saved` take an exact task ID and work
+as in the [installed client](../everywhere/README.md#drafts-and-decisions-on-tasks).
+
 ### Install / update instructions
 
 Never touch live SQLite data while updating the CLI or skill. From the

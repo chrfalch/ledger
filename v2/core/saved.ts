@@ -1,0 +1,104 @@
+import type { DatabaseSync } from 'node:sqlite';
+import { hasTable } from './progress.js';
+
+// Longer texts on a task: the current draft and the operator's decisions. One
+// row for each save and nothing is ever changed, so the rows are the history
+// and also answer a retry.
+// @ref LLP 0012#save-drafts-and-decisions-on-the-task [implements]
+
+export const draftLimit = 20_000;
+export const decisionLimit = 1000;
+
+export type SaveText = { spaceId: string; taskId: string; operation: string; agent: string } & (
+  | { kind: 'draft'; text: string; head?: string }
+  | { kind: 'posted' | 'dropped' }
+  | { kind: 'decision'; text: string });
+export type SavedReceipt = { taskId: string; operation: string; kind: SaveText['kind']; agent: string; at: number; head?: string };
+export type SavedDraft = { text: string; head: string | null; agent: string; at: number; state: 'waiting' | 'posted' | 'dropped'; closedAt?: number };
+export type SavedDecision = { text: string; agent: string; at: number };
+type Row = { operation: string; kind: SaveText['kind']; text: string | null; head: string | null; agent: string; at: number };
+export type SavedTexts = { taskId: string; draft: SavedDraft | null; decisions: SavedDecision[]; history?: Row[] };
+/** What a task shows about its saved texts. Dates only, so that reads stay small. */
+export type SavedSummary = { draft?: string; decisions?: number; decidedAt?: string };
+
+const validId = (value: unknown) => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(value);
+
+function authorize(db: DatabaseSync, spaceId: string, taskId: string) {
+  const removed = hasTable(db, 'removed_spaces') && db.prepare('SELECT 1 FROM removed_spaces WHERE id=?').get(spaceId);
+  if (removed || !db.prepare(`SELECT 1 FROM placements p JOIN items i ON i.id=p.itemId
+    WHERE p.spaceId=? AND p.itemId=? AND p.removed=0 AND i.kind='task'`).get(spaceId, taskId)) throw Error('Expected a placed task');
+}
+
+function body(value: unknown, kind: 'draft' | 'decision') {
+  if (typeof value !== 'string' || !value.trim() || /[^\P{Cc}\n\r\t]|\p{Cs}/u.test(value)) throw Error('Invalid text');
+  const text = value.replace(/\r\n?/g, '\n').trimEnd();
+  const limit = kind === 'draft' ? draftLimit : decisionLimit;
+  if (text.length > limit) throw Error(`${kind === 'draft' ? 'Draft' : 'Decision'} exceeds ${limit} characters`);
+  return text;
+}
+
+const rowsOf = (db: DatabaseSync, taskId: string) => (hasTable(db, 'saved_texts')
+  ? db.prepare('SELECT operation, kind, text, head, agent, at FROM saved_texts WHERE itemId=? ORDER BY sequence DESC').all(taskId) : []) as Row[];
+
+/** Call inside a planning transaction. */
+export function saveText(db: DatabaseSync, input: SaveText): SavedReceipt {
+  const { spaceId, taskId, operation, agent, kind } = input;
+  for (const [key, value] of Object.entries({ spaceId, taskId, operation })) if (!validId(value)) throw Error('Invalid ID: ' + key);
+  if (!['draft', 'posted', 'dropped', 'decision'].includes(kind)) throw Error('Invalid kind');
+  if (typeof agent !== 'string' || !/^[a-zA-Z0-9 ._-]{1,24}$/.test(agent) || !agent.trim()) throw Error('Invalid agent');
+  const fields = ['spaceId', 'taskId', 'operation', 'agent', 'kind', ...(kind === 'draft' ? ['text', 'head'] : kind === 'decision' ? ['text'] : [])];
+  if (Object.entries(input).some(([key, value]) => value !== undefined && !fields.includes(key))) throw Error('Unexpected field');
+  const text = kind === 'draft' || kind === 'decision' ? body(input.text, kind) : null;
+  const head = (kind === 'draft' && input.head) || null;
+  if (head !== null && !/^[a-f0-9]{40}$/.test(head)) throw Error('Invalid head');
+  authorize(db, spaceId, taskId);
+  db.exec(`CREATE TABLE IF NOT EXISTS saved_texts (
+    sequence INTEGER PRIMARY KEY, itemId TEXT NOT NULL REFERENCES items(id), operation TEXT UNIQUE NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('draft', 'posted', 'dropped', 'decision')),
+    text TEXT, head TEXT, agent TEXT NOT NULL, at INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS saved_texts_item ON saved_texts(itemId, sequence)`);
+  const receipt = (at: number): SavedReceipt => ({ taskId, operation, kind, agent, at, ...(head && { head }) });
+  const prior = db.prepare('SELECT itemId, kind, text, head, agent, at FROM saved_texts WHERE operation=?').get(operation);
+  if (prior) {
+    if (prior.itemId !== taskId || prior.kind !== kind || prior.text !== text || prior.head !== head || prior.agent !== agent)
+      throw Error('Operation reused with different inputs');
+    return receipt(Number(prior.at));
+  }
+  if (text === null && rowsOf(db, taskId).find(row => row.kind !== 'decision')?.kind !== 'draft') throw Error('No draft is waiting on this task');
+  const at = Date.now();
+  db.prepare('INSERT INTO saved_texts(itemId, operation, kind, text, head, agent, at) VALUES(?,?,?,?,?,?,?)')
+    .run(taskId, operation, kind, text, head, agent, at);
+  return receipt(at);
+}
+
+/** The latest draft with its state, and the decisions, newest first. */
+export function readSaved(db: DatabaseSync, spaceId: string, taskId: string, history = false): SavedTexts {
+  authorize(db, spaceId, taskId);
+  const rows = rowsOf(db, taskId);
+  const drafts = rows.filter(row => row.kind !== 'decision');
+  const draft = drafts.find(row => row.kind === 'draft');
+  const closed = drafts[0]?.kind === 'posted' || drafts[0]?.kind === 'dropped' ? drafts[0] : undefined;
+  return { taskId,
+    draft: draft ? { text: draft.text!, head: draft.head, agent: draft.agent, at: draft.at,
+      state: closed ? closed.kind as 'posted' | 'dropped' : 'waiting', ...(closed && { closedAt: closed.at }) } : null,
+    decisions: rows.filter(row => row.kind === 'decision').map(({ text, agent, at }) => ({ text: text!, agent, at })),
+    ...(history && { history: rows.map(row => ({ ...row })) }) };
+}
+
+/** Summaries by task for a whole space. */
+export function spaceSaved(db: DatabaseSync, spaceId: string) {
+  const found = new Map<string, SavedSummary>();
+  if (!hasTable(db, 'saved_texts')) return found;
+  const iso = (at: unknown) => new Date(Number(at)).toISOString();
+  for (const { itemId, draftAt, decisions, decidedAt } of db.prepare(`SELECT g.itemId, d.at AS draftAt, g.decisions, g.decidedAt FROM (
+      SELECT itemId, max(CASE WHEN kind!='decision' THEN sequence END) AS latest, sum(kind='decision') AS decisions,
+        max(CASE WHEN kind='decision' THEN at END) AS decidedAt
+      FROM saved_texts JOIN placements p USING (itemId) WHERE p.spaceId=? AND p.removed=0 GROUP BY itemId
+    ) g LEFT JOIN saved_texts d ON d.sequence=g.latest AND d.kind='draft'`).all(spaceId)) {
+    if (draftAt === null && !decisions) continue;
+    found.set(String(itemId), { ...(draftAt !== null && { draft: iso(draftAt) }),
+      ...(decisions && { decisions: Number(decisions), decidedAt: iso(decidedAt) }) });
+  }
+  return found;
+}

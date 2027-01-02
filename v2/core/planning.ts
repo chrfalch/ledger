@@ -1,4 +1,5 @@
 import { addImage, editImage, imageReferenced, readImages, spaceImages, storageError, ImageFiles, type AddImage, type ImageEdit, type ImageReceipt, type StoredBytes, type TaskImage, type Upload } from './images.js';
+import { readSaved, saveText, spaceSaved, type SaveText, type SavedSummary } from './saved.js';
 import { readHandled, type Handled } from './handled.js';
 import { RoundLog } from '../rounds/journal.js';
 import { RunIndex } from '../procedures/history.js';
@@ -79,6 +80,7 @@ type SpaceEntry = {
   delivery?: Delivery;
   npmLinks?: NpmEvidence[];
   images?: TaskImage[];
+  saved?: SavedSummary;
   /** All that a task inside a folded one shows of its state. */
   foldedState?: { stage?: import('./completion.js').Completion['stage']; ready?: boolean };
   // From the host's full planning data, folded tasks included. The canvas
@@ -686,6 +688,12 @@ export class PlanningStore {
 
   readImages(spaceId: string, taskId: string) {
     return this.#transaction(() => readImages(this.#db, spaceId, taskId), 'read');
+  }
+
+  saveText(input: SaveText) { return this.#transaction(() => saveText(this.#db, input)); }
+
+  readSaved(spaceId: string, taskId: string, history = false) {
+    return this.#transaction(() => readSaved(this.#db, spaceId, taskId, history), 'read');
   }
 
   applyNpmRequirement(command: NpmCommand) {
@@ -1688,6 +1696,8 @@ export class PlanningStore {
       const entry = entries.get(id);
       if (entry && (projection === 'planning' || entry.item.kind !== 'task' || visible.has(id))) entry.images = images;
     }
+    if (projection !== 'journal') for (const [id, saved] of spaceSaved(this.#db, spaceId))
+      if (projection === 'planning' || visible.has(id)) entries.get(id)!.saved = saved;
     const reports = recent(this.#db, spaceId, new Set(entries.keys()));
     const npm = hasNpmLinks(this.#db) ? readNpmRequirements(this.#db, spaceId).filter(link => !link.removed && entries.has(link.taskId)) : [];
     const requirements = readPrRequirements(this.#db, spaceId);
