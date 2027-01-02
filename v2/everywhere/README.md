@@ -176,6 +176,25 @@ bytes. `get-image` never overwrites a file. Any profile can read. Changes
 need all-spaces planning and a host with the same feature. See
 [LLP 0022](../../llp/0022-task-images.decision.md).
 
+## Drafts and decisions on tasks
+
+```sh
+ledger-v2 --space SPACE save-draft TASK [--head SHA] TEXT|-
+ledger-v2 --space SPACE save-draft TASK --posted|--dropped
+ledger-v2 --space SPACE save-decision TASK TEXT|-
+ledger-v2 --space SPACE read-saved TASK [--history]
+```
+
+A task keeps one current draft of up to 20000 characters of Markdown and a list
+of the operator's decisions, up to 1000 characters each. Saving a draft again
+replaces it and keeps the older one in the history. `--posted` and `--dropped`
+mean that it no longer waits. Add `--agent NAME` to say who reports it,
+`--operation ID` to repeat a save safely and `--dry-run` to try it.
+
+All of them need all-spaces planning and a host with the same feature. `show`
+and `recap` give only dates. Saving never allows posting. See
+[LLP 0012](../../llp/0012-agent-owned-execution.decision.md#save-drafts-and-decisions-on-the-task).
+
 ## Public npm releases
 
 Inspect `ledger-v2 --space SPACE npm-links TASK_ID` and `ledger-v2 schema apply link-npm`.
