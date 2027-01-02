@@ -39,6 +39,6 @@ export function diskWarning({ freeBytes: free, level }: { freeBytes: number; lev
   return [
     `Low disk space: ${(free / GB).toFixed(1)} GB free, under the ${named}.`,
     '`ledger worktrees` lists the worktrees by size.',
-    'To free space: `ledger worktrees shed <name>` for a worktree whose PR waits, `ledger worktrees prune --all` for build folders, `/ledger:retire <slug>` for a finished task.',
+    'To free space: `ledger worktrees shed <name>` for a worktree whose PR waits, `ledger worktrees prune --all` for build folders, `ledger task retire <slug>` for a finished v1 task.',
   ].join(' ');
 }

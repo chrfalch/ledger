@@ -892,7 +892,7 @@ test('session-start warns in one line when the disk has less free space than LED
   const line = LOW_DISK.exec(low)?.[0] ?? assert.fail(low);
   assert.match(line, /`ledger worktrees` lists the worktrees by size/);
   assert.doesNotMatch(line, /alpha|Largest/);
-  for (const command of ['ledger worktrees shed <name>', 'ledger worktrees prune --all', '/ledger:retire <slug>']) assert.ok(line.includes(command), `${command} in: ${line}`);
+  for (const command of ['ledger worktrees shed <name>', 'ledger worktrees prune --all', 'ledger task retire <slug>']) assert.ok(line.includes(command), `${command} in: ${line}`);
   assert.equal(du.ran(), false, 'du ran');
 });
 

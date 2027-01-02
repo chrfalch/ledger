@@ -2453,7 +2453,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
   const rootGroup = program
     .command('root')
     .description(
-      "Switch the operator's override of the pre-tool-use gates on or off. While it is on, a call a gate would deny goes ahead, and the next session start lists it. Only the operator switches it on, by typing /ledger:root.",
+      "Switch the operator's override of the pre-tool-use gates on or off. While it is on, a call a gate would deny goes ahead, and the next session start lists it. Only the operator switches it on, in a terminal.",
     );
   rootGroup
     .command('on')

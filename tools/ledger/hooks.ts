@@ -31,14 +31,14 @@ import { plural } from './views.js';
 import { waitsFinder } from './waiting.js';
 import type { Context } from './write.js';
 
-// @ref LLP 0000#hooks — the four events, their registration in settings.policy.json, and why a failed hook allows the call.
+// @ref LLP 0000#hooks — the events, their registration in settings.policy.json, and why a failed hook allows the call.
 // tools/ledger/hook-precheck.sh ends most pre-tool-use and prompt-submit calls before this file is loaded. A check here
 // that learns a new command, name or path needs it there too.
 
 /** `ledgerBin` is the path deny reasons name, so a reader can run it without `ledger` on PATH. */
 export type HookContext = Context & { ledgerBin: string };
 
-export const HOOK_EVENTS = ['session-start', 'prompt-submit', 'pre-compact', 'pre-tool-use'] as const;
+export const HOOK_EVENTS = ['session-start', 'safeguard-report', 'prompt-submit', 'pre-compact', 'pre-tool-use'] as const;
 export type HookEvent = (typeof HOOK_EVENTS)[number];
 
 /** The fields of Claude Code's hook input that the hooks read; a missing or mistyped field is empty. */
@@ -98,6 +98,8 @@ export function answerHook(event: HookEvent, stdin: string, context: HookContext
   switch (event) {
     case 'session-start':
       return json(sessionStart(input, context, deadline));
+    case 'safeguard-report':
+      return json(safeguardReport(context));
     case 'prompt-submit':
       return json(promptSubmit(input, context));
     case 'pre-compact':
@@ -272,6 +274,20 @@ export function sessionStart(input: HookInput, context: HookContext, deadline = 
       ...(ledgers.title === undefined ? {} : { sessionTitle: ledgers.title }),
     },
   };
+}
+
+/**
+ * The part of sessionStart that is not about tasks, for a Mac whose v1 task list is off: without it, a gate that fails
+ * lets calls through and nobody hears of it.
+ */
+export function safeguardReport({ paths }: Pick<HookContext, 'paths'>): SessionStartOutput | undefined {
+  const failures = unreportedHookFailures(paths);
+  const allowed = unreportedRootActions(paths.home);
+  const additionalContext = [failures?.text, allowed?.text].filter((part) => part !== undefined).join('\n\n');
+  if (additionalContext === '') return undefined;
+  if (failures !== undefined) markHookFailuresReported(paths.home, failures);
+  if (allowed !== undefined) markRootActionsReported(paths.home, allowed);
+  return { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext } };
 }
 
 /** `mtimeMs` of an active task is when its record was last written. */
@@ -1628,7 +1644,7 @@ const ROOT_WRITERS: Writer[] = [
 ];
 const MAX_NESTING = 10;
 
-const ROOT_SWITCH_REASON = 'Only the operator can switch the ledger root override on, by typing /ledger:root. Ask the operator to type it.';
+const ROOT_SWITCH_REASON = 'Only the operator can switch the ledger root override on, with `ledger root on` in a terminal. Ask the operator to run it.';
 const ROOT_LOG_REASON = 'The ledger root log and its report offset are written only by the ledger hooks, so that the operator sees every call root let through. Leave them as they are.';
 const ROOT_UNREAD_LOG_REASON = 'This command runs code the ledger root check cannot read, and that code names the root log or its report offset, which only the ledger hooks may write. To read the log, run cat or less on it alone.';
 const ROOT_NESTING_REASON = 'This command nests shells or eval too deeply for the ledger root check to read, so it is denied. Run the inner command directly.';
