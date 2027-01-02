@@ -16,10 +16,11 @@ has [the same order](../../llp/0021-on-call-rounds.plan.md#the-round).
 |---|---|---|
 | What moved | no arguments | Ready for you, the author replied or pushed, went wrong, and one line for what ended. No GitHub requests. |
 | New work | `continue TOKEN` | Finds and tracks new pull requests and issues. Lists them and five older ones to read for close candidates. |
-| Questions | `next TOKEN` | The next pull request with its facts, and two choices. |
+| Questions | `next TOKEN` | The next of [at most five](../../llp/0021-on-call-rounds.plan.md#five-at-a-time) pull requests, why it comes now, its facts and two choices. |
 | Answer | `setup TOKEN` or `skip TOKEN` | Records the answer for this commit. Skip returns the next question. |
 | Set-up | `left NUMBER`, `record NUMBER HEAD PART RESULT` | What a yes still has to do, and what became of each part. No token needed. |
-| Summary | `finish TOKEN` | What started, who is waited for, how many are carried over. Works at any time. |
+| Summary | `finish TOKEN` | What started, who is waited for, how many more wait. Works at any time. |
+| More | `more TOKEN` | The next five in the same round, only when the operator asks. |
 
 Lost the answer, the chat or the token? Start again without a token. Questions
 without an answer are kept and nothing is asked twice. If GitHub could not be

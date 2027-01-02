@@ -3,13 +3,17 @@
 **Type:** Plan
 **Status:** B.21 A–D implemented, E–F proposed
 **Date:** 2026-12-21
-**Revised:** 2026-12-24
+**Revised:** 2027-01-02
 
 > **2026-12-24, one order and one answer.** Decisions in a round were quick and
 > then nothing happened. A round now has [one fixed order](#the-round), starts
 > with what moved, tracks new work without asking and asks once for each pull
 > request. An unfinished round no longer hides new work. This replaces the
 > offers in A2, the additions batch, park, carry, refresh, repin and adopt.
+
+> **2027-01-02, five at a time.** A round asked about every waiting pull
+> request. A long queue got a "Not now" and nothing was decided. A round now offers
+> [at most five](#five-at-a-time), each with the reason for its place.
 
 ## One start, two ways to look back
 
@@ -125,10 +129,11 @@ next, with the exact command, so an agent needs no other instructions.
    outside, oldest first and going on where the last round stopped. The agent
    reads the whole discussion before it proposes one. Closing needs a yes.
    The questions start when the operator has answered this message.
-4. **One question for each pull request.** `Set up review` or `Skip`, with the
+4. **One question for each of [at most five](#five-at-a-time) pull requests.** `Set up review` or `Skip`, with the
    facts of the current commit: size, areas, honest CI state, who else is on it
    and [what a yes starts](#what-one-yes-allows). Issues get no question. Closed ones and drafts drop out.
-5. **Summary.** What started and who is waited for.
+5. **Summary.** What started, who is waited for and, as one number, how many more wait.
+   When the operator asks for more, the same round offers the next five.
 
 **Nothing is lost or asked twice.** Pull requests without an answer belong to
 the repository, not to a round. A new round finds new work from the end of the
@@ -142,6 +147,37 @@ before a yes counts. If the head moved, nothing starts and the question comes
 back. A skipped pull request is quiet until a new commit, or until its author
 or the review bot writes. New commits after a yes ask again. So does a yes from
 before Ledger kept [what it allowed](#what-one-yes-allows), when no review ever started.
+
+### Five at a time
+
+A round offers at most five pull requests. Five is a constant, not a setting.
+
+**The order.** First those that are ready for the operator or whose author
+answered, then the author that the operator put first, then small low-risk
+changes, unknown sizes and the rest. Each of these steps counts as one week of
+waiting, so an older one moves up and nothing waits forever.
+
+- Ready and answered come from the same [reasons](0014-actionable-attention.decision.md#pull-requests-from-outside)
+  as Needs you. A pull request that was answered before and is asked about again
+  counts too, unless its reason says that something went wrong.
+- Small is at most 100 changed lines, with no file that could alter CI, a build
+  or dependencies. The same [check](#what-one-yes-allows) decides that for CI.
+- A size that was never read stands between small and the rest. Ledger does not
+  read GitHub to rank. Only the five are read, together in one request.
+- Waiting starts when the pull request arrived, or came back for a new answer.
+  The place is that time plus the weeks, and ties go by number. The time of day
+  plays no part, so another machine gets the same order.
+
+**The five stay together.** They are chosen once. One that turns out to be
+merged, closed or a draft leaves without a question and the next takes its
+place. An answer does not pull in another. A lost chat goes on with what is left
+of the five and fills the free places. A round that never reached a question
+chooses again.
+
+**The rest stay saved.** They appear as one number, such as "35 more are
+waiting", and only as a list when the operator asks. What the observer saw merge
+or close is not counted. The summary keeps the token, so `more` can go on in the
+same round until the next round starts.
 
 ### What one yes allows
 
@@ -352,6 +388,7 @@ rollback so older code cannot bypass uniqueness or erase recovery state.
 | Issue or untracked PR moves above the cursor after the cutoff | Capture the arrival or carry it into the next window exactly once |
 | Continuous updates or repeated invalid cursor | Bounded stop, explicit gap, no cutoff advance |
 | Scan lasts 40 minutes | Scan completes, facts older than 15 minutes are read again before a yes counts |
+| 40 pull requests wait, some closed meanwhile | Five questions with a reason each, one number for the rest, the next five only when asked |
 | Repository rename, transfer or name reuse | Preserve only verified same-ID history with access, otherwise pause |
 | Read history during an active round | Zero forge requests and no change to the writer token or queue |
 | Page 1,000 runs and read insights | Instrumented reads parse zero plan bodies, counts match a full fixture analysis |
