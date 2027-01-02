@@ -184,26 +184,51 @@ function claudeList<T>(args: string[]): T[] {
   return list as T[];
 }
 
+function samePath(first: string, second: string): boolean {
+  const real = (file: string): string => existsSync(file) ? realpathSync(file) : path.resolve(file);
+  return real(first) === real(second);
+}
+
 /**
- * Uninstalls the v1 plugins that earlier deploys installed, which was at user scope only; an install at another scope is
- * the operator's own. An uninstall also deletes the plugin's key in settings.json, which the policy sets to false.
+ * The v1 plugins that earlier deploys installed, which was at user scope only; an install at another scope is the
+ * operator's own. `elsewhere` is where the marketplace `ledger` points when that is not this repo: its plugins are then
+ * the operator's own too.
  */
-function removeV1Plugins(opts: DeployOptions): void {
+function installedV1Plugins(opts: DeployOptions): { installed: string[]; elsewhere?: string } {
   if (opts.noMods) {
     console.log('mods     skipped (--no-mods)');
-    return;
+    return { installed: [] };
   }
   if (!command('sh', ['-c', 'command -v claude'], true)) {
     console.log(modsLines.noClaude());
-    return;
+    return { installed: [] };
   }
   const plugins = claudeList<{ id: string; scope?: string }>(['plugin']);
   const installed = V1_PLUGINS.filter((plugin) => plugins.some(({ id, scope }) => id === plugin && scope === 'user'));
-  if (installed.length === 0) console.log('mods     the v1 plugins are not installed');
-  for (const plugin of installed) {
-    if (!opts.dry) runClaude(['plugin', 'uninstall', plugin, '--scope', 'user', '--keep-data']);
-    console.log(`mods     ${opts.dry ? 'would uninstall' : 'uninstalled'} ${plugin} (the v1 task list is off)`);
+  if (installed.length === 0) {
+    console.log('mods     the v1 plugins are not installed');
+    return { installed };
   }
+  const marketplace = claudeList<{ name: string; path?: string; installLocation?: string }>(['plugin', 'marketplace']).find(({ name }) => name === 'ledger');
+  const location = marketplace?.path ?? marketplace?.installLocation;
+  if (!marketplace || (location && samePath(location, REPO))) return { installed };
+  const elsewhere = location ?? 'an unknown source';
+  console.log(modsLines.marketplaceElsewhere(elsewhere));
+  return { installed: [], elsewhere };
+}
+
+/** An uninstall deletes the plugin's key in settings.json, which the policy set to false just before, so each is set again. */
+function uninstallV1Plugins(installed: string[], settingsFile: string, dry = false): void {
+  for (const plugin of installed) {
+    if (!dry) {
+      runClaude(['plugin', 'uninstall', plugin, '--scope', 'user', '--keep-data']);
+      const settings = readJsonPolicy(settingsFile);
+      const enabledPlugins = { ...(isRecord(settings.enabledPlugins) ? settings.enabledPlugins : {}), [plugin]: false };
+      writeFileSync(settingsFile, `${JSON.stringify({ ...settings, enabledPlugins }, null, 2)}\n`);
+    }
+    console.log(`mods     ${dry ? 'would uninstall' : 'uninstalled'} ${plugin} (the v1 task list is off)`);
+  }
+  if (installed.length > 0 && !dry) console.log(modsLines.openSessions());
 }
 
 // A copy of MOVE_KINDS and Move in tools/ledger/pending.ts, which deploy must not import (see LEDGER); keep them in step.
@@ -822,22 +847,26 @@ export function deploy(opts: DeployOptions): number {
     rmSync(out, { recursive: true, force: true });
   }
   if (!opts.dry) record(wrote);
-  // Before the policy, as an uninstall deletes the key the policy sets. A failure waits, so that the gates still get wired.
-  let pluginFailure: unknown;
+  // A failure to list the plugins waits, so that the gates still get wired.
+  let v1: ReturnType<typeof installedV1Plugins> = { installed: [] };
+  let listFailure: unknown;
   try {
-    removeV1Plugins(opts);
+    v1 = installedV1Plugins(opts);
   } catch (error) {
-    pluginFailure = error;
+    listFailure = error;
   }
   const policyArgs = ['--backup-dir', backup];
   if (opts.dry) policyArgs.push('--dry-run');
   if (opts.noCodex) policyArgs.push('--no-codex');
   if (opts.codex) policyArgs.push('--codex');
   if (machine) policyArgs.push('--kind', machine);
+  if (v1.elsewhere !== undefined) policyArgs.push('--keep-ledger-plugins');
   const status = children.policy(policyArgs);
   if (status !== 0) return status;
   if (opts.kind && !opts.dry) saveMachineKind(home, opts.kind);
-  if (pluginFailure !== undefined) throw pluginFailure;
+  if (listFailure !== undefined) throw listFailure;
+  // Last, so that a deploy stopped halfway has removed nothing before the gates are wired and the kind is saved.
+  uninstallV1Plugins(v1.installed, path.join(claude, 'settings.json'), opts.dry);
   if (opts.dry) listMovesStillToDo(home);
   else moveAfterDeploy(home, !opts.asksAboutMoves);
   if (opts.dry) console.log('\nDRY RUN -- nothing was written.');

@@ -217,6 +217,14 @@ test('deploy --latest warns when the marketplace points elsewhere, and asks for 
   assert.deepEqual({ reinstalled: report.reinstalled, installed: report.installed, needsReload: report.needsReload }, { reinstalled: [], installed: [], needsReload: false });
 });
 
+test('deploy --latest warns that open sessions keep v1 when the deploy uninstalled it', async (t) => {
+  const fixture = deployRepo(t);
+  const open = 'Claude Code sessions that are open now keep the v1 task list until you restart them; /reload-plugins is not enough';
+  fixture.stub({ stdout: ['mods     uninstalled ledger@ledger (the v1 task list is off)', `mods     ${open}`] });
+  const report = succeeded(await deployLatestJson(fixture.repo));
+  assert.deepEqual({ warnings: report.warnings, needsReload: report.needsReload }, { warnings: [open], needsReload: false });
+});
+
 test('deploy --latest warns when no claude CLI was found to install the mods', async (t) => {
   const fixture = deployRepo(t);
   fixture.stub({ stdout: ['mods     skipped (no claude CLI on PATH)'] });

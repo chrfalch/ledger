@@ -1,13 +1,14 @@
 // The v1 task list is off: a deploy over settings that have it on turns it off, and one over settings that have it off
 // does not bring it back. See DECISIONS.md, 2027-01-02.
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { readModsLines } from '../tools/deploy-mods-lines.js';
 import { deployHere, deployHereWithoutClaude } from './deploy-here.js';
 import { driftLines } from './deploy-shared.js';
-import { claudeCalls, claudeLists, claudeState, failClaude, freshHome, REPO, snapshot } from './helpers.js';
+import { claudeCalls, claudeLists, claudeState, failClaude, freshHome, REPO, runEnv, snapshot } from './helpers.js';
 
 type Entry = { matcher?: string; hooks: { type: string; command: string }[] };
 type Settings = { hooks: Record<string, Entry[]>; enabledPlugins: Record<string, boolean> };
@@ -46,6 +47,11 @@ const PLUGINS = [
 
 const V1_INSTALLED = JSON.stringify(PLUGINS.slice(0, 2));
 const LIST_PLUGINS = 'plugin list --json';
+const LIST_MARKETPLACES = 'plugin marketplace list --json';
+const marketplaceAt = (location: string): string => JSON.stringify([{ name: 'ledger', source: 'directory', path: location, installLocation: location }]);
+
+/** What the policy of an agent Mac turns on besides. */
+const AGENT_PLUGINS = (JSON.parse(readFileSync(path.join(REPO, 'settings.policy.agent.json'), 'utf8')) as Settings).enabledPlugins;
 
 const SAFEGUARDS: [string, string][] = [
   ['PreToolUse', `${LOGGED} derived-data-gate.sh`],
@@ -126,7 +132,7 @@ test('--dry-run names the plugins it would uninstall and changes nothing', (t) =
   const result = deployed(home, '--dry-run');
 
   assert.match(result.stdout, /^mods {5}would uninstall ledger-t3@ledger .*\nmods {5}would uninstall ledger@ledger /m);
-  assert.deepEqual(claudeCalls(home), [LIST_PLUGINS]);
+  assert.deepEqual(claudeCalls(home), [LIST_PLUGINS, LIST_MARKETPLACES]);
   assert.deepEqual(snapshot(home), before);
 });
 
@@ -134,7 +140,76 @@ test('deploy uninstalls ledger-t3 before the ledger plugin it needs', (t) => {
   const home = freshHome(t);
   claudeLists(home, { plugins: V1_INSTALLED });
   deployed(home);
-  assert.deepEqual(claudeCalls(home), [LIST_PLUGINS, uninstall('ledger-t3@ledger'), uninstall('ledger@ledger')]);
+  assert.deepEqual(claudeCalls(home), [LIST_PLUGINS, LIST_MARKETPLACES, uninstall('ledger-t3@ledger'), uninstall('ledger@ledger')]);
+});
+
+test('deploy uninstalls the v1 plugins when the marketplace ledger is this repo', (t) => {
+  const home = freshHome(t);
+  claudeLists(home, { marketplaces: marketplaceAt(REPO), plugins: V1_INSTALLED });
+  deployed(home);
+  assert.deepEqual(claudeState(home).plugins, []);
+});
+
+test('a plugin from a marketplace of your own named ledger stays installed and turned on, and deploy names the fix', (t) => {
+  const home = freshHome(t);
+  writeFileSync(settingsFile(home), JSON.stringify(V1_ON));
+  claudeLists(home, { marketplaces: marketplaceAt('/elsewhere/ledger'), plugins: V1_INSTALLED });
+
+  const result = deployed(home, '--kind', 'agent');
+
+  assert.deepEqual(claudeCalls(home), [LIST_PLUGINS, LIST_MARKETPLACES]);
+  assert.deepEqual(settingsOf(home).enabledPlugins, { ...V1_ON.enabledPlugins, ...AGENT_PLUGINS });
+  assert.ok(commandsOf(settingsOf(home), 'PreToolUse').includes(GATE));
+  assert.deepEqual(commandsOf(settingsOf(home), 'SessionStart').filter((command) => V1_LIST_HOOKS.includes(command)), []);
+  const [warning, ...others] = readModsLines(result.stdout).warnings;
+  assert.match(warning, /^marketplace ledger points at \/elsewhere\/ledger, not this repo, so its plugins stay as they are; if they are the v1 task list: claude plugin marketplace remove ledger$/);
+  assert.deepEqual(others, []);
+});
+
+test('a first --kind agent deploy killed between the uninstalls has the gate wired already, and a plain retry ends with v1 off', (t) => {
+  const home = freshHome(t);
+  writeFileSync(settingsFile(home), JSON.stringify(V1_ON));
+  claudeLists(home, { plugins: V1_INSTALLED });
+  const bin = path.join(home, 'killing-bin');
+  mkdirSync(bin);
+  const env = runEnv(home);
+  const real = spawnSync('sh', ['-c', 'command -v claude'], { env, encoding: 'utf8' }).stdout.trim();
+  writeFileSync(path.join(bin, 'claude'), `#!/bin/sh\ncase "$*" in "plugin uninstall ledger@ledger"*) kill -9 $PPID; exit 1 ;; esac\nexec "${real}" "$@"\n`, { mode: 0o755 });
+
+  const killed = spawnSync(path.join(REPO, 'bin/deploy'), ['--no-githooks', '--kind', 'agent'], { env: { ...env, PATH: `${bin}:${env.PATH}` }, stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' });
+
+  assert.equal(killed.signal, 'SIGKILL', killed.stderr);
+  assert.deepEqual(claudeState(home).plugins, ['ledger@ledger']);
+  assert.ok(commandsOf(settingsOf(home), 'PreToolUse').includes(GATE), 'the gate is not wired after the kill');
+
+  deployed(home);
+
+  assert.deepEqual(claudeState(home).plugins, []);
+  assert.ok(commandsOf(settingsOf(home), 'PreToolUse').includes(GATE), 'the gate is not wired after the retry');
+  assert.deepEqual(settingsOf(home).enabledPlugins, { 'ledger@ledger': false, 'ledger-t3@ledger': false, 'mine@elsewhere': true, ...AGENT_PLUGINS });
+  assert.deepEqual(driftLines(home), []);
+});
+
+test('the backup of a deploy that uninstalls v1 holds the settings from before it', (t) => {
+  const home = freshHome(t);
+  const before = JSON.stringify(V1_ON);
+  writeFileSync(settingsFile(home), before);
+  claudeLists(home, { plugins: V1_INSTALLED });
+  deployed(home);
+  const backups = path.join(home, '.claude/backups');
+  assert.equal(readFileSync(path.join(backups, readdirSync(backups)[0], '.claude/settings.json'), 'utf8'), before);
+});
+
+test('a deploy that uninstalls v1 warns deploy --latest that open sessions keep it; one with nothing to uninstall does not', (t) => {
+  const home = freshHome(t);
+  claudeLists(home, { plugins: V1_INSTALLED });
+  assert.deepEqual(readModsLines(deployed(home, '--dry-run').stdout).warnings, []);
+  assert.deepEqual(readModsLines(deployed(home).stdout), {
+    installed: [],
+    reinstalled: [],
+    warnings: ['Claude Code sessions that are open now keep the v1 task list until you restart them; /reload-plugins is not enough'],
+  });
+  assert.deepEqual(readModsLines(deployed(home).stdout).warnings, []);
 });
 
 test('--no-mods leaves the plugins installed and turned off', (t) => {

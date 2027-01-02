@@ -8,10 +8,13 @@
 const PREFIX = 'mods     ';
 
 export const modsLines = {
+  marketplaceElsewhere: (location: string): string =>
+    `${PREFIX}marketplace ledger points at ${location}, not this repo, so its plugins stay as they are; if they are the v1 task list: claude plugin marketplace remove ledger`,
+  openSessions: (): string => `${PREFIX}Claude Code sessions that are open now keep the v1 task list until you restart them; /reload-plugins is not enough`,
   noClaude: (): string => `${PREFIX}skipped (no claude CLI on PATH)`,
 };
 
-const WARNINGS = [/^marketplace \S+ points at .+, not this repo; /, /^skipped install of .+ until /, /^skipped \(no claude CLI on PATH\)$/];
+const WARNINGS = [/^marketplace \S+ points at .+, not this repo[,;] /, /^skipped install of .+ until /, /^skipped \(no claude CLI on PATH\)$/, /^Claude Code sessions that are open now /];
 
 export type ModsChanges = { reinstalled: string[]; installed: string[]; warnings: string[] };
 

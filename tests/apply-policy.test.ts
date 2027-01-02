@@ -159,6 +159,21 @@ test('removing the bash ledger hooks keeps your own hooks, also in an entry that
   assert.deepEqual(hookEntries(out, 'UserPromptSubmit'), [{ hooks: [commandHook('echo prompt')] }, ...hookEntries(policy, 'UserPromptSubmit')]);
 });
 
+test('the inline scripts of the September policy go, also from an entry that holds a hook of yours', (t) => {
+  const september = (readSettings(path.join(REPO, 'tests/fixtures/policy-2026-09-17.json')).hooks) as Record<'PreCompact' | 'SessionStart', { hooks: unknown[] }[]>;
+  const mine = commandHook('L=$(ls .claude/ledger.md); echo mine');
+  const out = applyToHooks(t, { PreCompact: september.PreCompact, SessionStart: [{ hooks: [...september.SessionStart[0].hooks, mine] }] });
+  assert.equal((out.hooks as Record<string, unknown>).PreCompact, undefined);
+  assert.deepEqual(hookEntries(out, 'SessionStart'), [{ hooks: [mine] }, ...hookEntries(readSettings(POLICY), 'SessionStart')]);
+});
+
+test('a hook of yours inside a SessionStart entry of the policy stays, and each policy hook is wired once', (t) => {
+  const policy = hookEntries(readSettings(POLICY), 'SessionStart') as { matcher?: string; hooks: unknown[] }[];
+  const mine = commandHook('echo mine');
+  const out = applyToHooks(t, { SessionStart: policy.map((entry) => ({ ...entry, hooks: [...entry.hooks, mine] })) });
+  assert.deepEqual(hookEntries(out, 'SessionStart'), [...policy.map((entry) => ({ ...entry, hooks: [mine] })), ...policy]);
+});
+
 test('settings from before logged.sh end with each hook script once, run through logged.sh', (t) => {
   const unwrapped = (name: string) => commandHook(`"$HOME"/.claude/hooks/${name}`);
   const out = applyToHooks(t, {
