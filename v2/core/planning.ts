@@ -20,7 +20,7 @@ import type { PrLink } from './pr-requirements.js';
 import * as graph from './graph-attention.js';
 import { automaticReports, prepareCompletions, writeCompletions } from './settlement.js';
 import { needsOperator, parentProgress } from './parent-progress.js';
-import { effectiveStage, isFinished } from './completion.js';
+import { effectiveStage, inFinishedRun, isFinished } from './completion.js';
 import { homes, taskEvents, type Span } from './activity-feed.js';
 import { inboxState, markDone, reasonDone, undoDone, type InboxKey, type Reason } from './inbox.js';
 import { audit, report, recent, type Update } from './progress.js';
@@ -1460,18 +1460,17 @@ export class PlanningStore {
       const ids = spaces.map(s => s.id);
       const gated = new Map(operatorSteps(this.#db, ids).map(({ space, tasks }) => [space, tasks]));
       const state = inboxState(this.#db, ids);
-      const runs = this.runIndex().membership([...[...gated.values()].flat(), ...state.reports.map(r => r.task)]);
+      const runs = this.runIndex().membership([...[...gated.values()].flat(), ...[...state.reports, ...state.ready].map(r => r.task)]);
       const open = ids.map(space => {
         const waiting = gated.get(space) ?? [], asked = state.reports.filter(r => r.space === space);
         const tasks = [...waiting, ...asked.map(r => r.task)];
         if (!tasks.length) return { steps: [], reports: [] };
         const roots = [...new Set(tasks.flatMap(task => [task, runs.get(task)?.root ?? task]))];
         const byId = new Map(this.#view(space, false, observe, 'all', roots)!.entries.map(e => [e.item.id, e]));
-        const finished = (id?: string) => { const entry = id && byId.get(id); return !!entry && isFinished(effectiveStage(entry)); };
-        const asks = (task: string) => !finished(task) && !finished(runs.get(task)?.root);
+        const finished = (entry?: SpaceEntry) => !!entry && (isFinished(effectiveStage(entry)) || inFinishedRun(entry, byId));
         return {
-          reports: asked.filter(r => asks(r.task)).map(r => ({ ...r, run: runs.get(r.task) })),
-          steps: waiting.filter(asks).flatMap(task => {
+          reports: asked.filter(r => !finished(byId.get(r.task))).map(r => ({ ...r, run: runs.get(r.task) })),
+          steps: waiting.flatMap(task => {
             const entry = byId.get(task);
             const needs = entry && needsOperator(entry, byId);
             return needs ? [{ space, task, title: entry.item.title, needs, at: stepAskedAt(this.#db, task), run: runs.get(task),
@@ -1479,7 +1478,7 @@ export class PlanningStore {
           }),
         };
       });
-      return { spaces, ...state, steps: open.flatMap(o => o.steps), reports: open.flatMap(o => o.reports) };
+      return { spaces, signals: state.signals, ready: state.ready.map(r => ({ ...r, run: runs.get(r.task) })), steps: open.flatMap(o => o.steps), reports: open.flatMap(o => o.reports) };
     }, 'read');
   }
 

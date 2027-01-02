@@ -1,5 +1,6 @@
 import { ago } from '../core/evidence-age.js';
 import type { Target } from '../core/delivery-order.js';
+import { effectiveStage, inFinishedRun } from '../core/completion.js';
 import { asksOperator, displayStage, needsOperator, usesChildProgress } from '../core/parent-progress.js';
 import type { SpaceView } from '../core/planning.js';
 import { visibleTaskIds } from '../core/visibility.js';
@@ -114,8 +115,9 @@ export function lead(view: SpaceView, entry: Entry, now = Date.now()): Lead {
     const said = report && `${sentence(report.note)} ${report.agent} reported it ${ago(report.at, now)}.`;
     const alone = completion.reasons.length === 1;
 
-    const asked = asksOperator(report) && ['Working', 'Review', 'Waiting', 'Blocked'].includes(report!.stage) ? report : undefined;
+    const asked = asksOperator(report) && effectiveStage(entry) !== 'Skipped' && ['Working', 'Review', 'Waiting', 'Blocked'].includes(report!.stage) ? report : undefined;
     if (over) return finished(over);
+    if (inFinishedRun(entry, tasks)) return say('run-over', 'plain', 'Nothing left to do here', 'The workflow run that this step belongs to is over.');
     if (asked && !asked.operatorDone) return asks(asked);
     const own = !first.hidden && needsOperator(entry, tasks);
     if (own) return decide(own);
