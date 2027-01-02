@@ -445,8 +445,8 @@ took longer than `mcpUrl`'s 20 s limit, which killed it, and the command
 reported only "Command failed". A later call answered in about 0.2 s. So
 a kill is now reported as the download, with the advice to run
 `t3 mcp url` once in a terminal, and `machine dispatch t3 approve`, which
-the operator runs by hand, waits 120 s. The availability check and the
-launch keep 20 s: they run inside the dispatcher's poll cycle, and a
+the operator runs by hand, waits 120 s. The availability check, the
+launch and the lookup keep 20 s: they run inside the dispatcher's poll cycle, and a
 longer wait there would let the host drop the machine from Start and let
 claims for every adapter expire.
 
