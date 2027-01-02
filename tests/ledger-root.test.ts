@@ -5,6 +5,7 @@ import test, { type TestContext } from 'node:test';
 import { limitCloneGitCalls } from '../tools/ledger/clone.js';
 import { fileStore } from '../tools/ledger/file-store.js';
 import { resetGitLimits } from '../tools/ledger/git.js';
+import { logHookFailure } from '../tools/ledger/hook-failures.js';
 import { parseHookInput, preToolUse } from '../tools/ledger/hooks.js';
 import { limitLockWaits } from '../tools/ledger/lock.js';
 import { ledgerPaths } from '../tools/ledger/paths.js';
@@ -266,7 +267,7 @@ test('when the root switch check throws, root lifts no other gate on that call: 
   assert.match(readFileSync(path.join(w.h, '.claude/ledger-hook-failures.log'), 'utf8'), /\tledger hook pre-tool-use\t.*the command cannot be read/);
 });
 
-const SWITCH_REASON ='Only the operator can switch the ledger root override on, by typing /ledger:root. Ask the operator to type it.';
+const SWITCH_REASON = 'Only the operator can switch the ledger root override on, with `ledger root on` in a terminal. Ask the operator to run it.';
 
 const SWITCH_COMMANDS = [
   'ledger root on',
@@ -574,6 +575,32 @@ test('session-start lists each call allowed only because root was on, once', asy
     await sessionStart(w.h, clock, plain),
     ['Allowed only because ledger root was on:', `- 2026-11-27T10:01:00Z Bash: ${STORE_COMMAND} — The ledger store is changed only by the ledger tool, not by hand.`].join('\n'),
   );
+});
+
+// safeguard-report: what session-start says of the safeguards, for a Mac whose v1 task list is off
+
+test('safeguard-report lists the hook failures and the calls root allowed, each once, and never a task', async (t) => {
+  const w = world(t);
+  const clock = fakeClock(START);
+  const report = () => ledger(w.h, clock, ['hook', 'safeguard-report'], { input: JSON.stringify({ hook_event_name: 'SessionStart', source: 'startup', cwd: w.main }) });
+  assert.deepEqual(await report(), { status: 0, stdout: '', stderr: '' }, 'an open task is not news');
+
+  logHookFailure(w.h, 'derived-data-gate.sh', 'boom', clock.now());
+  await ok(w.h, clock, 'root', 'on');
+  await gate(w.h, clock, w.main, 'Bash', { command: STORE_COMMAND });
+
+  assert.deepEqual(JSON.parse((await report()).stdout), {
+    hookSpecificOutput: {
+      hookEventName: 'SessionStart',
+      additionalContext: [
+        '⚠ 1 hook failure since 2026-11-27T10:00:00Z, not yet reported. Log: ~/.claude/ledger-hook-failures.log',
+        '',
+        'Allowed only because ledger root was on:',
+        `- 2026-11-27T10:00:00Z Bash: ${STORE_COMMAND} — The ledger store is changed only by the ledger tool, not by hand.`,
+      ].join('\n'),
+    },
+  });
+  assert.equal((await report()).stdout, '');
 });
 
 // The status line

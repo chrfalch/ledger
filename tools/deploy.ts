@@ -157,11 +157,8 @@ function command(program: string, args: string[], allowFailure = false): string 
   return (result.stdout ?? '').replace(/\n+$/, '');
 }
 
-const MARKETPLACE = 'ledger';
-/** Each mod and the feature it needs, in install order: ledger-t3 needs the ledger mod. */
-const MODS: { name: string; feature?: string }[] = [{ name: 'ledger' }, { name: 'ledger-t3', feature: 't3' }];
-const modId = (name: string): string => `${name}@${MARKETPLACE}`;
-const MOD_COMMANDS = MODS.map(({ name }) => `/${name}`).join(', ');
+/** The plugins of the v1 task list, which is off (DECISIONS.md, 2027-01-02). In uninstall order: ledger-t3 needs ledger. */
+const V1_PLUGINS = ['ledger-t3@ledger', 'ledger@ledger'];
 
 function runClaude(args: string[]): string {
   const result = spawnSync('claude', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', children.stderr] });
@@ -192,101 +189,46 @@ function samePath(first: string, second: string): boolean {
   return real(first) === real(second);
 }
 
-const PAST = { add: 'added', install: 'installed', uninstall: 'uninstalled' } as const;
-
-function filesUnder(root: string): Map<string, Buffer> {
-  const files = new Map<string, Buffer>();
-  const visit = (directory: string): void => {
-    for (const entry of readdirSync(directory, { withFileTypes: true })) {
-      const entryPath = path.join(directory, entry.name);
-      if (entry.isDirectory()) visit(entryPath);
-      else files.set(path.relative(root, entryPath), readFileSync(entryPath));
-    }
-  };
-  visit(root);
-  return files;
-}
-
-function sameTree(first: string, second: string): boolean {
-  if (!existsSync(first) || !existsSync(second)) return false;
-  const [a, b] = [filesUnder(first), filesUnder(second)];
-  return a.size === b.size && [...a].every(([file, bytes]) => b.get(file)?.equals(bytes));
-}
-
-function savedConfigArgs(mod: string): string[] {
-  const stdout = runClaude(['plugin', 'configure', mod, '--json']);
-  let config: { configured?: unknown; inputs?: Record<string, unknown> };
-  try {
-    config = JSON.parse(stdout);
-  } catch {
-    throw new DeployError(`deploy: claude plugin configure ${mod} --json printed something that is not JSON:\n${stdout.slice(0, 200)}`);
-  }
-  const configured = Array.isArray(config.configured) ? config.configured.filter((key): key is string => typeof key === 'string') : [];
-  return configured.flatMap((key) => ['--config', `${key}=${String(config.inputs?.[key] ?? '')}`]);
-}
-
-// Installed from this repo as a folder marketplace. Claude Code runs a cached copy of each mod, so deploy
-// reinstalls a mod whose copy differs from mods/<name>, and uninstalls a mod whose feature is off. --revert
-// leaves both in place: they live in Claude Code's own plugin state, which deploy does not own.
-function deployMods(opts: DeployOptions, features: string[]): void {
+/**
+ * The v1 plugins that earlier deploys installed, which was at user scope only; an install at another scope is the
+ * operator's own. `elsewhere` is where the marketplace `ledger` points when that is not this repo: its plugins are then
+ * the operator's own too.
+ */
+function installedV1Plugins(opts: DeployOptions): { installed: string[]; elsewhere?: string } {
   if (opts.noMods) {
     console.log('mods     skipped (--no-mods)');
-    return;
+    return { installed: [] };
   }
   if (!command('sh', ['-c', 'command -v claude'], true)) {
     console.log(modsLines.noClaude());
-    return;
+    return { installed: [] };
   }
-  const change = (verb: keyof typeof PAST, args: string[], what: string, done = `mods     ${PAST[verb]} ${what}`): void => {
-    if (opts.dry) {
-      console.log(`mods     would ${verb} ${what}`);
-      return;
-    }
-    runClaude([...args, '--scope', 'user']);
-    console.log(done);
-  };
-  const marketplaces = claudeList<{ name: string; path?: string; installLocation?: string }>(['plugin', 'marketplace']);
-  const located = (name: string) => {
-    const found = marketplaces.find((entry) => entry.name === name);
-    const location = found?.path ?? found?.installLocation;
-    return found && { location, fromRepo: Boolean(location && samePath(location, REPO)) };
-  };
-  const wanted = MODS.filter(({ feature }) => !feature || features.includes(feature));
-  const marketplace = located(MARKETPLACE);
-  if (marketplace && !marketplace.fromRepo) {
-    console.log(modsLines.marketplaceElsewhere(MARKETPLACE, marketplace.location ?? 'an unknown source'));
-    console.log(modsLines.skippedInstall(wanted.map(({ name }) => modId(name))));
-    return;
+  const plugins = claudeList<{ id: string; scope?: string }>(['plugin']);
+  const installed = V1_PLUGINS.filter((plugin) => plugins.some(({ id, scope }) => id === plugin && scope === 'user'));
+  if (installed.length === 0) {
+    console.log('mods     the v1 plugins are not installed');
+    return { installed };
   }
-  let plugins: { id: string; scope?: string; installPath?: string }[] | undefined;
-  const listPlugins = () => (plugins ??= claudeList(['plugin']));
-  // Deploy installs at user scope only; an install at another scope is the operator's own.
-  const installedByDeploy = (mod: string) => listPlugins().find(({ id, scope }) => id === mod && scope === 'user');
-  if (marketplace) console.log(`mods     marketplace ${MARKETPLACE} already added`);
-  else change('add', ['plugin', 'marketplace', 'add', REPO], `marketplace ${MARKETPLACE} (this repo)`);
-  for (const { name, feature } of MODS) {
-    const mod = modId(name);
-    const installed = installedByDeploy(mod);
-    if (feature && !features.includes(feature)) {
-      if (installed) change('uninstall', ['plugin', 'uninstall', mod], `${mod} (the ${feature} feature is off)`);
-    } else if (!installed) change('install', ['plugin', 'install', mod], `${mod} (/${name})`, modsLines.installed(mod, name));
-    else if (installed.installPath && sameTree(installed.installPath, path.join(REPO, 'mods', name))) console.log(`mods     ${mod} already installed`);
-    else if (opts.dry) console.log(`mods     would reinstall ${mod} (installed copy differs from mods/${name})`);
-    else reinstall(mod, name);
-  }
+  const marketplace = claudeList<{ name: string; path?: string; installLocation?: string }>(['plugin', 'marketplace']).find(({ name }) => name === 'ledger');
+  const location = marketplace?.path ?? marketplace?.installLocation;
+  if (!marketplace || (location && samePath(location, REPO))) return { installed };
+  const elsewhere = location ?? 'an unknown source';
+  console.log(modsLines.marketplaceElsewhere(elsewhere));
+  return { installed: [], elsewhere };
 }
 
-// An uninstall drops the mod's saved config, so the install passes it back.
-function reinstall(mod: string, name: string): void {
-  const configArgs = savedConfigArgs(mod);
-  runClaude(['plugin', 'uninstall', mod, '--scope', 'user', '--keep-data']);
-  try {
-    runClaude(['plugin', 'install', mod, '--scope', 'user', ...configArgs]);
-  } catch (error) {
-    if (!(error instanceof DeployError)) throw error;
-    throw new DeployError(`${error.message}\ndeploy: ${mod} is now uninstalled; run deploy again to install it`, error.status);
+/** An uninstall deletes the plugin's key in settings.json, which the policy set to false just before, so each is set again. */
+function uninstallV1Plugins(installed: string[], settingsFile: string, dry = false): void {
+  for (const plugin of installed) {
+    if (!dry) {
+      runClaude(['plugin', 'uninstall', plugin, '--scope', 'user', '--keep-data']);
+      const settings = readJsonPolicy(settingsFile);
+      const enabledPlugins = { ...(isRecord(settings.enabledPlugins) ? settings.enabledPlugins : {}), [plugin]: false };
+      writeFileSync(settingsFile, `${JSON.stringify({ ...settings, enabledPlugins }, null, 2)}\n`);
+    }
+    console.log(`mods     ${dry ? 'would uninstall' : 'uninstalled'} ${plugin} (the v1 task list is off)`);
   }
-  console.log(modsLines.reinstalled(mod, name));
+  if (installed.length > 0 && !dry) console.log(modsLines.openSessions());
 }
 
 // A copy of MOVE_KINDS and Move in tools/ledger/pending.ts, which deploy must not import (see LEDGER); keep them in step.
@@ -625,10 +567,7 @@ export function deploy(opts: DeployOptions): number {
       console.log('         revert does not unset it; it is global git config, not a file');
       console.log('         to undo it fully: git config --global --unset core.hooksPath');
     }
-    console.log(`mods     revert leaves the mods installed (${MOD_COMMANDS}); they are Claude Code plugin state, not files`);
-    console.log('         to remove them:');
-    for (const { name } of [...MODS].reverse()) console.log(`           claude plugin uninstall ${name}`);
-    console.log(`           claude plugin marketplace remove ${MARKETPLACE}`);
+    console.log('mods     revert does not install the v1 plugins again; DECISIONS.md, 2027-01-02, says how to turn v1 on');
     const backups = path.join(claude, 'backups');
     const newest = existsSync(backups) ? readdirSync(backups).filter((name) => name.startsWith('deploy-')).sort().at(-1) : undefined;
     if (!newest) console.log('no backup to restore');
@@ -908,15 +847,26 @@ export function deploy(opts: DeployOptions): number {
     rmSync(out, { recursive: true, force: true });
   }
   if (!opts.dry) record(wrote);
+  // A failure to list the plugins waits, so that the gates still get wired.
+  let v1: ReturnType<typeof installedV1Plugins> = { installed: [] };
+  let listFailure: unknown;
+  try {
+    v1 = installedV1Plugins(opts);
+  } catch (error) {
+    listFailure = error;
+  }
   const policyArgs = ['--backup-dir', backup];
   if (opts.dry) policyArgs.push('--dry-run');
   if (opts.noCodex) policyArgs.push('--no-codex');
   if (opts.codex) policyArgs.push('--codex');
   if (machine) policyArgs.push('--kind', machine);
+  if (v1.elsewhere !== undefined) policyArgs.push('--keep-ledger-plugins');
   const status = children.policy(policyArgs);
   if (status !== 0) return status;
   if (opts.kind && !opts.dry) saveMachineKind(home, opts.kind);
-  deployMods(opts, features);
+  if (listFailure !== undefined) throw listFailure;
+  // Last, so that a deploy stopped halfway has removed nothing before the gates are wired and the kind is saved.
+  uninstallV1Plugins(v1.installed, path.join(claude, 'settings.json'), opts.dry);
   if (opts.dry) listMovesStillToDo(home);
   else moveAfterDeploy(home, !opts.asksAboutMoves);
   if (opts.dry) console.log('\nDRY RUN -- nothing was written.');
@@ -962,7 +912,7 @@ Deploy links the ledger and codex-run commands into ~/.local/bin.
   bin/deploy --no-antigravity skip Gemini through T3 Code's Antigravity provider
   bin/deploy --no-stacks      skip the stacked-PR rule (needs the gh stack extension)
   bin/deploy --no-githooks    skip the git hook guard; leave core.hooksPath alone
-  bin/deploy --no-mods        skip the Claude Code mods (${MOD_COMMANDS})
+  bin/deploy --no-mods        leave the v1 Claude Code plugins installed; they stay off
   bin/deploy --agents a,b,c   deploy only these agents
   bin/deploy --models a,b     keep only these models in the routing rules
   bin/deploy --kind agent|human

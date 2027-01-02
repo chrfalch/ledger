@@ -72,7 +72,7 @@ design, copy. Rationale and benchmarks: `~/.claude/notes/model-routing-rationale
 <!-- /needs -->
 
 <!-- needs: runner, reviewer -->
-Pipeline: investigate → resolve ambiguity → plan → ledger → red tests → implement
+Pipeline: investigate → resolve ambiguity → plan → red tests → implement
 (effort stated) → verify (runner) → review (reviewer) → next step if more remains
 → you accept.
 <!-- /needs -->

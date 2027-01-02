@@ -9,7 +9,7 @@ import { accountSourceHere, accountText, choiceText, pickAccountForHost, type Ac
 import { activityOff, noticingChanges, RunActivity } from './activity-log.js';
 import { recordOf, stageOf, statusLineText, taskTitle } from './awareness.js';
 import { AUTONOMY_LEVEL_NAMES } from './autonomy.js';
-import { autoClean, cleanScratch } from './cleanup.js';
+import { autoClean, cleanScratch, dailyClean } from './cleanup.js';
 import { claimClock, claimResultText, claimTask, Held, knownSession, liveClaimsByHost, releaseAll, releaseTask, requiredSession, touchAll, touchTask, type AllResult } from './claims.js';
 import { limitCloneGitCalls } from './clone.js';
 import { systemClock, type Clock } from './clock.js';
@@ -1886,6 +1886,14 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
     .option('--session <id>', 'the session whose folder to keep; by default CLAUDE_CODE_SESSION_ID')
     .action(({ session }: { session?: string }) => cleanScratch(context, knownSession(session)));
   worktrees
+    .command('daily-clean', { hidden: true })
+    .description(
+      'Delete the orphan Xcode build folders, as prune-orphans does, of every repo the store knows, of the repo of each T3 Code worktree and of the one that holds a folder, and the old session folders, as clean-scratch does. The session start hook runs it in the background once a day, and a later session start names what it freed. Prints nothing.',
+    )
+    .option('--session <id>', 'the session whose folder to keep; by default CLAUDE_CODE_SESSION_ID')
+    .option('--folder <path>', 'a folder whose repo is cleaned too; by default the one you are in')
+    .action(({ session, folder = cwd }: { session?: string; folder?: string }) => dailyClean(context, knownSession(session), path.resolve(cwd, folder)));
+  worktrees
     .command('auto-prune', { hidden: true })
     .description(
       `Prune the build folders of a finished task's linked worktree once, in the background, and mark it with .claude/build-folders-pruned; a task whose plan is reopened loses the mark. Prints a line only when it did something; a folder with no ledger of its own is outcome no-ledger.`,
@@ -2453,7 +2461,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
   const rootGroup = program
     .command('root')
     .description(
-      "Switch the operator's override of the pre-tool-use gates on or off. While it is on, a call a gate would deny goes ahead, and the next session start lists it. Only the operator switches it on, by typing /ledger:root.",
+      "Switch the operator's override of the pre-tool-use gates on or off. While it is on, a call a gate would deny goes ahead, and the next session start lists it. Only the operator switches it on, in a terminal.",
     );
   rootGroup
     .command('on')

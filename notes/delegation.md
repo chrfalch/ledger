@@ -15,7 +15,7 @@ Every report tags each claim `[observed]`, `[confirmed]`, or `[inferred]`.
 `[observed]` means seen in a file, command output or tool result.
 `[confirmed]` means checked by a test or a second source.
 `[inferred]` means not checked.
-Ledger Decisions and Constraints keep the tag.
+A decision or constraint you save keeps its tag.
 
 A commit a subagent made is not yours to amend. Your transcript does not show
 it being created, so `git commit --amend` on it reads as rewriting a commit

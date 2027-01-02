@@ -54,14 +54,16 @@ type MergeChild = (key: string, liveValue: unknown, policyValue: unknown) => unk
 
 const takePolicy: MergeChild = (_key, _liveValue, policyValue) => policyValue;
 
-// Earlier deploys wrote these events as inline scripts, so they are replaced
-// whole rather than merged entry by entry.
-const ASSERTED_HOOK_EVENTS = new Set(['PreCompact', 'SessionStart']);
+// Word for word what the policy of 2026-09-17 wired as the v1 task list, before the hooks were scripts of their own.
+const SEPTEMBER_PRE_COMPACT = String.raw`L=$(ls -t .claude/ledger.md .claude/worktrees/*/.claude/ledger.md .worktrees/*/.claude/ledger.md 2>/dev/null); N=$(echo "$L" | grep -c .); if [ "$N" = 1 ]; then echo "Task ledger at $L is authoritative. Preserve its path and its Next step section verbatim."; elif [ "$N" -gt 1 ]; then echo "$N task ledgers exist (most recently modified first). Preserve the path of the ledger this session is working on, and its Next step section verbatim:"; echo "$L"; fi`;
+const SEPTEMBER_SESSION_START = String.raw`L=$(ls .claude/ledger.md .claude/worktrees/*/.claude/ledger.md .worktrees/*/.claude/ledger.md 2>/dev/null); N=$(echo "$L" | grep -c .); if [ "$N" = 1 ]; then echo "A task ledger exists at $L. Contents follow. If it has open steps, continue from Next step without re-verifying finished steps."; echo; cat "$L"; elif [ "$N" -gt 1 ]; then echo "$N task ledgers exist. Summary of each follows. If asked what we are working on, answer from this. Before continuing one, ask which, then read its full ledger."; for f in $L; do echo; echo "=== $f"; awk '/^## Goal/{g=1;next} /^## Location/{g=0} /^## Next step/{n=1;next} /^## /{n=0} g||n{print}' "$f"; done; fi`;
 
-// Earlier deploys wired these bash ledger hooks, which `ledger hook` replaced, and these hook
-// scripts without logged.sh. They are removed from any entry, also one with hooks of your own,
-// so that no hook runs twice.
+// Earlier deploys wired these bash ledger hooks, which `ledger hook` replaced, these hook scripts
+// without logged.sh, and the two hooks of the v1 task list, which is off. They are removed from any
+// entry, also one with hooks of your own, so that no hook runs twice and v1 stays off.
 const RETIRED_HOOK_COMMANDS = new Set([
+  SEPTEMBER_PRE_COMPACT,
+  SEPTEMBER_SESSION_START,
   '"$HOME"/.claude/hooks/worktree-gate.sh',
   '"$HOME"/.claude/hooks/ledger-gate.sh',
   '"$HOME"/.claude/hooks/ledger-list.sh',
@@ -71,6 +73,8 @@ const RETIRED_HOOK_COMMANDS = new Set([
   '"$HOME"/.claude/hooks/denied-read-retry.sh',
   '"$HOME"/.claude/hooks/deploy-drift.sh',
   '"$HOME"/.claude/hooks/usage-pace.sh',
+  '"$HOME"/.claude/bin/ledger hook session-start',
+  '"$HOME"/.claude/bin/ledger hook pre-compact',
 ]);
 
 const isRetiredHook = (hook: unknown, retired: ReadonlySet<string>): boolean => isObject(hook) && typeof hook.command === 'string' && retired.has(hook.command);
@@ -91,10 +95,16 @@ function withoutRetiredEntries(entries: unknown, retired: ReadonlySet<string>): 
   return kept.length === 0 ? undefined : kept;
 }
 
-const mergeHookEvent = (retired: ReadonlySet<string>): MergeChild => (event, liveEntries, policyEntries) => {
-  if (ASSERTED_HOOK_EVENTS.has(event) || !Array.isArray(liveEntries) || !Array.isArray(policyEntries)) {
+// Earlier deploys replaced this event whole, so a policy hook beside one of yours there is no choice of yours to run it twice.
+const WIRED_ONCE_EVENT = 'SessionStart';
+
+const mergeHookEvent = (retiredEverywhere: ReadonlySet<string>): MergeChild => (event, liveEntries, policyEntries) => {
+  if (!Array.isArray(liveEntries) || !Array.isArray(policyEntries)) {
     return policyEntries;
   }
+  const retired = event === WIRED_ONCE_EVENT
+    ? new Set([...retiredEverywhere, ...hookCommands({ hooks: { [event]: policyEntries } }).map(({ command }) => command)])
+    : retiredEverywhere;
   const isOwned = (entry: unknown): boolean => policyEntries.some((ownedEntry) => isDeepStrictEqual(entry, ownedEntry));
   const kept = liveEntries.map((entry) => withoutRetiredHooks(entry, retired)).filter((entry) => entry !== undefined && !isOwned(entry));
   return [...kept, ...policyEntries];
@@ -184,6 +194,8 @@ export interface JsonPolicyOptions {
   /** Hook commands removed from your hooks, besides RETIRED_HOOK_COMMANDS. */
   retiredHookCommands?: Iterable<string>;
   retiredAllowRules?: ReadonlySet<string>;
+  /** Leaves the plugins of the marketplace `ledger` on or off as they are: it is the operator's own. */
+  keepLedgerPlugins?: boolean;
 }
 
 export function applyJson(
@@ -191,10 +203,13 @@ export function applyJson(
   target: string,
   backupDir: string,
   dry = false,
-  { overlayPath, retiredHookCommands = [], retiredAllowRules = RETIRED_ALLOW_RULES }: JsonPolicyOptions = {},
+  { overlayPath, retiredHookCommands = [], retiredAllowRules = RETIRED_ALLOW_RULES, keepLedgerPlugins = false }: JsonPolicyOptions = {},
 ): [string[], string[]] {
   const base = readJsonPolicy(policyPath);
   const policy = overlayPath === undefined ? base : requireObject(overlaid(base, readJsonPolicy(overlayPath)));
+  if (keepLedgerPlugins && isObject(policy.enabledPlugins)) {
+    policy.enabledPlugins = Object.fromEntries(Object.entries(policy.enabledPlugins).filter(([plugin]) => !plugin.endsWith('@ledger')));
+  }
   if (!existsSync(target)) {
     if (!dry) {
       mkdirSync(path.dirname(target), { recursive: true });
@@ -334,7 +349,7 @@ export function applyToml(
   return [changed, tables];
 }
 
-function applyPolicy({ backupDir, dry = false, noCodex = false, codex = false, kind }: { backupDir: string; dry?: boolean; noCodex?: boolean; codex?: boolean; kind?: MachineKind }): number {
+function applyPolicy({ backupDir, dry = false, noCodex = false, codex = false, kind, keepLedgerPlugins = false }: { backupDir: string; dry?: boolean; noCodex?: boolean; codex?: boolean; kind?: MachineKind; keepLedgerPlugins?: boolean }): number {
   const verb = dry ? 'would apply' : 'applied';
   // A human Mac loses the agent hooks an earlier setup wired. A Mac of no known kind keeps them, so a deploy before
   // anyone sets the kind does not strip the gate off an agent Mac.
@@ -344,7 +359,7 @@ function applyPolicy({ backupDir, dry = false, noCodex = false, codex = false, k
       ? { retiredHookCommands: hookCommands(readJsonPolicy(agentPolicyFile())).map(({ command }) => command) }
       : {};
   const home = os.homedir();
-  const [changed, untouched] = applyJson(basePolicyFile(), path.join(home, '.claude/settings.json'), backupDir, dry, agent);
+  const [changed, untouched] = applyJson(basePolicyFile(), path.join(home, '.claude/settings.json'), backupDir, dry, { ...agent, keepLedgerPlugins });
   console.log(`claude   policy keys ${verb}: ${changed.length > 0 ? changed.join(', ') : 'already current'}`);
   if (untouched.length > 0) console.log(`         left alone: ${untouched.join(', ')}`);
 
@@ -377,6 +392,7 @@ export function main(argv = process.argv.slice(2)): number {
     { name: '--codex', help: 'fail if Codex is absent' },
     { name: '--dry-run', help: 'report changes, write nothing' },
     { name: '--kind', value: 'KIND', help: `${MACHINE_KINDS.join(' or ')}; only agent gets the agent overlay` },
+    { name: '--keep-ledger-plugins', help: 'leave plugins of the marketplace ledger on or off as they are' },
   ], argv);
   const backupDir = args['--backup-dir'];
   if (typeof backupDir !== 'string') throw new TypeError('--backup-dir must be a string');
@@ -391,6 +407,7 @@ export function main(argv = process.argv.slice(2)): number {
     dry: args['--dry-run'] === true,
     noCodex: args['--no-codex'] === true,
     codex: args['--codex'] === true,
+    keepLedgerPlugins: args['--keep-ledger-plugins'] === true,
   });
 }
 

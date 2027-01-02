@@ -1,5 +1,9 @@
 # Using the setup
 
+> **The v1 task list is off.** Since 2027-01-02 a deploy turns off the `/ledger`
+> commands and the list at session start. This page describes
+> v1 as it was. [How to turn it on again](installation.md#the-v1-task-list-is-off).
+
 This page describes the daily loop: what you do, what the orchestrator does, and
 how the ledger and `/clear` keep a long task cheap.
 

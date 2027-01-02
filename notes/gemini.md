@@ -4,7 +4,7 @@ needs: antigravity, gemini-4-neon, t3
 
 # Gemini 4 Neon
 
-Read when the operator asks for Neon, or the ledger records the Neon switch.
+Read when the operator asks for Neon, or a Ledger task records the Neon switch.
 <!-- needs: researcher -->
 Also for low-level planning questions.
 <!-- /needs -->
@@ -13,9 +13,8 @@ Also for low-level planning questions.
 ### Opus → Neon switch
 
 Switch only when the operator asks for it on a task, such as "use Neon instead
-of Opus". Record the switch in the ledger with
-`ledger notes decide "Route opus-implementer work to gemini-4-neon" --because "operator asked" --tag observed`.
-It holds for that task until the operator says otherwise.
+of Opus". When the work has a Ledger task, record the switch in its description:
+"Route opus-implementer work to gemini-4-neon (operator asked)". It holds for that task until the operator says otherwise.
 
 You may propose it in one line for performance, build-system or toolchain
 work, never for code that deletes files, builds sandboxes, handles auth or
@@ -80,4 +79,4 @@ package managers, OS and filesystem behaviour or performance.
 - Put the task's worktree path and the whole delegation contract in `task`.
   The child has no history.
 - Follow the delegate's `next`. Do not poll.
-- Record every Neon run with `ledger notes note "neon: <role> <outcome>"`.
+- Name every Neon run in your report to the operator: `neon: <role> <outcome>`.

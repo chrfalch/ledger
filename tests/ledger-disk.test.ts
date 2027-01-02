@@ -7,7 +7,7 @@ import { diskSpace, diskWarnLevel, diskWarning, freeBytes } from '../tools/ledge
 
 const GB = 1e9;
 
-const COMMANDS = ['ledger worktrees shed <name>', 'ledger worktrees prune --all', '/ledger:retire <slug>'];
+const COMMANDS = ['ledger worktrees shed <name>', 'ledger worktrees prune --all', 'ledger task retire <slug>'];
 
 const SHARE = diskWarnLevel(1000 * GB, {});
 

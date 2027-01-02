@@ -54,7 +54,8 @@ export function t3TextIn(home: string): string[] {
  * when the tests run.
  */
 export function driftLines(home: string): string[] {
-  const { stdout } = run(home, [path.join(home, '.claude/hooks/deploy-drift.sh')]);
+  const { status, stdout, stderr } = run(home, [path.join(home, '.claude/hooks/deploy-drift.sh')]);
+  assert.equal(status, 0, stderr);
   if (stdout === '') return [];
   const { systemMessage } = JSON.parse(stdout) as { systemMessage: string };
   const [header, ...lines] = systemMessage.split('\n').filter((line) => line !== '');
