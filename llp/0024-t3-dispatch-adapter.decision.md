@@ -442,7 +442,22 @@ Two replies changed shape:
 The first `t3` call after a CLI update downloads the runtime for that
 version, about 160 MB, with no output when it is not on a terminal. That
 took longer than `mcpUrl`'s 20 s limit, which killed it, and the command
-reported only "Command failed". A later call answered in about 0.2 s.
+reported only "Command failed". A later call answered in about 0.2 s. So
+a kill is now reported as the download, with the advice to run
+`t3 mcp url` once in a terminal, and `machine dispatch t3 approve`, which
+the operator runs by hand, waits 120 s. The availability check, the
+launch and the lookup keep 20 s: they run inside the dispatcher's poll cycle, and a
+longer wait there would let the host drop the machine from Start and let
+claims for every adapter expire.
+
+**Reports from a Codex thread.** The first dispatch to the second machine
+ran on `codex` in `auto-accept-edits`. Codex's network sandbox refused
+the first `ledger-v2 report` ("Cannot reach canvas space list"), and the
+agent asked for approval to run it outside the sandbox. Each report
+needed the operator's approval in the thread. With that, the attempt was
+`delivered` and the agent reported Working and then Review. A provider
+whose mode lets `ledger-v2` reach the canvas, or a Codex sandbox rule for
+it, avoids the wait.
 
 ## Qualification
 

@@ -11,7 +11,7 @@ import { PlanningStore } from '../core/planning.js';
 import { startFixtureServer } from '../server/server.js';
 import { addRepository, createDispatcher, localRecords, saveConfig, t3Dir } from './dispatcher.mjs';
 import { machine } from './machine.mjs';
-import { approve, findOwnSession, providersFrom, readStore, storePath, t3Adapter, t3Modes, threadId, titleFrom, writeStore } from './t3-adapter.mjs';
+import { approve, findOwnSession, providersFrom, readStore, storePath, t3Adapter, t3Modes, threadId, titleFrom, approveUrlTimeout, checkUrlTimeout, writeStore } from './t3-adapter.mjs';
 
 // LLP 0024 qualification items and the LLP 0023 adapter contract for the T3
 // adapter, against a fake T3: an MCP server on streamable HTTP that answers
@@ -36,6 +36,8 @@ type Fake = {
   reported?: string; linkScheme: 'https' | 't3-thread'; omitMode: boolean;
   // 0.1.18 gives the link as Markdown, [title](url).
   markdownLink: boolean;
+  // t3 mcp url answers only after 5 s, as on the first run after a t3 update.
+  slow?: boolean;
   // What a launch does: answer, drop the reply after creating, drop it before, or hold it until released.
   onLaunch: 'answer' | 'drop-after' | 'drop-before' | 'hold';
   sessions: Record<string, unknown>[]; projects: { id: string; workspaceRoot: string }[];
@@ -52,7 +54,7 @@ async function fakeT3(t: TestContext, dir: string) {
   let launched: () => void = () => {};
   const stateFile = join(dir, 't3state.json');
   let url = '';
-  const save = () => writeFileSync(stateFile, JSON.stringify({ url, connect: fake.connect, down: fake.down, sessions: fake.sessions }));
+  const save = () => writeFileSync(stateFile, JSON.stringify({ url, connect: fake.connect, down: fake.down, slow: fake.slow, sessions: fake.sessions }));
   const session = (over: Record<string, unknown> = {}) => ({ sessionId: fake.sessionId, method: 'bearer-access-token', scopes: ['orchestration:read', 'orchestration:operate'],
     subject: 'mcp-client', client: { label: 'Ledger dispatcher (test)', ipAddress: '127.0.0.1', userAgent: 'node', deviceType: 'bot' }, connected: false,
     issuedAt: new Date(Date.now() - 1000).toISOString(), expiresAt: new Date(Date.now() + 30 * 86_400_000).toISOString(), lastConnectedAt: null, ...over });
@@ -159,9 +161,10 @@ const s = JSON.parse(require('fs').readFileSync(${JSON.stringify(state)}, 'utf8'
 const a = process.argv.slice(2).join(' ');
 if (a === '--version') { console.log('t3 v0.1.17'); process.exit(0); }
 if (a === 'mcp url --json') { if (s.down) { console.error('T3 is not running'); process.exit(1); }
-  console.log(JSON.stringify({ url: s.url, connect: s.connect })); process.exit(0); }
+  setTimeout(() => { console.log(JSON.stringify({ url: s.url, connect: s.connect })); process.exit(0); }, s.slow ? 5000 : 0); }
+else {
 if (a.startsWith('auth session list')) { console.error('ServerOwnsDatabaseError: the server v0.1.16 owns the database'); process.exit(1); }
-process.exit(2);
+process.exit(2); }
 `;
 const serverScript = (state: string) => `#!/usr/bin/env node
 const s = JSON.parse(require('fs').readFileSync(${JSON.stringify(state)}, 'utf8'));
@@ -238,6 +241,11 @@ test('describe: nothing before a check, then the providers with the modes up to 
     { providerInstanceId: 'on', models: [{ id: 'm' }], constraints: [] }] }, 'auto-accept-edits').map(p => p.provider), ['on']);
 });
 
+test('t3 mcp url gets 120 s in approve, for the runtime download after a t3 update, and 20 s in the poll cycle', () => {
+  assert.equal(approveUrlTimeout, 120_000);
+  assert.equal(checkUrlTimeout, 20_000);
+});
+
 test('availability: no approval, an expired or revoked session, a refused token, another server version, T3 down', async t => {
   const m = await machineFor(t);
   const check = async (reason: RegExp, deps: Record<string, unknown> = {}) => {
@@ -275,6 +283,14 @@ test('availability: no approval, an expired or revoked session, a refused token,
   m.fake.down = true;
   m.save();
   await check(/T3 does not answer/);
+  m.fake.down = false;
+  m.fake.slow = true;
+  m.save();
+  // The first run after a t3 update downloads its runtime; a kill says so.
+  await check(/t3 mcp url did not answer within 0\.3 s\. The first run after a t3 update downloads its runtime/, { urlTimeout: 300 });
+  m.fake.slow = false;
+  m.fake.down = true;
+  m.save();
   await check(/T3 is not installed/, { t3: join(m.dir, 'missing') });
   m.fake.down = false;
   m.save();

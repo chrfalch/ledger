@@ -267,7 +267,8 @@ When it is not available it offers nothing, so the Start sheet does not
 list it and check 4 refuses it. The dispatcher checks again at most every
 5 minutes, and only on a machine where a served repository uses the
 adapter. Every launch checks again first. The operator chooses it per
-repository with `machine dispatch add owner/name PATH --adapter cli`.
+repository with `machine dispatch add owner/name PATH --adapter cli`, or
+`--adapter cli --adapter t3` to offer both.
 
 ## Probes
 

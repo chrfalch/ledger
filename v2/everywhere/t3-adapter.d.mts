@@ -30,7 +30,9 @@ export function mcpConnect(url: string, token: string, options?: { fetch?: typeo
   server: { name: string | null; version: string | null };
   tool(name: string, args: Record<string, unknown>, options?: { wait?: number }): Promise<{ value?: any; error?: { code: string | null; message: string } }>;
 }>;
-export function mcpUrl(t3: string, env: Record<string, string>): Promise<{ url: string; connect: boolean }>;
+export const checkUrlTimeout: number;
+export const approveUrlTimeout: number;
+export function mcpUrl(t3: string, env: Record<string, string>, timeout?: number): Promise<{ url: string; connect: boolean }>;
 export function serverBinary(home: string, version: string): string;
 export function sessionList(home: string, version: string, env: Record<string, string>): Promise<Record<string, any>[]>;
 export function findOwnSession(list: Record<string, any>[], label: string, since?: number): Record<string, any> | null;

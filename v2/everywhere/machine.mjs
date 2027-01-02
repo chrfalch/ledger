@@ -18,7 +18,7 @@ export const machineSchema = {
   install: 'machine install. Operator approval required. Creates a report-only key and a background job here, and prints the public key for the canvas host. Reports are refused until the host allows that key.',
   remove: 'machine remove. Stops the report job and the dispatcher, and deletes their files, keys, saved readings and repository list. Local attempt records stay.',
   dispatch: 'machine install --dispatch [--space SPACE] [--days N]. Operator approval required for each machine. Creates a dispatch key and a launchd job that polls the canvas host every 15 seconds, and prints the grant entry for the host. Run it again to renew: it prints a new entry with a new expiresAt.',
-  'dispatch add': 'machine dispatch add owner/name PATH [--adapter record|cli|t3]. Serves a repository from the checkout at PATH. The path stays on this machine. The default, record, records each call and starts nothing. cli starts Claude in the background in a new worktree, with the account subscriptions suggest names, and is offered only for a Claude version that passed LLP 0025 qualification. t3 launches a new T3 thread in the project whose root is PATH, and is offered only after machine dispatch t3 approve, for a T3 server version that passed LLP 0024 qualification.',
+  'dispatch add': 'machine dispatch add owner/name PATH [--adapter record|cli|t3]... Serves a repository from the checkout at PATH, with each adapter named, and sets the whole list: --adapter cli --adapter t3 offers both. The path stays on this machine. The default, record, records each call and starts nothing. cli starts Claude in the background in a new worktree, with the account subscriptions suggest names, and is offered only for a Claude version that passed LLP 0025 qualification. t3 launches a new T3 thread in the project whose root is PATH, and is offered only after machine dispatch t3 approve, for a T3 server version that passed LLP 0024 qualification.',
   'dispatch t3 approve': 'machine dispatch t3 approve [--ceiling MODE]. Operator approval required in T3. Prints a URL to open on this machine, where the operator approves the Ledger dispatcher with the same mode, at most approval-required, auto-accept-edits, auto or full-access (default approval-required). The dispatcher never asks for a mode above it. Stores the token on this machine only and prints none. The approval lasts 30 days; run it again to renew.',
   'dispatch t3 status': 'machine dispatch t3 status. Whether the T3 adapter is approved here, its ceiling and when the approval expires. Prints no token.',
   'dispatch forget': 'machine dispatch forget owner/name. Stops serving a repository.',
@@ -269,7 +269,11 @@ async function dispatchCommand(args, context) {
   const { root } = context;
   const [verb, repository, path, ...rest] = args;
   if (verb === 'add' && args.length === 3) return addRepository(root, repository, path);
-  if (verb === 'add' && args.length === 5 && rest[0] === '--adapter') return addRepository(root, repository, path, [rest[1]]);
+  const flags = rest.filter((_, i) => i % 2 === 0), adapters = rest.filter((_, i) => i % 2 === 1);
+  if (verb === 'add' && rest.length && flags.length === adapters.length && flags.every(flag => flag === '--adapter')) {
+    if (new Set(adapters).size !== adapters.length) throw Error('Name each adapter once');
+    return addRepository(root, repository, path, adapters);
+  }
   if (verb === 'forget' && args.length === 2) return forgetRepository(root, repository);
   if (verb === 't3' && repository === 'status' && args.length === 2) return t3Status(t3Dir(root));
   if (verb === 't3' && repository === 'approve' && (args.length === 2 || (args.length === 4 && path === '--ceiling'))) {
@@ -284,5 +288,5 @@ async function dispatchCommand(args, context) {
     process.once('SIGTERM', stop);
     try { return await dispatcher.run(); } finally { process.off('SIGTERM', stop); }
   }
-  throw Error('Expected machine dispatch add owner/name PATH, forget owner/name, t3 approve [--ceiling MODE], t3 status or run');
+  throw Error('Expected machine dispatch add owner/name PATH [--adapter NAME]..., forget owner/name, t3 approve [--ceiling MODE], t3 status or run');
 }

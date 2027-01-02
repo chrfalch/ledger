@@ -135,8 +135,17 @@ function parseJsonLine(text) {
   for (const line of String(text).split('\n').map(l => l.trim()).filter(l => l.startsWith('{'))) try { return JSON.parse(line); } catch { /* Next. */ }
   return null;
 }
-export async function mcpUrl(t3, env) {
-  const out = parseJsonLine(await run(t3, ['mcp', 'url', '--json'], { env, cwd: tmpdir() }));
+// The first run after a t3 update downloads its runtime, about 160 MB, silently.
+// Only approve, which the operator runs by hand, waits for it: the check runs
+// inside the dispatcher's poll cycle, and a long wait there would let the host
+// drop this machine from Start and let claims for every adapter expire.
+export const checkUrlTimeout = 20_000;
+export const approveUrlTimeout = 120_000;
+export async function mcpUrl(t3, env, timeout = checkUrlTimeout) {
+  const out = parseJsonLine(await run(t3, ['mcp', 'url', '--json'], { env, cwd: tmpdir(), timeout }).catch(error => {
+    if (!error.killed) throw error;
+    throw Error('t3 mcp url did not answer within ' + timeout / 1000 + ' s. The first run after a t3 update downloads its runtime: run t3 mcp url once in a terminal.');
+  }));
   if (typeof out?.url !== 'string' || !/^https?:\/\//.test(out.url)) throw Error('t3 mcp url gave no URL');
   return { url: out.url, connect: out.connect === true };
 }
@@ -190,7 +199,7 @@ export async function approve({ dir, label, ceiling, print, ...deps }) {
   if (!plainLabel(label)) throw Error('Expected a plain client label');
   const env = baseEnv(deps.env ?? process.env), home = deps.home ?? homedir(), fetcher = deps.fetch ?? fetch;
   const now = deps.now ?? Date.now, wait = deps.wait ?? 15 * 60_000;
-  const { url } = deps.url ? { url: deps.url } : await mcpUrl(deps.t3 ?? 't3', env);
+  const { url } = deps.url ? { url: deps.url } : await mcpUrl(deps.t3 ?? 't3', env, deps.urlTimeout ?? approveUrlTimeout);
   const issuer = new URL(url).origin, resource = url;
   const started = now();
   const verifier = randomBytes(32).toString('base64url');
@@ -269,7 +278,7 @@ export function t3Adapter({ dir, ...deps }) {
     if (!store?.token || !store.sessionId) return { available: false, reason: 'Not approved. Run machine dispatch t3 approve.' };
     if (!(store.expiresAt > now())) return { available: false, reason: 'The T3 session expired. Run machine dispatch t3 approve again.' };
     let where;
-    try { where = await mcpUrl(t3, env); }
+    try { where = await mcpUrl(t3, env, deps.urlTimeout); }
     catch (error) { return { available: false, reason: error.code === 'ENOENT' ? 'T3 is not installed' : 'T3 does not answer: ' + String(error.message).slice(0, 200) }; }
     try {
       const mcp = await connect(store, where.url);
@@ -409,7 +418,7 @@ export function t3Adapter({ dir, ...deps }) {
     const left = (data.startedAt ?? 0) + wait - now();
     if (left > 0) await sleep(left);
     let where, mcp;
-    try { where = await mcpUrl(t3, env); mcp = await connect(store, where.url); }
+    try { where = await mcpUrl(t3, env, deps.urlTimeout); mcp = await connect(store, where.url); }
     catch (error) { return { found: false, findings: ['T3 did not answer: ' + String(error.message ?? error).slice(0, 160)] }; }
     const sameSession = store.sessionId === data.sessionId && !data.byMarker && store.formula?.[mcp.server.version] !== 'mismatch';
     if (sameSession) {
