@@ -111,7 +111,7 @@ attempt, never a wider mode.
 The adapter needs the `t3` CLI with the `mcp` command. The T3 desktop
 app 0.1.16 had no `t3` command. From 0.1.18 the app installs its own
 `t3` at `~/.local/bin/t3`, which runs the CLI inside the app, at the
-app's version. The app keeps no `~/.t3/runtime/versions/`.
+app's version, with the `mcp` command. The app keeps no `~/.t3/runtime/versions/`.
 
 At setup the adapter records its session ID: the `sessionId` of the
 entry with `subject: mcp-client` whose `client.label` is the label it gave

@@ -538,6 +538,14 @@ test('approve: registers, prints the /connect-agent URL, takes the redirect, fin
   const lower = approve({ dir: m.store, label: 'Ledger dispatcher mac-1', ceiling: 'full-access', env: m.env, home: m.home, t3: join(m.bin, 't3'), wait: 10_000,
     print: text => { void fetch(text.split('\n').at(-1)!, { redirect: 'follow' }); } });
   assert.equal((await lower).ceiling, 'approval-required');
+  // With only the desktop app, approve finds the session with the t3 on PATH, and only at the server version.
+  rmSync(join(m.home, '.t3', 'runtime'), { recursive: true, force: true });
+  const desktop = () => approve({ dir: m.store, label: 'Ledger dispatcher mac-1', ceiling: 'approval-required', env: m.env, home: m.home, t3: join(m.bin, 't3'),
+    wait: 10_000, print: text => { void fetch(text.split('\n').at(-1)!, { redirect: 'follow' }); } });
+  await assert.rejects(desktop(), /T3 0\.1\.16 has no runtime binary, and t3 on PATH is 0\.1\.17, not 0\.1\.16/);
+  m.fake.cliVersion = '0.1.16';
+  m.save();
+  assert.equal((await desktop()).approved, true);
   await assert.rejects(approve({ dir: m.store, label: 'x', ceiling: 'bypass', print: () => {} }), /Expected a ceiling/);
   assert.equal(findOwnSession([{ subject: 'mcp-client', client: { label: 'a' }, sessionId: 'old', issuedAt: '2026-01-01T00:00:00Z' },
     { subject: 'mcp-client', client: { label: 'a' }, sessionId: 'new', issuedAt: '2026-02-01T00:00:00Z' },
