@@ -10,26 +10,29 @@ const shownDecisions = 5;
 
 /** The draft that waits and the operator's decisions. Nothing when the task has neither. */
 export function TaskSaved({ space, task, saved }: { space: string; task: string; saved?: SavedSummary }) {
-  const [texts, setTexts] = useState<SavedTexts>();
+  const [loaded, setLoaded] = useState<{ texts: SavedTexts; draft?: string }>();
   const [error, setError] = useState<string>();
   const [attempt, setAttempt] = useState(0);
   const signature = saved && JSON.stringify(saved);
   useEffect(() => {
-    if (!signature) return;
+    if (!saved) return;
     const controller = new AbortController();
     loadSaved(space, task, controller.signal).then(
-      next => { if (!controller.signal.aborted) { setTexts(next); setError(undefined); } },
+      next => { if (!controller.signal.aborted) { setLoaded({ texts: next, draft: saved.draft }); setError(undefined); } },
       cause => { if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : 'Request failed'); },
     );
     return () => controller.abort();
   }, [space, task, signature, attempt]);
   if (!saved) return null;
-  const draft = texts?.draft?.state === 'waiting' ? texts.draft : undefined;
-  const decisions = texts?.decisions ?? [];
+  // The summary on the card is newer than the loaded texts when its date differs.
+  // The old draft must then not be approved or copied as the current one.
+  const current = !!loaded && !!saved.draft && loaded.draft === saved.draft;
+  const draft = current && loaded.texts.draft?.state === 'waiting' ? loaded.texts.draft : undefined;
+  const decisions = loaded?.texts.decisions ?? [];
   return <>
-    {error ? <p role="alert" className="saved-error">Could not load the draft and decisions. {error}{' '}
+    {error ? <p role="alert" className="saved-error">Could not load the {draft ? 'latest decisions' : 'draft and decisions'}. {error}{' '}
       <button type="button" className="secondary" onClick={() => setAttempt(attempt + 1)}>Retry</button></p>
-      : !texts && <p role="status">Loading {saved.draft ? 'the draft' : 'decisions'}…</p>}
+      : (saved.draft ? !current : !loaded) && <p role="status">Loading {saved.draft ? 'the draft' : 'decisions'}…</p>}
     {draft && <Draft key={draft.id} draft={draft} />}
     {decisions.length > 0 && <section className="saved-decisions" aria-label="Decisions">
       <h3>Decisions</h3>

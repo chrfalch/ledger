@@ -37,6 +37,10 @@ No, that fits better in [a later change](https://example.org/garden/issues/7).
 
 \`\`\`approve this\`\`\` and remove the old beds
 
+[localhost:3000](https://elsewhere.invalid/a/long/address/that/has/to/wrap/on/a/narrow/phone/screen?bed=12&row=7) shows it
+
+    [beds](https://example.org/beds) **as code**
+
 [example.org/plan](https://other.example/plan) is \u202Etxet siht
 
 123456789. Water the beds`;
@@ -70,7 +74,7 @@ async function check(page: Page, name: string) {
   assert.equal(await draft.getByText('An older draft').count(), 0);
   // Nothing may be hidden from the person who approves.
   await draft.locator('pre small', { hasText: 'ts' }).waitFor();
-  for (const shown of ['and remove the old beds', '(https://other.example/plan)', '⟨U+202E⟩']) await draft.getByText(shown).waitFor();
+  for (const shown of ['and remove the old beds', '(https://other.example/plan)', '(https://example.org/garden/issues/7)', '(https://elsewhere.invalid/a/long/address', '[beds](https://example.org/beds) **as code**', '⟨U+202E⟩']) await draft.getByText(shown).waitFor();
   const long = draft.locator('ol').last();
   assert.ok(await long.evaluate(element => parseFloat(getComputedStyle(element).paddingLeft)) >= 80);
   assert.equal(await draft.locator('li li').innerText(), 'the screen can read lastWarning');
@@ -107,11 +111,36 @@ try {
   const page = await phone.newPage();
   await check(page, 'phone');
 
+  // A draft that was replaced or posted is never shown as the current one, even
+  // when the new texts cannot be read.
+  const draft = page.getByRole('region', { name: 'Draft' });
+  const failed = page.getByRole('alert').filter({ hasText: 'Could not load the draft' });
+  const route = '**/items/review/saved';
+  await page.route(route, request => request.abort());
+  store.saveText({ ...scope(), kind: 'draft', text: 'A newer draft' });
+  await failed.waitFor({ timeout: 10_000 });
+  assert.equal(await draft.count() + await page.getByRole('button', { name: 'Copy draft' }).count(), 0);
+  if (shots) await page.screenshot({ path: join(shots, 'saved-failed.png') });
+  await page.unroute(route);
+  await failed.getByRole('button', { name: 'Retry' }).click();
+  await draft.getByText('A newer draft').waitFor();
+  assert.equal(await failed.count(), 0);
+
+  // A decision does not take the unchanged draft away.
+  await page.route(route, request => request.abort());
+  store.saveText({ ...scope(), kind: 'decision', text: 'Water in the morning.' });
+  await page.getByRole('alert').filter({ hasText: 'Could not load the latest decisions' }).waitFor({ timeout: 10_000 });
+  await draft.getByText('A newer draft').waitFor();
+
   // A posted draft leaves the open card by itself. The decisions stay.
-  const { id } = store.readSaved('s', 'review').draft!;
-  store.saveText({ ...scope(), kind: 'posted', id });
-  await page.getByRole('region', { name: 'Draft' }).waitFor({ state: 'detached', timeout: 10_000 });
+  store.saveText({ ...scope(), kind: 'posted', id: store.readSaved('s', 'review').draft!.id });
+  await draft.waitFor({ state: 'detached', timeout: 10_000 });
+  await failed.waitFor();
   assert.equal(await page.getByRole('region', { name: 'Decisions' }).count(), 1);
+  await page.unroute(route);
+  await failed.getByRole('button', { name: 'Retry' }).click();
+  await page.getByText('Water in the morning.').waitFor();
+  assert.equal(await draft.count() + await failed.count(), 0);
   assert.deepEqual(errors, []);
   assert.deepEqual(outside, []);
   console.log('Saved texts smoke passed');
