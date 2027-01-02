@@ -38,8 +38,8 @@ ledger-v2 schema apply rename-space
 New tasks sit under one folded card for each month. Ledger makes their tracking
 links when the observer has read the subject. It finishes
 [any card whose tracked subjects have all ended](../../llp/0021-on-call-rounds.plan.md#merged-and-closed),
-also one made by hand, unless it has other work left. An unfinished review tree of a merged or closed pull request
-ends with it. The space needs a
+also one made by hand, unless it has other work left or a newer report. An
+unfinished review tree of a merged or closed pull request ends with it. The space needs a
 [registered reviewer](../procedures/README.md) for a tree. Without one, the
 answer is recorded and the response says so.
 

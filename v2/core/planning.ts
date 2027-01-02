@@ -12,17 +12,17 @@ import { CanvasRegistry } from './canvas-registry.js';
 import { validateProposal, validateScope, type TreeProposal, type Proposal } from './proposal.js';
 import { ensureEventTimes, hasEventTimes } from './event-time.js';
 import { description, validateLink, type Description } from './description.js';
-import { applyPrRequirement, readPrEvents, readPrRequirements, type PrCommand } from './pr-requirements.js';
+import { applyPrRequirement, prLinkTimes, readPrEvents, readPrRequirements, type PrCommand } from './pr-requirements.js';
 import { deliveries, type Delivery } from './pr-delivery.js';
 import { projectPrNodes } from './pr-graph.js';
 import type { Followed } from '../follow/store.js';
 import type { PrLink } from './pr-requirements.js';
 import * as graph from './graph-attention.js';
-import { automaticReports, prepareCompletions, writeCompletions } from './settlement.js';
+import { automaticReports, githubReports, manualReportTimes, prepareCompletions, recordGithubReport, writeCompletions } from './settlement.js';
 import { needsOperator, parentProgress } from './parent-progress.js';
 import { homes, taskEvents, type Span } from './activity-feed.js';
 import { inboxState, markDone, reasonDone, undoDone, type InboxKey, type Reason } from './inbox.js';
-import { audit, hasTable, report, recent, type Update } from './progress.js';
+import { audit, hasTable, report, recent, type Report, type Update } from './progress.js';
 import { requirements } from './requirements.js';
 import { createHash } from 'node:crypto';
 import { closeSync, openSync, rmSync } from 'node:fs';
@@ -1491,6 +1491,20 @@ export class PlanningStore {
       !!this.#db.prepare('SELECT 1 FROM workflow_run_tasks WHERE task=?').get(task);
   }
 
+  /** What the rule that ends cards with GitHub needs to know about a space. */
+  githubEvidence(space: string) {
+    return this.#transaction(() => ({ byRule: githubReports(this.#db, space), manual: manualReportTimes(this.#db, space),
+      linked: prLinkTimes(this.#db, space) }), 'read');
+  }
+
+  reportFromGithub(input: Report) {
+    return this.writeBatch(() => {
+      const revision = this.report(input);
+      recordGithubReport(this.#db, input, revision);
+      return revision;
+    });
+  }
+
   reasonDone(reason: Pick<Reason, 'space' | 'task' | 'key'>) {
     return this.#transaction(() => reasonDone(this.#db, reason), 'read');
   }
@@ -1724,6 +1738,7 @@ export class PlanningStore {
       }
     }
     const orders = projection === 'journal' ? [] : readOrders(this.#db, spaceId);
+    const fromGithub = githubReports(this.#db, spaceId);
     const identities = new Map<string, string[]>();
     const linkProof = new Map<string, string>();
     for (const link of [...requirements.links, ...npm]) {
@@ -1756,6 +1771,10 @@ export class PlanningStore {
     parentProgress(view.entries, reports, visible, dependencies, projection === 'journal' ? undefined : {
       resolve: deliveryResolver(orders, entries, requirements.links, visible),
       reports: automaticReports(this.#db, spaceId), proofs, protectedTask: id => !!reportRoot(this.#db, id),
+      reopened: id => {
+        const last = reports.get(id)?.[0];
+        return last?.stage === 'Waiting' && fromGithub.get(id) === last.revision;
+      },
     }, projection === 'journal');
     if (projection !== 'journal') this.#markStartable(view, reports, dependencies);
     for (const entry of view.entries) if (!visible.has(entry.item.id)) {

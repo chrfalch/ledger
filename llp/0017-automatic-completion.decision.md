@@ -17,8 +17,9 @@ A pure grouping parent needs no local handoff. A checklist can also represent
 the entire task. An ordinary leaf does not finish merely because its prerequisites
 clear. Tracking links are informational and never a requirement here. A card
 that only follows GitHub ends with its subjects, by the separate rule in
-[LLP 0021](0021-on-call-rounds.plan.md#merged-and-closed). A card with a delivery
-requirement finishes only by this document. Independent work includes an active
+[LLP 0021](0021-on-call-rounds.plan.md#merged-and-closed). A card that the rule
+opened again waits for that rule, even with a finished checklist. A card with a
+delivery requirement finishes only by this document. Independent work includes an active
 task's own work and delivery handoff. Show the remaining requirements, including
 local work. Do not infer acceptance from prose. Do not start agents, grant
 permissions or add external polling.

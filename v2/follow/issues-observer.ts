@@ -154,7 +154,7 @@ function record(db: DatabaseSync, source: Source, evidence: Evidence, at: number
     generation=generation+1,requestedUntil=0 WHERE repo=? AND number=?`,
   ).run(
     valid?.repoId ?? source.repoId,
-    next ? JSON.stringify(next) : source.snapshot,
+    next ? JSON.stringify({ ...next, openAt: next.state === 'open' ? at : old?.openAt }) : source.snapshot,
     next ? null : at,
     Number(evidence === 'pull'),
     at + (next ? 10 : 2 ** attempts) * minute,

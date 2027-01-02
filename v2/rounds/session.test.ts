@@ -518,6 +518,9 @@ test('a task that someone else made for a pull request is not copied, and is fin
   const question = await f.first();
   assert.equal(question.pullRequest.task, 'mine');
   assert.equal(f.entries().length, 1);
+  f.later(1000);
+  f.observe(1);
+  f.later(60_000);
   f.observe(1, { state: 'merged', merged: true });
   assert.equal(f.stage('mine')?.stage, 'Verified');
 });
@@ -530,6 +533,21 @@ test('a workflow step is not finished by what it tracks', async t => {
   f.sources.store.applyPrRequirement({ spaceId: space, taskId: draft, pr: { repo, repoId, number: 9, forge: 'github.com' }, action: 'link-pr', kind: 'tracking', revision: 0, operation: 'link' });
   f.observe(9, { state: 'merged', merged: true });
   assert.equal(f.stage(draft), undefined);
+});
+
+test('a reopened pull request leaves an ended review tree alone', async t => {
+  const f = setup(t);
+  f.pull(1);
+  const { reviewTask } = await f.run('setup', (await f.first()).token);
+  f.observe(1);
+  const draft = f.entries().find(e => e.item.title === 'Draft the review')!.item.id;
+  for (const taskId of [reviewTask, draft]) f.sources.store.applyPrRequirement({ spaceId: space, taskId, revision: 0, operation: 'link-' + taskId,
+    pr: { repo, repoId, number: 1, forge: 'github.com' }, action: 'link-pr', kind: 'tracking' });
+  f.later(60_000);
+  f.observe(1, { state: 'closed' });
+  f.later(60_000);
+  f.observe(1);
+  assert.deepEqual([reviewTask, draft].map(id => f.stage(id)?.stage), ['Abandoned', 'Abandoned']);
 });
 
 test('a pull request that closed without a merge is still listed as ended', async t => {

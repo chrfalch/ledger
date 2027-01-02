@@ -54,6 +54,8 @@ export type Followed = Ref & {
   feedback?: Feedback[];
   standalone: boolean; tasks: string[]; active: boolean;
   observation: Observation | null; gapAt: number | null;
+  // The last read that showed it open. It stays when the PR ends.
+  openAt?: number;
 };
 export type Change = {
   cursor: number; kind: 'follow' | 'unfollow' | 'observe' | 'gap' | 'reconnect'; record: Followed;
@@ -141,17 +143,6 @@ export class FollowStore {
     return row && decode(row.body);
   }
 
-  // When Ledger saw a pull request or issue end. Undefined when it had already
-  // ended at the first read, because the real time is then unknown.
-  endedAt({ repoId, number }: Key): number | undefined {
-    const row = this.db.prepare(`SELECT coalesce(json_extract(body,'$.observation.at'), json_extract(body,'$.at')) AS at
-      FROM github_changes WHERE json_extract(body,'$.number')=? AND json_extract(body,'$.repoId')=? AND CASE kind
-        WHEN 'issue' THEN EXISTS (SELECT 1 FROM json_each(body,'$.changes') WHERE value='closed')
-        ELSE json_extract(body,'$.observation.state')<>'open' AND EXISTS (SELECT 1 FROM json_each(body,'$.changes') WHERE value='state')
-        END ORDER BY cursor DESC LIMIT 1`).get(number, repoId);
-    return row && Number(row.at);
-  }
-
   cursor() {
     return Number(this.db.prepare('SELECT COALESCE(MAX(cursor),0) AS last FROM github_changes').get()!.last);
   }
@@ -235,7 +226,7 @@ export class FollowStore {
             ? newFeedback(old.feedback, next.feedback, old.at) : [];
           const observation = next && { ...next, feedback: undefined, triage: undefined, headSeen: undefined, commentsDue: undefined, nextCheckAt: undefined };
           this.db.prepare('INSERT INTO github_changes(kind,body) VALUES (?,?)')
-            .run(kind, JSON.stringify({ ...record, observation, changes, changedReviews, ...(added.length && { feedback: added }),
+            .run(kind, JSON.stringify({ ...record, openAt: undefined, observation, changes, changedReviews, ...(added.length && { feedback: added }),
               ...(kind === 'observe' && old && next && changes && ownActivity(old, next, changes) && { own: true }),
               ...(old?.state === 'closed' && next?.state === 'open' && { reopened: true }) }));
         }
@@ -366,6 +357,7 @@ export class FollowStore {
       if (old && old.at === at && changed) throw Error('Conflicting observations at the same time');
       if (old?.state === 'merged' && state !== 'merged') throw Error('Cannot reopen a merged PR');
       record.observation = next;
+      if (state === 'open') record.openAt = at;
       if (record.gapAt !== null) {
         record.gapAt = null;
         return 'reconnect';

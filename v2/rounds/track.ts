@@ -1,8 +1,9 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { asksOperator, displayStage } from '../core/parent-progress.js';
 import type { PlanningStore, SpaceView } from '../core/planning.js';
+import { prLinkKey } from '../core/pr-requirements.js';
 import type { Update } from '../core/progress.js';
-import { issueLinks } from '../follow/issues.js';
+import { issueLinkKey, issueLinks, issueLinkTimes } from '../follow/issues.js';
 import type { FollowStore, Observation } from '../follow/store.js';
 import type { Sources } from '../server/changes.js';
 import { github } from '../server/github.js';
@@ -80,13 +81,12 @@ export function link(sources: Sources, scope: Scope, pending: Link[]): Link[] {
   });
 }
 
-// Only these say that work goes on after a subject ended.
-const going: readonly string[] = ['Working', 'Review', 'Blocked', 'Deferred'];
-// The note tells a card that ended with its subjects from one that Ledger
-// verified from its requirements. An open tracking link never undoes the latter.
-const endedWith = /^The (pull request|issue) was (merged|closed)\.$/;
 // A bot can land a pull request without a GitHub merge.
 const pullState = (o?: Observation | null) => o?.landed ? 'merged' : o?.state;
+// Cards that a round made. Before Ledger recorded which reports this rule
+// wrote, it only ended these, with this note.
+const fromRound = (task: string) => task.startsWith('round-');
+const endedWith = /^The (pull request|issue) was (merged|closed)\.$/;
 
 /**
  * Finish every card whose tracked pull requests and issues have all ended, and
@@ -95,41 +95,46 @@ const pullState = (o?: Observation | null) => o?.landed ? 'merged' : o?.state;
  */
 export function finish({ store, inboxFile }: Sources, space: string): number {
   if (!store.listSpaces().find(s => s.id === space)?.repositories?.length) return 0;
-  const links = store.readPrRequirements(space).links.filter(l => !l.removed && l.kind === 'tracking');
+  const { links: all, handoffs } = store.readPrRequirements(space);
+  const links = all.filter(l => !l.removed && l.kind === 'tracking');
+  const { byRule, manual, linked } = store.githubEvidence(space);
   const cards = access(inboxFile, false, (inbox: FollowStore, db: DatabaseSync) => {
     const issues = issueLinks(db).filter(l => !l.removed && placed(store, space, l.taskId));
+    const issueTimes = issueLinkTimes(db);
     const tasks = [...new Set([...links, ...issues].map(l => l.taskId))];
     const reports = new Map(store.latestReports(space, tasks).map(r => [r.task, r.report]));
-    return tasks.map(task => {
-      const last = reports.get(task);
-      const subjects = [
-        ...links.filter(l => l.taskId === task).map(({ pr }) => {
-          const observation = inbox.get(pr)?.observation;
-          return { what: 'pull request', ref: pr, state: pullState(observation), at: observation?.at };
-        }),
-        ...issues.filter(l => l.taskId === task).map(l => ({ what: 'issue', ref: l, state: l.state, at: l.observedAt })),
-      ];
-      const over = subjects.every(({ state }) => state === 'merged' || state === 'closed');
-      // The journal is only read for the few reports that it can outdate.
-      const goesOn = over && !!last && last.agent !== 'Ledger' && going.includes(last.stage) &&
-        last.at > Math.max(...subjects.map(s => inbox.endedAt(s.ref) ?? 0));
-      return { task, last, subjects, over, goesOn };
-    });
+    return tasks.map(task => ({ task, last: reports.get(task), subjects: [
+      ...links.filter(l => l.taskId === task).map(({ pr }) => {
+        const { observation, openAt } = inbox.get(pr) ?? {};
+        return { what: 'pull request', state: pullState(observation), at: observation?.at, openAt, linkedAt: linked.get(prLinkKey(task, pr)) };
+      }),
+      ...issues.filter(l => l.taskId === task).map(l =>
+        ({ what: 'issue', state: l.state, at: l.observedAt, openAt: l.openAt, linkedAt: issueTimes.get(issueLinkKey(l)) })),
+    ] }));
   }) ?? [];
 
   const report = (itemId: string, last: Update | undefined, stage: 'Verified' | 'Waiting' | 'Abandoned', note: string) =>
-    store.report({ spaceId: space, itemId, revision: last?.revision ?? 0, agent: 'Ledger', stage, note });
+    store.reportFromGithub({ spaceId: space, itemId, revision: last?.revision ?? 0, agent: 'Ledger', stage, note });
   const done = (last?: Update) => !!last && ended.includes(last.stage);
   let changed = 0;
   for (const { task, last, subjects } of cards) {
-    if (!last || !done(last) || last.agent !== 'Ledger' || !endedWith.test(last.note)) continue;
+    if (!last || !done(last)) continue;
+    if (byRule.get(task) !== last.revision && !(fromRound(task) && endedWith.test(last.note))) continue;
     const open = subjects.find(s => s.state === 'open' && s.at! > last.at);
-    if (!open) continue;
+    if (!open || store.reportsGuarded(task)) continue;
     report(task, last, 'Waiting', `The ${open.what} was reopened.`);
     changed++;
   }
-  const ready = cards.filter(({ task, last, over, goesOn }) => over && !goesOn && !done(last) &&
-    !(asksOperator(last) && last!.operatorDone === undefined) && !store.reportsGuarded(task));
+  // GitHub's own end time is not known here. A report or a link from after the
+  // last read that showed a subject open can be about what is left to do.
+  const nothingSince = ({ task, subjects }: typeof cards[number]) => {
+    const seen = subjects.filter(s => s.openAt && (fromRound(task) || s.openAt > (s.linkedAt ?? 0))).map(s => s.openAt!);
+    return Math.max(0, ...seen) > (manual.get(task) ?? (fromRound(task) ? -1 : 0));
+  };
+  const local = new Set(handoffs.filter(h => !h.localWorkComplete).map(h => h.taskId));
+  const ready = cards.filter(card => !done(card.last) && !local.has(card.task) &&
+    card.subjects.every(({ state }) => state === 'merged' || state === 'closed') && nothingSince(card) &&
+    !(asksOperator(card.last) && card.last!.operatorDone === undefined) && !store.reportsGuarded(card.task));
   if (!ready.length) return changed;
   const entries = new Map(store.workflowEntries(space, ready.map(c => c.task)).map(e => [e.item.id, e]));
   for (const { task, last, subjects } of ready) {

@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { SpaceView } from './planning.js';
-import { report, type Report } from './progress.js';
+import { hasTable, report, type Report } from './progress.js';
 import { reportRoot } from './report-owner.js';
 
 type Automatic = { revision: number; stage: string; proof: string };
@@ -16,6 +16,31 @@ export function automaticReports(db: DatabaseSync, spaceId: string) {
     result.set(String(row.itemId), { revision: Number(row.revision), stage: String(row.stage), proof: String(row.proof) });
   }
   return result;
+}
+
+// Reports by which Ledger ended a card with what it tracks, or opened it again.
+// Not automatic_reports: those cards are computed again from their requirements.
+// @ref LLP 0021#merged-and-closed
+export function recordGithubReport(db: DatabaseSync, { spaceId, itemId }: Report, revision: number) {
+  db.exec(`CREATE TABLE IF NOT EXISTS github_reports (
+    spaceId TEXT, itemId TEXT, revision INTEGER, PRIMARY KEY(spaceId,itemId,revision)
+  ) STRICT`);
+  db.prepare('INSERT OR IGNORE INTO github_reports VALUES (?,?,?)').run(spaceId, itemId, revision);
+}
+
+export function githubReports(db: DatabaseSync, spaceId: string) {
+  if (!hasTable(db, 'github_reports')) return new Map<string, number>();
+  return new Map(db.prepare('SELECT itemId,max(revision) AS revision FROM github_reports WHERE spaceId=? GROUP BY itemId')
+    .all(spaceId).map(row => [String(row.itemId), Number(row.revision)]));
+}
+
+/** When each card last got a report that Ledger did not write by rule. */
+export function manualReportTimes(db: DatabaseSync, spaceId: string) {
+  if (!hasTable(db, 'progress')) return new Map<string, number>();
+  const byRule = ['automatic_reports', 'github_reports'].filter(name => hasTable(db, name)).map(name =>
+    ` AND NOT EXISTS (SELECT 1 FROM ${name} r WHERE r.spaceId=p.spaceId AND r.itemId=p.itemId AND r.revision=p.revision)`);
+  return new Map(db.prepare(`SELECT itemId,max(at) AS at FROM progress p WHERE spaceId=?${byRule.join('')} GROUP BY itemId`)
+    .all(spaceId).map(row => [String(row.itemId), Number(row.at)]));
 }
 
 type Entry = SpaceView['entries'][number];
