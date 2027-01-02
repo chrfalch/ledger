@@ -367,6 +367,9 @@ ledger-v2 machine status
 ledger-v2 machine remove
 ```
 
+Each `add` sets the whole adapter list for that repository. Name
+`--adapter` once per adapter, such as `--adapter cli --adapter t3`.
+
 `preview` prints the exact report and sends nothing. `install` needs operator
 approval. It creates two files and starts one launchd job.
 
@@ -406,11 +409,11 @@ a Claude version that passed its qualification (2.1.358). `t3`
 ([LLP 0024](../../llp/0024-t3-dispatch-adapter.decision.md)) launches a new
 T3 thread in its own worktree, in the T3 project whose root is the checkout.
 It is offered only after `machine dispatch t3 approve`, for a T3 server
-version that passed its qualification (0.1.16).
+version that passed its qualification (0.1.16 or 0.1.18).
 
 ```sh
 ledger-v2 machine install --dispatch [--space SPACE] [--days 90]
-ledger-v2 machine dispatch add owner/name /path/to/checkout [--adapter record|cli|t3]
+ledger-v2 machine dispatch add owner/name /path/to/checkout [--adapter record|cli|t3]...
 ledger-v2 machine dispatch forget owner/name
 ledger-v2 machine dispatch t3 approve [--ceiling approval-required|auto-accept-edits|auto|full-access]
 ledger-v2 machine dispatch t3 status

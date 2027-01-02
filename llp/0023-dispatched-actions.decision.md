@@ -503,8 +503,9 @@ The canvas host runs its own dispatcher the same way, never inside the
 canvas server. `machine remove` stops the dispatcher and deletes its key
 and configuration. It keeps the local attempt records as evidence.
 
-The operator adds a repository with `machine dispatch add owner/name PATH`.
-The path stays on the machine. A claim for a repository the dispatcher does
+The operator adds a repository with `machine dispatch add owner/name PATH`,
+with `--adapter NAME` once for each adapter it offers. Each `add` sets the
+whole list. The path stays on the machine. A claim for a repository the dispatcher does
 not serve fails with that reason.
 
 The worktree branch is `ledger/<action id>.<attempt>`. If it already
