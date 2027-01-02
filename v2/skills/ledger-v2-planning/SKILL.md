@@ -108,8 +108,8 @@ operator. What they must read goes in the message that ends your turn.
 - Use the native question widget when there is one. Ask about one pull request
   at a time, with exactly the returned choices. Put the facts inside the
   question, with `why` it comes now. No answer is not a yes.
-- Give the rest as one number, such as "35 more are waiting". List them only when
-  asked. Run `more` only when the operator wants more.
+- Give the rest as one number, such as "35 more are waiting". Do not list
+  them. Run `more` only when the operator wants more.
 - "Set up review" allows what `setUp` listed for that commit and nothing else.
   Do the parts in `next` at once and record each one, also when it fails.
   Do not ask again for those parts.

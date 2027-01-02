@@ -170,13 +170,14 @@ waiting, so an older one moves up and nothing waits forever.
 
 **The five stay together.** They are chosen once. One that turns out to be
 merged, closed or a draft leaves without a question and the next takes its
-place. An answer does not pull in another. A lost chat goes on with what is left
-of the five and fills the free places. A round that never reached a question
-chooses again.
+place. So does one that GitHub does not return. It is named once and waits for
+the next round. One whose author pushed before the answer is asked about again
+before the others. An answer does not pull in another. A lost chat goes on with
+what is left of the five and fills the free places. A round that never reached a
+question chooses again.
 
 **The rest stay saved.** They appear as one number, such as "35 more are
-waiting", and only as a list when the operator asks. What the observer saw merge
-or close is not counted. The summary keeps the token, so `more` can go on in the
+waiting", never as a list. What the observer saw merge or close is not counted. The summary keeps the token, so `more` can go on in the
 same round until the next round starts.
 
 ### What one yes allows
