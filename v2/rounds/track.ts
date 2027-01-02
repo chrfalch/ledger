@@ -13,7 +13,7 @@ export type Subject = { kind: 'pr' | 'issue'; number: number };
 export type Link = Subject & { taskId: string };
 
 const ended = ['Verified', 'Archived', 'Abandoned'];
-const placed = (store: PlanningStore, space: string, id: string) => {
+export const placed = (store: PlanningStore, space: string, id: string) => {
   const placement = store.getPlacement(space, id);
   return !!placement && !('removed' in placement);
 };

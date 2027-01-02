@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-const { dispatch, roundArgs } = await import(new URL('./client.mjs', import.meta.url).href);
+const { dispatch, roundArgs, roundResult } = await import(new URL('./client.mjs', import.meta.url).href);
 const cutoff = '2026-02-01T09:00:00Z';
 const args = ['on-call-round', 'Owner/Repo', '--since', cutoff];
 
@@ -136,20 +136,30 @@ test('on-call-round history parses exact filters and routes through the signed w
 
 test('round steps carry the latest token and the order this client knows', () => {
   const token = '12345678-1234-4321-8123-123456789abc', base = ['on-call-round', 'Example/App'];
-  assert.deepEqual(roundArgs(base), { repo: 'example/app', action: 'open', order: 2 });
-  for (const action of ['continue', 'next', 'setup', 'skip', 'finish', 'more']) {
-    assert.deepEqual(roundArgs([...base, action, token]), { repo: 'example/app', action, token, order: 2 });
+  assert.deepEqual(roundArgs(base), { repo: 'example/app', action: 'open', order: 3 });
+  for (const action of ['continue', 'next', 'post', 'bot', 'close', 'later', 'finish', 'more']) {
+    assert.deepEqual(roundArgs([...base, action, token]), { repo: 'example/app', action, token, order: 3 });
     assert.throws(() => roundArgs([...base, action]));
   }
+  assert.deepEqual(roundArgs([...base, 'close', token, 'Solved.']), { repo: 'example/app', action: 'close', token, text: 'Solved.', order: 3 });
+  assert.equal(roundArgs([...base, 'close', token, '-'], () => 'Solved.\n').text, 'Solved.\n');
+  assert.throws(() => roundArgs([...base, 'post', token, 'Other text']), /schema on-call-round/);
   const head = 'a'.repeat(40), record = [...base, 'record', '7', head];
-  assert.deepEqual(roundArgs([...base, 'left', '7']), { repo: 'example/app', action: 'left', number: 7, order: 2 });
-  assert.deepEqual(roundArgs([...record, 'bot', 'done']), { repo: 'example/app', action: 'record', number: 7, head, part: 'bot', result: 'done', order: 2 });
+  assert.deepEqual(roundArgs([...base, 'left', '7']), { repo: 'example/app', action: 'left', number: 7, order: 3 });
+  assert.deepEqual(roundArgs([...record, 'bot', 'done']), { repo: 'example/app', action: 'record', number: 7, head, part: 'bot', result: 'done', order: 3 });
   assert.equal(roundArgs([...record, 'ci', 'failed', 'HTTP 403']).note, 'HTTP 403');
-  for (const bad of [['ci', 'failed'], ['ci', 'done', 'extra'], ['merge', 'done'], ['bot', 'approved'], ['bot']])
+  for (const bad of [['draft', 'done'], ['bot', 'started'], ['ci', 'failed'], ['ci', 'done', 'extra'], ['merge', 'done'], ['bot', 'approved'], ['bot']])
     assert.throws(() => roundArgs([...record, ...bad]), /schema on-call-round/);
   assert.throws(() => roundArgs([...base, 'record', '7', 'abc', 'bot', 'done']), /schema on-call-round/);
   // Steps of the previous order.
-  for (const action of ['add', 'link', 'offer', 'workflow', 'resume', 'refresh', 'park', 'cancel'])
+  for (const action of ['setup', 'skip', 'add', 'link', 'offer', 'workflow', 'resume', 'refresh', 'park', 'cancel'])
     assert.throws(() => roundArgs([...base, action, token]), /schema on-call-round/);
   assert.throws(() => roundArgs([...base, '--offset', '20']));
+});
+
+test('a question links the card of its pull request', () => {
+  const question = { phase: 'question', pullRequest: { url: 'https://github.com/team/garden/pull/1', task: 'round-1' } };
+  assert.deepEqual(roundResult(question, 'my garden', 'https://ledger.example/'),
+    { ...question, pullRequest: { ...question.pullRequest, card: 'https://ledger.example/#my%20garden?task=round-1' } });
+  assert.deepEqual(roundResult({ phase: 'done' }, 'garden'), { phase: 'done' });
 });

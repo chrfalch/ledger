@@ -237,13 +237,13 @@ export class RunIndex {
       conflict: rows[0]?.stage === 'Removed' || rows[1]?.terminal === 0,
     };
   }
-  /** Unfinished reviews of one repository's pull requests, on any head. */
+  /** Unfinished reviews of one repository's pull requests, on any head. `round` marks one that a round made, not a person. */
   openReviews(operator: string, space: string, repoId: string, num?: number) {
     if (!this.exists()) return [];
-    return this.db.prepare(`SELECT run, root, num, head FROM run_summary WHERE operator=? AND space=? AND repoId=? AND terminal=0
+    return this.db.prepare(`SELECT run, root, num, head, round FROM run_summary WHERE operator=? AND space=? AND repoId=? AND terminal=0
       AND stage<>'Removed'${num === undefined ? '' : ' AND num=?'} ORDER BY seq`)
       .all(operator, space, repoId, ...(num === undefined ? [] : [num]))
-      .map(r => ({ runId: String(r.run), taskId: String(r.root), number: Number(r.num), head: String(r.head) }));
+      .map(r => ({ runId: String(r.run), taskId: String(r.root), number: Number(r.num), head: String(r.head), round: r.round !== null }));
   }
   match(operator: string, space: string, repoId: string, num: number, head: string) {
     const { prior, conflict } = this.inspect(operator, space, repoId, num, head);

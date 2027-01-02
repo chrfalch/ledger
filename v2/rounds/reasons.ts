@@ -35,9 +35,11 @@ export function pullFacts(o: Observation, decision: Decision | undefined, asks: 
   const settled = reviewed && t.teamReview!.at > (bot?.at ?? 0);
   const replied = t.author !== undefined && t.author > Math.max(t.team ?? 0, bot?.at ?? 0) ? t.author : undefined;
   const ci = ciState(o);
+  // Another answer than the bot, such as Post, leaves nothing to ask it.
+  const botAgreed = setUp?.head !== o.head || setUp.parts.some(p => p.part === 'bot');
   const asked = t.asked?.some(r => r.at >= (o.headSeen?.after ?? t.committed ?? 0));
   // A failed part shows at once. One that never started gets some time.
-  const left = agreed && setUp?.head === o.head ? unfinished(setUp, o, now).filter(p => p.state === 'failed' || now - p.at > askGrace) : [];
+  const left = agreed && setUp?.head === o.head ? unfinished(setUp, o).filter(p => p.state === 'failed' || now - p.at > askGrace) : [];
   const facts: (Fact | false | undefined)[] = [
     bot?.value === 'changes' && covers === 'current' && !settled && !replied &&
       { id: 'changes', group: 'wrong', why: 'The review bot asked for changes', at: bot.at },
@@ -51,37 +53,45 @@ export function pullFacts(o: Observation, decision: Decision | undefined, asks: 
     replied !== undefined && (t.team !== undefined || bot) &&
       { id: 'reply', group: 'author', why: 'The author replied and nobody has answered', at: replied },
     skipped && t.author !== undefined && t.author > skipped.at &&
-      { id: 'reply', group: 'author', why: 'The author commented after you skipped it', at: t.author },
+      { id: 'reply', group: 'author', why: 'The author commented after you chose Later', at: t.author },
     !agreed && skipped && skipped.head !== o.head &&
-      { id: 'pushed', group: 'author', why: 'New commits after you skipped it', at: seen },
+      { id: 'pushed', group: 'author', why: 'New commits after you chose Later', at: seen },
     !agreed && !skipped && !(t.pending && asked) && (covers === 'old' || (t.teamReview && !reviewed)) &&
       { id: 'pushed', group: 'author', why: 'New commits after ' + (t.teamReview && !reviewed ? 'your review' : 'the bot\'s review'), at: seen },
     t.pending && t.asked && now - t.asked[0].at > reviewPatience && !((bot?.at ?? 0) > t.asked[0].at) &&
       { id: 'lost', group: 'wrong', why: 'No result 2 hours after the bot was asked for a review' +
         (t.asked[0].trusted ? '' : '. The request came from outside your team and may be ignored'), at: t.asked[0].at + reviewPatience },
-    agreed && asks && !t.pending && covers !== 'current' && !reviewed && now - decision.at > askGrace && !asked && !left.some(p => p.part === 'bot') &&
-      { id: 'unasked', group: 'wrong', why: 'You agreed to a review, but the bot was never asked', at: decision.at },
+    agreed && asks && botAgreed && !t.pending && covers !== 'current' && !reviewed && now - decision.at > askGrace && !asked && !left.some(p => p.part === 'bot') &&
+      { id: 'unasked', group: 'wrong', why: 'You agreed, but the bot was never asked', at: decision.at },
   ];
   return facts.filter((fact): fact is Fact => !!fact)
     .filter(fact => !o.draft || fact.group === 'author')
     .filter(fact => !skipped || fact.at > skipped.at);
 }
 
+/** When the review bot answered a pull request that waited for it. */
+export function botAnswered(o: Observation, decision: Decision): number | undefined {
+  const at = o.triage?.decision?.at;
+  if (at && at > decision.at && o.head === decision.head && decision.kind !== 'skip' && !['post', 'close'].includes(decision.outcome ?? '')) return at;
+}
+
 /** Why a pull request that was already answered needs a new answer. */
 export function askAgain(o: Observation, decision: Decision): string | undefined {
   const t = o.triage;
   if (o.state !== 'open' || o.draft || t?.teamReview?.head === o.head) return;
-  if (o.head !== decision.head) return decision.kind === 'skip' ? 'New commits after you skipped it' : 'New commits after you agreed to a review';
+  if (o.head !== decision.head) return decision.kind === 'skip' ? 'New commits after you chose Later' : 'New commits after your answer';
+  if (botAnswered(o, decision)) return 'The review bot answered';
   if (decision.kind !== 'skip' || !t) return;
-  if ((t.author ?? 0) > decision.at) return 'The author commented after you skipped it';
-  if ((t.decision?.at ?? 0) > decision.at) return 'The review bot decided after you skipped it';
+  if ((t.author ?? 0) > decision.at) return 'The author commented after you chose Later';
+  if ((t.decision?.at ?? 0) > decision.at) return 'The review bot decided after you chose Later';
 }
 
-/** A yes from before Ledger kept what it allowed. Nothing records what to finish, so it is asked again. */
-export function neverStarted(o: Observation, decision: Decision, setUp: SetUp | undefined): string | undefined {
+/** A yes from before the draft came first. Its review was never posted, so it is asked again, now with the draft. */
+export function neverPosted(o: Observation, decision: Decision, setUp: SetUp | undefined, asks: boolean): string | undefined {
   const t = o.triage;
-  if (o.state !== 'open' || o.draft || !t || decision.kind === 'skip' || decision.head !== o.head || setUp) return;
-  if (!t.pending && !['current', 'unknown'].includes(coverage(o) ?? '') && t.teamReview?.head !== o.head) return 'You agreed to a review earlier, but it never started';
+  if (o.state !== 'open' || o.draft || !t || decision.kind === 'skip' || decision.outcome || decision.head !== o.head || t.teamReview?.head === o.head) return;
+  if (setUp?.head === o.head) return setUp.parts.some(p => p.part === 'draft') ? 'You agreed to a review earlier, but none was posted' : undefined;
+  if (asks && !t.pending && !['current', 'unknown'].includes(coverage(o) ?? '')) return 'You agreed to a review earlier, but it never started';
 }
 
 /** Who acts next on a pull request under review, when it is not the operator. */

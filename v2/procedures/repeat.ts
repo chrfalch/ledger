@@ -131,15 +131,6 @@ export function markTemplates(store: PlanningStore, view: SpaceView) {
 
 const same = (a: Scope | undefined, b: Scope) =>
   a?.repo === b.repo && a.role === b.role && a.context === b.context;
-export function reviewerDefinition(store: PlanningStore, operator: string, space: string, repo: string) {
-  const { items, current } = discover(store, operator, space);
-  if (!current.repositories?.some((r) => r.toLowerCase() === repo.toLowerCase())) return;
-  const matches = items.filter((d) =>
-    same(d.reviewer, { repo: repo.toLowerCase(), role: 'reviewer', context: 'sdk-duty' }),
-  );
-  return matches.find((d) => d.spaceId === matches[0].spaceId && !d.retired) ?? matches[0];
-}
-
 export function lookupAttempt(
   store: PlanningStore,
   operator: string,
@@ -186,23 +177,6 @@ function launch(
   };
   store.appendWorkflow(operator, 'run', d.id, id, run);
   return run;
-}
-
-// Called only after the round has verified its offer, token and head, inside
-// the same transaction as the decision. A retry resumes the saved checkpoint.
-export function startReviewer(
-  store: PlanningStore,
-  operator: string,
-  space: string,
-  id: string,
-  version: number,
-  inputs: { repo: string; pr: string; head: string },
-  operation: string,
-  subject?: Subject,
-) {
-  const d = reviewerDefinition(store, operator, space, inputs.repo);
-  check(d && !d.retired && d.id === id && d.version === version, 'Workflow changed. Cancel and reopen.');
-  return launch(store, operator, space, d, inputs, operation, subject);
 }
 
 const revisionKeys = ['id', 'version', 'plan', 'fields', 'rationale', 'evidence', 'expected'];

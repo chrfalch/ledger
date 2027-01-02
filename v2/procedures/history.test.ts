@@ -1,7 +1,7 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { PlanningStore } from '../core/planning.js';
-import { repeat, markRuns, markTemplates, startReviewer } from './repeat.js';
+import { repeat, markRuns, markTemplates } from './repeat.js';
 import type { Run, RunSummary, Definition, Preview } from './types.js';
 import type { Followed } from '../follow/store.js';
 import { workflowOperator } from '../client/workspace.js';
@@ -267,12 +267,14 @@ test('old runs rebuild as unverified, incompatible writers are fenced and the ba
 test('untracked reviews consume a later unique typed link only on the pinned head', (t) => {
   const store = fixture(t);
   const inputs = { repo, pr: 'https://github.com/expo/expo/pull/42', head };
-  store.writeBatch(() =>
-    startReviewer(store, operator, space, id, 1, inputs, 'first', { repoId: '42', number: 42 }),
-  );
-  const observation = { at: Date.now(), state: 'merged', merged: true, draft: false, base: 'main', head };
+  store.writeBatch(() => store.roundCheckpoint(JSON.stringify([operator, space, repo]), JSON.stringify({ repoId: '42' })));
+  const input = { action: 'start', id, inputs, resumeAware: true };
+  const observation = { at: Date.now(), state: 'open', merged: false, draft: false, base: 'main', head };
   const observe = () =>
     [{ repo, number: 42, repoId: '42', active: true, gapAt: null, observation }] as unknown as Followed[];
+  const { digest } = repeat(store, operator, space, input, 'agent', observe) as { digest: string };
+  repeat(store, operator, space, { ...input, confirm: digest }, 'agent', observe);
+  Object.assign(observation, { state: 'merged', merged: true });
   const state = () =>
     store.canvasSnapshot(space, observe)!.entries.find((e) => e.item.step)?.stepState?.status;
   const link = (taskId: string) => {

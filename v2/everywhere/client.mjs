@@ -137,9 +137,10 @@ async function refusal(response, fallback, planning) {
         return Error(fallback + ' The canvas host refuses this round command. If the command is right, the host is older than this client. Update the host first. Nothing was changed.');
       const safe = ['Stale round. Start it again without a token.', 'Expected a registered repository', 'Round scope changed',
         'Unexpected round step. Start it again without a token.', 'Look for new work first',
-        'Nothing is set up for this commit of the pull request', 'This part does not wait for a yes', 'This part needs its own yes first',
+        'Nothing is agreed for this commit of the pull request', 'This part does not wait for a yes', 'This part needs its own yes first',
         'The pull request was closed or has new commits. The yes is gone.', 'Say in a few words why it failed',
-        'GitHub could not be read. Nothing was set up. Try again in a few minutes.',
+        'GitHub could not be read. Nothing was done. Try again in a few minutes.', 'This question had no draft to post. Ask it again.',
+        'Show the closing comment first. Run close without a text.', 'Expected a closing comment of up to 4000 characters',
         'Repository identity changed. Reconcile registration.', 'Round event limit reached. Start it again without a token.'];
       return Error(fallback + ' ' + (safe.includes(data?.error) ? data.error : 'Start the round again without a token. Nothing decided is lost. See schema on-call-round.'));
     }
@@ -291,25 +292,26 @@ function parseSubjectRef(value, kind) {
   return { repo: (owner + '/' + name).toLowerCase(), number };
 }
 
-const roundSteps = ['continue', 'next', 'setup', 'skip', 'finish', 'more'];
-const roundParts = ['bot', 'ci', 'draft'], roundResults = ['started', 'done', 'failed', 'yes', 'no'];
+const roundSteps = ['continue', 'next', 'post', 'bot', 'close', 'later', 'finish', 'more'];
+const roundParts = ['post', 'close', 'bot', 'ci'], roundResults = ['done', 'failed', 'yes', 'no'];
 const roundSchema = {
-  usage: '--space SPACE on-call-round OWNER/REPO [' + roundSteps.join(' TOKEN | ') + ' TOKEN | left NUMBER | record NUMBER HEAD ' + roundParts.join('|') + ' ' + roundResults.join('|') + ' [REASON] | --since ISO_UTC | history [--pr REF | --issue REF] [--round ID] [--cursor CURSOR] [--limit N]]',
+  usage: '--space SPACE on-call-round OWNER/REPO [' + roundSteps.join(' TOKEN | ').replace('close TOKEN', 'close TOKEN [COMMENT|-]') + ' TOKEN | left NUMBER | record NUMBER HEAD ' + roundParts.join('|') + ' ' + roundResults.join('|') + ' [REASON] | --since ISO_UTC | history [--pr REF | --issue REF] [--round ID] [--cursor CURSOR] [--limit N]]',
   round: 'Without more arguments, start a round. Every answer has a `next` with the exact command that follows. Do what it says, in that order. All-spaces planning required.',
-  order: 'What moved, then new work (continue), close candidates, one question for each of at most five pull requests (next, setup or skip), and a summary (finish). The rest stay saved as one number. more offers the next five, only when the operator asks.',
+  order: 'What moved, then new work (continue), close candidates, at most five pull requests, drafted first and then one question each (next, then post, bot, close or later), and a summary (finish). The rest stay saved as one number. more offers the next five, only when the operator asks.',
   token: 'Each answer gives a new token. A lost answer, a stale token or a new chat: start again without a token. Unanswered pull requests are kept and nothing decided is asked again.',
-  record: 'What became of a part of an agreed set-up: the review bot, CI, our draft. failed needs a short REASON. yes and no answer the separate CI question. left NUMBER lists what is still to do. Both work without a token, also after the round.',
+  close: 'close TOKEN asks for the closing comment. After the operator said yes to its exact text, send it with close TOKEN -.',
+  record: 'What became of a part of an answer: the posted review, the close, the review bot, CI. failed needs a short REASON. yes and no answer the separate CI question. left NUMBER lists what is still to do. Both work without a token, also after the round.',
   history: 'Read indexed round history for this registered repository without GitHub requests or changes to the round. Filter by --pr or --issue (number, #number, owner/repo#number or exact GitHub URL) or --round ID for round events. Default 20 rows, cap 100. Pass --cursor to continue. Restart from page one if membership changes. All-spaces planning required.',
   example: '--space trial on-call-round example/app',
   read: 'With --since, read-only preview only. No board edits, acknowledgements or decisions. If complete is false, report gaps. An empty partial queue cannot establish that nothing changed.',
 };
 
-export function roundArgs(args) {
+export function roundArgs(args, readStdin = () => readFileSync(0, 'utf8')) {
   const [, repo, flag, stamp] = args;
   const fail = () => Error('Expected ' + roundSchema.usage + '. See schema on-call-round.');
   if (typeof repo === 'string' && repo.length <= 256 && repoPattern.test(repo)) {
     const lower = repo.toLowerCase();
-    if (args.length === 2) return {repo:lower,action:'open',order:2};
+    if (args.length === 2) return {repo:lower,action:'open',order:3};
     if (flag === 'history') {
       const query = { action: 'round-history', repo: lower };
       const rest = args.slice(3);
@@ -334,15 +336,15 @@ export function roundArgs(args) {
       }
       return query;
     }
-    if (args.length === 4 && flag === 'left' && positiveInt(stamp)) return { repo: lower, action: flag, number: positiveInt(stamp), order: 2 };
+    if (args.length === 4 && flag === 'left' && positiveInt(stamp)) return { repo: lower, action: flag, number: positiveInt(stamp), order: 3 };
     if (flag === 'record') {
       const [number, head, part, result, note, extra] = args.slice(3);
       if (!positiveInt(number) || !/^[a-f0-9]{40}$/.test(head) || !roundParts.includes(part) || !roundResults.includes(result) ||
           (result === 'failed') !== !!note?.trim() || extra !== undefined) throw fail();
-      return { repo: lower, action: flag, number: positiveInt(number), head, part, result, ...(note && { note }), order: 2 };
+      return { repo: lower, action: flag, number: positiveInt(number), head, part, result, ...(note && { note }), order: 3 };
     }
-    if (args.length === 4 && roundSteps.includes(flag) &&
-        /^[a-f0-9-]{36}$/.test(stamp)) return {repo:lower,action:flag,token:stamp,order:2};
+    if ((args.length === 4 || (args.length === 5 && flag === 'close')) && roundSteps.includes(flag) && /^[a-f0-9-]{36}$/.test(stamp))
+      return { repo: lower, action: flag, token: stamp, ...(args.length === 5 && { text: args[4] === '-' ? readStdin() : args[4] }), order: 3 };
   }
   const since = Date.parse(stamp);
   if (args.length !== 4 || flag !== '--since' || repo.length > 256 ||
@@ -1068,7 +1070,7 @@ export function publishPreferences(result, digest, env, local = false) {
 
 const workflowSchema = {
   usage: '--space SPACE workflow ACTION ...',
-  links: 'Give the operator url from catalog, workflowUrl from runs or plan.url from a round to open that workflow on the canvas. A link selects a workflow and approves nothing.',
+  links: 'Give the operator url from catalog or workflowUrl from runs to open that workflow on the canvas. A link selects a workflow and approves nothing.',
   scope: 'Catalog includes inherited workflows. Copy one to edit it locally. Use runs, run, versions and insights for bounded history reads.',
   actions: {
     catalog: 'catalog',
@@ -1120,10 +1122,11 @@ function workflowLink(space, id, base = '') {
   return base + '#' + encodeURIComponent(space) + '?workflow=' + encodeURIComponent(id);
 }
 
-// Task IDs become links that open on a phone.
+// The card of the pull request becomes a link that opens on a phone.
 export function roundResult(result, space, base = '') {
-  const url = id => base + '#' + encodeURIComponent(space) + '?task=' + encodeURIComponent(id);
-  return { ...result, ...(typeof result?.reviewTask === 'string' && { reviewUrl: url(result.reviewTask) }) };
+  const task = result?.pullRequest?.task;
+  return typeof task !== 'string' ? result : { ...result, pullRequest: { ...result.pullRequest,
+    card: base + '#' + encodeURIComponent(space) + '?task=' + encodeURIComponent(task) } };
 }
 
 // Only the authenticated canvas can record an operator decision. A link

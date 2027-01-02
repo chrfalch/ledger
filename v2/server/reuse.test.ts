@@ -271,7 +271,7 @@ test('after any change the answers are those of a server that keeps nothing', as
     selection: async () => { const { body } = await f.kept.post('/api/canvases', { session, spaceId: 'one' });
       await f.kept.post('/api/canvases', { session, spaceId: 'one', revision: body.revision, itemIds: random(2) ? ['t0'] : [] }); },
     round: () => refused(() => f.plain.store.writeBatch(() => { const scope = stableScope('operator', 'one', 'R'); f.plain.store.roundCheckpoint(scope + ':alias', JSON.stringify('team/app'));
-      f.plain.store.roundLog().open(scope, { roundId: f.op(), repoId: 'R', since: 0, until: 1, plan: { definitionId: null, version: 0 }, queue: [] }, Date.now()); })),
+      f.plain.store.roundLog().open(scope, { roundId: f.op(), repoId: 'R', since: 0, until: 1, queue: [] }, Date.now()); })),
     start: async () => { const { id, space } = task(), route = `/api/spaces/${space}/items/${id}/start`, sheet = 'sheet-' + String(++attempt).padStart(16, '0'), server = either();
       const { body } = await server.post(route, { step: 'open', sheet });
       if (body.action && body.prompt) await server.post(route, { step: 'start', sheet, action: body.action, prompt: body.prompt.revision, press: 'press-' + String(attempt).padStart(16, '0'),

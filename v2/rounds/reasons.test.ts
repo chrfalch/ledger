@@ -8,8 +8,8 @@ import { PlanningStore } from '../core/planning.js';
 import { FollowStore, type Observation } from '../follow/store.js';
 import { changeInbox, inbox } from '../server/inbox.js';
 import { stableScope } from './journal.js';
-import { ciState, pullFacts } from './reasons.js';
-import type { PartState, SetUp } from './setup.js';
+import { askAgain, ciState, pullFacts } from './reasons.js';
+import type { PartName, PartState, SetUp } from './setup.js';
 
 const head = 'a'.repeat(40), older = 'b'.repeat(40), hour = 3600_000;
 const now = Date.UTC(2026, 11, 1, 12);
@@ -86,7 +86,7 @@ test('reasons join the inbox for rounds only, and Done covers one occurrence', t
   const scope = stableScope('operator', 's', 'R');
   store.writeBatch(() => {
     store.roundCheckpoint(scope + ':alias', JSON.stringify('team/garden'));
-    store.roundLog().open(scope, { roundId: 'one', repoId: 'R', since: 0, until: 1, plan: { definitionId: null, version: 0 }, queue: [] }, 1);
+    store.roundLog().open(scope, { roundId: 'one', repoId: 'R', since: 0, until: 1, queue: [] }, 1);
   });
   const [row, ...rest] = inbox(sources).needs;
   assert.deepEqual([row.task, row.observed, row.pull?.label, rest.length], ['t1', true, 'team/garden#1', 0]);
@@ -100,7 +100,7 @@ test('reasons join the inbox for rounds only, and Done covers one occurrence', t
 });
 
 test('a set-up part that did not happen shows until it is done, GitHub shows it or the commit changes', () => {
-  const setUp = (part: 'bot' | 'ci' | 'draft', state: PartState, at: number, allowed = true): SetUp =>
+  const setUp = (part: PartName, state: PartState, at: number, allowed = true): SetUp =>
     ({ space: 's', repoId: '1', repo: 'a/b', number: 1, head, agreedAt: agreed.at, roundId: 'r', parts: [{ part, state, at, allowed }] });
   const shown = (o: Observation, s: SetUp) => pullFacts(o, agreed, false, now, s).map(f => f.id);
   assert.deepEqual(shown(open({}), setUp('bot', 'not started', before(20))), ['setup']);
@@ -108,10 +108,26 @@ test('a set-up part that did not happen shows until it is done, GitHub shows it 
   assert.deepEqual(shown(open({}), setUp('bot', 'failed', before(1))), ['setup']);
   assert.deepEqual(shown(open({}), setUp('bot', 'done', before(20))), []);
   assert.deepEqual(shown(open({ pending: true, asked: [{ at: before(10), trusted: true }] }), setUp('bot', 'not started', before(20))), []);
-  assert.deepEqual(shown(open({}), setUp('draft', 'started', before(60))), []);
-  assert.deepEqual(shown(open({}), setUp('draft', 'started', before(130))), ['setup']);
-  assert.deepEqual(shown(open({ teamReview: { at: before(1), head } }), setUp('draft', 'failed', before(20))), []);
+  assert.deepEqual(shown(open({}), setUp('post', 'not started', before(20))), ['setup']);
+  assert.deepEqual(shown(open({ teamReview: { at: before(1), head } }), setUp('post', 'failed', before(20))), []);
+  assert.deepEqual(shown(open({}), setUp('close', 'not started', before(20))), ['setup']);
+  // A draft is no promise any more. The pull request is asked about again.
+  assert.deepEqual(shown(open({}), setUp('draft', 'not started', before(130))), []);
   assert.deepEqual(shown(open({}, { awaiting: 2, checks: 'ACTION_REQUIRED' }), setUp('ci', 'not started', before(20), false)), ['setup']);
   assert.deepEqual(shown(open({}, { awaiting: 0 }), setUp('ci', 'not started', before(20), false)), []);
   assert.deepEqual(shown(open({}, { head: older }), setUp('bot', 'failed', before(20))), []);
+  // Only a yes to the bot can leave the bot unasked.
+  const unasked = (s: SetUp) => pullFacts(open({}), agreed, true, now, s).map(f => f.id);
+  assert.deepEqual(unasked(setUp('post', 'done', before(20))), []);
+  assert.deepEqual(unasked(setUp('bot', 'done', before(20))), ['unasked']);
+});
+
+test('the answer of the bot brings back only what waited for it', () => {
+  const o = open({ decision: { value: 'changes', at: before(5), head } });
+  const again = (outcome: string | null, kind = 'setup') => askAgain(o, { ...agreed, kind, outcome });
+  assert.equal(again('bot'), 'The review bot answered');
+  assert.equal(again(null), 'The review bot answered', 'a yes from before drafts came first');
+  assert.equal(again('post'), undefined);
+  assert.equal(again('close'), undefined);
+  assert.equal(again(null, 'skip'), 'The review bot decided after you chose Later');
 });

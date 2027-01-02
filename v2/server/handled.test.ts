@@ -45,7 +45,7 @@ function setup(t: TestContext) {
       const log = store.roundLog();
       store.roundCheckpoint('sample', '{}');
       log.open(stableScope('operator', space, ref.repoId), { roundId, repoId: ref.repoId, since: 0, until: now,
-        plan: { definitionId: null, version: 0 }, queue: [item] }, now);
+        queue: [item] }, now);
       log.append(roundId, now, kind, item, outcome);
       log.append(roundId, now, 'finish');
     });

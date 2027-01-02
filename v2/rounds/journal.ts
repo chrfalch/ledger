@@ -16,14 +16,13 @@ type Header = {
   repoId: string;
   since: number;
   until: number;
-  plan: { definitionId: string | null; version: number };
   queue: Subject[];
 };
 export const stableScope = (operator: string, space: string, id: string) =>
   JSON.stringify([operator, space, 'github.com', id]);
 const iso = (at: number) => new Date(at).toISOString();
-/** The operator's latest answer for a PR, and the commit it was about. */
-export type Decision = { kind: string; head: string | null; at: number };
+/** The operator's latest answer for a PR, and the commit it was about. `outcome` says which yes it was: post, bot or close. */
+export type Decision = { kind: string; outcome?: string | null; head: string | null; at: number };
 type Query = { repo: string; pr?: number; issue?: number; roundId?: string; limit?: number; cursor?: string };
 
 // Call mutators from the same planning transaction as the checkpoint and
@@ -72,8 +71,9 @@ export class RoundLog {
         r.since,
         r.until,
         at,
-        r.plan.definitionId,
-        r.plan.version,
+        // Rounds no longer start a saved workflow. Older ones keep theirs.
+        null,
+        0,
         prs,
         r.queue.length - prs,
       );
@@ -142,7 +142,7 @@ export class RoundLog {
   }
   decisions(space: string, repoId: string): Map<number, Decision> {
     if (!this.exists()) return new Map();
-    return new Map(this.db.prepare(`SELECT e.number, e.kind, e.head, e.at FROM round_events e
+    return new Map(this.db.prepare(`SELECT e.number, e.kind, e.outcome, e.head, e.at FROM round_events e
       JOIN round_sessions s ON s.roundId=e.roundId WHERE s.repoId=? AND json_extract(s.scope,'$[1]')=? AND e.subjectKind='pr'
       AND e.kind IN ('setup','workflow','resume','adopt','rereview','skip') ORDER BY e.id`).all(repoId, space)
       .map(({ number, ...decision }) => [Number(number), decision as Decision]));
