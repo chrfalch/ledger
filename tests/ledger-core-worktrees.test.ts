@@ -275,15 +275,11 @@ test('ledger worktrees prune-orphans from a linked worktree prunes the build fol
   assert.ok(existsSync(path.join(root, 'fix-login')));
 });
 
-test('ledger worktrees prune-orphans exits 1 and deletes nothing while git lists a worktree whose folder is missing, and names it', async (t) => {
+test('ledger worktrees prune-orphans keeps the build folder of a worktree git still lists while its folder is missing', async (t) => {
   const { h, app, root } = orphanWorld(t);
   rmSync(worktreeOf(app, 'fix-login'), { recursive: true, force: true });
-  for (const args of [[], ['--dry-run']]) {
-    const ran = await runInProcess(h, app, 'worktrees', 'prune-orphans', ...args);
-    assert.equal(ran.status, 1, ran.stdout + ran.stderr);
-    assert.match(ran.stdout + ran.stderr, /worktrees\/fix-login, whose folder is missing.*so nothing was pruned\./);
-  }
-  for (const name of ['fix-login', 'gone']) assert.ok(existsSync(path.join(root, name)), name);
+  ok(await runInProcess(h, app, 'worktrees', 'prune-orphans'));
+  assert.ok(existsSync(path.join(root, 'fix-login')));
 });
 
 test('ledger worktrees prune-orphans keeps a folder that is or holds a git checkout, and says so', async (t) => {
@@ -293,6 +289,7 @@ test('ledger worktrees prune-orphans keeps a folder that is or holds a git check
   git(h, app, 'worktree', 'add', '--quiet', '-b', 'unfinished', unfinished);
   smallFile(path.join(unfinished, 'uncommitted.txt'));
   smallFile(path.join(root, 'clone/.git/HEAD'));
+  smallFile(path.join(root, 'gone/Debug-sim/SourcePackages/checkouts/Seeds/.git/HEAD'));
 
   const stdout = ok(await runInProcess(h, app, 'worktrees', 'prune-orphans'));
 

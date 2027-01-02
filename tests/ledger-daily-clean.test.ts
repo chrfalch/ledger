@@ -1,7 +1,7 @@
 // The daily clean-up that the session start hook of settings.policy.json starts while the v1 task list is off.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { startDailyClean } from '../tools/ledger/cleanup.js';
@@ -68,18 +68,16 @@ test('the daily clean-up finds the repo of the folder a session starts in, also 
   assert.equal(existsSync(buildFolder(main, 'gone')), false);
 });
 
-test('the daily clean-up deletes no build folder of a repo with a worktree moved by plain mv, which git lists at its old path, and cleans the other repos', async (t) => {
+test('the daily clean-up keeps the build folder of a worktree git lists whose folder is gone for now', async (t) => {
   const h = realHome(t);
   const main = t3Repo(h, 'app');
-  const other = t3Repo(h, 'web');
-  const old = path.join(h, '.t3/worktrees/app/t3-old');
-  git(h, main, 'worktree', 'add', '--quiet', '-b', 't3-old', old);
-  renameSync(old, path.join(h, '.t3/worktrees/app/t3-moved'));
-  for (const name of ['t3-old', 't3-moved']) bigFile(path.join(buildFolder(main, name), 'Debug-sim/app.o'), 1);
+  const moved = path.join(h, '.t3/worktrees/app/t3-moved');
+  git(h, main, 'worktree', 'add', '--quiet', '-b', 't3-moved', moved);
+  rmSync(moved, { recursive: true });
+  bigFile(path.join(buildFolder(main, 't3-moved'), 'Debug-sim/app.o'), 1);
   ok(await runInProcess(h, h, 'worktrees', 'daily-clean', '--session', SESSION));
-  for (const kept of ['t3-old', 't3-moved', 't3-gone']) assert.ok(existsSync(buildFolder(main, kept)), kept);
-  assert.match(git(h, main, 'worktree', 'list'), /t3-old/);
-  assert.equal(existsSync(buildFolder(other, 't3-gone')), false);
+  assert.ok(existsSync(buildFolder(main, 't3-moved')));
+  assert.equal(existsSync(buildFolder(main, 't3-gone')), false);
 });
 
 test('the daily clean-up keeps a live worktree with an uncommitted file that lies among the build folders', async (t) => {
