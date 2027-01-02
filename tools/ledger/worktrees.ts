@@ -3,7 +3,7 @@ import { existsSync, lstatSync, mkdtempSync, realpathSync, renameSync, rmSync, s
 import path from 'node:path';
 import { fail } from './failure.js';
 import { freeBytes } from './disk.js';
-import { exists, folderEntries, isFolder, writeAtomic } from './files.js';
+import { exists, folderEntries, isFolder, treeEntries, writeAtomic } from './files.js';
 import { hasLockfile, isWorkspace, packagesShedMarker } from './install.js';
 import { parseLedger, planProgress } from './format.js';
 import { branchPrs, changedFiles, checkoutRoot, gitDir, ignoredPaths, inMainCheckout, lastCommitDate, mainCheckout, worktrees, type PullRequest, type Worktree } from './git.js';
@@ -628,21 +628,35 @@ export function pruneOrphansInBackground(paths: LedgerPaths, main: string): numb
   }
 }
 
+/** Why an orphan must stay: a worktree or clone inside it may hold work that is saved nowhere else. */
+function checkoutProblem(folder: string): string | undefined {
+  try {
+    return treeEntries(folder).some(({ name }) => name === '.git') ? 'it holds a git checkout.' : undefined;
+  } catch (error) {
+    return `it could not be searched for a git checkout: ${error instanceof Error ? error.message : String(error)}`;
+  }
+}
+
 /** The orphans in the build root of the repo at `main`: planned on a dry run or when there are none, else deleted with `remove`. */
 function orphansOf(paths: LedgerPaths, main: string, dryRun: boolean, remove = removeNow): { root: string; pruned: Pruned } {
   const root = buildRootOf(real(main) ?? main);
-  // Every worktree git lists counts, also one whose folder is gone for now. Lower case, because
-  // APFS matches names regardless of case. Undefined when git lists nothing, not even the main
-  // checkout: a failed list must not make every build folder an orphan.
-  const linkedNames = (): Set<string> | undefined => {
+  // Lower case, because APFS matches names regardless of case. A text says why no folder can be called an orphan: git
+  // lists nothing, not even the main checkout, or it lists a worktree whose folder is missing. Plain mv may have moved
+  // that one, and its build folder then has a name git does not know.
+  const linkedNames = (again = ''): Set<string> | string => {
     const listed = worktrees(main);
-    return listed.length === 0 ? undefined : new Set(listed.slice(1).map((worktree) => nameOf(worktree).toLowerCase()));
+    if (listed.length === 0) return `Could not list the worktrees of ${paths.tilde(main)}${again}`;
+    const missing = listed.find((worktree) => !existsSync(worktree.path));
+    if (missing !== undefined) {
+      return `git lists the worktree ${paths.tilde(missing.path)}, whose folder is missing (if it was moved, run git worktree repair in its new folder; if it was deleted, run git worktree prune)`;
+    }
+    return new Set(listed.slice(1).map((worktree) => nameOf(worktree).toLowerCase()));
   };
   const isOrphan = (name: string, linked: Set<string>): boolean => name.toLowerCase() !== MAIN_BUILD_FOLDER && !name.startsWith(TRASH_PREFIX) && !linked.has(name.toLowerCase());
   const link = linkAboveBuildFolders(root);
   if (link !== undefined) return { root, pruned: { error: `${paths.tilde(link)} is a symbolic link, so nothing was pruned.` } };
   const linked = linkedNames();
-  if (linked === undefined) return { root, pruned: { error: `Could not list the worktrees of ${paths.tilde(main)}, so nothing was pruned.` } };
+  if (typeof linked === 'string') return { root, pruned: { error: `${linked}, so nothing was pruned.` } };
   const orphans = folderEntries(root)
     .map(({ name }) => name)
     .filter((name) => isFolder(path.join(root, name)) && isOrphan(name, linked))
@@ -653,9 +667,9 @@ function orphansOf(paths: LedgerPaths, main: string, dryRun: boolean, remove = r
     ({ path: folder }) => {
       const linkNow = linkAboveBuildFolders(root);
       if (linkNow !== undefined) return { stop: `${paths.tilde(linkNow)} is a symbolic link, so ${folder} and the folders after it were not pruned.` };
-      const linkedNow = linkedNames();
-      if (linkedNow === undefined) return { stop: `Could not list the worktrees of ${paths.tilde(main)} again, so ${folder} and the folders after it were not pruned.` };
-      return deletionProblem(folder, root, (inside) => inside.length === 1) ?? (isOrphan(path.basename(folder), linkedNow) ? undefined : 'it is no longer an orphan.');
+      const linkedNow = linkedNames(' again');
+      if (typeof linkedNow === 'string') return { stop: `${linkedNow}, so ${folder} and the folders after it were not pruned.` };
+      return deletionProblem(folder, root, (inside) => inside.length === 1) ?? (isOrphan(path.basename(folder), linkedNow) ? checkoutProblem(folder) : 'it is no longer an orphan.');
     },
     remove,
   );

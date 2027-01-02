@@ -2281,7 +2281,10 @@ is turned on again:
   wait for it. That does the parts of `auto-clean` that belong to no task: the
   orphan build folders and the old session folders. Besides the repos the store
   knows, it takes the repo of each worktree in `~/.t3/worktrees` and the repo of
-  the session's folder. It leaves its line in
+  the session's folder. A build folder that holds a git checkout stays, and so
+  does every build folder of a repo while git lists a worktree whose folder is
+  missing, as plain `mv` may have moved it (`orphansOf` in
+  `tools/ledger/worktrees.ts`). It leaves its line in
   `~/.claude/ledger-daily-clean-freed.txt`, which the next session start shows
   the operator once as a `systemMessage`. A failure goes to the hook failure log.
 
