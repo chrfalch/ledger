@@ -15,7 +15,7 @@ import { baseEnv } from './cli-adapter.mjs';
 
 // The T3 server versions this LLP's qualification passed on.
 // @ref LLP 0024#qualification
-export const qualifiedVersions = ['0.1.16'];
+export const qualifiedVersions = ['0.1.16', '0.1.18'];
 // A lookup waits this long after the launch call began, so that a call the
 // server is still handling can finish. @ref LLP 0024#correlation-and-lookup
 export const lookupWait = 60_000;
@@ -50,7 +50,12 @@ const object = value => !!value && typeof value === 'object' && !Array.isArray(v
 const time = value => { const t = typeof value === 'number' ? value : Date.parse(value ?? ''); return Number.isFinite(t) ? t : null; };
 const plainLabel = value => typeof value === 'string' && value.length <= 80 && !/[@/\\~\p{Cc}]/u.test(value) && value.trim() ? value : null;
 // Only a hosted https link; never `t3-thread://`, which opens only in the app.
-const httpsLink = value => typeof value === 'string' && URL.parse(value)?.protocol === 'https:' ? value : null;
+// 0.1.18 gives the link as Markdown, [title](url). The title is untrusted task
+// text, so the URL is the one after the last "](", with no brackets in it.
+const httpsLink = value => {
+  const url = typeof value === 'string' ? value.match(/^\[.*\]\(([^\s()[\]]+)\)$/s)?.[1] ?? value : null;
+  return url && URL.parse(url)?.protocol === 'https:' ? url : null;
+};
 
 const run = (command, args, options) => new Promise((done, fail) =>
   execFile(command, args, { timeout: 20_000, maxBuffer: 4 << 20, ...options }, (error, stdout, stderr) =>
@@ -159,7 +164,8 @@ export function providersFrom(capabilities, ceiling) {
   const reported = rank(capabilities?.runtimeMode);
   const top = Math.min(rank(ceiling), reported >= 0 ? reported : rank(ceiling));
   const name = value => typeof value === 'string' && /^[A-Za-z0-9._:@+-]{1,200}$/.test(value);
-  return (Array.isArray(capabilities?.providers) ? capabilities.providers : []).filter(p => name(p?.providerInstanceId)).map(p => {
+  // T3 marks a provider it will not run, such as a disabled one, with constraints; any constraint hides it.
+  return (Array.isArray(capabilities?.providers) ? capabilities.providers : []).filter(p => name(p?.providerInstanceId) && !p.constraints?.length).map(p => {
     const offered = Array.isArray(p.runtimeModes) ? p.runtimeModes : modeNames;
     return { provider: p.providerInstanceId, account: plainLabel(p.displayName) ?? p.providerInstanceId,
       models: (Array.isArray(p.models) ? p.models : []).map(m => m?.id).filter(name).slice(0, 32),
@@ -328,7 +334,7 @@ export function t3Adapter({ dir, ...deps }) {
   }
 
   const receiptOf = (thread, data, connected) => ({ thread: thread.threadId, mode: typeof thread.runtimeMode === 'string' ? thread.runtimeMode : null,
-    account: data.account, ...(connected && httpsLink(thread.link) && { link: thread.link }) });
+    account: data.account, ...(connected && httpsLink(thread.link) && { link: httpsLink(thread.link) }) });
   const firstItem = async (mcp, id) => mcp.tool('t3_thread_read', { threadId: id, afterPosition: -1, limit: 1, maxCharsPerItem: 2000, runLimit: 1 });
   const isLaunch = (thread, item) => item?.messageId === thread?.threadId && item?.type === 'user_message';
 
