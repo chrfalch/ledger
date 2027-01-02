@@ -52,7 +52,7 @@ test('the installed client saves, reads and closes a draft and saves decisions',
   await assert.rejects(remote('save-decision', 't', 'Something else', '--operation', 'op-1'), /save-decision.*Operation reused/);
 
   const shown = await remote('show', 't');
-  assert.deepEqual(Object.keys(shown.saved).sort(), ['decidedAt', 'decisions', 'draft']);
+  assert.deepEqual(Object.keys(shown.saved).sort(), ['decidedAt', 'decisions', 'draft', 'draftId']);
   assert.ok(JSON.stringify(shown).length < 2000);
   store.report({ itemId: 't', spaceId: 's', revision: 0, agent: 'Claude', stage: 'Working', note: 'Started' });
   const recap = await remote('recap');

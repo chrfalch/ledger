@@ -126,11 +126,22 @@ try {
   await draft.getByText('A newer draft').waitFor();
   assert.equal(await failed.count(), 0);
 
+  // Two drafts of the same moment are still two drafts.
+  const { at } = store.readSaved('s', 'review').draft!, clock = Date.now;
+  await page.route(route, request => request.abort());
+  Date.now = () => at;
+  try { store.saveText({ ...scope(), kind: 'draft', text: 'The newest draft' }); } finally { Date.now = clock; }
+  await page.getByRole('alert').filter({ hasText: 'Could not load' }).waitFor({ timeout: 10_000 });
+  assert.equal(await draft.count(), 0);
+  await page.unroute(route);
+  await failed.getByRole('button', { name: 'Retry' }).click();
+  await draft.getByText('The newest draft').waitFor();
+
   // A decision does not take the unchanged draft away.
   await page.route(route, request => request.abort());
   store.saveText({ ...scope(), kind: 'decision', text: 'Water in the morning.' });
   await page.getByRole('alert').filter({ hasText: 'Could not load the latest decisions' }).waitFor({ timeout: 10_000 });
-  await draft.getByText('A newer draft').waitFor();
+  await draft.getByText('The newest draft').waitFor();
 
   // A posted draft leaves the open card by itself. The decisions stay.
   store.saveText({ ...scope(), kind: 'posted', id: store.readSaved('s', 'review').draft!.id });

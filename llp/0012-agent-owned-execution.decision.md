@@ -163,7 +163,7 @@ history, and a repeated operation finds its own row. The table is made on the
 first save, so an existing database needs no migration. The texts belong to
 the task and follow it into every space, like its images.
 
-Reads of a task or a space carry dates only. The text is read on its own, by an
+Reads of a task or a space carry dates and the ID of the draft, which tells two drafts of the same moment apart. The text is read on its own, by an
 agent with planning access or by the open card. The card treats it as untrusted:
 it shows formatted text, never HTML, and never loads a picture. The operator
 approves from this view, so it may not hide anything: words after a code fence,

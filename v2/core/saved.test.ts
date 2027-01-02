@@ -104,6 +104,15 @@ test('a summary of many drafts is read without their rows', t => {
   } finally { db.close(); }
 });
 
+test('the view tells two drafts of the same moment apart', t => {
+  const { store, scope, shown } = fixture(t);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 11, 1) });
+  store.saveText({ ...scope, operation: 'one', kind: 'draft', text: 'x' });
+  const first = shown()!;
+  store.saveText({ ...scope, operation: 'two', kind: 'draft', text: 'y' });
+  assert.deepEqual([first.draft === shown()!.draft, first.draftId, shown()!.draftId], [true, 'one', 'two']);
+});
+
 test('decisions are a list, newest first, and the view carries only dates', t => {
   const { store, scope, shown } = fixture(t);
   assert.equal(shown(), undefined);

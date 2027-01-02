@@ -21,8 +21,8 @@ export type SavedDecision = { text: string; agent: string; at: number };
 type Row = { operation: string; kind: SaveText['kind']; text: string | null; head: string | null; agent: string; at: number };
 export type SavedTexts = { taskId: string; draft: SavedDraft | null; decisions: SavedDecision[]; history?: Row[];
   /** Saves that `history` leaves out. */ older?: number };
-/** What a task shows about its saved texts. Dates only, so that reads stay small. */
-export type SavedSummary = { draft?: string; decisions?: number; decidedAt?: string };
+/** What a task shows about its saved texts. No text, so that reads stay small. Only `draftId` tells two drafts apart. */
+export type SavedSummary = { draft?: string; draftId?: string; decisions?: number; decidedAt?: string };
 
 const validId = (value: unknown) => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(value);
 
@@ -107,13 +107,13 @@ export function spaceSaved(db: DatabaseSync, spaceId: string) {
   const found = new Map<string, SavedSummary>();
   if (!hasTable(db, 'saved_texts')) return found;
   const iso = (at: unknown) => new Date(Number(at)).toISOString();
-  for (const { itemId, draftAt, decisions, decidedAt } of db.prepare(`SELECT g.itemId, d.at AS draftAt, g.decisions, g.decidedAt FROM (
+  for (const { itemId, draftAt, draftId, decisions, decidedAt } of db.prepare(`SELECT g.itemId, d.at AS draftAt, d.operation AS draftId, g.decisions, g.decidedAt FROM (
       SELECT itemId, max(CASE WHEN kind!='decision' THEN sequence END) AS latest, sum(kind='decision') AS decisions,
         max(CASE WHEN kind='decision' THEN at END) AS decidedAt
       FROM saved_texts JOIN placements p USING (itemId) WHERE p.spaceId=? AND p.removed=0 GROUP BY itemId
     ) g LEFT JOIN saved_texts d ON d.sequence=g.latest AND d.kind='draft'`).all(spaceId)) {
     if (draftAt === null && !decisions) continue;
-    found.set(String(itemId), { ...(draftAt !== null && { draft: iso(draftAt) }),
+    found.set(String(itemId), { ...(draftAt !== null && { draft: iso(draftAt), draftId: String(draftId) }),
       ...(decisions && { decisions: Number(decisions), decidedAt: iso(decidedAt) }) });
   }
   return found;
