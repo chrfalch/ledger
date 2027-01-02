@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { isDeepStrictEqual } from 'node:util';
 import type { PlanningStore } from '../core/planning.js';
 import { issueLinks } from '../follow/issues.js';
 import type { FollowStore } from '../follow/store.js';
@@ -19,6 +20,9 @@ const placed = (store: PlanningStore, space: string, id: string) => {
 };
 export const subjectUrl = (repo: string, { kind, number }: Subject) =>
   `https://github.com/${repo}/${kind === 'pr' ? 'pull' : 'issues'}/${number}`;
+
+const describe = (repo: string, subject: Subject) =>
+  ({ context: '', goal: '', acceptanceCriteria: '', repository: repo, links: [subjectUrl(repo, subject)] });
 
 /** One tracking task for each subject, whichever round finds it first. */
 export const trackingId = ({ operator, space, repoId }: Scope, { kind, number }: Subject) =>
@@ -55,8 +59,7 @@ export function track(store: PlanningStore, scope: Scope, items: (Subject & { ti
     store.apply({ action: 'create-row', operation: 'row-' + id, parentId, rowId: 'row-' + id, revision: 0, title: `#${item.number} ${item.title}`, link: url });
     store.promoteAndPlace({ action: 'promote-row', operation: 'create-' + id, parentId, rowId: 'row-' + id, revision: 1, childId: id },
       scope.space, 'place-' + id);
-    store.apply({ action: 'set-description', operation: 'describe-' + id, id, revision: 1,
-      description: { context: '', goal: '', acceptanceCriteria: '', repository: scope.repo, links: [url] } });
+    store.apply({ action: 'set-description', operation: 'describe-' + id, id, revision: 1, description: describe(scope.repo, item) });
     return [{ kind: item.kind, number: item.number, taskId: id }];
   });
 }
@@ -77,8 +80,8 @@ export function link(sources: Sources, scope: Scope, pending: Link[]): Link[] {
   });
 }
 
-// How `finish` worded its reports before it recorded them.
-const wording = /^The (pull request|issue) was (merged|closed|reopened)\.$/;
+// How `finish` worded the end of a card before it recorded its reports.
+const wording = /^The (pull request|issue) was (merged|closed)\.$/;
 
 /** The cards that rounds made here. `own`: `finish` wrote the last report. */
 export function roundCards(store: PlanningStore, { operator, space, repoId }: Scope) {
@@ -88,7 +91,7 @@ export function roundCards(store: PlanningStore, { operator, space, repoId }: Sc
   return made.map(card => {
     const last = reports.get(card.taskId), revision = written.get(card.taskId);
     return { ...card, last, own: !!last && (revision === undefined
-      ? last.agent === 'Ledger' && wording.test(last.note) : last.revision === revision) };
+      ? last.agent === 'Ledger' && ended.includes(last.stage) && wording.test(last.note) : last.revision === revision) };
   });
 }
 
@@ -123,15 +126,18 @@ export function finish({ store, inboxFile }: Sources, scope: Scope): number {
       : prs.some(l => l.kind === 'tracking' && l.pr.repoId === repoId && l.pr.number === number) ? seen.pulls.get(number) : undefined;
     const what = kind === 'pr' ? 'pull request' : 'issue', done = !!last && ended.includes(last.stage);
     if (now?.state === 'open' && done && own && now.at > last.at) report(card, 'Waiting', `The ${what} was reopened.`);
-    const untouched = !done && (!last || own) && prs.length + issues.length === 1;
+    // A pull request can land after it closed.
+    const unfinished = !done || (last.stage === 'Abandoned' && now?.state === 'merged');
+    const untouched = unfinished && (!last || own) && prs.length + issues.length === 1;
     return untouched && (now?.state === 'merged' || now?.state === 'closed') ? [{ card, what, state: now.state }] : [];
   });
   const entries = new Map((over.length ? store.workflowEntries(space, over.map(o => o.card.taskId)) : []).map(e => [e.item.id, e]));
   for (const { card, what, state } of over) {
     const { item, rows, dependencyIds, missingDependency, npmLinks } = entries.get(card.taskId)!;
-    // Anything that someone added can be work that is left.
-    if (rows?.length || dependencyIds?.length || missingDependency || npmLinks?.length || item.step || item.containerOnly || item.requirements?.length ||
-      (item.description?.links.length ?? 0) > 1 || requirements.handoffs.some(h => h.taskId === item.id && !h.localWorkComplete)) continue;
+    // Anything that someone added or changed can be work that is left. A repository
+    // can be renamed, so compare with the name that the card was made with.
+    if (rows?.length || dependencyIds?.length || missingDependency || npmLinks?.length || item.step || item.containerOnly !== undefined || item.requirements?.length ||
+      !isDeepStrictEqual(item.description, describe(item.description?.repository ?? scope.repo, card)) || requirements.handoffs.some(h => h.taskId === item.id && !h.localWorkComplete)) continue;
     report(card, state === 'closed' && card.kind === 'pr' ? 'Abandoned' : 'Verified', `The ${what} was ${state}.`);
   }
   for (const { taskId, number } of reviews) {

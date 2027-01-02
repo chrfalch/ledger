@@ -181,11 +181,13 @@ commit is the same.
 
 When a subject ends on GitHub, the host finishes the card that a round recorded
 making for it: Verified when it merged or the issue closed, Abandoned when the
-pull request closed without a merge. It does so only while the card tracks that
-one subject, with nothing added and no unfinished report by anyone else. A
-reopened subject puts a card that the host finished back to Waiting. Cards made
-by hand are left to whoever works on them, because Ledger cannot tell whether
-the end of a pull request is the end of their work.
+pull request closed without a merge. If that pull request turns out to be merged
+later, the card becomes Verified. The host does so only while the card tracks
+that one subject, with nothing added, its description as the round wrote it and
+no unfinished report by anyone else. A reopened subject puts a card that the
+host finished back to Waiting. Cards made by hand are left to whoever works on
+them, because Ledger cannot tell whether the end of a pull request is the end of
+their work.
 
 An unfinished review of a merged or closed pull request ends: every open step
 and the root become Abandoned with that reason. A step cannot be skipped behind

@@ -566,6 +566,22 @@ test('how a subject ended decides the stage, and reopening puts the card back', 
   assert.deepEqual(stages(), ['Verified', 'Verified', 'Verified']);
 });
 
+test('a card that Ledger abandoned is verified when its pull request turns out to be merged', async t => {
+  const f = setup(t);
+  const cards = await f.tracked(1, 2, 3);
+  const stages = () => cards.map(id => f.stage(id)?.stage);
+  f.report(cards[2], 'Abandoned', 'Not for us');
+  for (const n of [1, 2, 3]) f.observe(n, { state: 'closed' });
+  assert.deepEqual(stages(), ['Abandoned', 'Abandoned', 'Abandoned']);
+  f.later(60_000);
+  f.observe(1, { state: 'merged', merged: true });
+  f.observe(2, { state: 'closed', landed: true });
+  f.observe(3, { state: 'merged', merged: true });
+  settleRounds(f.sources, space);
+  assert.deepEqual(stages(), ['Verified', 'Verified', 'Abandoned']);
+  assert.deepEqual(cards.map(id => f.stage(id)!.revision), [2, 2, 1]);
+});
+
 test('a read that failed after a cached end changes nothing, for pull requests and issues', async t => {
   const f = setup(t);
   f.issue(3);
@@ -617,6 +633,11 @@ test('a card that became more than its one subject is left alone', async t => {
     'no link any more': id => f.linkPull(id, f.pulls.size, undefined, 1, 'unlink-pr'),
     'another link in its description': id => store.apply({ action: 'set-description', operation: 'describe', id, revision: revision(id),
       description: { ...store.get(id)!.description!, links: [...store.get(id)!.description!.links, 'https://github.com/team/garden/pull/93'] } }),
+    'another link instead of its own': id => store.apply({ action: 'set-description', operation: 'replace', id, revision: revision(id),
+      description: { ...store.get(id)!.description!, links: ['https://github.com/team/garden/pull/93'] } }),
+    'acceptance criteria': id => store.apply({ action: 'set-description', operation: 'criteria', id, revision: revision(id),
+      description: { ...store.get(id)!.description!, acceptanceCriteria: 'The soil stays wet for a day' } }),
+    'a mark as independent work': id => store.apply({ action: 'set-container', operation: 'independent', id, revision: revision(id), containerOnly: false }),
   };
   // One issue first, so that the observer has its tables.
   f.issue(200);
@@ -635,7 +656,10 @@ test('a card that became more than its one subject is left alone', async t => {
 
 test('a report by a person or agent is never overridden, also after an upgrade', async t => {
   const f = setup(t);
-  const [waits, named, closed, old, later] = await f.tracked(1, 2, 3, 4, 5);
+  const [waits, named, closed, old, later, asks] = await f.tracked(1, 2, 3, 4, 5, 6);
+  f.sources.store.report({ itemId: asks, spaceId: space, revision: 0, agent: 'Ledger', stage: 'Blocked', note: 'The pull request was closed.', needs: 'Water it by hand?' });
+  f.observe(6, { state: 'closed' });
+  assert.equal(f.stage(asks)?.stage, 'Blocked');
   f.report(waits, 'Waiting');
   f.report(named, 'Waiting', 'Waiting for the release', 'Ledger');
   f.report(closed, 'Abandoned', 'Not for us', 'Ledger');
