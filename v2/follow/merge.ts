@@ -29,7 +29,7 @@ export function prSnapshot(record: Followed | undefined, now = Date.now()): PrSn
   if (record.gapAt !== null || !Number.isSafeInteger(now) || !Number.isSafeInteger(o.at) ||
       o.at < 0 || o.at > now || now - o.at > mergeFreshnessMs ||
       !o.base || !/^[a-f0-9]{40}$/.test(o.head) || typeof o.draft !== 'boolean' ||
-      o.merged !== (o.state === 'merged') || (o.merged && o.draft) ||
+      o.merged !== (o.state === 'merged') ||
       !['open', 'closed', 'merged'].includes(o.state)) {
     return { ...info, state: 'unknown', fresh: false };
   }
