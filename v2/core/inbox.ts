@@ -18,7 +18,8 @@ export type InboxReport = Task & { report: Update };
 export type InboxReady = Task & { id: number; at: number; text: string };
 
 // Current state, never an unread mark. Read the latest reports only, so the
-// cost does not grow with the cards in a space.
+// cost does not grow with the cards in a space. PlanningStore.inbox leaves out
+// the reports whose task is finished, which takes a projection.
 // @ref LLP 0014#operator-inbox
 export function inboxState(db: DatabaseSync, spaces: string[]) {
   const scope = JSON.stringify(spaces);

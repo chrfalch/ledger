@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync, StatementSync } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
 import type { Report } from '../core/progress.js';
 import { PlanningStore } from '../core/planning.js';
@@ -14,6 +14,8 @@ import { catchup } from './catchup.js';
 import { changes } from './changes.js';
 import { changeInbox, inbox, sentences } from './inbox.js';
 import { pullFor } from '../follow/reference.js';
+import { repeat, startReviewer } from '../procedures/repeat.js';
+import type { Definition, Preview } from '../procedures/types.js';
 
 function setup(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), 'inbox-'));
@@ -173,4 +175,146 @@ test('the read-only command lists the same rows for agents', t => {
   f.report('a', 'Waiting', { needs: 'Pick a reviewer' });
   const { data } = runLocal([f.file, 'inbox']) as { data: { needs: { task: string; why: string; link: string }[] } };
   assert.deepEqual(data.needs.map(({ task, why, link }) => [task, why, link]), [['a', 'Pick a reviewer', '#one?task=a']]);
+});
+
+const head = 'a'.repeat(40);
+const open = (extra: Partial<Observation> = {}): Observation => ({ ...seen, at: Date.now() - 9, head, draft: false, base: 'main', merged: false, ...extra });
+// A review run of one pull request: its tracking card "a" and three steps in space "one".
+function review7(t: TestContext, tracking = true) {
+  const f = setup(t);
+  f.store.apply({ action: 'rename-space', spaceId: 'one', title: 'Space one', revision: 1, repositories: [pr.repo], operation: 'repositories' });
+  f.store.apply({ action: 'rename', id: 'a', title: 'Keep the rain map sharp', revision: 1, operation: 'name-a' });
+  const link = (taskId: string, number = pr.number, spaceId = 'one', kind: 'tracking' | 'delivery' = 'tracking') => f.store.applyPrRequirement({ action: 'link-pr',
+    operation: ['link', taskId, number].join('-'), spaceId, taskId, revision: 0, pr: { ...pr, number, forge: 'github.com' }, kind,
+    ...(kind === 'delivery' && { condition: 'merge', base: 'main' }) });
+  if (tracking) link('a');
+  const definition: Definition = { spaceId: 'one', spaceTitle: 'Space one', id: 'd'.repeat(64), version: 1, fields: ['repo', 'pr', 'head'], includes: [],
+    reviewer: { repo: pr.repo, role: 'reviewer', context: 'sdk-duty' }, plan: { key: 'root', title: 'Review', containerOnly: true, children: [
+      { key: 'check', title: 'Ask for a second look', step: { when: 'A second look is needed', decider: 'operator' } },
+      { key: 'merged', title: 'Note the merge', step: { decider: 'ledger', signal: 'pr-merged' } },
+      { key: 'draft', title: 'Draft the answer' },
+      { key: 'post', title: 'Post the answer' }] } };
+  const run = f.store.writeBatch(() => {
+    f.store.appendWorkflow('operator', 'version', definition.id, '1', definition);
+    return startReviewer(f.store, 'operator', 'one', definition.id, 1, { repo: pr.repo, pr: 'https://github.com/team/app/pull/7', head }, 'start',
+      { repoId: pr.repoId, number: pr.number, ...(tracking && { trackingTaskId: 'a' }) });
+  });
+  const step = Object.fromEntries(Object.entries(run.keys).map(([id, key]) => [key, id])) as Record<'root' | 'check' | 'merged' | 'draft' | 'post', string>;
+  function skip(task: string) {
+    const request = { action: 'decide', taskId: task, revision: 0, decision: 'skip', reason: 'Not needed' };
+    const { digest } = repeat(f.store, 'operator', 'one', request, 'operator') as Preview;
+    repeat(f.store, 'operator', 'one', { ...request, confirm: digest }, 'operator');
+  }
+  return { ...f, step, skip, link };
+}
+
+test('a skipped step asks nothing, and neither does its stuck report', t => {
+  const f = review7(t);
+  f.report(f.step.check, 'Waiting', { needs: 'Skip this step' });
+  // The same step also waits for the operator's decision, which is older.
+  assert.deepEqual(f.read().needs.map(r => [r.task, r.more]), [[f.step.check, 1]]);
+  f.skip(f.step.check);
+  assert.deepEqual(f.ids(), [[], [], []]);
+  const g = review7(t);
+  g.report(g.step.check, 'Blocked');
+  g.skip(g.step.check);
+  assert.deepEqual(g.read().stuck, []);
+});
+
+test('a skipped step that applies again brings its request back', t => {
+  const f = review7(t, false);
+  f.skip(f.step.check);
+  f.link(f.step.merged);
+  f.follow.follow(pr, f.step.merged);
+  f.follow.observe(pr, open());
+  f.report(f.step.merged, 'Waiting', { needs: 'Say who merges this' });
+  const asks = () => f.read().needs.map(r => r.why).filter(why => why === 'Say who merges this');
+  assert.equal(asks().length, 1);
+  f.follow.observe(pr, open({ state: 'closed', at: Date.now() - 8 }));
+  assert.equal(asks().length, 0);
+  f.follow.observe(pr, open({ at: Date.now() - 7 }));
+  assert.equal(asks().length, 1);
+});
+
+test('a request ends with automatic completion, before the host writes it down', t => {
+  const f = review7(t);
+  f.link('b', 8, 'one', 'delivery');
+  f.store.applyPrRequirement({ action: 'set-pr-handoff', operation: 'handoff', spaceId: 'one', taskId: 'b', revision: 0, localWorkComplete: true });
+  f.follow.follow({ ...pr, number: 8 }, 'b');
+  f.follow.observe({ ...pr, number: 8 }, open());
+  f.report('b', 'Waiting', { needs: 'Merge #8' });
+  assert.deepEqual(f.ids()[0].filter(id => id === 'b'), ['b']);
+  f.follow.observe({ ...pr, number: 8 }, open({ state: 'merged', merged: true, at: Date.now() - 8 }));
+  assert.deepEqual(f.ids()[0].filter(id => id === 'b'), []);
+});
+
+test('steps of a finished or abandoned run ask nothing', t => {
+  for (const stage of ['Abandoned', 'Archived'] as const) {
+    const f = review7(t);
+    f.report(f.step.draft, 'Waiting', { needs: 'Read the draft' });
+    f.report(f.step.post, 'Blocked');
+    assert.deepEqual([f.read().needs.length, f.read().stuck.length], [1, 1]);
+    f.report(f.step.root, stage);
+    // The open decision of the first step goes too.
+    assert.deepEqual(f.ids(), [[], [], []]);
+  }
+});
+
+test('a pull request has one row in a space, which keeps every request within reach', t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => ++now);
+  const f = review7(t);
+  f.skip(f.step.check);
+  f.report(f.step.draft, 'Waiting', { needs: 'Read the draft' });
+  f.report(f.step.root, 'Waiting', { needs: 'Say if this is still wanted' });
+  f.report('a', 'Waiting', { needs: 'Pick a reviewer' });
+  // The same pull request in another space, and another one here, are separate.
+  f.link('x', 7, 'two');
+  f.report('x', 'Waiting', { needs: 'Tell the other team' });
+  f.link('c', 9);
+  f.report('c', 'Waiting', { needs: 'Pick a date' });
+  const rows = f.read().needs;
+  assert.deepEqual(rows.map(r => [r.task, r.title, r.step, r.more]), [
+    [f.step.draft, '#7 Keep the rain map sharp', 'Draft the answer', 2], ['x', '#7 Task x', undefined, undefined], ['c', '#9 Task c', undefined, undefined]]);
+  assert.deepEqual(rows[0].also, [{ task: f.step.root, why: 'Say if this is still wanted' }, { task: 'a', why: 'Pick a reviewer' }]);
+  // Its unread signals stay with the row.
+  assert.ok(!f.read().updates.some(u => u.task === 'a'));
+  const { undo } = changeInbox(f.sources, { action: 'done', space: 'one', task: f.step.draft, ...rows[0].done });
+  const [next] = f.read().needs;
+  assert.deepEqual([next.task, next.title, next.step, next.more, next.also], [f.step.root, '#7 Keep the rain map sharp', undefined, 1, [{ task: 'a', why: 'Pick a reviewer' }]]);
+  assert.ok(!f.store.latestReports('one', ['a', f.step.root]).some(r => r.report.operatorDone));
+  changeInbox(f.sources, undo);
+  assert.deepEqual(f.read().needs, rows);
+});
+
+test('a card that already starts with the number does not repeat it, and a run without a card still has one', t => {
+  const f = review7(t);
+  f.store.apply({ action: 'rename', id: 'a', title: '#7 Keep the rain map sharp', revision: 2, operation: 'again' });
+  f.report('a', 'Blocked');
+  assert.equal(f.read().stuck[0].title, '#7 Keep the rain map sharp');
+  const g = review7(t, false);
+  g.skip(g.step.check);
+  g.report(g.step.draft, 'Waiting', { needs: 'Read the draft' });
+  assert.deepEqual(g.read().needs.map(r => [r.title, r.step]), [['#7 Review', 'Draft the answer']]);
+  const { data } = runLocal([g.file, 'inbox']) as { data: { needs: { title: string; step: string }[] } };
+  assert.deepEqual(data.needs.map(r => [r.title, r.step]), [['#7 Review', 'Draft the answer']]);
+});
+
+test('the cost does not grow with the other cards of a space', t => {
+  const f = review7(t);
+  f.report(f.step.draft, 'Waiting', { needs: 'Read the draft' });
+  let reads = 0;
+  for (const name of ['get', 'all'] as const) {
+    const run = StatementSync.prototype[name] as (...args: unknown[]) => unknown;
+    t.mock.method(StatementSync.prototype, name, function (this: StatementSync, ...args: unknown[]) {
+      const result = run.apply(this, args);
+      reads += Array.isArray(result) ? result.length + 1 : 1;
+      return result;
+    });
+  }
+  const cost = () => { reads = 0; f.read(); return reads; };
+  const before = cost();
+  assert.ok(before > 0);
+  for (let i = 0; i < 60; i++) f.store.createAndPlace({ action: 'create', id: 'more-' + i, title: 'More', kind: 'task', operation: 'more-' + i }, 'one', 'place-more-' + i);
+  assert.equal(cost(), before);
 });

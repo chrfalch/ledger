@@ -94,6 +94,12 @@ test('reasons join the inbox for rounds only, and Done covers one occurrence', t
   assert.deepEqual(inbox(sources).needs, []);
   changeInbox(sources, undo);
   assert.equal(inbox(sources).needs.length, 1);
+  // An agent's request about the same PR goes first, even when it is newer. Done returns the reason.
+  store.report({ spaceId: 's', itemId: 't1', stage: 'Waiting', agent: 'Claude', note: 'Asked', needs: 'Pick a label', revision: 0 });
+  const [asked, ...others] = inbox(sources).needs;
+  assert.deepEqual([asked.why, asked.title, asked.more, asked.also, others.length], ['Pick a label', '#1 PR 1', 1, undefined, 0]);
+  changeInbox(sources, { action: 'done', space: 's', task: 't1', ...asked.done });
+  assert.deepEqual(inbox(sources).needs, [{ ...row, title: '#1 PR 1' }]);
   changeInbox(sources, { action: 'done', space: 's', task: 't1', ...row.done });
   follow.observe({ repoId: 'R', number: 1 }, open({ decision: { value: 'ready', at: Date.now(), head } }, { at: Date.now() + 1, base: 'main', merged: false }));
   assert.equal(inbox(sources).needs.length, 1, 'a later decision asks again');

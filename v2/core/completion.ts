@@ -18,6 +18,13 @@ export type CompletionContext = {
   proofs: Map<string, string>;
 };
 
+// What counts as finished, for a run, its steps and every request about them.
+const over: readonly string[] = ['Skipped', 'Verified', 'Archived', 'Abandoned'];
+export const isFinished = (stage?: string) => stage !== undefined && over.includes(stage);
+export function effectiveStage(entry: Entry): Completion['stage'] {
+  return entry.stepState?.status === 'skipped' ? 'Skipped' : entry.completion?.stage ?? entry.updates?.[0]?.stage ?? 'Planned';
+}
+
 // A skipped task still sits in its original position in the dependency
 // chain. Never let a skip bypass an unresolved upstream prerequisite.
 export function gatedStep(entry: Entry, unmet: number): (Completion & { stage: 'Skipped' | 'Waiting' }) | undefined {

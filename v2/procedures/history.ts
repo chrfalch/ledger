@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
+import { effectiveStage, isFinished } from '../core/completion.js';
 import type { PlanningStore, SpaceView } from '../core/planning.js';
 import { parseReference } from '../follow/reference.js';
 import { validMachine } from './bind.js';
@@ -32,6 +33,7 @@ type Row = {
   round: string | null;
   title: string;
 };
+export type Membership = Pick<Row, 'root' | 'title' | 'repo' | 'repoId'> & { number: number | null };
 function summary(r: Row): RunSummary {
   return {
     ...(r.machine && { machine: r.machine }),
@@ -200,12 +202,8 @@ export class RunIndex {
   }
   status(r: Row, entries: SpaceView['entries']) {
     const root = entries.find((e) => e.item.id === r.root);
-    const stage = !root
-      ? 'Removed'
-      : root.stepState?.status === 'skipped'
-        ? 'Skipped'
-        : (root.completion?.stage ?? root.updates?.[0]?.stage ?? 'Planned');
-    const terminal = ['Skipped', 'Verified', 'Archived', 'Abandoned'].includes(stage);
+    const stage = root ? effectiveStage(root) : 'Removed';
+    const terminal = isFinished(stage);
     const conflict =
       !terminal &&
       r.repoId &&
@@ -283,6 +281,13 @@ export class RunIndex {
     if (!run.subject && row.repoId)
       run.subject = { repoId: row.repoId, number: row.num, trackingTaskId: row.tracking ?? undefined };
     return run;
+  }
+  /** The run that each of these tasks belongs to, with the pull request it was started for. */
+  membership(tasks: string[]): Map<string, Membership> {
+    if (!this.exists()) return new Map();
+    return new Map(this.db.prepare(`SELECT t.task, s.root, s.title, s.repo, s.repoId, s.num AS number
+      FROM workflow_run_tasks t JOIN run_summary s ON s.run=t.run WHERE t.task IN (SELECT value FROM json_each(?))`)
+      .all(JSON.stringify(tasks)).map(row => [String(row.task), row as unknown as Membership]));
   }
   roots(operator: string, space: string) {
     if (!this.exists()) return [];

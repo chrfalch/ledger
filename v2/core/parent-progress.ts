@@ -1,4 +1,4 @@
-import { completion, gatedStep, type CompletionContext } from './completion.js';
+import { completion, gatedStep, isFinished, type CompletionContext } from './completion.js';
 import type { SpaceView } from './planning.js';
 import type { Update } from './progress.js';
 
@@ -169,8 +169,7 @@ export const asksOperator = (report?: Update) =>
 export function needsOperator(entry: Entry, byId: ReadonlyMap<string, Entry>): 'Approval' | 'Decision' | undefined {
   const { stepState: state, item: { step } } = entry;
   if (!state || !step || entry.missingDependency) return;
-  const stage = displayStage(entry);
-  if (stage === 'Verified' || ['Archived', 'Abandoned', 'Skipped'].includes(stage ?? '')) return;
+  if (isFinished(displayStage(entry))) return;
   if (entry.dependencyIds?.some(id => {
     const other = byId.get(id)?.completion?.stage;
     return other !== 'Verified' && other !== 'Skipped';

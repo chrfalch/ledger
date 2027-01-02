@@ -8,7 +8,7 @@ import { describeUnfinished, unfinished, type SetUp } from './setup.js';
 
 export type Group = 'ready' | 'author' | 'wrong';
 export type Fact = { id: string; group: Group; why: string; at: number };
-export type PullReason = Reason & { group: Group; number: number; url: string };
+export type PullReason = Reason & { group: Group; repoId: string; number: number; url: string };
 
 /** What the checks of a commit really say. Runs that wait for approval have not run. */
 export function ciState(o: Pick<Observation, 'checks' | 'awaiting' | 'failed'>): string {
@@ -112,7 +112,7 @@ export function pullReasons(store: PlanningStore, inboxFile: string | undefined,
       if (!o || !item || (o.author && isInternal(settings, o.author))) continue;
       const url = 'https://github.com/' + repo + '/pull/' + number;
       const reasons = pullFacts(o, decisions.get(number), !!settings.logins?.reviewBots?.length, now, setUps.get(number))
-        .map(({ id, ...fact }) => ({ ...fact, space, task, title: item.title, number, url, key: ['pr', repoId, number, id, fact.at].join(':'),
+        .map(({ id, ...fact }) => ({ ...fact, space, task, title: item.title, repoId, number, url, key: ['pr', repoId, number, id, fact.at].join(':'),
           pull: { label: repo + '#' + number, url } }));
       const open = reasons.find(reason => !store.reasonDone(reason));
       if (open) found.push(open);
