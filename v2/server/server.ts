@@ -31,6 +31,7 @@ import { RequestError } from './request-error.js';
 import { assetSender, digest, sendPolled } from './reply.js';
 import { preference } from '../preferences/store.js';
 import { repeat, markRuns, markTemplates } from '../procedures/repeat.js';
+import { markReasons } from '../rounds/reasons.js';
 import { PlanningGraphError, type ActivityQuery, type PlanningStore, type SpaceView } from '../core/planning.js';
 import { readUsage } from '../meter/usage-report.js';
 import { lstatSync } from 'node:fs';
@@ -189,6 +190,7 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
     if(view && grantFile) markTemplates(store, view);
     if(view) withholdTemplates(view);
     if(view) markStarts(store, view, dispatchers);
+    if(view) markReasons(store, view, inboxFile);
     return view;
   }
   // The same host facts that the canvas view uses, for the Start checks.
@@ -259,6 +261,12 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       if (request.method === 'GET') return json(response, 200, store.readNpmRequirements(space, task));
     }
     const images = imageRoute(path);
+    const saved = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/items\/([a-zA-Z0-9_-]{1,128})\/saved$/.exec(path);
+    if (saved && request.method === 'GET') {
+      if (!visible({ space: saved[1], task: saved[2] }) || !store.listSpaces().some(s => s.id === saved[1]))
+        throw new RequestError(404, 'Unknown task');
+      return json(response, 200, store.readSaved(saved[1], saved[2]));
+    }
     const operatorRoute = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/operator-preferences$/.exec(path);
     const workflowRoute = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/workflows$/.exec(path);
     const hostEdit = /^\/api\/spaces\/([a-zA-Z0-9_-]{1,128})\/items\/([a-zA-Z0-9_-]{1,128})\/github$/.exec(path);
@@ -332,12 +340,6 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
       }
       if (path === '/api/inbox') {
         const feed = readOperatorInbox({ store, inboxFile, workFile, handledFile, dispatchers });
-        // Ready rows offer Start only when the host's own check says so. @ref LLP 0026#where-start-appears
-        const getsStart = new Map<string, Set<string>>();
-        for (const row of feed.ready) {
-          if (!getsStart.has(row.space)) getsStart.set(row.space, store.tasksGettingStart(row.space, startPrepare));
-          if (getsStart.get(row.space)!.has(row.task)) row.start = true;
-        }
         return sendPolled(response, JSON.stringify(feed));
       }
       // Only the verified operator or the local fixture reads across spaces.
@@ -516,7 +518,10 @@ export async function startFixtureServer(store: PlanningStore, staticRoot: strin
     const arrangement = path === '/api/arrange';
     // A dispatcher's poll carries its whole offer: about 3 KiB for each
     // repository on both adapters, so about 210 KiB at the 64 an offer may name.
-    const command = await readCommand(request, arrangement || !!workflowRoute || !!preferences || path === '/api/changes/seen' || path === '/api/inbox' || dispatcher);
+    const command = await readCommand(request, arrangement || !!workflowRoute || !!preferences || path === '/api/changes/seen' || path === '/api/inbox' || dispatcher || !!proposals);
+    // Only a saved draft may be longer than the other signed commands.
+    if (proposals && (command as { command?: { verb?: string } }).command?.verb !== 'saved' &&
+        Buffer.byteLength(JSON.stringify(command)) > bodyLimit) throw new RequestError(413, 'Command body too large');
     if (images) return json(response, 200, editTaskImage(store, images, command));
     if (dispatcher) {
       const reply = dispatcherRequest(store, grantFile, request, origin, command, startPrepare);

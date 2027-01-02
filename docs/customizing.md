@@ -114,8 +114,7 @@ Their commands live in `settings.policy.json`; the scripts live in `hooks/`.
 The status line uses `statusline.sh`, and `usage-pace.sh` adds prompt routing
 guidance from its local usage snapshot. Deploy links the scripts and merges
 the commands into
-`~/.claude/settings.json`. Deploy replaces the `PreCompact` and `SessionStart`
-hook events whole. For every other hook event, it replaces the repo's own
+`~/.claude/settings.json`. For every hook event, it replaces the repo's own
 entries and keeps yours as they are. An entry you edited counts as yours.
 
 Each hook script runs as `"$HOME"/.claude/hooks/logged.sh <script>.sh`. Exit 0
@@ -123,14 +122,9 @@ and exit 2 pass through unchanged. Any other exit lets the action through: it
 adds one line to `~/.claude/ledger-hook-failures.log`, and the next session
 start reports it. Run a new hook script the same way.
 
-If you change or remove a hook entry in the policy of any other hook event, or
-remove a whole event, the old entries stay in upgraded settings beside the new
-ones. Remove them by hand.
-
-The `SessionStart` hook is what makes the `/clear` then `go` loop work. If you
-change it, test that a session started in a worktree still gets
-its ledger from the store, and that a directory with several ledgers still produces a
-summary rather than a full dump.
+If you change or remove a hook entry in the policy, the old entry stays in
+upgraded settings beside the new one. To have deploy remove it, add its command
+to `RETIRED_HOOK_COMMANDS` in `tools/apply-policy.ts`.
 
 ## Sending a change back
 

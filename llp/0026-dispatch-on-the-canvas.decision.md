@@ -173,9 +173,11 @@ A dismissed or lapsed action changes nothing in the lead box.
 ## The inbox
 
 An `unknown` attempt and each flag are reasons for a task to be under
-"Needs you". LLP 0014 shows each task once, with its oldest reason, and the
-Inbox button counts tasks. That stays. The row says "and *n* more" when the
-task has other reasons, and the lead box lists them in its order.
+"Needs you". They share one row for the task, with the oldest first. That row
+stays apart from what an agent asked on the same task, and from other cards of
+the same pull request, because only it has the buttons that answer a start.
+The Inbox button counts it too. The row says "and *n* more" when the task's
+starts have other reasons, and the lead box lists them in its order.
 
 Each attempt row has:
 
@@ -185,7 +187,7 @@ Each attempt row has:
 - `thread`: the receipt's link, when it has one. The existing `link` field
   in `ledger inbox` stays the task's canvas link;
 - `attempt`: the action ID, the attempt number and the reason;
-- `more`: how many other reasons the task has, when it has some.
+- `more`: how many other reasons the task's starts have, when they have some.
 
 A row with `thread` offers **Open thread**. A row without one offers **Open
 the attempt**, which opens the task panel on the attempt in Run & details.

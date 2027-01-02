@@ -93,7 +93,7 @@ function completedTools() {
     const number = index ? 55849 : 124;
     const repo = owner.item.description!.repository!;
     owner.delivery = { localWorkComplete: true, requirements: [
-      { repo, number, condition: 'merge', outcome: 'satisfied', reason: 'Merged into main' },
+      { repo, repoId: index ? '3' : '2', number, condition: 'merge', outcome: 'satisfied', reason: 'Merged into main' },
     ] };
     return pr(owner.item.id, number, owner.item.title,
       { repo, repoId: index ? '3' : '2', state: 'merged' });

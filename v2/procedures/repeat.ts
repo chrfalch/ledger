@@ -1,3 +1,4 @@
+import { templateTrees } from './templates.js';
 import { nextSteps } from './next-steps.js';
 import { roundHistory } from '../rounds/journal.js';
 import { parseReference } from '../follow/reference.js';
@@ -42,8 +43,6 @@ function discover(store: PlanningStore, operator: string, space: string) {
   );
   return { items, current: path[0] };
 }
-
-type Entry = SpaceView['entries'][number];
 
 // Call this before the view drops folded details, so a listed run can always
 // show its steps and approvals.
@@ -93,15 +92,7 @@ export function markRuns(store: PlanningStore, operator: string, view: SpaceView
   }
 }
 
-const recorded = (e: Entry) =>
-  !!e.updates?.length ||
-  !!e.rows?.some((row) => !row.promoted && row.completed) ||
-  !!e.delivery?.requirements.length ||
-  !!e.npmLinks?.length;
-
-// A source stays ordinary work once anything is recorded on it. Until then the
-// board shows it as the template. Reports, completion and settlement never read this.
-// @ref LLP 0020#templates-and-runs-on-the-board
+// Reports, completion and settlement never read this.
 export function markTemplates(store: PlanningStore, view: SpaceView) {
   const roots = view.entries.filter((e) => e.repeatableId && !e.run && !e.workflowRun);
   if (!roots.length) return;
@@ -110,11 +101,10 @@ export function markTemplates(store: PlanningStore, view: SpaceView) {
     store.workflowEntries(view.space.id, roots.map((e) => e.item.id)).map((e) => [e.item.id, e]),
   );
   const shown = new Map(view.entries.map((e) => [e.item.id, e]));
+  const trees = templateTrees(roots.map((e) => e.item.id), all);
   for (const root of roots) {
-    const tree = new Set([root.item.id]);
-    for (const id of tree)
-      for (const row of all.get(id)?.rows ?? []) if (row.childId) tree.add(row.childId);
-    if ([...tree].some((id) => !all.has(id) || recorded(all.get(id)!))) continue;
+    const tree = trees.get(root.item.id);
+    if (!tree) continue;
     for (const id of tree) shown.get(id)!.template ??= 'step';
     root.template = 'root';
     // Start folded until the operator first changes this card.
@@ -131,15 +121,6 @@ export function markTemplates(store: PlanningStore, view: SpaceView) {
 
 const same = (a: Scope | undefined, b: Scope) =>
   a?.repo === b.repo && a.role === b.role && a.context === b.context;
-export function reviewerDefinition(store: PlanningStore, operator: string, space: string, repo: string) {
-  const { items, current } = discover(store, operator, space);
-  if (!current.repositories?.some((r) => r.toLowerCase() === repo.toLowerCase())) return;
-  const matches = items.filter((d) =>
-    same(d.reviewer, { repo: repo.toLowerCase(), role: 'reviewer', context: 'sdk-duty' }),
-  );
-  return matches.find((d) => d.spaceId === matches[0].spaceId && !d.retired) ?? matches[0];
-}
-
 export function lookupAttempt(
   store: PlanningStore,
   operator: string,
@@ -149,7 +130,7 @@ export function lookupAttempt(
   return store.runIndex().match(operator, space, key.repoId, key.number, key.head);
 }
 
-function launch(
+export function launch(
   store: PlanningStore,
   operator: string,
   space: string,
@@ -186,23 +167,6 @@ function launch(
   };
   store.appendWorkflow(operator, 'run', d.id, id, run);
   return run;
-}
-
-// Called only after the round has verified its offer, token and head, inside
-// the same transaction as the decision. A retry resumes the saved checkpoint.
-export function startReviewer(
-  store: PlanningStore,
-  operator: string,
-  space: string,
-  id: string,
-  version: number,
-  inputs: { repo: string; pr: string; head: string },
-  operation: string,
-  subject?: Subject,
-) {
-  const d = reviewerDefinition(store, operator, space, inputs.repo);
-  check(d && !d.retired && d.id === id && d.version === version, 'Workflow changed. Cancel and reopen.');
-  return launch(store, operator, space, d, inputs, operation, subject);
 }
 
 const revisionKeys = ['id', 'version', 'plan', 'fields', 'rationale', 'evidence', 'expected'];

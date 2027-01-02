@@ -1,14 +1,12 @@
 # Resume
 
-Read when the operator types "go" or `go <slug>`.
+Read when the operator types "go" or "continue" in a new or cleared session.
 
-- **Resume.** On "go" or `go <slug>`, continue from the ledger's Next step.
-  Session start gives a short report; `ledger show` gives the plan,
-  decisions and reports.
-  With several ledgers, "go" first asks which task. `go <slug>` never asks:
-  the hook resumes or starts it. Enter the worktree it names with
-  `EnterWorktree`. If it names none, follow its line. If the task
-  has a parent or children, show its tree with `/ledger:parent <parent>`. Do not re-read
-  files or rerun tests to re-establish state. When every plan step is done,
-  run `ledger task gate pr` and its `autonomy.run`, before any question. A
-  task with no PR asks `ledger task gate goal` instead.
+- Continue from the saved next step. It is in the last report and the description
+  of the Ledger task, or in the file in `.claude/evidence/`. If neither exists, ask
+  which work they mean.
+- Run `ledger-v2 --space SPACE read-saved TASK` for saved drafts and decisions.
+- Enter the worktree it names with `EnterWorktree`. Do not re-read files or rerun
+  tests to re-establish state.
+- If the task has a parent or children, read its tree first.
+- Read an old v1 task only when the operator names it. Never write to it.

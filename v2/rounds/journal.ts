@@ -16,14 +16,13 @@ type Header = {
   repoId: string;
   since: number;
   until: number;
-  plan: { definitionId: string | null; version: number };
   queue: Subject[];
 };
 export const stableScope = (operator: string, space: string, id: string) =>
   JSON.stringify([operator, space, 'github.com', id]);
 const iso = (at: number) => new Date(at).toISOString();
-/** The operator's latest answer for a PR, and the commit it was about. */
-export type Decision = { kind: string; head: string | null; at: number };
+/** The operator's latest answer for a PR, and the commit it was about. `outcome` says which yes it was: post, bot or close. */
+export type Decision = { kind: string; outcome?: string | null; head: string | null; at: number };
 type Query = { repo: string; pr?: number; issue?: number; roundId?: string; limit?: number; cursor?: string };
 
 // Call mutators from the same planning transaction as the checkpoint and
@@ -42,6 +41,8 @@ export class RoundLog {
  BEGIN SELECT ledger_review_writer(); END;
  CREATE TRIGGER IF NOT EXISTS guard_round_order BEFORE INSERT ON on_call_rounds
  BEGIN SELECT ledger_round_order(); END;
+ CREATE TRIGGER IF NOT EXISTS guard_round_order_3 BEFORE INSERT ON on_call_rounds
+ WHEN ledger_round_order() < 3 BEGIN SELECT RAISE(ABORT, 'A newer Ledger keeps these rounds'); END;
  CREATE TABLE IF NOT EXISTS round_sessions (
  seq INTEGER PRIMARY KEY, scope TEXT NOT NULL, roundId TEXT UNIQUE NOT NULL, repoId TEXT NOT NULL,
  since INTEGER NOT NULL, until INTEGER NOT NULL, startedAt INTEGER NOT NULL,
@@ -72,8 +73,9 @@ export class RoundLog {
         r.since,
         r.until,
         at,
-        r.plan.definitionId,
-        r.plan.version,
+        // Rounds no longer start a saved workflow. Older ones keep theirs.
+        null,
+        0,
         prs,
         r.queue.length - prs,
       );
@@ -84,6 +86,10 @@ export class RoundLog {
   close(scope: string, at: number, outcome?: string) {
     const row = this.exists() && this.db.prepare("SELECT roundId FROM round_sessions WHERE scope=? AND status='active'").get(scope);
     if (row) this.append(String(row.roundId), at, 'finish', undefined, outcome);
+  }
+  /** The operator wants more after the summary. Only the latest round can go on. */
+  reopen(roundId: string) {
+    this.db.prepare("UPDATE round_sessions SET status='active' WHERE roundId=?").run(roundId);
   }
   append(roundId: string, at: number, kind: string, i?: Subject, outcome?: string) {
     const closure = kind === 'cancel' || kind === 'finish';
@@ -124,9 +130,39 @@ export class RoundLog {
       return { operator, space, repoId, repo: JSON.parse(String(row.body)) };
     });
   }
+  /** When a round first found each pull request after its latest answer. */
+  waitingSince(space: string, repoId: string): Map<number, number> {
+    const since = new Map<number, number>();
+    if (!this.exists()) return since;
+    const answered = this.decisions(space, repoId);
+    for (const row of this.db.prepare(`SELECT e.number, e.at FROM round_events e JOIN round_sessions s ON s.roundId=e.roundId
+      WHERE s.repoId=? AND json_extract(s.scope,'$[1]')=? AND e.subjectKind='pr' AND e.kind='discover' ORDER BY e.id`).all(repoId, space)) {
+      const number = Number(row.number), at = Number(row.at);
+      if (!since.has(number) && at >= (answered.get(number)?.at ?? 0)) since.set(number, at);
+    }
+    return since;
+  }
+  /** The card that a round made for each subject, as recorded when it was made. */
+  made(scope: string): { kind: 'pr' | 'issue'; number: number; taskId: string }[] {
+    if (!this.exists()) return [];
+    return this.db.prepare(`SELECT DISTINCT e.subjectKind AS kind, e.number, e.taskId FROM round_events e
+      JOIN round_sessions s ON s.roundId=e.roundId WHERE s.scope=? AND e.kind='add' AND e.taskId IS NOT NULL`)
+      .all(scope) as ReturnType<RoundLog['made']>;
+  }
+  /** The last report on each card that Ledger wrote because its subject ended or reopened. */
+  reports(space: string): Map<string, number> {
+    if (!this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='round_reports'").get()) return new Map();
+    return new Map(this.db.prepare('SELECT taskId, max(revision) AS revision FROM round_reports WHERE space=? GROUP BY taskId')
+      .all(space).map(row => [String(row.taskId), Number(row.revision)]));
+  }
+  reported(space: string, taskId: string, revision: number) {
+    this.db.exec(`CREATE TABLE IF NOT EXISTS round_reports (
+      space TEXT, taskId TEXT, revision INTEGER, PRIMARY KEY(space,taskId,revision)) STRICT`);
+    this.db.prepare('INSERT INTO round_reports VALUES(?,?,?)').run(space, taskId, revision);
+  }
   decisions(space: string, repoId: string): Map<number, Decision> {
     if (!this.exists()) return new Map();
-    return new Map(this.db.prepare(`SELECT e.number, e.kind, e.head, e.at FROM round_events e
+    return new Map(this.db.prepare(`SELECT e.number, e.kind, e.outcome, e.head, e.at FROM round_events e
       JOIN round_sessions s ON s.roundId=e.roundId WHERE s.repoId=? AND json_extract(s.scope,'$[1]')=? AND e.subjectKind='pr'
       AND e.kind IN ('setup','workflow','resume','adopt','rereview','skip') ORDER BY e.id`).all(repoId, space)
       .map(({ number, ...decision }) => [Number(number), decision as Decision]));

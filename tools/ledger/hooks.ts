@@ -2,12 +2,13 @@ import { statSync, type Stats } from 'node:fs';
 import path from 'node:path';
 import { openTreesReport, sessionReport, taskTitle } from './awareness.js';
 import { claimClock, otherClaim, type ClaimClock } from './claims.js';
+import { startDailyClean, takeDailyFreed } from './cleanup.js';
 import { clonePaths, limitCloneGitCalls } from './clone.js';
 import { diskSpace, diskWarnLevel, diskWarning } from './disk.js';
 import { Failure } from './failure.js';
 import { fileStoreRoots } from './file-store.js';
 import { folderEntries } from './files.js';
-import { logHookFailure, markHookFailuresReported, unreportedHookFailures } from './hook-failures.js';
+import { logHookFailure, markHookFailuresReported, oneLine, unreportedHookFailures } from './hook-failures.js';
 import { parseLedger, type Claim } from './format.js';
 import { labelPainter, type PaintLabels } from './labels.js';
 import { checkoutRoot, gitTimedOut, inMainCheckout, limitGitCalls, mainCheckout, worktrees } from './git.js';
@@ -31,14 +32,14 @@ import { plural } from './views.js';
 import { waitsFinder } from './waiting.js';
 import type { Context } from './write.js';
 
-// @ref LLP 0000#hooks — the four events, their registration in settings.policy.json, and why a failed hook allows the call.
+// @ref LLP 0000#hooks — the events, their registration in settings.policy.json, and why a failed hook allows the call.
 // tools/ledger/hook-precheck.sh ends most pre-tool-use and prompt-submit calls before this file is loaded. A check here
 // that learns a new command, name or path needs it there too.
 
 /** `ledgerBin` is the path deny reasons name, so a reader can run it without `ledger` on PATH. */
 export type HookContext = Context & { ledgerBin: string };
 
-export const HOOK_EVENTS = ['session-start', 'prompt-submit', 'pre-compact', 'pre-tool-use'] as const;
+export const HOOK_EVENTS = ['session-start', 'safeguard-report', 'prompt-submit', 'pre-compact', 'pre-tool-use'] as const;
 export type HookEvent = (typeof HOOK_EVENTS)[number];
 
 /** The fields of Claude Code's hook input that the hooks read; a missing or mistyped field is empty. */
@@ -98,6 +99,8 @@ export function answerHook(event: HookEvent, stdin: string, context: HookContext
   switch (event) {
     case 'session-start':
       return json(sessionStart(input, context, deadline));
+    case 'safeguard-report':
+      return json(safeguardStart(input, context));
     case 'prompt-submit':
       return json(promptSubmit(input, context));
     case 'pre-compact':
@@ -272,6 +275,34 @@ export function sessionStart(input: HookInput, context: HookContext, deadline = 
       ...(ledgers.title === undefined ? {} : { sessionTitle: ledgers.title }),
     },
   };
+}
+
+/**
+ * The part of sessionStart that is not about tasks, for a Mac whose v1 task list is off: without it, a gate that fails
+ * lets calls through and nobody hears of it.
+ */
+export function safeguardReport({ paths }: Pick<HookContext, 'paths'>): SessionStartOutput | undefined {
+  const failures = unreportedHookFailures(paths);
+  const allowed = unreportedRootActions(paths.home);
+  const additionalContext = [failures?.text, allowed?.text].filter((part) => part !== undefined).join('\n\n');
+  if (additionalContext === '') return undefined;
+  if (failures !== undefined) markHookFailuresReported(paths.home, failures);
+  if (allowed !== undefined) markRootActionsReported(paths.home, allowed);
+  return { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext } };
+}
+
+/** safeguardReport, which also starts the daily clean-up and tells the operator what the last one freed. A failure of either never costs the report. */
+function safeguardStart(input: HookInput, context: HookContext): (Partial<SessionStartOutput> & { systemMessage?: string }) | undefined {
+  const report = safeguardReport(context);
+  const { home } = context.paths;
+  let freed: string | undefined;
+  try {
+    freed = takeDailyFreed(home);
+    startDailyClean(home, { session: input.sessionId || undefined, folder: folderOf(input, context) });
+  } catch (error) {
+    logHookFailure(home, 'ledger hook safeguard-report', oneLine(error instanceof Error ? error.message : String(error)));
+  }
+  return freed === undefined ? report : { ...report, systemMessage: freed };
 }
 
 /** `mtimeMs` of an active task is when its record was last written. */
@@ -566,8 +597,7 @@ function worktreeRemovalReason(input: HookInput, context: HookContext): string |
     return [
       `This would remove a worktree that more than one active task names. ${shared.join(' ')}`,
       '',
-      'Retire each of those tasks, or fix the record that names the wrong worktree, before the worktree is removed:',
-      `  ${context.ledgerBin} task retire <slug>`,
+      'Do not work around this. Tell the operator which tasks these are, and that the worktree stays until each is retired or its record is fixed.',
     ].join('\n');
   }
   const unmoved = named.filter((folder) => holdsUnmovedLedger(context.store, folder));
@@ -575,7 +605,7 @@ function worktreeRemovalReason(input: HookInput, context: HookContext): string |
     return [
       `This would remove a worktree whose task ledger is not yet moved into the ledger store:${unmoved.map((folder) => ` ${folder}`).join('')}`,
       '',
-      'Its .claude/ledger.md is the record of the task. Move it into the store, then retire the task, which archives the ledger and then removes the worktree:',
+      'Its .claude/ledger.md is the record of the task. Do not work around this. Tell the operator which worktree it is, and that these commands archive the task and then remove the worktree:',
       `  ${context.ledgerBin} store migrate --active`,
       `  ${context.ledgerBin} task retire <slug>`,
     ].join('\n');
@@ -588,8 +618,8 @@ function worktreeRemovalReason(input: HookInput, context: HookContext): string |
     `This would remove a worktree whose task ledger is not archived:${unarchived.map((folder) => ` ${folder}`).join('')}`,
     '',
     'The ledger is the record of the task. The worktree is not.',
-    'Retire it instead, which archives the ledger and then removes the worktree:',
-    `  ${context.ledgerBin} task retire <slug>`,
+    'Do not work around this. Tell the operator which task it is, and that this command archives the ledger and then removes the worktree:',
+    ...unarchived.map((folder) => `  ${context.ledgerBin} task retire ${context.store.active.byWorktree(folder)?.slug ?? '<slug>'}`),
     '',
     archiveHint(cwd, context),
   ].join('\n');
@@ -1628,7 +1658,7 @@ const ROOT_WRITERS: Writer[] = [
 ];
 const MAX_NESTING = 10;
 
-const ROOT_SWITCH_REASON = 'Only the operator can switch the ledger root override on, by typing /ledger:root. Ask the operator to type it.';
+const ROOT_SWITCH_REASON = 'Only the operator can switch the ledger root override on, with `ledger root on` in a terminal. Ask the operator to run it.';
 const ROOT_LOG_REASON = 'The ledger root log and its report offset are written only by the ledger hooks, so that the operator sees every call root let through. Leave them as they are.';
 const ROOT_UNREAD_LOG_REASON = 'This command runs code the ledger root check cannot read, and that code names the root log or its report offset, which only the ledger hooks may write. To read the log, run cat or less on it alone.';
 const ROOT_NESTING_REASON = 'This command nests shells or eval too deeply for the ledger root check to read, so it is denied. Run the inner command directly.';

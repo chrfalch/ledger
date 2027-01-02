@@ -282,6 +282,22 @@ test('ledger worktrees prune-orphans keeps the build folder of a worktree git st
   assert.ok(existsSync(path.join(root, 'fix-login')));
 });
 
+test('ledger worktrees prune-orphans keeps a folder that is or holds a git checkout, and says so', async (t) => {
+  useRealGit(t);
+  const { h, app, root } = orphanWorld(t);
+  const unfinished = path.join(root, 'group/unfinished');
+  git(h, app, 'worktree', 'add', '--quiet', '-b', 'unfinished', unfinished);
+  smallFile(path.join(unfinished, 'uncommitted.txt'));
+  smallFile(path.join(root, 'clone/.git/HEAD'));
+  smallFile(path.join(root, 'gone/Debug-sim/SourcePackages/checkouts/Seeds/.git/HEAD'));
+
+  const stdout = ok(await runInProcess(h, app, 'worktrees', 'prune-orphans'));
+
+  for (const name of ['group', 'clone']) assert.ok(stdout.includes(`Skipped ${path.join(root, name)}: it holds a git checkout`), stdout);
+  for (const kept of ['group/unfinished/uncommitted.txt', 'clone/.git/HEAD']) assert.ok(existsSync(path.join(root, kept)), kept);
+  assert.equal(existsSync(path.join(root, 'gone')), false);
+});
+
 test('ledger worktrees prune-orphans skips an orphan that is a symbolic link, and leaves the link and its target as they were', async (t) => {
   const { h, app, root } = orphanWorld(t);
   const target = path.join(h, 'precious');

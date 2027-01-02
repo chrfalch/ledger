@@ -1,7 +1,7 @@
 // Proves foreign hooks and local keys survive, policy keys apply, repeat runs
 // change nothing, and absent settings are created from the policy alone.
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -17,7 +17,7 @@ const LIVE = {
   tui: 'compact',
   hooks: {
     PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'echo mine' }] }],
-    SessionStart: [{ hooks: [{ type: 'command', command: 'echo stale' }] }],
+    SessionStart: [{ hooks: [{ type: 'command', command: 'echo my start hook' }] }],
   },
 };
 
@@ -45,6 +45,48 @@ function policyReport(stdout: string): { changed: string[]; kept: string[] } {
   };
 }
 
+test('settings.json is replaced whole, never written in place, and keeps its mode', (t) => {
+  const home = freshHome(t);
+  const target = path.join(home, '.claude/settings.json');
+  const before = JSON.stringify(LIVE);
+  writeFileSync(target, before);
+  chmodSync(target, 0o600);
+  // A second name of the old file: a write in place would show here, as it would to a session that reads it meanwhile.
+  const oldFile = path.join(home, 'old-settings.json');
+  linkSync(target, oldFile);
+
+  applyJson(POLICY, target, path.join(home, 'backup'));
+
+  assert.equal(readFileSync(oldFile, 'utf8'), before);
+  assert.ok(hookEntries(readSettings(target), 'PreToolUse').length > 1);
+  assert.equal(statSync(target).mode & 0o777, 0o600);
+  assert.deepEqual(readdirSync(path.dirname(target)), ['settings.json']);
+});
+
+for (const [what, existing] of [['its target', true], ['a target that does not exist yet', false]] as const) {
+  test(`a settings.json that is a symbolic link stays one, and ${what} is written whole`, (t) => {
+    const home = freshHome(t);
+    const link = path.join(home, '.claude/settings.json');
+    const target = path.join(home, 'dotfiles/settings.json');
+    const oldFile = path.join(home, 'old-settings.json');
+    mkdirSync(path.dirname(target));
+    if (existing) {
+      writeFileSync(target, JSON.stringify(LIVE));
+      linkSync(target, oldFile);
+    }
+    unlinkSync(link);
+    symlinkSync('../dotfiles/settings.json', link);
+
+    applyJson(POLICY, link, path.join(home, 'backup'));
+
+    assert.ok(lstatSync(link).isSymbolicLink());
+    assert.ok(lstatSync(target).isFile());
+    assert.ok(hookEntries(readSettings(target), 'PreToolUse').length > 0);
+    assert.deepEqual(readdirSync(path.dirname(target)), ['settings.json']);
+    if (existing) assert.equal(readFileSync(oldFile, 'utf8'), JSON.stringify(LIVE));
+  });
+}
+
 test('policy merge preserves foreign hooks and local keys while applying owned keys', (t) => {
   const home = freshHome(t);
   const target = path.join(home, '.claude/settings.json');
@@ -58,8 +100,7 @@ test('policy merge preserves foreign hooks and local keys while applying owned k
     [...LIVE.hooks.PreToolUse, ...hookEntries(policy, 'PreToolUse')],
     'FOREIGN HOOK LOST OR ALTERED',
   );
-  assert.deepEqual(hookEntries(out, 'SessionStart'), hookEntries(policy, 'SessionStart'), 'SessionStart not applied');
-  assert.deepEqual(hookEntries(out, 'PreCompact'), hookEntries(policy, 'PreCompact'), 'PreCompact not added');
+  assert.deepEqual(hookEntries(out, 'SessionStart'), [...LIVE.hooks.SessionStart, ...hookEntries(policy, 'SessionStart')], 'SessionStart lost a hook');
   assert.equal(out.model, 'sonnet', 'local model lost');
   const added = policyAllow().filter((rule) => !LIVE.permissions.allow.includes(rule as string));
   assert.deepEqual(out.permissions, { allow: [...LIVE.permissions.allow, ...added] }, 'local permissions lost');
@@ -142,7 +183,8 @@ const BASH_LEDGER_HOOKS = {
 test('settings from the bash ledger hooks end with each ledger hook once, as ledger hook, and no duplicate gate', (t) => {
   const out = applyToHooks(t, BASH_LEDGER_HOOKS);
   const policy = readSettings(POLICY);
-  for (const event of Object.keys(BASH_LEDGER_HOOKS)) assert.deepEqual(hookEntries(out, event), hookEntries(policy, event), event);
+  assert.equal((out.hooks as Record<string, unknown>).PreCompact, undefined, 'the v1 task list is off');
+  for (const event of ['PreToolUse', 'SessionStart', 'UserPromptSubmit']) assert.deepEqual(hookEntries(out, event), hookEntries(policy, event), event);
   assert.deepEqual(commandsOf(hookEntries(out, 'PreToolUse')), [GATE, '"$HOME"/.claude/bin/ledger hook pre-tool-use']);
   assert.deepEqual(
     commandsOf(hookEntries(out, 'UserPromptSubmit')).filter((command) => command.includes('ledger')),
@@ -157,6 +199,21 @@ test('removing the bash ledger hooks keeps your own hooks, also in an entry that
   const policy = readSettings(POLICY);
   assert.deepEqual(hookEntries(out, 'PreToolUse'), [mine, { matcher: 'Edit', hooks: [commandHook('echo also mine')] }, ...hookEntries(policy, 'PreToolUse')]);
   assert.deepEqual(hookEntries(out, 'UserPromptSubmit'), [{ hooks: [commandHook('echo prompt')] }, ...hookEntries(policy, 'UserPromptSubmit')]);
+});
+
+test('the inline scripts of the September policy go, also from an entry that holds a hook of yours', (t) => {
+  const september = (readSettings(path.join(REPO, 'tests/fixtures/policy-2026-09-17.json')).hooks) as Record<'PreCompact' | 'SessionStart', { hooks: unknown[] }[]>;
+  const mine = commandHook('L=$(ls .claude/ledger.md); echo mine');
+  const out = applyToHooks(t, { PreCompact: september.PreCompact, SessionStart: [{ hooks: [...september.SessionStart[0].hooks, mine] }] });
+  assert.equal((out.hooks as Record<string, unknown>).PreCompact, undefined);
+  assert.deepEqual(hookEntries(out, 'SessionStart'), [{ hooks: [mine] }, ...hookEntries(readSettings(POLICY), 'SessionStart')]);
+});
+
+test('a hook of yours inside a SessionStart entry of the policy stays, and each policy hook is wired once', (t) => {
+  const policy = hookEntries(readSettings(POLICY), 'SessionStart') as { matcher?: string; hooks: unknown[] }[];
+  const mine = commandHook('echo mine');
+  const out = applyToHooks(t, { SessionStart: policy.map((entry) => ({ ...entry, hooks: [...entry.hooks, mine] })) });
+  assert.deepEqual(hookEntries(out, 'SessionStart'), [...policy.map((entry) => ({ ...entry, hooks: [mine] })), ...policy]);
 });
 
 test('settings from before logged.sh end with each hook script once, run through logged.sh', (t) => {
@@ -478,9 +535,9 @@ test('applyToml finds a table after a multi-line string that ends in extra quote
   assert.equal(readFileSync(target, 'utf8'), written);
 });
 
-test('the policy enables the ledger mod and sets no permission mode', () => {
+test('the policy turns the v1 plugins off and sets no permission mode', () => {
   const policy = readSettings(POLICY);
-  assert.deepEqual(policy.enabledPlugins, { 'ledger@ledger': true });
+  assert.deepEqual(policy.enabledPlugins, { 'ledger@ledger': false, 'ledger-t3@ledger': false });
   assert.equal(Object.hasOwn(policy, 'skipDangerousModePermissionPrompt'), false);
   assert.equal(Object.hasOwn(policy.permissions as object, 'defaultMode'), false);
 });
@@ -539,7 +596,7 @@ test('--kind agent merges the overlay after the base policy, keeps the gate once
   const out = readSettings(target);
   const policy = readSettings(POLICY);
   assert.deepEqual(hookEntries(out, 'PreToolUse'), [...hookEntries(policy, 'PreToolUse'), GATE_ENTRY]);
-  assert.deepEqual(out.enabledPlugins, { 'mac-use@mac-use-skills': true, 'ledger@ledger': true, 'ledger-t3@ledger': true });
+  assert.deepEqual(out.enabledPlugins, { 'mac-use@mac-use-skills': true, 'ledger@ledger': false, 'ledger-t3@ledger': false });
   assert.deepEqual(out.extraKnownMarketplaces, readSettings(AGENT_POLICY).extraKnownMarketplaces);
   const before = readFileSync(target, 'utf8');
   assert.deepEqual(apply().changed, []);
@@ -551,7 +608,7 @@ test('--kind agent on settings without the overlay adds the gate, the mod and th
   assert.ok(apply().changed.includes('enabledPlugins'));
   const out = readSettings(target);
   assert.deepEqual(hookEntries(out, 'PreToolUse').at(-1), GATE_ENTRY);
-  assert.deepEqual(out.enabledPlugins, { 'ledger@ledger': true, 'mac-use@mac-use-skills': true });
+  assert.deepEqual(out.enabledPlugins, { 'ledger@ledger': false, 'ledger-t3@ledger': false, 'mac-use@mac-use-skills': true });
 });
 
 test('--kind human: the gate hook leaves the live hooks, your own hooks beside it stay, and the overlay is not merged', (t) => {
@@ -564,7 +621,7 @@ test('--kind human: the gate hook leaves the live hooks, your own hooks beside i
   apply();
   const out = readSettings(target);
   assert.deepEqual(hookEntries(out, 'PreToolUse'), [{ matcher: 'Bash', hooks: [mine] }, ...hookEntries(readSettings(POLICY), 'PreToolUse')]);
-  assert.deepEqual(out.enabledPlugins, { 'ledger@ledger': true });
+  assert.deepEqual(out.enabledPlugins, { 'ledger@ledger': false, 'ledger-t3@ledger': false });
   assert.equal(Object.hasOwn(out, 'extraKnownMarketplaces'), false);
 });
 
@@ -589,7 +646,7 @@ test('with no kind the gate hook stays where it is and the overlay is not merged
   const out = readSettings(target);
   assert.deepEqual(hookEntries(out, 'PreToolUse'), hookEntries(live, 'PreToolUse'));
   assert.deepEqual(hookEntries(out, 'PostToolUse'), [GATE_ENTRY]);
-  assert.deepEqual(out.enabledPlugins, { 'ledger@ledger': true });
+  assert.deepEqual(out.enabledPlugins, { 'ledger@ledger': false, 'ledger-t3@ledger': false });
   assert.equal(Object.hasOwn(out, 'extraKnownMarketplaces'), false);
 });
 

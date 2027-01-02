@@ -167,7 +167,7 @@ test('folded dependencies contribute to a container without exposing unplaced ta
 type Requirement = NonNullable<Entry['delivery']>['requirements'][number];
 function delivery(...outcomes: Requirement['outcome'][]): NonNullable<Entry['delivery']> {
   return { localWorkComplete: true, requirements: outcomes.map((outcome, i) => ({
-    repo: 'example/project', number: i + 1, condition: 'merge', outcome, reason: outcome,
+    repo: 'example/project', repoId: '1', number: i + 1, condition: 'merge', outcome, reason: outcome,
   })) };
 }
 

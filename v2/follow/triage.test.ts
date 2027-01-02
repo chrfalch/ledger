@@ -50,7 +50,9 @@ test('who wrote last, who asked and what the team reviewed come without any text
     requests: [request('sprout', 2), request('robin', 4), request('robin', 6, 'kim-soil')], pending: ['garden-bot'],
   }), reviews(review('kim-soil', 7, { commit: { oid: older } }), review('leaf', 3, { authorAssociation: 'MEMBER' }), review('robin', 30, { state: 'PENDING' })), logins)!;
   assert.deepEqual(triage, { asked: [{ at: ms(4), trusted: true }, { at: ms(2), trusted: false }], pending: true,
-    author: ms(9), team: ms(7), teamReview: { at: ms(7), head: older }, committed: ms(0) });
+    author: ms(9), bot: ms(5), team: ms(7), teamReview: { at: ms(7), head: older }, committed: ms(0) });
+  // Our own review is told apart from a colleague's.
+  assert.deepEqual(readTriage(pull(), reviews(review('robin', 8, { commit: { oid: older } })), logins)!.triage.teamReview, { at: ms(8), head: older, own: true });
   assert.deepEqual(unread!.items, [{ id: 'c5', at: ms(5), bot: 'garden-bot' }]);
   assert.ok(validTriage(triage));
   // An incomplete list of reviews says nothing.

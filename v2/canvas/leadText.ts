@@ -1,6 +1,8 @@
 import { ago } from '../core/evidence-age.js';
 import type { Target } from '../core/delivery-order.js';
-import { asksOperator, displayStage, needsOperator, usesChildProgress } from '../core/parent-progress.js';
+import { asks, operatorDelivery } from '../core/asks.js';
+import { inFinishedRun } from '../core/completion.js';
+import { asksOperator, displayStage, usesChildProgress } from '../core/parent-progress.js';
 import type { SpaceView } from '../core/planning.js';
 import { visibleTaskIds } from '../core/visibility.js';
 import { parseReference, pullFor } from '../follow/reference.js';
@@ -74,8 +76,12 @@ export function lead(view: SpaceView, entry: Entry, now = Date.now()): Lead {
     if (entry.item.kind !== 'task' || entry.template) return lead;
     const { needs = [], attempt } = entry.start ?? {};
     const startable = lead.state === 'ready' || lead.state === 'new' || lead.state === 'unreported';
-    if (!visible.has(entry.item.id)) return needs.length && lead.state !== 'approval' ? needing(needs) : lead;
+    const { observed: fact } = entry;
+    const observed: Lead | undefined = fact && (lead.tone !== 'needs' || lead.state === 'subtask-needs') ? { state: 'observed', tone: 'needs', title: 'Needs you',
+      text: `${sentence(fact.why)} Ledger saw it ${ago(fact.at, now)}.`, ...(fact.url && { action: { label: 'Open PR', url: fact.url } }) } : undefined;
+    if (!visible.has(entry.item.id)) return needs.length && lead.state !== 'approval' ? needing(needs) : observed ?? lead;
     if (needs.length && lead.state !== 'needs' && lead.state !== 'review-you') return needing(needs);
+    if (observed) return observed;
     const row = attempt && startable ? stateRow(attempt, now) : undefined;
     if (row && attempt) return shown(row, { action: attempt.action, number: attempt.number, link: attempt.link });
     if (entry.getsStart && (lead.state === 'ready' || lead.state === 'new')) return { ...lead, action: { label: buttons.start, start: true } };
@@ -114,11 +120,15 @@ export function lead(view: SpaceView, entry: Entry, now = Date.now()): Lead {
     const said = report && `${sentence(report.note)} ${report.agent} reported it ${ago(report.at, now)}.`;
     const alone = completion.reasons.length === 1;
 
-    const asked = asksOperator(report) && ['Working', 'Review', 'Waiting', 'Blocked'].includes(report!.stage) ? report : undefined;
-    if (asked && !asked.operatorDone) return asks(asked);
     if (over) return finished(over);
-    const own = !first.hidden && needsOperator(entry, tasks);
-    if (own) return decide(own);
+    if (inFinishedRun(entry, tasks)) return say('run-over', 'plain', 'Nothing left to do here', 'The workflow run that this step belongs to is over.');
+    const [own] = asks(entry, tasks);
+    if (own === 'Report') return requested(report!);
+    if (own === 'Decision' || own === 'Approval') return decide(own);
+    if (own) {
+      const turn = operatorDelivery(entry)!;
+      return 'pr' in turn ? pull(turn.pr!) : npm(turn.release!);
+    }
     for (const other of children) {
       const inner = visible.has(other.item.id) ? read(other) : undefined;
       if (inner?.tone !== 'needs') continue;
@@ -127,8 +137,8 @@ export function lead(view: SpaceView, entry: Entry, now = Date.now()): Lead {
         `${quoted(other.item.title)}: ${inner.state === 'needs' ? inner.text : sentence(inner.title)}`,
         { label: 'Open ' + part, task: inner.state === 'subtask-needs' && inner.action && 'task' in inner.action ? inner.action.task : other.item.id });
     }
-    if (asked && stage === asked.stage) return told(say('answered', 'waiting', 'You did your part',
-      `You marked it as done ${ago(asked.operatorDone!, now)}. ${asked.agent} has not reported since then.`));
+    if (report?.operatorDone && asksOperator(report) && stage === report.stage) return told(say('answered', 'waiting', 'You did your part',
+      `You marked it as done ${ago(report.operatorDone, now)}. ${report.agent} has not reported since then.`));
     if (stage === 'Blocked') return blocked();
     if (stage === 'Deferred') return usesChildProgress(entry) ? say('deferred', 'plain', 'Put off for now', 'Every subtask that is still open is put off.')
       : told(say('deferred', 'plain', 'Put off for now', said ?? 'No reason is recorded.'));
@@ -140,14 +150,17 @@ export function lead(view: SpaceView, entry: Entry, now = Date.now()): Lead {
       let parent = item.parentId ? tasks.get(item.parentId) : undefined;
       for (let i = 0; parent && !visible.has(parent.item.id) && i < tasks.size; i++) parent = tasks.get(parent.item.parentId ?? '');
       const where = parent ? `inside ${quoted(parent.item.title)}, which is folded` : 'inside a folded task';
-      if (gate && needsOperator(entry, tasks) === 'Approval') return say('approval', 'needs', 'Waiting for your approval',
+      const needs = asks(entry, tasks);
+      if (gate && needs.includes('Approval')) return say('approval', 'needs', 'Waiting for your approval',
         `This task is ${where}. Unfold that one to see what else this task waits for.`, { label: 'Approve or decline', section: 'task-step' });
+      if (needs.length) return say('folded-needs', 'needs', 'Needs you', `This task is ${where}. Unfold that one to see what it asks.`);
+      if (entry.ready) return say('ready', 'plain', 'Ready to start', `This task is ${where}.`);
       const known = folded[entry.foldedState?.stage ?? (entry.foldedState ? 'Planned' : '')];
       if (!known) return say('folded-unknown', 'unknown', 'State not known', `This task is ${where}. Unfold that one to see its state.`);
       return say('folded', known[0], known[1], `This task is ${where}. Unfold that one to see ${known[0] === 'done' ? 'the details' : 'what is next here'}.`);
     }
 
-    function asks({ needs, needsSince, review, agent, at }: NonNullable<typeof report>): Lead {
+    function requested({ needs, needsSince, review, agent, at }: NonNullable<typeof report>): Lead {
       const since = ago(needsSince ?? review?.since ?? at, now);
       const pull = pullFor(needs ?? review!.check, (view.prNodes ?? []).filter(node => node.links.some(link => link.taskId === item.id)).map(pr => ({ pr })));
       const action = pull && { label: 'Open PR', url: pull.url };
@@ -247,10 +260,10 @@ export function lead(view: SpaceView, entry: Entry, now = Date.now()): Lead {
     }
 
     function pull(pr: Delivery): Lead {
-      const node = view.prNodes?.find(other => other.repo === pr.repo && other.number === pr.number);
+      const node = view.prNodes?.find(other => other.repoId === pr.repoId && other.number === pr.number);
       const name = '#' + pr.number;
       const open = openPull(pr);
-      const step = node && stepOf(entry, { type: 'pr', taskId: item.id, repoId: node.repoId, number: node.number });
+      const step = stepOf(entry, { type: 'pr', taskId: item.id, repoId: pr.repoId, number: pr.number });
       const order = step && step.reasons.length ? step.state === 'waiting' ? deliveryText(context, step) :
         step.state === 'unknown' && node?.fresh ? `Ledger does not know if what comes before ${name} is done.` : undefined : undefined;
       const checks = ['FAILURE', 'ERROR'].includes(node?.checks ?? '') ? 'A check failed. ' : ['PENDING', 'EXPECTED'].includes(node?.checks ?? '') ? 'Its checks are still running. ' : '';
@@ -309,6 +322,10 @@ export function lead(view: SpaceView, entry: Entry, now = Date.now()): Lead {
 
     function planned(): Lead {
       if (first.until) return tasksFirst();
+      // A task with subtasks says where to start.
+      if (entry.ready && children.length) return { ...progress(), state: 'ready', title: 'Ready to start' };
+      if (entry.ready) return say('ready', 'plain', 'Ready to start', gate?.approval === 'approved' ? 'You approved it. No work is reported yet.' :
+        'Every task that comes first is done. No work is reported yet.');
       if (children.length) return progress();
       if (item.completed) return say('checked', 'plain', 'Checked off', 'It was checked off as a subtask. No work is reported here.');
       const prs = delivery?.requirements.filter(({ outcome }) => outcome !== 'satisfied') ?? [];
@@ -316,8 +333,6 @@ export function lead(view: SpaceView, entry: Entry, now = Date.now()): Lead {
       if (delivery && !delivery.localWorkComplete && (delivery.requirements.length || releases().length)) return say('unreported', 'plain', 'No work is reported yet',
         targets.length ? `This task is done when its local work is complete and ${targets.length < 3 ? targets.join(' and ') : targets.length + ' PRs and releases are ready'}.` :
           'This task is done when its local work is marked complete.', prs.length === 1 ? openPull(prs[0]) : undefined);
-      if (gate?.approval === 'approved') return say('ready', 'plain', 'Ready to start', 'You approved it. No work is reported yet.');
-      if (entry.dependencyIds?.length) return say('ready', 'plain', 'Ready to start', 'Every task that comes first is done. No work is reported yet.');
       return say('new', 'plain', 'Not started', 'No other task has to come first. No work is reported yet.');
     }
 

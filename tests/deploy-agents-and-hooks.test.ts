@@ -182,8 +182,7 @@ test('deploy links bin/ledger into ~/.claude/bin and wires the ledger hooks to i
   assert.deepEqual(wired, {
     PreToolUse: ['Bash: "$HOME"/.claude/hooks/logged.sh derived-data-gate.sh', `Write|Edit|MultiEdit|Bash: ${ledger} pre-tool-use`],
     PermissionDenied: ['Bash|Read|Grep|Glob|NotebookRead: "$HOME"/.claude/hooks/logged.sh denied-read-retry.sh'],
-    PreCompact: [`*: ${ledger} pre-compact`],
-    SessionStart: ['startup|resume|clear|fork: "$HOME"/.claude/hooks/logged.sh deploy-drift.sh', `*: ${ledger} session-start`],
+    SessionStart: ['startup|resume|clear|fork: "$HOME"/.claude/hooks/logged.sh deploy-drift.sh', `*: ${ledger} safeguard-report`],
     UserPromptSubmit: [`*: ${ledger} prompt-submit`, '*: "$HOME"/.claude/hooks/logged.sh usage-pace.sh'],
   });
 });

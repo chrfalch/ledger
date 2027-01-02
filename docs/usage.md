@@ -1,5 +1,9 @@
 # Using the setup
 
+> **The v1 task list is off.** Since 2027-01-02 a deploy turns off the `/ledger`
+> commands and the list at session start. This page describes
+> v1 as it was. [How to turn it on again](installation.md#the-v1-task-list-is-off).
+
 This page describes the daily loop: what you do, what the orchestrator does, and
 how the ledger and `/clear` keep a long task cheap.
 
@@ -526,7 +530,7 @@ another one, add `--from file`, `--from sqlite` or `--from git`.
 
 The fleet settings are the dispatch settings every machine shares; see
 [Starting a task on another machine](#starting-a-task-on-another-machine). The
-command copies them only in root mode, which you switch on with `/ledger:root`,
+command copies them only in root mode, which you switch on with `ledger root on`,
 and only when the new storage has none. Without root mode, it copies
 everything else and prints a command that copies the fleet settings later.
 With `--remove-source`, the old storage keeps the fleet settings, as nothing
@@ -1009,7 +1013,7 @@ ledger fleet unset hosts.mac-mini
 ```
 
 `set` and `unset` change the store only in root mode, which you switch on
-with `/ledger:root`; an agent runs them only when you ask. They check the
+with `ledger root on`; an agent runs them only when you ask. They check the
 whole result first, and write nothing when a value breaks a rule. Root mode is
 a guardrail against the agents on this machine, not a lock: only `ledger`
 commands check it, not the store, so another program that runs as you can

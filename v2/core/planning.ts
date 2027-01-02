@@ -1,8 +1,9 @@
 import { addImage, editImage, imageReferenced, readImages, spaceImages, storageError, ImageFiles, type AddImage, type ImageEdit, type ImageReceipt, type StoredBytes, type TaskImage, type Upload } from './images.js';
+import { readSaved, saveText, spaceSaved, type SaveText, type SavedSummary } from './saved.js';
 import { readHandled, type Handled } from './handled.js';
 import { RoundLog } from '../rounds/journal.js';
 import { RunIndex } from '../procedures/history.js';
-import { assertStepEditable, assertStepReport, decideStep, operatorSteps, projectSteps, stepAskedAt, hasNewSkip, settleSkips, registerRun, validateStep, type StepRule, type StepState } from './step.js';
+import { assertStepEditable, assertStepReport, decideStep, projectSteps, stepAskedAt, hasNewSkip, settleSkips, registerRun, validateStep, type StepRule, type StepState } from './step.js';
 import { applyOrder, readOrders, targetKey, validateOrders, type OrderCommand, type DeliveryStep } from './delivery-order.js';
 import { deliveryResolver } from './delivery-steps.js';
 import { llpResolver, type LlpReference } from './llp.js';
@@ -19,9 +20,12 @@ import type { Followed } from '../follow/store.js';
 import type { PrLink } from './pr-requirements.js';
 import * as graph from './graph-attention.js';
 import { automaticReports, prepareCompletions, writeCompletions } from './settlement.js';
-import { needsOperator, parentProgress } from './parent-progress.js';
+import { asksOperator, parentProgress } from './parent-progress.js';
+import { effectiveStage, inFinishedRun, isFinished } from './completion.js';
+import { asking, asks, operatorDelivery, type Ask } from './asks.js';
+import { templateTrees } from '../procedures/templates.js';
 import { homes, taskEvents, type Span } from './activity-feed.js';
-import { inboxState, markDone, reasonDone, undoDone, type InboxKey, type Reason } from './inbox.js';
+import { markDone, readyDismissed, readyKey, reasonDone, undoDone, type InboxKey, type Reason } from './inbox.js';
 import { audit, report, recent, type Update } from './progress.js';
 import { requirements } from './requirements.js';
 import { createHash } from 'node:crypto';
@@ -79,13 +83,18 @@ type SpaceEntry = {
   delivery?: Delivery;
   npmLinks?: NpmEvidence[];
   images?: TaskImage[];
+  saved?: SavedSummary;
   /** All that a task inside a folded one shows of its state. */
-  foldedState?: { stage?: import('./completion.js').Completion['stage']; ready?: boolean };
+  foldedState?: { stage?: import('./completion.js').Completion['stage']; ready?: boolean; asks?: Ask[] };
   // From the host's full planning data, folded tasks included. The canvas
   // reads these and never works them out. @ref LLP 0023#which-tasks-get-start
   startable?: boolean;
   getsStart?: boolean;
   unmetPrerequisites?: number;
+  /** Everything before it is done and no work is reported. The card and the inbox read it. */
+  ready?: boolean;
+  /** What Ledger observed that needs the operator, from the host. @ref LLP 0014#reasons */
+  observed?: { why: string; at: number; url?: string };
   /** Attempts of dispatched starts on this task, from the host. @ref LLP 0026#the-base-lead */
   start?: import('./dispatch-text.js').StartState;
   childrenProgress?: { templates?: number; ready?: boolean; verified: number; skipped?: number; total: number; incomplete?: boolean; inherited?: Update['stage'] | 'Skipped' };
@@ -444,8 +453,8 @@ export class PlanningStore {
         throw Error('Planning fixtures require SQLite WAL on local disk');
       this.#db.exec('PRAGMA synchronous=FULL');
       this.#db.function('ledger_review_writer', () => 1);
-      // An older program lacks this and cannot overwrite a round in the present order.
-      this.#db.function('ledger_round_order', () => 2);
+      // An older program lacks this or gives a lower number, and cannot overwrite a round in the present order.
+      this.#db.function('ledger_round_order', () => 3);
       if (!create) {
         const index = this.runIndex();
         if (!index.exists() && index.exists('repeatable_records')) this.#transaction(() => {
@@ -536,13 +545,14 @@ export class PlanningStore {
     return this.#view(space, false, observe, 'all', roots)?.entries ?? [];
   }
 
-  workflowSources(operator: string, space: string) {
+  /** The source task of each saved workflow, for one operator or for all. */
+  workflowSources(operator: string | undefined, space: string) {
     const sources = new Map<string, string>();
     if (!this.#db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='repeatable_records'").get()) return sources;
     const rows = this.#db.prepare(`SELECT owner, json_extract(body,'$.sourceId') AS source
       FROM repeatable_records WHERE rowid IN (
-        SELECT max(rowid) FROM repeatable_records WHERE operator=? AND kind='version' GROUP BY owner
-      ) AND json_extract(body,'$.spaceId')=? AND json_extract(body,'$.retired') IS NOT TRUE`).all(operator,space);
+        SELECT max(rowid) FROM repeatable_records WHERE (? IS NULL OR operator=?) AND kind='version' GROUP BY operator, owner
+      ) AND json_extract(body,'$.spaceId')=? AND json_extract(body,'$.retired') IS NOT TRUE`).all(operator ?? null,operator ?? null,space);
     for (const row of rows) if (typeof row.source === 'string') sources.set(row.source, String(row.owner));
     return sources;
   }
@@ -686,6 +696,12 @@ export class PlanningStore {
 
   readImages(spaceId: string, taskId: string) {
     return this.#transaction(() => readImages(this.#db, spaceId, taskId), 'read');
+  }
+
+  saveText(input: SaveText) { return this.#transaction(() => saveText(this.#db, input)); }
+
+  readSaved(spaceId: string, taskId: string, history: boolean | number = false) {
+    return this.#transaction(() => readSaved(this.#db, spaceId, taskId, history), 'read');
   }
 
   applyNpmRequirement(command: NpmCommand) {
@@ -1451,21 +1467,48 @@ export class PlanningStore {
     this.#transaction(() => graph.restoreAttention(this.#db, space, ids));
   }
 
-  // One consistent read for every space. Only a workflow step that may wait for
-  // the operator needs a projection, and only of that step and what it depends on.
+  // One consistent read of every space, from the projection that its canvas uses.
+  // @ref LLP 0014#operator-inbox
   inbox(observe?: (links: PrLink[]) => Followed[]) {
     return this.#transaction(() => {
       const spaces = this.listSpaces();
-      const steps = operatorSteps(this.#db, spaces.map(s => s.id)).flatMap(({ space, tasks }) => {
-        const byId = new Map(this.#view(space, false, observe, 'all', tasks)!.entries.map(e => [e.item.id, e]));
-        return tasks.flatMap(task => {
-          const entry = byId.get(task);
-          const needs = entry && needsOperator(entry, byId);
-          return needs ? [{ space, task, title: entry.item.title, needs, at: stepAskedAt(this.#db, task),
-            text: needs === 'Decision' ? entry.item.step?.when : entry.stepState?.request?.summary }] : [];
+      const signals = graph.signals(this.#db).filter(s => s.own);
+      const ready = new Map(signals.filter(s => s.kind === 'ready').map(s => [s.space + ':' + s.task, s]));
+      const busy = dispatch.busyTasks(this.#db, Date.now());
+      // The rows need the titles of other cards too. Reading each task again would cost more than the views.
+      const items = new Map<string, { title: string; revision: number }>();
+      const found = spaces.map(({ id: space }) => {
+        const entries = new Map(this.#view(space, false, observe, 'inbox')!.entries.map(e => [e.item.id, e]));
+        for (const { item } of entries.values()) items.set(item.id, item);
+        const listed = [...entries.values()].flatMap(entry => {
+          const report = entry.updates?.[0], needs = asks(entry, entries);
+          const stuck = report?.stage === 'Blocked' && !asksOperator(report) && !isFinished(effectiveStage(entry)) && !inFinishedRun(entry, entries);
+          return needs.length || entry.ready || stuck ? [{ entry, needs, report, stuck }] : [];
         });
-      });
-      return { spaces, steps, ...inboxState(this.#db, spaces.map(s => s.id)) };
+        const runs = this.runIndex().membership(listed.map(({ entry }) => entry.item.id));
+        const sources = listed.some(({ entry }) => entry.ready) ? [...this.workflowSources(undefined, space).keys()] : [];
+        const templates = new Set([...templateTrees(sources.filter(id => !entries.get(id)?.workflowRun), entries).values()].flatMap(tree => [...tree]));
+        return listed.map(({ entry, needs, report, stuck }) => {
+          const task = entry.item.id, run = runs.get(task), signal = ready.get(space + ':' + task);
+          const done = entry.ready && readyKey(this.#db, task, signal?.id);
+          const about = { space, task, title: entry.item.title, run };
+          const turn = needs.some(n => n === 'Merge' || n === 'Publish') ? operatorDelivery(entry) : undefined;
+          return {
+            reports: needs.includes('Report') ? [{ ...about, report: report! }] : [],
+            stuck: stuck ? [{ ...about, report: report! }] : [],
+            steps: needs.filter(n => n === 'Decision' || n === 'Approval').map(n => ({ ...about, needs: n, at: stepAskedAt(this.#db, task),
+              text: n === 'Decision' ? entry.item.step?.when : entry.stepState?.request?.summary })),
+            deliveries: turn ? [{ ...about, ...turn, at: graph.raisedAt(this.#db, space, task, 'order:' + targetKey(turn.source)) }] : [],
+            // A ready step of a pinned review belongs to its run and its round. @ref LLP 0014#evidence-and-delivery
+            ready: done && !busy.has(task) && !templates.has(task) && !run?.repoId && !readyDismissed(this.#db, space, task, done)
+              ? [{ ...about, done, at: signal?.at, start: entry.getsStart, approved: entry.stepState?.approval === 'approved' && !entry.dependencyIds?.length,
+                  skipped: !!entry.dependencyIds?.some(id => effectiveStage(entries.get(id)!) === 'Skipped') }] : [],
+          };
+        });
+      }).flat();
+      return { spaces, items, signals: signals.filter(s => !s.seen).map(({ id, space, task }) => ({ id, space, task })),
+        reports: found.flatMap(f => f.reports), stuck: found.flatMap(f => f.stuck), steps: found.flatMap(f => f.steps),
+        deliveries: found.flatMap(f => f.deliveries), ready: found.flatMap(f => f.ready) };
     }, 'read');
   }
 
@@ -1618,7 +1661,7 @@ export class PlanningStore {
     return this.#transaction(() => this.#view(spaceId, true), 'read');
   }
 
-  #view(spaceId: string, pending = false, observe?: (links: PrLink[]) => Followed[], projection: 'canvas' | 'planning' | 'all' | 'journal' | 'structure' = 'canvas', roots?: string[], prepare?: (view: SpaceView) => void): SpaceView | undefined {
+  #view(spaceId: string, pending = false, observe?: (links: PrLink[]) => Followed[], projection: 'canvas' | 'planning' | 'all' | 'inbox' | 'journal' | 'structure' = 'canvas', roots?: string[], prepare?: (view: SpaceView) => void): SpaceView | undefined {
     if (this.#archived(spaceId)) return undefined;
     const activeRowFilter = this.#hasDetachedRows() ? ' AND r.id NOT IN (SELECT rowId FROM detached_rows)' : '';
     const rows = this.#db.prepare(`
@@ -1677,18 +1720,22 @@ export class PlanningStore {
       }
       return view;
     }
+    // The inbox takes the same facts for every card. It leaves out only what no answer depends on.
+    const lean = projection === 'inbox';
     const references = llpResolver(id => entries.get(id)?.item);
-    for (const entry of view.entries) Object.assign(entry, references(entry.item));
-    const visible = projection === 'all' || projection === 'journal' ? new Set(entries.keys()) : visibleTaskIds(view.entries);
+    if (!lean) for (const entry of view.entries) Object.assign(entry, references(entry.item));
+    const visible = projection === 'all' || lean || projection === 'journal' ? new Set(entries.keys()) : visibleTaskIds(view.entries);
     for (const { item } of view.entries) {
       if (projection !== 'planning' && item.kind === 'task' && !visible.has(item.id)) delete item.description;
     }
     // Images are part of the description and hide with it.
-    if (projection !== 'journal') for (const [id, images] of spaceImages(this.#db, spaceId)) {
+    if (projection !== 'journal' && !lean) for (const [id, images] of spaceImages(this.#db, spaceId)) {
       const entry = entries.get(id);
       if (entry && (projection === 'planning' || entry.item.kind !== 'task' || visible.has(id))) entry.images = images;
     }
-    const reports = recent(this.#db, spaceId, new Set(entries.keys()));
+    if (projection !== 'journal') for (const [id, saved] of spaceSaved(this.#db, spaceId))
+      if (projection === 'planning' || visible.has(id)) entries.get(id)!.saved = saved;
+    const reports = recent(this.#db, spaceId, new Set(entries.keys()), lean ? 1 : undefined);
     const npm = hasNpmLinks(this.#db) ? readNpmRequirements(this.#db, spaceId).filter(link => !link.removed && entries.has(link.taskId)) : [];
     const requirements = readPrRequirements(this.#db, spaceId);
     if (roots) {
@@ -1700,10 +1747,12 @@ export class PlanningStore {
     if (hasDelivery) {
       const now = Date.now();
       // Display only, so a teammate listed on any space counts on every card.
-      const spaces = this.listSpaces();
-      const nodes = projectPrNodes(requirements.links.filter(link => visible.has(link.taskId)), records, now,
-        login => spaces.some(space => isInternal(space, login)));
-      if (observe && nodes.length) view.prNodes = nodes;
+      if (observe && !lean) {
+        const spaces = this.listSpaces();
+        const nodes = projectPrNodes(requirements.links.filter(link => visible.has(link.taskId)), records, now,
+          login => spaces.some(space => isInternal(space, login)));
+        if (nodes.length) view.prNodes = nodes;
+      }
       for (const [id, delivery] of deliveries(requirements, records, now)) entries.get(id)!.delivery = delivery;
       const handoffs = new Map(requirements.handoffs.map(h => [h.taskId, h.localWorkComplete]));
       for (const h of requirements.handoffs) {
@@ -1777,11 +1826,13 @@ export class PlanningStore {
     return view;
   }
 
-  // Before folded tasks lose their reports and prerequisites.
+  // What a card can do and asks, before folded tasks lose their reports and prerequisites.
   #markStartable(view: SpaceView, reports: Map<string, Update[]>, dependencies: Map<string, string>) {
     const byId = new Map(view.entries.map(e => [e.item.id, e]));
     const stage = (e: SpaceEntry) => e.completion?.stage ?? e.foldedState?.stage ?? 'Planned';
     const busy = dispatch.busyTasks(this.#db, Date.now());
+    const reported = (id: string, seen = new Set<string>()): boolean => !seen.has(id) && !!seen.add(id) &&
+      (!!reports.get(id)?.length || !!byId.get(id)?.rows?.some(row => row.childId && reported(row.childId, seen)));
     for (const entry of view.entries) {
       const pairs = JSON.parse(dependencies.get(entry.item.id) ?? '[]') as [string | null, number, number][];
       const { startable, unmet } = dispatch.startable({
@@ -1795,7 +1846,15 @@ export class PlanningStore {
       });
       entry.startable = startable;
       entry.getsStart = startable && !busy.has(entry.item.id);
-      if (entry.item.kind === 'task') entry.unmetPrerequisites = unmet;
+      if (entry.item.kind !== 'task') continue;
+      entry.unmetPrerequisites = unmet;
+      if (entry.foldedState) {
+        const needs = asking(entry, byId, reports.get(entry.item.id)?.[0]);
+        if (needs.length) entry.foldedState.asks = needs;
+      }
+      if (stage(entry) === 'Planned' && !unmet && !entry.item.completed && (!entry.stepState || entry.stepState.status === 'ready') &&
+          (pairs.some(([, , removed]) => !removed) || entry.stepState?.approval === 'approved') &&
+          !reported(entry.item.id) && !inFinishedRun(entry, byId)) entry.ready = true;
     }
   }
 
@@ -1941,14 +2000,6 @@ export class PlanningStore {
 
   startActions(filter: { space?: string; task?: string }, now = Date.now()) {
     return this.#transaction(() => dispatch.listActions(this.#db, filter, now), 'read');
-  }
-
-  /** The tasks of a space that get Start, by the same check as the Start sheet. */
-  tasksGettingStart(space: string, prepare?: StartPrepare) {
-    return this.#transaction(() => {
-      if (this.#archived(space)) return new Set<string>();
-      return new Set([...this.#startView(space, prepare?.observe, prepare)].filter(([, e]) => e.getsStart).map(([id]) => id));
-    }, 'read');
   }
 
   startBusyTasks(now = Date.now()) {

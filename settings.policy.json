@@ -35,16 +35,6 @@
         ]
       }
     ],
-    "PreCompact": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"$HOME\"/.claude/bin/ledger hook pre-compact"
-          }
-        ]
-      }
-    ],
     "SessionStart": [
       {
         "matcher": "startup|resume|clear|fork",
@@ -59,7 +49,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"$HOME\"/.claude/bin/ledger hook session-start"
+            "command": "\"$HOME\"/.claude/bin/ledger hook safeguard-report"
           }
         ]
       }
@@ -130,6 +120,7 @@
     ]
   },
   "enabledPlugins": {
-    "ledger@ledger": true
+    "ledger@ledger": false,
+    "ledger-t3@ledger": false
   }
 }

@@ -3,7 +3,7 @@
 **Type:** Decision
 **Status:** Accepted
 **Date:** 2026-12-18
-**Updated:** 2026-12-22
+**Updated:** 2027-01-02
 **Related:** LLP 0004, LLP 0007, LLP 0009, LLP 0010, LLP 0011
 
 ## Decision
@@ -143,6 +143,40 @@ A compaction can also bring back the copy of a skill that the chat loaded
 before an update. The rule therefore asks the agent to load the skill again
 after one. The skill stays short, and the details are read on demand from the
 installed client, so they cannot be cut off or out of date.
+
+## Save drafts and decisions on the task
+
+A progress note is one line, so a review draft and the operator's decisions
+used to live only in a chat. The task now keeps both, and the agent saves them
+in the same turn without being asked.
+
+- **Draft.** One current draft for each task, in Markdown, with the pull
+  request commit it was written for when there is one. Saving again replaces
+  it. It waits until it is marked as posted or dropped. Marking names the exact
+  draft by its save operation, and is refused when a newer draft has replaced
+  it. Otherwise one agent could record another agent's unread draft as posted.
+- **Decision.** What the operator decided, when, and which agent reported it.
+  The list only grows. A changed decision is a new one that says so.
+
+Each save is one row in `saved_texts`, and rows are never changed. They are the
+history, and a repeated operation finds its own row. The table is made on the
+first save, so an existing database needs no migration. The texts belong to
+the task and follow it into every space, like its images.
+
+Reads of a task or a space carry dates and the ID of the draft, which tells two drafts of the same moment apart. The text is read on its own, by an
+agent with planning access or by the open card. The card treats it as untrusted:
+it shows formatted text, never HTML, and never loads a picture. The operator
+approves from this view, so it may not hide anything: words after a code fence,
+invisible characters and the full address of every link are shown, and indented
+code stays as written. The card does not guess which labels mislead. When it
+knows that the draft changed and cannot read the new one, it says so and shows
+no draft.
+
+The continuation memory was not used for this. Its entries share one small
+budget that is read whole when work resumes, and a full draft would fill it.
+
+A saved draft or decision grants nothing. Posting still needs the operator's
+yes to the exact text.
 
 ## Keep unfinished delivery visible
 

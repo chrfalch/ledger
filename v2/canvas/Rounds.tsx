@@ -71,12 +71,14 @@ export function RunRow({ space, run, openTask, openRound, disabled, children }: 
 
 const eventNames: Record<string, string> = {
   import: 'Round imported', open: 'Round opened', discover: 'Found', offer: 'Offered', add: 'Added to the board', link: 'Linked',
-  skip: 'Skipped', setup: 'Review set up', adopt: 'Existing review adopted', workflow: 'Review started', start: 'Review started', resume: 'Review resumed',
+  skip: 'Later', setup: 'Review set up', adopt: 'Existing review adopted', workflow: 'Review started', start: 'Review started', resume: 'Review resumed',
   done: 'Decided', handoff: 'Handed over', park: 'Parked', carry: 'Carried forward',
   cancel: 'Round cancelled', finish: 'Round finished',
 };
+const answers: Record<string, string> = { post: 'Yes to posting the review', bot: 'Review bot first', close: 'Yes to closing' };
 function eventName({ kind, outcome }: Pick<RoundEvent, 'kind' | 'outcome'>) {
   if (kind === 'done' && outcome === 'handoff') return eventNames.handoff;
+  if (kind === 'setup' && outcome && Object.hasOwn(answers, outcome)) return answers[outcome];
   const plain = kind.replace(/[-_]+/g, ' ');
   const name = Object.hasOwn(eventNames, kind) ? eventNames[kind] : plain[0]?.toUpperCase() + plain.slice(1);
   return outcome ? name + ' · ' + outcome.replace(/[-_]+/g, ' ') : name;

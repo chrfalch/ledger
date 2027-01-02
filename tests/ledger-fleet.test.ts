@@ -24,7 +24,7 @@ const STORAGES = ['file', 'sqlite', 'git'] as const;
 const T0 = '2026-12-03T10:00:00.000Z';
 const T1 = '2026-12-03T11:00:00.000Z';
 const API_KEY = token(['s', 'k-'].join(''), 'A1b2C3d4E5', 40);
-const ROOT_NEEDED = 'Changing fleet settings needs root mode. Ask the operator to type /ledger:root, then run this again.';
+const ROOT_NEEDED = 'Changing fleet settings needs root mode. Ask the operator to run `ledger root on` in a terminal, then run this again.';
 
 const settingsFile = (h: string): string => path.join(h, '.claude/ledger-settings.json');
 const fleetFile = (h: string, storage: Storage): string =>
@@ -475,7 +475,7 @@ test('a host that ledger hosts disable turned off is left out of dispatch pick a
 
 const migrateTo = (h: string, to: Storage, ...args: string[]): Promise<Ran> =>
   runInProcessWith(h, h, { clock: fakeClock(T0), env: { LEDGER_TEST_NO_BACKGROUND_SYNC: '1' } }, 'store', 'migrate', '--to', to, ...args);
-const COPY_IN_ROOT_MODE = /kept the fleet settings out of the copy, as copying them needs root mode\. .*\/ledger:root/;
+const COPY_IN_ROOT_MODE = /kept the fleet settings out of the copy, as copying them needs root mode\. .*`ledger root on`/;
 
 for (const from of STORAGES) {
   for (const to of STORAGES.filter((storage) => storage !== from)) {
@@ -558,7 +558,7 @@ test('a store migrate that stops keeps the fleet settings of the target that ano
 });
 
 const SEEDED_FLEET = { writtenAt: T0, dispatch: { auto: true } };
-const FLEET_ONLY_NEEDS_ROOT = 'Copying the fleet settings needs root mode. Ask the operator to type /ledger:root, then run this again.';
+const FLEET_ONLY_NEEDS_ROOT = 'Copying the fleet settings needs root mode. Ask the operator to run `ledger root on` in a terminal, then run this again.';
 
 /** A HOME whose `storage` holds SEEDED_FLEET and the backlog ledger fix-login. */
 function seededHome(t: TestContext, storage: Storage): string {

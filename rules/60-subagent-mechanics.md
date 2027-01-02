@@ -13,7 +13,7 @@ wrapper, read `~/.claude/notes/subagent-mechanics.md`.
 - Parallel Codex implementers use `isolation: 'worktree'`.
 <!-- /needs -->
 <!-- needs: t3 -->
-- Start a parent's children only with `/ledger:go <parent>`, end your
-  turn, never poll: children's questions and retires wake you.
-- With a child open, end each turn with what `ledger task waiting <parent> --save` prints.
+- A delegated T3 task wakes you with its report. A thread you launch does not,
+  so launch it with `notifyOnCompletion`, and put your thread ID in its brief for
+  reports and questions. Then end your turn, say what you wait for, never poll.
 <!-- /needs -->

@@ -1,0 +1,31 @@
+.sheet :is(.saved-draft, .saved-decisions) { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 0; }
+.saved-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.saved-heading > div { min-width: 0; }
+.saved-heading button { flex: none; }
+:is(.saved-draft, .saved-decisions) small { font-size: 12px; color: var(--muted); }
+.saved-draft label { display: grid; gap: 4px; font-size: 13px; }
+.saved-text {
+  min-width: 0; padding: 12px 14px; border: 1px solid var(--border); border-radius: 10px;
+  font-size: 14px; line-height: 1.5; color: var(--text); overflow-wrap: anywhere;
+}
+.sheet .saved-text > * { margin: 0 0 10px; }
+.sheet .saved-text > :last-child { margin-bottom: 0; }
+.sheet .saved-text p { color: inherit; white-space: pre-line; }
+.sheet .saved-text :is(h4, h5, h6) { font-size: 14px; font-weight: 650; }
+.saved-text :is(ul, ol) { padding-left: 20px; }
+.saved-text li { white-space: pre-line; }
+.saved-text li + li { margin-top: 4px; }
+.saved-text li > :is(ul, ol, pre, p, blockquote) { margin: 4px 0; }
+.saved-text blockquote { padding-left: 10px; border-left: 3px solid var(--border-strong); color: var(--muted); }
+.saved-text pre { max-width: 100%; padding: 10px; overflow-x: auto; border-radius: 8px; background: var(--muted-bg); white-space: pre; overflow-wrap: normal; font-size: 12.5px; }
+.saved-text pre small { display: block; margin-bottom: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.saved-text :not(pre) > code { padding: 1px 4px; border-radius: 4px; background: var(--muted-bg); font-size: 12.5px; }
+.saved-text hr { border: 0; border-top: 1px solid var(--border); }
+.saved-decisions ul { list-style: none; margin: 0; padding: 0; }
+.saved-decisions li { padding: 8px 0; border-bottom: 1px solid var(--border); }
+.saved-decisions li p { color: var(--text); font-size: 14px; white-space: pre-line; overflow-wrap: anywhere; }
+.saved-decisions summary { padding: 8px 0; cursor: pointer; font-size: 13px; }
+@media (max-width: 680px), (pointer: coarse) {
+  .saved-heading button, .saved-error button { min-width: 44px; min-height: 44px; }
+  .saved-decisions summary { padding: 12px 0; }
+}

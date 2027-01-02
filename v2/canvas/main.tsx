@@ -20,7 +20,7 @@ import { PlanHistory } from './PlanHistory';
 import { runPlace, runRows } from './runRows';
 import { defaultStates } from '../core/preferences.js';
 import { Canvas, cardState, cardStates } from './Canvas';
-import { carriers, readNeedsMe, saveNeedsMe, standsFor, type StateFilter } from './filters';
+import { carriers, neededIn, readNeedsMe, saveNeedsMe, standsFor, type StateFilter } from './filters';
 import { Icon } from './icons';
 import { showAttempt } from './Attempts';
 import { Inbox, UndoNotice, useInbox, type InboxTarget, type Undo } from './Inbox';
@@ -79,9 +79,8 @@ function App() {
   const [filter, setFilter] = useState<StateFilter>(defaultStates);
   const [needsMe, setNeedsMe] = useState(false);
   // The rows of the inbox decide, so that both always agree. Other news must not lay out the graph again.
-  const needRows = inbox.feed?.needs;
-  const neededIds = needRows?.map(row => row.task).join();
-  const needed = useMemo(() => needRows?.map(row => row.task), [neededIds]);
+  const neededTasks = inbox.feed && view && neededIn(inbox.feed.needs, view.space.id);
+  const needed = useMemo(() => neededTasks, [neededTasks?.join()]);
   const [related, setRelated] = useState<string>();
   const [focusId, setFocusId] = useState<string>();
   const [removal, setRemoval] = useState<'remove' | 'restore'>();
@@ -383,9 +382,10 @@ function App() {
               // request invalidates even a decision preview already on screen.
               // Other tasks have no open form, so a listed run can follow its steps.
               const linkedApproval = panel.approval || panel.id !== entry.item.id;
-              return { ...entry, item: textOnly(entry.item, recent?.item) ? recent!.item : entry.item, ...(linkedApproval && {stepState: recent?.stepState}), images: recent?.images, npmLinks: recent?.npmLinks, delivery: recent?.delivery, foldedState: recent?.foldedState,
+              return { ...entry, item: textOnly(entry.item, recent?.item) ? recent!.item : entry.item, ...(linkedApproval && {stepState: recent?.stepState}), images: recent?.images, saved: recent?.saved, npmLinks: recent?.npmLinks, delivery: recent?.delivery, foldedState: recent?.foldedState,
                 deliverySteps: recent?.deliverySteps, completion: recent?.completion, childrenProgress: recent?.childrenProgress,
-                updates: recent?.updates, reviewSubject: recent?.reviewSubject, template: recent?.template, run: recent?.run };
+                updates: recent?.updates, reviewSubject: recent?.reviewSubject, template: recent?.template, run: recent?.run,
+                unmetPrerequisites: recent?.unmetPrerequisites, ready: recent?.ready, observed: recent?.observed, start: recent?.start };
             });
             const into = { ...current.view, entries, workers: observed.workers, prNodes: observed.prNodes, issueNodes: observed.issueNodes };
             taken.current = { from: observed, into, panel };

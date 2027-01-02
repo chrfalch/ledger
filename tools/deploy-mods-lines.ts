@@ -1,21 +1,20 @@
 /**
  * The lines tools/deploy.ts prints about what it did to the Claude Code plugins, and the reading of them by `ledger
  * deploy --latest`. One module, so a change to the wording reaches both. It imports nothing: deploy runs on Node 20.12,
- * and must not load the ledger.
+ * and must not load the ledger. Deploy installs no plugin while the v1 task list is off, but an older `ledger deploy
+ * --latest` loads this file after its fast-forward and expects every field of ModsChanges.
  */
 
 const PREFIX = 'mods     ';
 
 export const modsLines = {
-  installed: (mod: string, name: string): string => `${PREFIX}installed ${mod} (/${name})`,
-  reinstalled: (mod: string, name: string): string => `${PREFIX}reinstalled ${mod} (installed copy differed from mods/${name})`,
-  marketplaceElsewhere: (marketplace: string, location: string): string =>
-    `${PREFIX}marketplace ${marketplace} points at ${location}, not this repo; to fix: claude plugin marketplace remove ${marketplace}, then run deploy again`,
-  skippedInstall: (mods: string[]): string => `${PREFIX}skipped install of ${mods.join(', ')} until the marketplace points at this repo`,
+  marketplaceElsewhere: (location: string): string =>
+    `${PREFIX}marketplace ledger points at ${location}, not this repo, so its plugins stay as they are; if they are the v1 task list: claude plugin marketplace remove ledger`,
+  openSessions: (): string => `${PREFIX}Claude Code sessions that are open now keep the v1 task list until you restart them; /reload-plugins is not enough`,
   noClaude: (): string => `${PREFIX}skipped (no claude CLI on PATH)`,
 };
 
-const WARNINGS = [/^marketplace \S+ points at .+, not this repo; /, /^skipped install of .+ until /, /^skipped \(no claude CLI on PATH\)$/];
+const WARNINGS = [/^marketplace \S+ points at .+, not this repo[,;] /, /^skipped install of .+ until /, /^skipped \(no claude CLI on PATH\)$/, /^Claude Code sessions that are open now /];
 
 export type ModsChanges = { reinstalled: string[]; installed: string[]; warnings: string[] };
 

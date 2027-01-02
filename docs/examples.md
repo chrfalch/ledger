@@ -1,5 +1,9 @@
 # Examples
 
+> **The v1 task list is off.** Since 2027-01-02 a deploy turns off the `/ledger`
+> commands and the list at session start. These examples show v1
+> as it was. [How to turn it on again](installation.md#the-v1-task-list-is-off).
+
 Two longer walk-throughs of the ledger in use. The usage guide has two short
 ones, in [Several tasks at once](usage.md#several-tasks-at-once).
 

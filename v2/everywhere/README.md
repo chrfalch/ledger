@@ -1,4 +1,4 @@
-# Ledger Everywhere 0.53.0
+# Ledger Everywhere 0.54.0
 
 Run `ledger-v2 subscriptions` to see which Claude and Codex accounts are
 signed in on this machine, how much is used and when each login ends. It works
@@ -94,6 +94,8 @@ From 0.47.0 a report can carry `needs`, one line that says what the operator mus
 
 From 0.53.0 `show`, `tree`, `find`, `selected`, `selected-changes` and `prepare` download only the tasks they need, not the whole space. The output is the same. An older host does not know this and answers 404. The client then reads the whole space, as before. `recap` and `doctor --online` always read the whole space.
 
+0.54.0 adds `save-draft`, `save-decision` and `read-saved` for drafts and decisions on a task, and the on-call round that drafts first and asks one question for each pull request. Both need a host of the same release, so update the host first. An older client can still do everything else, and a round tells it to update.
+
 When planning Ledger work, cite the relevant sections in `description.links`.
 See `schema apply set-description` for a canonical GitHub URL example.
 Task reads return `llps` with each document's number, title, URL and source
@@ -114,8 +116,8 @@ Use `schema stage-v1` for selection, `schema import-v1` for approval and `schema
 With all-spaces planning, run `ledger-v2 --space sdk-on-call on-call-round expo/expo`
 to start a [shared round](../rounds/README.md). Each answer says what comes
 next. The first scan covers 24 hours. Later scans start where the last completed
-scan stopped. Rounds need 0.48.0 on the host and on the client. An older client
-is told to update, and an older host refuses the command.
+scan stopped. The agent drafts each review before it asks about it. Update the host
+first and then every client. A client that does not know the drafts is told to update.
 Run `ledger-v2 --space sdk-on-call on-call-round expo/expo history` (with
 optional `--pr REF` or `--issue REF`, `--round ID`, `--cursor CURSOR`,
 `--limit N`) to read indexed round history without GitHub calls or active-round
@@ -175,6 +177,29 @@ reads list each image with its ID, caption, type and dimensions, never its
 bytes. `get-image` never overwrites a file. Any profile can read. Changes
 need all-spaces planning and a host with the same feature. See
 [LLP 0022](../../llp/0022-task-images.decision.md).
+
+## Drafts and decisions on tasks
+
+```sh
+ledger-v2 --space SPACE save-draft TASK [--head SHA] TEXT|-
+ledger-v2 --space SPACE save-draft TASK --posted ID|--dropped ID
+ledger-v2 --space SPACE save-decision TASK TEXT|-
+ledger-v2 --space SPACE read-saved TASK [--history [COUNT]]
+```
+
+A task keeps one current draft of up to 20000 characters of Markdown and a list
+of the operator's decisions, up to 1000 characters each. Saving a draft again
+replaces it and keeps the older one in the history. `--history` shows the newest
+10 saves, or `COUNT`, and `older` says how many more there are.
+
+`--posted ID` and `--dropped ID` mean that this draft no longer waits. The ID is
+`operation` in the answer to the save and `draft.id` in `read-saved`. If a newer
+draft has replaced it, nothing is marked and the command says so. Add `--agent NAME` to say who reports it,
+`--operation ID` to repeat a save safely and `--dry-run` to try it.
+
+All of them need all-spaces planning and a host with the same feature. `show`
+and `recap` give only dates. Saving never allows posting. See
+[LLP 0012](../../llp/0012-agent-owned-execution.decision.md#save-drafts-and-decisions-on-the-task).
 
 ## Public npm releases
 
@@ -447,8 +472,8 @@ Use Node 22+ on a trusted operator account with Tailscale access to the
 canvas. From this directory, package the release with
 
 ```sh
-COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.53.0.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs subscriptions.mjs machine.mjs agent-rules.mjs guides.mjs dispatcher.mjs record-adapter.mjs cli-adapter.mjs t3-adapter.mjs skill/SKILL.md README.md PILOT.md
-shasum -a 256 ledger-everywhere-0.53.0.tgz
+COPYFILE_DISABLE=1 tar -czf ledger-everywhere-0.54.0.tgz install.mjs client.mjs spaces.mjs rules.mjs distribute.mjs subscriptions.mjs machine.mjs agent-rules.mjs guides.mjs dispatcher.mjs record-adapter.mjs cli-adapter.mjs t3-adapter.mjs skill/SKILL.md README.md PILOT.md
+shasum -a 256 ledger-everywhere-0.54.0.tgz
 ```
 
 Transfer the archive privately. Compare its SHA-256 with the approved

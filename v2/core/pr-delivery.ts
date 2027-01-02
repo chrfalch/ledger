@@ -7,7 +7,7 @@ import { evaluateReview } from '../follow/review-gate.js';
 export type Delivery = {
   localWorkComplete: boolean;
   requirements: {
-    repo: string; number: number; condition: PrCondition;
+    repo: string; repoId: string; number: number; condition: PrCondition;
     outcome: MergeEvaluation['outcome']; reason: string;
   }[];
 };
@@ -34,7 +34,7 @@ export function deliveries({ links, handoffs }: PrRequirements, records: Followe
     const record = byKey.get(pr.repoId + '#' + pr.number);
     const { outcome, reason } = evaluateDelivery(link, record, now);
     const entry: Delivery = result.get(taskId) ?? { localWorkComplete: complete.get(taskId) === true, requirements: [] };
-    entry.requirements.push({ repo: record?.repo ?? pr.repo, number: pr.number, condition, outcome, reason });
+    entry.requirements.push({ repo: record?.repo ?? pr.repo, repoId: pr.repoId, number: pr.number, condition, outcome, reason });
     result.set(taskId, entry);
   }
   return result;

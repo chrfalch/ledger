@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdtempSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fail } from './failure.js';
 import { freeBytes } from './disk.js';
@@ -628,6 +628,21 @@ export function pruneOrphansInBackground(paths: LedgerPaths, main: string): numb
   }
 }
 
+/** Whether a worktree or clone in `folder` may hold work that is saved nowhere else. Xcode clones Swift packages into SourcePackages, and those come back. */
+function holdsCheckout(folder: string): boolean {
+  return readdirSync(folder, { withFileTypes: true }).some(
+    (entry) => entry.name === '.git' || (entry.isDirectory() && entry.name !== 'SourcePackages' && holdsCheckout(path.join(folder, entry.name))),
+  );
+}
+
+function checkoutProblem(folder: string): string | undefined {
+  try {
+    return holdsCheckout(folder) ? 'it holds a git checkout.' : undefined;
+  } catch (error) {
+    return `it could not be searched for a git checkout: ${error instanceof Error ? error.message : String(error)}`;
+  }
+}
+
 /** The orphans in the build root of the repo at `main`: planned on a dry run or when there are none, else deleted with `remove`. */
 function orphansOf(paths: LedgerPaths, main: string, dryRun: boolean, remove = removeNow): { root: string; pruned: Pruned } {
   const root = buildRootOf(real(main) ?? main);
@@ -655,7 +670,7 @@ function orphansOf(paths: LedgerPaths, main: string, dryRun: boolean, remove = r
       if (linkNow !== undefined) return { stop: `${paths.tilde(linkNow)} is a symbolic link, so ${folder} and the folders after it were not pruned.` };
       const linkedNow = linkedNames();
       if (linkedNow === undefined) return { stop: `Could not list the worktrees of ${paths.tilde(main)} again, so ${folder} and the folders after it were not pruned.` };
-      return deletionProblem(folder, root, (inside) => inside.length === 1) ?? (isOrphan(path.basename(folder), linkedNow) ? undefined : 'it is no longer an orphan.');
+      return deletionProblem(folder, root, (inside) => inside.length === 1) ?? (isOrphan(path.basename(folder), linkedNow) ? checkoutProblem(folder) : 'it is no longer an orphan.');
     },
     remove,
   );

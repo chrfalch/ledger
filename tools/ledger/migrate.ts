@@ -79,7 +79,7 @@ export function migrateStorage(paths: LedgerPaths, to: Storage, options: Migrate
   if (from === to) fail(`ledger store migrate: --from and --to both name ${STORAGE_NAME[to]}. Name two different storages.`);
   // A dry run must refuse where the real run would.
   if ((from === 'sqlite' || to === 'sqlite') && loadSqlite() === undefined) fail('ledger store migrate needs a Node version with node:sqlite: 22.13 or later, and 23.4 or later on Node 23.');
-  if (options.fleetOnly && !rootState(paths.home, runClock().now()).on) needsOperator('Copying the fleet settings needs root mode. Ask the operator to type /ledger:root, then run this again.');
+  if (options.fleetOnly && !rootState(paths.home, runClock().now()).on) needsOperator('Copying the fleet settings needs root mode. Ask the operator to run `ledger root on` in a terminal, then run this again.');
   const opened: LedgerStore[] = [];
   const keep = (store: LedgerStore | undefined): LedgerStore | undefined => (store && opened.push(store), store);
   const evidenceRoot = mkdtempSync(path.join(tmpdir(), 'ledger-migrate-'));
@@ -186,7 +186,7 @@ function migrate({ paths, from, to, setting, source, target, evidenceRoot, line,
   if (fleet !== undefined) line(`${act('copied', 'copy')} the fleet settings`);
   else if (fleetLeftOut) {
     line(
-      `${act('kept', 'keep')} the fleet settings out of the copy, as copying them needs root mode. To copy them, ask the operator to type /ledger:root, then run ledger store migrate --fleet-only --from ${from} --to ${to}${removeSource ? ' --remove-source' : ''}.`,
+      `${act('kept', 'keep')} the fleet settings out of the copy, as copying them needs root mode. To copy them, ask the operator to run \`ledger root on\` in a terminal, then run ledger store migrate --fleet-only --from ${from} --to ${to}${removeSource ? ' --remove-source' : ''}.`,
     );
   }
   line(`${act('checked', 'check')} that every copy reads back the same, evidence bytes included`);

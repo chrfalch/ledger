@@ -29,8 +29,9 @@ process.env.NODE_COMPILE_CACHE ??= path.join(tmpdir(), 'node-compile-cache');
 
 // A fake `claude` that answers the two plugin list commands and `plugin configure <id> --json` from per-HOME state, so a
 // marketplace add or remove, plugin install or plugin uninstall changes what later calls report. Like the real CLI, an
-// install copies the plugin's marketplace source into its installPath, and an uninstall drops its saved config. The
-// state lives outside HOME: --dry-run tests assert that HOME is byte-for-byte unchanged.
+// install copies the plugin's marketplace source into its installPath, and an uninstall drops its saved config and its
+// key in the enabledPlugins of ~/.claude/settings.json. The rest of the state lives outside HOME: --dry-run tests assert
+// that HOME is byte-for-byte unchanged.
 const CLAUDE_STUB = `#!${process.execPath}
 const { createHash } = require('node:crypto');
 const fs = require('node:fs');
@@ -102,6 +103,12 @@ else if (sub === 'marketplace' && verb === 'add' && target) {
   const matches = (entry) => entry.id === verb && entry.scope === scope && inProject(entry);
   if (!plugins.some(matches)) fail('Error: plugin ' + verb + ' is not installed at scope ' + scope + ' in ' + process.cwd());
   write('plugins', plugins.filter((entry) => !matches(entry)));
+  const settingsFile = path.join(home, '.claude/settings.json');
+  const settings = scope === 'user' && fs.existsSync(settingsFile) ? JSON.parse(fs.readFileSync(settingsFile, 'utf8')) : {};
+  if (settings.enabledPlugins && verb in settings.enabledPlugins) {
+    delete settings.enabledPlugins[verb];
+    fs.writeFileSync(settingsFile, JSON.stringify(settings, null, 2) + '\\n');
+  }
   fs.rmSync(path.join(state, 'config-' + verb), { force: true });
 } else fail('stub claude: unexpected arguments: ' + args.join(' '));
 `;

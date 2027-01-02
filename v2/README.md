@@ -372,6 +372,17 @@ size. A link to an image on the same canvas host is shown too. Any other link
 stays a link. See
 [LLP 0022](../llp/0022-task-images.decision.md).
 
+### Drafts and decisions on tasks
+
+When an agent saved a draft, the task sheet shows it in full, with a **Copy**
+button that copies the Markdown. Nothing in it is run or loaded: HTML stays
+text and a picture becomes a link. Nothing is hidden either: words after a code
+fence, invisible characters and the full address of every link are shown. If a
+newer draft cannot be loaded, the sheet says so, offers **Retry** and does not
+show the old one. Below it are the decisions you made, newest
+first. A task with neither shows nothing. See
+[LLP 0012](../llp/0012-agent-owned-execution.decision.md#save-drafts-and-decisions-on-the-task).
+
 ### Choose tasks for an agent
 
 Opening a task from the graph selects it for agents and replaces the previous
@@ -400,7 +411,10 @@ intent only. It does not start work, grant access or approve changes.
 
 **Inbox** covers all spaces. Its number counts tasks that need you. The panel
 lists those first, then tasks that are ready to start and tasks that are
-stuck. Other unread updates are behind **Everything**. **Done** applies to one
+stuck. A request goes away when its step is skipped or its task or run is
+finished. A card says "Needs you" exactly when the inbox lists it. Cards about
+one pull request can share a row, which then links to the requests on the other
+cards. Other unread updates are behind **Everything**. **Done** applies to one
 report, and agents can see it. Done, Dismiss, **Mark seen** and the ✓✓ button
 offer Undo. Use the arrow keys, Enter and Escape. See
 [LLP 0014](../llp/0014-actionable-attention.decision.md#operator-inbox).

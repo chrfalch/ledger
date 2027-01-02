@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { isDeepStrictEqual } from 'node:util';
 import type { PlanningStore } from '../core/planning.js';
 import { issueLinks } from '../follow/issues.js';
 import type { FollowStore } from '../follow/store.js';
@@ -13,12 +14,15 @@ export type Subject = { kind: 'pr' | 'issue'; number: number };
 export type Link = Subject & { taskId: string };
 
 const ended = ['Verified', 'Archived', 'Abandoned'];
-const placed = (store: PlanningStore, space: string, id: string) => {
+export const placed = (store: PlanningStore, space: string, id: string) => {
   const placement = store.getPlacement(space, id);
   return !!placement && !('removed' in placement);
 };
 export const subjectUrl = (repo: string, { kind, number }: Subject) =>
   `https://github.com/${repo}/${kind === 'pr' ? 'pull' : 'issues'}/${number}`;
+
+const describe = (repo: string, subject: Subject) =>
+  ({ context: '', goal: '', acceptanceCriteria: '', repository: repo, links: [subjectUrl(repo, subject)] });
 
 /** One tracking task for each subject, whichever round finds it first. */
 export const trackingId = ({ operator, space, repoId }: Scope, { kind, number }: Subject) =>
@@ -55,8 +59,7 @@ export function track(store: PlanningStore, scope: Scope, items: (Subject & { ti
     store.apply({ action: 'create-row', operation: 'row-' + id, parentId, rowId: 'row-' + id, revision: 0, title: `#${item.number} ${item.title}`, link: url });
     store.promoteAndPlace({ action: 'promote-row', operation: 'create-' + id, parentId, rowId: 'row-' + id, revision: 1, childId: id },
       scope.space, 'place-' + id);
-    store.apply({ action: 'set-description', operation: 'describe-' + id, id, revision: 1,
-      description: { context: '', goal: '', acceptanceCriteria: '', repository: scope.repo, links: [url] } });
+    store.apply({ action: 'set-description', operation: 'describe-' + id, id, revision: 1, description: describe(scope.repo, item) });
     return [{ kind: item.kind, number: item.number, taskId: id }];
   });
 }
@@ -77,40 +80,68 @@ export function link(sources: Sources, scope: Scope, pending: Link[]): Link[] {
   });
 }
 
-// A subject that ended on GitHub needs nothing more here. Its own tracking task
-// is done, and an unfinished review of it stops. Tasks that someone else made
-// keep their state. Returns how many tasks and reviews changed.
+// How `finish` worded the end of a card before it recorded its reports.
+const wording = /^The (pull request|issue) was (merged|closed)\.$/;
+
+/** The cards that rounds made here. `own`: `finish` wrote the last report. */
+export function roundCards(store: PlanningStore, { operator, space, repoId }: Scope) {
+  const log = store.roundLog(), written = log.reports(space);
+  const made = log.made(stableScope(operator, space, repoId)).filter(c => placed(store, space, c.taskId));
+  const reports = new Map(store.latestReports(space, made.map(c => c.taskId)).map(r => [r.task, r.report]));
+  return made.map(card => {
+    const last = reports.get(card.taskId), revision = written.get(card.taskId);
+    return { ...card, last, own: !!last && (revision === undefined
+      ? last.agent === 'Ledger' && ended.includes(last.stage) && wording.test(last.note) : last.revision === revision) };
+  });
+}
+
+// A card that a round made ends with its subject, and an unfinished review of
+// it stops. Returns how many cards and reviews changed.
 // @ref LLP 0021#merged-and-closed
-export function finish({ store, inboxFile }: Sources, { operator, space, repoId }: Scope): number {
-  const links = store.readPrRequirements(space).links.filter(l => !l.removed && l.kind === 'tracking' && l.pr.repoId === repoId);
+export function finish({ store, inboxFile }: Sources, scope: Scope): number {
+  const { operator, space, repoId } = scope;
+  const cards = roundCards(store, scope);
   const reviews = store.runIndex().openReviews(operator, space, repoId);
-  const states = access(inboxFile, false, (inbox: FollowStore, db: DatabaseSync) => ({
-    pulls: new Map([...new Set([...links.map(l => l.pr.number), ...reviews.map(r => r.number)])].map(number => {
-      const { state, at } = inbox.get({ repoId, number })?.observation ?? {};
-      return [number, { state, at }];
+  const requirements = store.readPrRequirements(space), pulls = requirements.links.filter(l => !l.removed);
+  const seen = access(inboxFile, false, (inbox: FollowStore, db: DatabaseSync) => ({
+    issues: issueLinks(db).filter(l => !l.removed),
+    // After a failed read the state is unknown, as it is for an issue.
+    // A bot can land a pull request without a GitHub merge.
+    pulls: new Map([...cards, ...reviews].map(({ number }) => {
+      const { observation: o, gapAt } = inbox.get({ repoId, number }) ?? {};
+      return [number, o && gapAt === null ? { state: o.landed ? 'merged' : o.state, at: o.at } : undefined];
     })),
-    issues: issueLinks(db).filter(l => !l.removed && l.repoId === repoId),
   }));
-  if (!states) return 0;
+  if (!seen) return 0;
   let changed = 0;
-  const report = (itemId: string, stage: 'Verified' | 'Waiting' | 'Abandoned', note: string) => {
-    const last = store.latestReports(space, [itemId])[0]?.report;
-    store.report({ spaceId: space, itemId, revision: last?.revision ?? 0, agent: 'Ledger', stage, note });
-  };
-  const subjects = [
-    ...links.map(l => ({ task: l.taskId, what: 'pull request', ...states.pulls.get(l.pr.number)! })),
-    ...states.issues.map(l => ({ task: l.taskId, what: 'issue', state: l.state, at: l.observedAt })),
-  ].filter(({ task, state }) => task.startsWith('round-') && state && state !== 'unknown' && placed(store, space, task));
-  const reports = new Map(store.latestReports(space, subjects.map(s => s.task)).map(r => [r.task, r.report]));
-  for (const { task, what, state, at } of subjects) {
-    const last = reports.get(task), done = !!last && ended.includes(last.stage);
-    if (state !== 'open' && !done) report(task, 'Verified', `The ${what} was ${state}.`);
-    else if (state === 'open' && done && last.agent === 'Ledger' && at! > last.at) report(task, 'Waiting', `The ${what} was reopened.`);
-    else continue;
+  const report = ({ taskId, last }: typeof cards[number], stage: 'Verified' | 'Waiting' | 'Abandoned', note: string) => {
+    store.roundLog().reported(space, taskId, store.report({ spaceId: space, itemId: taskId, revision: last?.revision ?? 0, agent: 'Ledger', stage, note }));
     changed++;
+  };
+  const over = cards.flatMap(card => {
+    const { kind, number, taskId, last, own } = card;
+    const prs = pulls.filter(l => l.taskId === taskId), issues = seen.issues.filter(l => l.taskId === taskId);
+    const issue = issues.find(l => l.repoId === repoId && l.number === number);
+    const now = kind === 'issue' ? issue && { state: issue.state, at: issue.observedAt! }
+      : prs.some(l => l.kind === 'tracking' && l.pr.repoId === repoId && l.pr.number === number) ? seen.pulls.get(number) : undefined;
+    const what = kind === 'pr' ? 'pull request' : 'issue', done = !!last && ended.includes(last.stage);
+    if (now?.state === 'open' && done && own && now.at > last.at) report(card, 'Waiting', `The ${what} was reopened.`);
+    // A pull request can land after it closed.
+    const unfinished = !done || (last.stage === 'Abandoned' && now?.state === 'merged');
+    const untouched = unfinished && (!last || own) && prs.length + issues.length === 1;
+    return untouched && (now?.state === 'merged' || now?.state === 'closed') ? [{ card, what, state: now.state }] : [];
+  });
+  const entries = new Map((over.length ? store.workflowEntries(space, over.map(o => o.card.taskId)) : []).map(e => [e.item.id, e]));
+  for (const { card, what, state } of over) {
+    const { item, rows, dependencyIds, missingDependency, npmLinks } = entries.get(card.taskId)!;
+    // Anything that someone added or changed can be work that is left. A repository
+    // can be renamed, so compare with the name that the card was made with.
+    if (rows?.length || dependencyIds?.length || missingDependency || npmLinks?.length || item.step || item.containerOnly !== undefined || item.requirements?.length ||
+      !isDeepStrictEqual(item.description, describe(item.description?.repository ?? scope.repo, card)) || requirements.handoffs.some(h => h.taskId === item.id && !h.localWorkComplete)) continue;
+    report(card, state === 'closed' && card.kind === 'pr' ? 'Abandoned' : 'Verified', `The ${what} was ${state}.`);
   }
   for (const { taskId, number } of reviews) {
-    const state = states.pulls.get(number)?.state;
+    const state = seen.pulls.get(number)?.state;
     if (!state || state === 'open') continue;
     endReview(store, space, taskId, `The pull request was ${state}.`);
     changed++;

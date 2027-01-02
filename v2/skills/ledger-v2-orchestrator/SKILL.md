@@ -27,8 +27,8 @@ deadline. New cards never expand scope automatically.
 Use the authorised run root as the boundary. Check `--space SPACE workflow
 runs [ID] --open` (or `--pr REF` / `--issue REF`) for active run summaries and
 `workflow run RUN_ID` for the pinned version, inputs and existing run task ID.
-For an on-call round honour `current.runTaskId`, or inspect past rounds with
-`on-call-round OWNER/REPO history` without disturbing an active round. Inspect
+Inspect past on-call rounds with `on-call-round OWNER/REPO history`, which does
+not disturb an active round. Inspect
 that tree, reconcile unfinished steps and verify the live target before
 delegation. The source tree and later versions do not override the approved
 run. Never restart from the template to resume. An on-call `done` advances the

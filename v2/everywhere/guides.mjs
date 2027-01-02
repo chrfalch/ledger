@@ -335,7 +335,7 @@ registered on that space. Use \`schema COMMAND\` offline for exact flags.
   token is stale, leave it. Do not read again just to clear it.`,
   },
   'reports': {
-    when: 'Report progress, ask for a review, ask the operator for something, correct a report, or finish a task.',
+    when: 'Report progress, save a draft or a decision, ask for a review, ask the operator for something, correct a report, or finish a task.',
     text: `## Review requests
 
 With all-spaces planning access on version 0.9.0 or later, during an authorised work loop, check \`reviews PARENT_ID\` before new
@@ -408,6 +408,37 @@ checks. Keep a release separate from downstream adoption. Never change
 acceptance to claim Verified. Correct premature reports by revision.
 Reconcile again after corrections. Report remaining gaps. Tracking never
 grants merge authority.
+
+### Save drafts and decisions
+
+Save a draft on the task as soon as it is written, without being asked. That
+covers a review, a reply or any longer text the operator must read.
+
+\`\`\`sh
+ledger-v2 --space SPACE save-draft TASK --head FULL_COMMIT_SHA --agent Claude - < draft.md
+ledger-v2 --space SPACE save-decision TASK --agent Claude 'Wind warnings are a separate change.'
+ledger-v2 --space SPACE read-saved TASK
+\`\`\`
+
+A task has one draft, in Markdown, up to 20000 characters. Saving again
+replaces it. \`read-saved TASK --history\` shows the newest 10 saves, and
+\`--history COUNT\` shows more. Leave out
+\`--head\` when the draft is not about a commit. 
+Each draft has an ID: \`operation\` in the answer to the save, \`draft.id\` in
+\`read-saved\`. Keep the ID of the text you show the operator. After that text
+was posted run \`save-draft TASK --posted ID\`. When it will not be used run
+\`save-draft TASK --dropped ID\`. If refused, another draft is current:
+run \`read-saved TASK\`, and never mark a draft whose own text was not posted
+or dropped. An on-call round marks its own drafts.
+
+Save what the operator decided in the same turn, without being asked. Write it
+to make sense without the chat, in up to 1000 characters. To change a
+decision, save a new one that says so. Save only what the operator said,
+never your own conclusion.
+
+Saving is never permission to post. Posting needs its own yes to the exact
+text. \`show\` and \`recap\` say only that they exist, with
+the date. Read them with \`read-saved\` before you continue someone's work.
 
 ### Waiting and corrections
 

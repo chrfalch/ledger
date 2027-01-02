@@ -1,13 +1,13 @@
-import { asksOperator, type InboxKey } from '../core/inbox.js';
+import type { InboxKey } from '../core/inbox.js';
 import type { PlanningStore } from '../core/planning.js';
-import type { PrLink } from '../core/pr-requirements.js';
 import type { Detail } from '../follow/detail.js';
-import { pullFor } from '../follow/reference.js';
+import { namesOther, namesPull, parseReference, pullFor } from '../follow/reference.js';
 import { changes, clearChanges, restoreChanges, type Receipt, type SeenUndo, type Sources } from './changes.js';
 import { observedPrs } from './pr-inbox.js';
 import { pullReasons } from '../rounds/reasons.js';
 import { inboxText, type NeedsReason } from '../core/dispatch-text.js';
 import { startStates } from './dispatch.js';
+import type { Membership } from '../procedures/history.js';
 
 export type InboxRow = {
   space: string; task: string; title: string; revision: number; why: string;
@@ -19,8 +19,14 @@ export type InboxRow = {
   observed?: true;
   // Present when the operator can mark this exact entry as done.
   done?: { kind: InboxKey['kind']; key: number | string };
-  // The task's other reasons under "Needs you". @ref LLP 0026#the-inbox
+  // The title of the workflow step that asks. The row's own title names its pull request.
+  step?: string;
+  // The task's own title, for the reference that "Copy for agent" makes.
+  name?: string;
+  // The other reasons of this task or pull request under "Needs you". @ref LLP 0026#the-inbox
   more?: number;
+  // Those on another card, so that each can be read and opened from here.
+  also?: { task: string; title: string; why: string }[];
   // A dispatched start: its receipt's link, and which attempt and reason this is.
   thread?: string;
   attempt?: { action: string; number: number; reason: NeedsReason };
@@ -71,65 +77,122 @@ export function sentences(d: Detail): [key: string, text: string][] {
 // A read of current state for every space. It never contacts GitHub.
 // @ref LLP 0014#operator-inbox
 function sections({ store, inboxFile, dispatchers }: Sources) {
-  const { spaces, steps, reports, ready, signals } = store.inbox(links => observedPrs(inboxFile, links));
-  const links = new Map<string, PrLink[]>();
-  const row = (r: { space: string; task: string; title: string }, why: string, rest: Partial<InboxRow>): InboxRow => {
-    if (!links.has(r.space)) links.set(r.space, store.readPrRequirements(r.space).links);
-    const pull = pullFor(why, links.get(r.space)!.filter(l => l.taskId === r.task));
-    return { space: r.space, task: r.task, title: r.title, revision: store.get(r.task)!.revision, why, ...rest, ...(pull && { pull }) };
-  };
-  const taken = new Set<string>();
-  // Each task once, with its oldest reason. The others are counted.
-  const once = (rows: InboxRow[]) => {
-    const sorted = rows.sort((a, b) => (a.at ?? 0) - (b.at ?? 0) || a.task.localeCompare(b.task));
-    const kept = sorted.filter(r => !taken.has(r.task) && taken.add(r.task));
-    const reasons = new Map<string, number>();
-    for (const r of sorted) reasons.set(r.task, (reasons.get(r.task) ?? 0) + 1);
-    for (const r of kept) {
-      const more = reasons.get(r.task)! - 1;
-      if (more > 0) r.more = more;
+  const { spaces, items, steps, reports, deliveries, ready, stuck: blocked, signals } = store.inbox(links => observedPrs(inboxFile, links));
+  // A start can outlive the placement of its card.
+  const itemOf = (task: string) => items.get(task) ?? store.get(task)!;
+  type Pull = { repo: string; repoId?: string; number: number };
+  const known = new Map<string, { byTask: Map<string, Pull[]>; cards: Map<string, string>; key: (pull: Pull) => string }>();
+  const linksOf = (space: string) => {
+    let found = known.get(space);
+    if (!found) {
+      const links = store.readPrRequirements(space).links.filter(l => !l.removed);
+      // A run that was started without the repository's ID names it only.
+      const ids = new Map(links.map(({ pr }) => [pr.repo.toLowerCase(), pr.repoId]));
+      const key = ({ repo, repoId, number }: Pull) => (repoId ?? ids.get(repo.toLowerCase()) ?? repo.toLowerCase()) + '#' + number;
+      found = { key, byTask: new Map(), cards: new Map() };
+      for (const { taskId, pr, kind } of links) {
+        found.byTask.set(taskId, [...found.byTask.get(taskId) ?? [], pr]);
+        if (kind === 'tracking' && !found.cards.has(key(pr))) found.cards.set(key(pr), taskId);
+      }
+      known.set(space, found);
     }
-    return kept;
+    return found;
+  };
+  type Asked = { space: string; task: string; title: string; run?: Membership };
+  // Each row with the pull request that everything on its card is about.
+  const about = new Map<InboxRow, string>();
+  // The title, the text and the link of a row name the same pull request, or none.
+  // `exact` is the one that an observed fact is about.
+  const named = ({ space, task, title: own, run }: Asked, why: string, rest: Partial<InboxRow>, exact?: { repoId: string; number: number }): InboxRow => {
+    const { byTask, cards, key } = linksOf(space);
+    const linked = [...byTask.get(task) ?? [], ...(run?.repo ? [{ repo: run.repo, repoId: run.repoId ?? undefined, number: run.number! }] : [])];
+    const pulls = new Map(linked.map(pull => [key(pull), pull]));
+    const pull = rest.pull ?? pullFor(why, [...pulls.values()].map(pr => ({ pr })));
+    const made: InboxRow = { space, task, title: own, revision: itemOf(task).revision, why, ...rest, ...(pull && { pull }) };
+    const only = pulls.size === 1 ? [...pulls.values()][0] : undefined;
+    const pr = exact ? { repo: '', ...exact } : pull ? parseReference(pull.label) : namesPull(why) ? undefined : only;
+    if (pr && only && key(pr) === key(only) && !namesOther(why, only)) about.set(made, space + ':' + key(pr));
+    if (run) {
+      const card = pr && cards.get(key(pr));
+      made.title = (card && itemOf(card).title) ?? run.title;
+      if (run.root !== task) made.step = own;
+    }
+    if (pr) made.title = `#${pr.number} ${made.title.replace(/^#\d+\b\s*/, '')}`.trim();
+    return made;
+  };
+  const shown = new Set<string>();
+  const oldest = (a: InboxRow, b: InboxRow) => (a.at ?? 0) - (b.at ?? 0) || a.task.localeCompare(b.task);
+  // Each card once in a space, in the first section that fits. What someone asked goes
+  // before what Ledger observed, then the oldest. @ref LLP 0014#operator-inbox
+  const once = (rows: InboxRow[], join = false) => {
+    const cards = new Map<string, InboxRow[]>();
+    for (const r of rows.sort((a, b) => Number(!!a.observed) - Number(!!b.observed) || oldest(a, b))) {
+      const card = r.space + ':' + r.task;
+      if (shown.has(card)) continue;
+      // A start is answered on its own row, so it never waits behind a request.
+      const key = r.attempt ? card + ':start' : card;
+      cards.set(key, [...cards.get(key) ?? [], r]);
+    }
+    const kept: InboxRow[] = [], pulls = new Map<string, InboxRow>();
+    for (const own of cards.values()) {
+      const [first] = own;
+      shown.add(first.space + ':' + first.task);
+      // Cards share a row only when everything on them is about the same pull request.
+      // What has no Done is answered in a place of its own, so it keeps its own row.
+      const pull = join && own.every(r => r.done && about.get(r) === about.get(first)) ? about.get(first) : undefined;
+      const shared = pull && pulls.get(pull);
+      if (shared) {
+        shared.more = (shared.more ?? 0) + own.length;
+        (shared.also ??= []).push(...own.map(({ task, why }) => ({ task, title: itemOf(task).title, why })));
+        continue;
+      }
+      if (own.length > 1) first.more = own.length - 1;
+      if (pull) pulls.set(pull, first);
+      kept.push(first);
+    }
+    return kept.sort(oldest);
   };
   const ids = new Set(spaces.map(s => s.id));
-  const starts = [...startStates(store.startActions({}), dispatchers?.() ?? [])]
-    .flatMap(([task, state]) => store.startActions({ task }).filter(a => ids.has(a.space)).slice(0, 1).flatMap(({ space }) =>
-      state.needs.map(n => ({ space, task, n }))));
+  const actions = store.startActions({}), spaceOf = new Map(actions.map(a => [a.id, a.space]));
+  const starts = [...startStates(actions, dispatchers?.() ?? [])]
+    .flatMap(([task, state]) => state.needs.map(n => ({ space: spaceOf.get(n.action)!, task, n }))).filter(s => ids.has(s.space));
   const needs = once([
-    ...steps.map(s => row(s, s.needs === 'Decision' ? 'Decide: ' + (s.text ?? 'does this step apply?') :
+    ...steps.map(s => named(s, s.needs === 'Decision' ? 'Decide: ' + (s.text ?? 'does this step apply?') :
       'Approve: ' + (s.text ?? 'this step'), { by: 'Workflow', at: s.at })),
-    ...reports.filter(r => asksOperator(r.report) && !r.report.operatorDone).map(({ report, ...r }) =>
-      row(r, report.needs ?? 'Review: ' + report.review!.check, { by: report.agent,
+    ...reports.map(({ report, ...r }) =>
+      named(r, report.needs ?? 'Review: ' + report.review!.check, { by: report.agent,
         at: report.needsSince ?? report.review?.since ?? report.at, done: { kind: 'report', key: report.revision } })),
+    // The answer to these is the merge or the publication itself, so they have no Done.
+    ...deliveries.map(({ at, source, ...r }) => 'pr' in r ? named(r, 'Merge #' + r.pr!.number, { at, observed: true, pull: pullLink(r.pr!) }, r.pr) :
+      named(r, `Publish ${r.release!.name}@${r.release!.version}`, { at, observed: true })),
     // Each source of reasons adds its own here.
     // Start reasons end by their own rules, so they have no Done. @ref LLP 0023#what-needs-the-operator
-    ...starts.map(({ space, task, n }) => row({ space, task, title: store.get(task)!.title }, inboxText(n),
+    ...starts.map(({ space, task, n }) => named({ space, task, title: itemOf(task).title }, inboxText(n),
       { by: n.machine, at: n.at, observed: true, ...(n.link && { thread: n.link }),
         attempt: { action: n.action, number: n.number, reason: n.reason } })),
     ...pullReasons(store, inboxFile).map(({ key, by, at, pull, ...r }) =>
-      row(r, r.why, { ...(by && { by }), at, ...(pull && { pull }), observed: true, done: { kind: 'reason', key } })),
-  ]);
-  // A task with an open attempt is not ready to start.
-  const busy = store.startBusyTasks();
-  const planned = once(ready.filter(r => !busy.has(r.task)).map(r => row(r, r.text.endsWith('skipped') ? 'Everything before it is done or skipped' :
-    'Everything before it is done', { at: r.at, done: { kind: 'ready', key: r.id } })));
-  const stuck = once(reports.filter(r => !asksOperator(r.report)).map(({ report, ...r }) =>
-    row(r, report.note, { by: report.agent, at: report.at })));
-  return { spaces: spaces.map(({ id, title }) => ({ id, title })), needs, ready: planned, stuck, signals };
+      named(r, r.why, { ...(by && { by }), at, ...(pull && { pull }), observed: true, done: { kind: 'reason', key } }, r)),
+  ], true);
+  const planned = once(ready.map(({ done, at, start, approved, skipped, ...r }) =>
+    named(r, approved ? 'You approved it' : skipped ? 'Everything before it is done or skipped' : 'Everything before it is done', { name: r.title, at, ...(start && { start }), done })));
+  const stuck = once(blocked.map(({ report, ...r }) => named(r, report.note, { by: report.agent, at: report.at })));
+  return { spaces: spaces.map(({ id, title }) => ({ id, title })), needs, ready: planned, stuck, signals, shown };
 }
+
+const pullLink = (pr: { repo: string; number: number }) => ({ label: pr.repo + '#' + pr.number, url: parseReference(pr.repo + '#' + pr.number).url });
 
 // The same rows for an agent, with links it can give to the operator.
 export function inboxSummary(store: PlanningStore, inboxFile: string | undefined, link: (row: InboxRow) => string) {
   const { needs, ready, stuck } = sections({ store, inboxFile });
-  const list = (rows: InboxRow[]) => rows.map(({ done, at, observed, ...row }) => ({ ...row, ...(at && { at: new Date(at).toISOString() }), link: link(row) }));
+  const list = (rows: InboxRow[]) => rows.map(({ done, at, observed, also, name, start, ...row }) => ({ ...row, ...(at && { at: new Date(at).toISOString() }), link: link(row),
+    ...(also && { also: also.map(other => ({ ...other, link: link({ ...row, task: other.task }) })) }) }));
   return { needs: list(needs), ready: list(ready), stuck: list(stuck) };
 }
 
 export function inbox(sources: Sources): Inbox {
   const { store } = sources;
-  const { spaces, needs, ready, stuck, signals } = sections(sources);
-  // Rows above already show their own signal. Everything else unread is here.
-  const shown = new Set([...needs, ...ready, ...stuck].map(r => r.space + ':' + r.task));
+  // The rows already show the signals of their tasks. Everything else unread is here.
+  const { spaces, needs, ready, stuck, signals, shown } = sections(sources);
   const found = new Map<string, Group>();
   const hidden = new Set(signals.filter(s => shown.has(s.space + ':' + s.task)).map(s => s.id));
   const snapshot = changes(sources, undefined, undefined, (task, detail, space, attention) => {

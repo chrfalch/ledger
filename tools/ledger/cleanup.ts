@@ -1,16 +1,18 @@
 import { spawn } from 'node:child_process';
 import { lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync } from 'node:fs';
 import path from 'node:path';
+import { t3Home } from '../t3-home.js';
 import { claimClock, liveClaimSessions, type ClaimClock } from './claims.js';
 import { folderEntries, isFolder, moveAside, writeAtomic } from './files.js';
 import { mainCheckout } from './git.js';
+import { logHookFailure, oneLine } from './hook-failures.js';
 import { withLockIfFree } from './lock.js';
 import { ledgerBin, samePath, SESSION_ID } from './paths.js';
 import { runClock, runEnv } from './run-io.js';
 import { inRepo, mainNamedByParent, storedTasks } from './tasks.js';
 import { plural } from './views.js';
 import { autoPrune, deletionProblem, pruneOrphansInBackground, TRASH_PREFIX } from './worktrees.js';
-import type { Context } from './write.js';
+import { today, type Context } from './write.js';
 
 /** A session folder whose newest file is this old belongs to a session nobody resumes. */
 const SCRATCH_AGE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -49,9 +51,34 @@ export function knownCheckouts(context: Context): string[] {
   return mains;
 }
 
-/** prune-orphans in every repo knownCheckouts finds, each delete in the background; one that fails is skipped. */
-export function cleanOrphans(context: Context): Freed['orphans'] {
-  return knownCheckouts(context)
+/**
+ * The main checkouts of the repos that hold `folders`. A T3 Code worktree has its build folder in the build root of the
+ * main checkout, as every worktree has, so prune-orphans judges it with the same checks, by git's list of worktrees.
+ */
+function checkoutsOf(folders: string[]): string[] {
+  const mains: string[] = [];
+  for (const folder of folders) {
+    const main = mainCheckout(folder);
+    if (main === undefined || mains.some((known) => samePath(known, main))) continue;
+    if (isFolder(main) && samePath(mainCheckout(main) ?? '', main)) mains.push(main);
+  }
+  return mains;
+}
+
+/** The worktrees T3 Code made, as <T3 home>/worktrees/<repo>/<name>: with v1 off, no stored task may name their repo. */
+function t3Worktrees(home: string): string[] {
+  const root = path.join(t3Home(runEnv(), home), 'worktrees');
+  return folderEntries(root).flatMap((repo) =>
+    folderEntries(path.join(root, repo.name))
+      .filter((entry) => entry.isDirectory())
+      .map(({ name }) => path.join(root, repo.name, name)),
+  );
+}
+
+/** prune-orphans in every repo knownCheckouts finds and in `more`, each delete in the background; one that fails is skipped. */
+export function cleanOrphans(context: Context, more: string[] = []): Freed['orphans'] {
+  const known = knownCheckouts(context);
+  return [...known, ...more.filter((main) => !known.some((other) => samePath(other, main)))]
     .flatMap((main) => {
       try {
         const gb = pruneOrphansInBackground(context.paths, main);
@@ -256,8 +283,12 @@ export function cleanScratch(context: Context, session: string | undefined): voi
  */
 function startScratchClean({ paths }: Context, session: string | undefined): void {
   if (runEnv().LEDGER_TEST_NO_BACKGROUND_CLEAN || scratchRoot() === undefined) return;
-  const args = [ledgerBin, 'worktrees', 'clean-scratch', ...(session === undefined ? [] : ['--session', session])];
-  spawn(process.execPath, args, { cwd: paths.home, detached: true, stdio: 'ignore', env: { ...runEnv(), HOME: paths.home } })
+  startLedger(['worktrees', 'clean-scratch', ...(session === undefined ? [] : ['--session', session])], paths.home);
+}
+
+/** Runs `ledger <args>` in a process of its own that outlives this one, and waits for nothing. */
+function startLedger(args: string[], home: string): void {
+  spawn(process.execPath, [ledgerBin, ...args], { cwd: home, detached: true, stdio: 'ignore', env: { ...runEnv(), HOME: home } })
     .on('error', () => {})
     .unref();
 }
@@ -304,4 +335,59 @@ export function autoClean(context: Context, session: string | undefined, worktre
   };
   const message = [freedLine(freed), pruned?.problem].filter((line) => line !== undefined).join('\n');
   return { ...freed, ...(pruned === undefined ? {} : { finished: pruned.finished }), ...(message === '' ? {} : { message }) };
+}
+
+/** The day the last daily clean-up started on this machine. */
+const dailyStartFile = (home: string): string => path.join(home, '.claude', 'ledger-daily-clean');
+
+/** The line on what the last daily clean-up freed, until a session start takes it. */
+const dailyFreedFile = (home: string): string => path.join(home, '.claude', 'ledger-daily-clean-freed.txt');
+
+function textOf(file: string): string | undefined {
+  try {
+    return readFileSync(file, 'utf8').trim();
+  } catch {
+    return undefined;
+  }
+}
+
+/** Starts dailyClean in the background at the first session start of a day. `start` is for tests. */
+export function startDailyClean(home: string, { session, folder }: { session?: string; folder: string }, start = startLedger): void {
+  if (runEnv().LEDGER_TEST_NO_BACKGROUND_CLEAN || textOf(dailyStartFile(home)) === today()) return;
+  // Before the start, so that a clean-up that cannot finish is tried once a day too, not at every session start.
+  writeAtomic(dailyStartFile(home), `${today()}\n`);
+  start(['worktrees', 'daily-clean', '--folder', folder, ...(session === undefined ? [] : ['--session', session])], home);
+}
+
+/** Takes the line the last daily clean-up left; undefined when it freed nothing worth a line. */
+export function takeDailyFreed(home: string): string | undefined {
+  const aside = moveAside(dailyFreedFile(home));
+  if (aside === undefined) return undefined;
+  const line = textOf(aside);
+  rmSync(aside, { force: true });
+  return line || undefined;
+}
+
+/**
+ * `ledger worktrees daily-clean`: the parts of auto-clean that belong to no task, for a Mac whose v1 task list, and with
+ * it each clear point, is off: the orphan build folders and the old session folders. Two session starts at once may both
+ * start one; the second finds the lock taken. Nobody sees what it prints, so a failure is logged as a hook's is.
+ */
+export function dailyClean(context: Context, session: string | undefined, folder: string): void {
+  const { home } = context.paths;
+  try {
+    withLockIfFree(
+      dailyStartFile(home),
+      () => {
+        const orphans = cleanOrphans(context, checkoutsOf([...t3Worktrees(home), folder]));
+        cleanScratch(context, session);
+        const scratch = takeScratchFreed(home);
+        const line = freedLine({ orphans, ...(scratch === undefined ? {} : { scratch: { sessions: scratch.sessions, gb: scratch.bytes / 1e9 } }) });
+        if (line !== undefined) writeAtomic(dailyFreedFile(home), `${line}\n`);
+      },
+      { keepWhileRunning: true },
+    );
+  } catch (error) {
+    logHookFailure(home, 'ledger worktrees daily-clean', oneLine(error instanceof Error ? error.message : String(error)));
+  }
 }

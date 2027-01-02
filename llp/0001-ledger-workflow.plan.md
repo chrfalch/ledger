@@ -619,8 +619,8 @@ changes no labels, because no record says which labels were inherited. A
 descendant on another machine is never written. It is named under `skipped`,
 with the reason `elsewhere`, only when its copy here shows its labels would
 change. The JSON fields `added`, `descendants` and `skipped` are left out when
-empty. An agent changes labels only when the operator asks; the naming
-guidance is in `rules/50-labels.md`, and the CLI checks only the characters.
+empty. An agent changes labels only when the operator asks. The CLI checks only
+the characters.
 
 On git storage, the registry is one file a label, `labels/<label>.json` in
 the clone, committed and pushed with the ledgers. Two machines can each give a

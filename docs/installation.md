@@ -96,7 +96,7 @@ through. `ledger --help` lists its commands: `deploy`, and the read-only
 | `--no-t3` | Leave out the T3 Code parts of the rules, Gemini included, where T3 Code is found. |
 | `--no-antigravity` | Skip Gemini through T3 Code's Antigravity provider. |
 | `--no-stacks` | Skip the stacked-PR rule. |
-| `--no-mods` | Skip the ledger mod (`/ledger` and its `/ledger:` commands). |
+| `--no-mods` | Leave the v1 plugins installed. They stay turned off. |
 | `--agents a,b,c` | Deploy only the agents named. |
 | `--models a,b` | Keep only these models in the routing rules. |
 | `--force` | Replace a file of your own without asking. |
@@ -231,10 +231,38 @@ For the few files deploy does own, if one is already a file of your own it asks
 before replacing it. With no terminal attached it refuses and tells you to use
 `--force`, so an unattended run cannot overwrite anything.
 
+### The v1 task list is off
+
+Ledger v2 replaced the v1 task list, so there is one list of work. Every deploy
+turns v1 off, on agent Macs and on a human's Mac:
+
+- It uninstalls the plugins `ledger@ledger` and `ledger-t3@ledger` at user scope,
+  and keeps their saved data. An install of your own at another scope stays. So do
+  the plugins of a marketplace named `ledger` that is not this repo; deploy says so.
+- It sets both plugins to `false` in `~/.claude/settings.json`. This also holds
+  with `--no-mods`, and when `claude` is not on `PATH`.
+- It removes the hooks `ledger hook session-start`, which printed the list, and
+  `ledger hook pre-compact`, and the inline scripts of September 2026 that did the
+  same. Your own hooks stay.
+
+The `ledger` command, the GitHub gate and the other hooks stay. Old tasks are
+still there: `ledger list` lists them, and `ledger show <slug>` prints one.
+Claude Code sessions that are already open keep v1 until you restart them, and
+deploy says so when it uninstalls the plugins.
+
+v1 was first turned off on one Mac only, on 2026-12-18. This repo still said it
+was on, so the deploy of 2026-12-27 turned it on again. Change it here, not in
+`~/.claude/settings.json`: the next deploy sets what the repo says.
+
+**To turn v1 on again**, revert the commits of the pull request that turned it
+off, merge that, and run `ledger deploy` on each Mac. That brings back the hooks,
+the plugins and the rules that use them, which only work together. Turn off the
+v2 rule too, or agents get two lists again.
+
 ### The ledger mod
 
-The ledger mod is a Claude Code plugin in `mods/ledger`. It adds fourteen
-commands:
+The ledger mod is the v1 Claude Code plugin in `mods/ledger`. Deploy does not
+install it while v1 is off. With v1 on, it adds fourteen commands:
 
 - `/ledger` prints each task ledger's goal, current step and next step.
   The parent of a listed task, and the parent of that parent, is shown too
@@ -299,22 +327,8 @@ out. Add `--dry-run` to only list them and their sizes. The command never
 deletes the worktree itself or anything in its `.claude`. It also keeps `node_modules` and
 `Pods`, so the worktree still builds without a new install.
 
-Deploy installs the mod through the `claude` CLI, at user scope:
-
-- It adds this repo as a folder marketplace named `ledger`.
-- It installs the plugin `ledger@ledger`. The part before `@` is the plugin
-  name. The part after `@` is the name of the plugin source, the marketplace.
-- Where the `t3` feature is on, it also installs `ledger-t3@ledger`, from
-  `mods/ledger-t3`. That plugin adds the T3 Code behaviour to the ledger mod.
-  Where the feature is off, deploy
-  uninstalls it.
-
-Deploy skips each step that is already done. The plugin loads from this repo,
-so an edit to the repo reaches a running session after `/reload-plugins`. It
-does not need a reinstall.
-
-Deploy skips the mod with `--no-mods`. It also skips the mod when `claude` is
-not on `PATH`, and says so.
+A second plugin, `ledger-t3@ledger` from `mods/ledger-t3`, adds the T3 Code
+behaviour to the ledger mod.
 
 ## What deploy does not own
 
@@ -323,7 +337,7 @@ keys into them and leaves the rest alone:
 
 | Policy file | Merged into | Keys asserted |
 |---|---|---|
-| `settings.policy.json` | `~/.claude/settings.json` | `statusLine`, `hooks`, `tui`, `skipWorkflowUsageWarning`, `permissions.allow` |
+| `settings.policy.json` | `~/.claude/settings.json` | `statusLine`, `hooks`, `tui`, `skipWorkflowUsageWarning`, `permissions.allow`, the two v1 plugins in `enabledPlugins` |
 | `codex/policy.toml` | `~/.codex/config.toml` | `approval_policy`, `sandbox_mode` |
 
 Everything else in those files stays yours and stays local: Codex project trust
@@ -331,10 +345,10 @@ levels, plugins, marketplaces, MCP servers, your own permissions, your model cho
 None of it is stored here. Running `bin/deploy` never removes it, and deploy
 prints what it left alone so you can check.
 
-Policy keys are merged one level down, and hooks follow their own rule. Deploy
-replaces the `PreCompact` and `SessionStart` hook events whole. For every other
-event, it replaces the repo's own entries and keeps yours as they are. An entry
-you edited counts as yours.
+Policy keys are merged one level down, and hooks follow their own rule. For every
+event, deploy replaces the repo's own entries and keeps yours as they are. An
+entry you edited counts as yours. A hook command that an older deploy wired and
+the repo retired is removed from any entry.
 
 Deploy adds allow rules for the everyday `ledger` commands, so they run
 without a permission prompt. These commands read tasks, write notes, and make,
@@ -371,7 +385,7 @@ removes it without a backup. Make lasting changes in the repo instead.
 
 ## The hooks
 
-Deploy asserts five hook events in `~/.claude/settings.json`. They run four
+Deploy asserts four hook events in `~/.claude/settings.json`. They run four
 hook scripts from `hooks/`, excluding the status line, and `ledger hook
 <event>`. Deploy links `bin/ledger` to `~/.claude/bin/ledger` for these hooks.
 When its dependencies are not installed, `ledger hook` writes one line to
@@ -380,12 +394,12 @@ stderr and lets the call through. Each hook script runs through
 `~/.claude/ledger-hook-failures.log`; the next session start reports the
 failures not yet reported.
 
-- **SessionStart, `ledger hook session-start`** — reads the task ledger into the new
-  session. It reads ledgers from linked worktrees, never from the main
-  checkout. With several ledgers it prints a summary of each instead. This is
-  what makes `/clear` then `go` work. With git storage it first pulls the
-  ledgers of your other machines, for at most four of its five seconds, and
-  adds one line when the last sync stopped.
+- **SessionStart, `ledger hook safeguard-report`** — says which hooks failed, and
+  which calls went through only because `ledger root` was on, since the last
+  report. It names no task. At the first session start of a day it also starts a
+  clean-up in the background, which deletes the Xcode build folders of worktrees that
+  are gone and Claude Code session folders in `/tmp` that are 7 days old. A later
+  session start shows one line on what that freed, if anything.
 - **SessionStart, `deploy-drift.sh`** — warns when `~/.claude` is behind this
   repo.
 - **UserPromptSubmit, `ledger hook prompt-submit`** — names the session
@@ -393,9 +407,6 @@ failures not yet reported.
   name of another task. A name you gave with `/rename` stays.
 - **UserPromptSubmit, `usage-pace.sh`** — adds routing guidance when Claude
   usage runs ahead of pace. If Codex is high too, asks the operator what to do.
-- **PreCompact, `ledger hook pre-compact`** — tells the compaction pass that
-  the ledger is authoritative, and that its path and Next step must survive
-  verbatim.
 - **PreToolUse, `derived-data-gate.sh`** — keeps one Xcode build folder per
   worktree and configuration.
 - **PreToolUse, `ledger hook pre-tool-use`** — denies removing a worktree
@@ -425,13 +436,8 @@ restores the newest backup directory. It restores each file as it was at that
 deploy, so local edits made since are lost. Older backups stay in
 `~/.claude/backups/`.
 
-Revert does not remove the ledger mod. The mod lives in Claude Code's own
-plugin state, not in a file deploy links. To remove it, run:
-
-```sh
-claude plugin uninstall ledger
-claude plugin marketplace remove ledger
-```
+Revert does not install the v1 plugins again. See
+[The v1 task list is off](#the-v1-task-list-is-off).
 
 ## Tests
 

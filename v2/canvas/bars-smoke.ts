@@ -292,7 +292,7 @@ async function phone(width: number, colorScheme: 'light' | 'dark') {
   await tab(/^Inbox/).tap();
   assert.equal(await inbox.count(), 1);
   // A task covers the bar, and closing it returns to the inbox.
-  await inbox.getByRole('button', { name: 'Pick the colours of the season view', exact: true }).tap();
+  await inbox.getByRole('button', { name: /^#\d+ Pick the colours of the season view$/ }).tap();
   const sheet = page.locator('.details-sheet');
   await sheet.waitFor();
   const board = (await tab('Board').boundingBox())!;

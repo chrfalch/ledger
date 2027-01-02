@@ -135,7 +135,7 @@ export function namedActions(actions: Action[], dispatchers: Dispatchers) {
 }
 
 export function markStarts(store: PlanningStore, view: SpaceView, dispatchers: Dispatchers) {
-  const states = startStates(store.startActions({}), dispatchers());
+  const states = startStates(store.startActions({ space: view.space.id }), dispatchers());
   for (const entry of view.entries) {
     const state = states.get(entry.item.id);
     if (state) entry.start = state;

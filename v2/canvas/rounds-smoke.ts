@@ -110,7 +110,7 @@ try {
     const run = (id: string) => node('track').locator('.owned-run[data-run="' + id + '"]');
     await run('now').waitFor();
     for (const id of ['now', 'ci', 'bot', 'old', 'older']) assert.equal(await node(id).count(), 0);
-    assert.match(await run('now').innerText(), /Review · 9f2e6b10\s+Needs you\s+21 Dec, .* · Approval needed/);
+    assert.match(await run('now').innerText(), /Review · 9f2e6b10\s+Needs you\s+21 Dec(?: 2026)?, .* · Approval needed/);
     assert.doesNotMatch(await node('track').innerText(), /verified/i, 'A review is not a completion requirement');
     assert.deepEqual(await page.locator('.react-flow__edge').evaluateAll(edges => edges.map(e => [e.getAttribute('data-from'), e.getAttribute('data-to')])),
       [['track', 'next']], 'An arrow from a run step starts at its owner');

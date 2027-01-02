@@ -892,7 +892,7 @@ test('session-start warns in one line when the disk has less free space than LED
   const line = LOW_DISK.exec(low)?.[0] ?? assert.fail(low);
   assert.match(line, /`ledger worktrees` lists the worktrees by size/);
   assert.doesNotMatch(line, /alpha|Largest/);
-  for (const command of ['ledger worktrees shed <name>', 'ledger worktrees prune --all', '/ledger:retire <slug>']) assert.ok(line.includes(command), `${command} in: ${line}`);
+  for (const command of ['ledger worktrees shed <name>', 'ledger worktrees prune --all', 'ledger task retire <slug>']) assert.ok(line.includes(command), `${command} in: ${line}`);
   assert.equal(du.ran(), false, 'du ran');
 });
 
@@ -3058,8 +3058,8 @@ const removalReason = (main: string, ...folders: string[]): string =>
     `This would remove a worktree whose task ledger is not archived:${folders.map((folder) => ` ${folder}`).join('')}`,
     '',
     'The ledger is the record of the task. The worktree is not.',
-    'Retire it instead, which archives the ledger and then removes the worktree:',
-    `  ${BIN} task retire <slug>`,
+    'Do not work around this. Tell the operator which task it is, and that this command archives the ledger and then removes the worktree:',
+    ...folders.map((folder) => `  ${BIN} task retire ${path.basename(folder)}`),
     '',
     `Archived ledgers of ${path.basename(main)} live in ~/.claude/ledger-archive/${encodeURIComponent(main)}/.`,
   ].join('\n');
@@ -3391,7 +3391,7 @@ const unmovedReason = (...folders: string[]): string =>
   [
     `This would remove a worktree whose task ledger is not yet moved into the ledger store:${folders.map((folder) => ` ${folder}`).join('')}`,
     '',
-    'Its .claude/ledger.md is the record of the task. Move it into the store, then retire the task, which archives the ledger and then removes the worktree:',
+    'Its .claude/ledger.md is the record of the task. Do not work around this. Tell the operator which worktree it is, and that these commands archive the task and then remove the worktree:',
     `  ${BIN} store migrate --active`,
     `  ${BIN} task retire <slug>`,
   ].join('\n');

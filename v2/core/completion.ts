@@ -18,6 +18,21 @@ export type CompletionContext = {
   proofs: Map<string, string>;
 };
 
+// What counts as finished, for a run, its steps and every request about them.
+const over: readonly string[] = ['Skipped', 'Verified', 'Archived', 'Abandoned'];
+export const isFinished = (stage?: string) => stage !== undefined && over.includes(stage);
+export function effectiveStage(entry: Entry): Completion['stage'] {
+  return entry.stepState?.status === 'skipped' ? 'Skipped' : entry.completion?.stage ?? entry.foldedState?.stage ?? entry.updates?.[0]?.stage ?? 'Planned';
+}
+// A step asks nothing once its whole run is finished, whatever its own state.
+export function inFinishedRun(entry: Entry, byId: ReadonlyMap<string, Entry>): boolean {
+  if (!entry.workflowRun) return false;
+  let top = entry;
+  const seen = new Set([entry]);
+  for (let at = byId.get(entry.item.parentId ?? ''); at?.workflowRun && !seen.has(at); at = byId.get(at.item.parentId ?? '')) seen.add(top = at);
+  return top !== entry && isFinished(effectiveStage(top));
+}
+
 // A skipped task still sits in its original position in the dependency
 // chain. Never let a skip bypass an unresolved upstream prerequisite.
 export function gatedStep(entry: Entry, unmet: number): (Completion & { stage: 'Skipped' | 'Waiting' }) | undefined {

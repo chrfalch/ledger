@@ -9,8 +9,7 @@ PR comment, commit, issue, operator reply or status mark, read
 
 Name every pull request as a Markdown link to its GitHub page, such
 as `[#184](https://github.com/<owner>/<repo>/pull/184)`, with the owner and repo
-from the PR's own URL. In replies to the operator, name each task as the link
-`ledger link <slug>` prints; never in a PR, commit or issue.
+from the PR's own URL. Never put a Ledger task link in a PR, commit or issue.
 
 <!-- needs: t3 -->
 When the operator asks to review or look at a given PR, start the title of the
@@ -20,16 +19,15 @@ T3 thread for it with the PR number, such as `#2989 Review StyleSheet fallbacks`
 ### Asking the operator
 
 Ask every question with fixed answers, yes/no and "Shall I…?" included, with the
-question widget (AskUserQuestion), never as text. At a gate, show the question
-`ledger task gate <gate>` prints. Otherwise:
+question widget (AskUserQuestion), never as text:
 - Give two to four options, one answer each.
 - Put the recommended option first and end its label with "(Recommended)".
 - Say in each option's description, in plain words, what that option changes.
 - Make each question complete on its own: the widget can hide the text above it.
 
-Before an approval, `ledger task gate pr`, multi-select or finalize question, or
-a document walkthrough, read `~/.claude/notes/asking-the-operator.md`. Without the widget, as in a
-subagent, end with the options as text and your recommendation.
+Before an approval or multi-select question, or a document walkthrough, read
+`~/.claude/notes/asking-the-operator.md`. Without the widget, as in a subagent,
+end with the options as text and your recommendation.
 
 ## Result status marks
 
