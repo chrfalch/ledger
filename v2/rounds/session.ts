@@ -2,12 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { ago } from '../core/evidence-age.js';
 import { isInternal } from '../core/planning.js';
-import { issueLinks } from '../follow/issues.js';
 import { parseReference } from '../follow/reference.js';
 import type { Observation } from '../follow/store.js';
 import { preference } from '../preferences/store.js';
 import type { Sources } from '../server/changes.js';
-import { access, observedPrs } from '../server/pr-inbox.js';
+import { observedPrs } from '../server/pr-inbox.js';
 import type { DiscoveryItem, Scan } from './discovery.js';
 import { closingComment, howToPrepare, inFull, readDraft, type Agreed, type Draft } from './draft.js';
 import { inventory } from './inventory.js';
@@ -18,7 +17,7 @@ import { digest } from './preview.js';
 import type { PullFacts } from './pulls.js';
 import { askAgain, botAnswered, lastWord, neverPosted, pullReasons, unreadable, waitingFor, type Group, type PullReason } from './reasons.js';
 import { describeUnfinished, offers, running, steps, unfinished, type Part, type PartName, type SetUp } from './setup.js';
-import { endReview, finish, link, placed, subjectUrl, track, type Link, type Scope, type Subject } from './track.js';
+import { endReview, finish, link, placed, roundCards, subjectUrl, track, type Link, type Scope, type Subject } from './track.js';
 
 type Preview = ReturnType<typeof previewService>;
 // A pull request without an answer. It outlives the round that found it.
@@ -277,14 +276,8 @@ export async function session(sources: Sources, preview: Preview, operator: stri
     delete j.moved;
   }
   function endedSince(j: Journal, since: number) {
-    const own = [...store.readPrRequirements(space).links.filter(l => !l.removed && l.pr.repoId === j.repoId)
-      .map(l => ({ task: l.taskId, label: 'PR #' + l.pr.number })),
-      ...(access(sources.inboxFile, false, (_, db) => issueLinks(db)) ?? []).filter(l => !l.removed && l.repoId === j.repoId)
-        .map(l => ({ task: l.taskId, label: 'Issue #' + l.number }))].filter(l => l.task.startsWith('round-'));
-    const labels = new Map(own.map(l => [l.task, l.label]));
-    return store.latestReports(space, [...labels.keys()])
-      .filter(({ report }) => report.agent === 'Ledger' && report.stage === 'Verified' && report.at > since)
-      .map(({ task, report }) => labels.get(task) + ' ' + (/was (\w+)\.$/.exec(report.note)?.[1] ?? 'closed'));
+    return roundCards(store, scopeOf(j)).flatMap(({ kind, number, last, own }) => own && last!.stage !== 'Waiting' && last!.at > since
+      ? [`${kind === 'pr' ? 'PR' : 'Issue'} #${number} ${/was (\w+)\.$/.exec(last!.note)![1]}`] : []);
   }
 
   // ── New work ──

@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { TestContext } from 'node:test';
 import { PlanningStore } from '../core/planning.js';
+import type { Report } from '../core/progress.js';
 import { FollowStore, type Followed, type Observation } from '../follow/store.js';
 import { repeat } from '../procedures/repeat.js';
 import { startFixtureServer } from '../server/server.js';
@@ -124,6 +125,33 @@ export function setup(t: TestContext, reviewer = true) {
       follow.observe(ref, { at: Date.now(), state: 'open', head: A, checks: 'SUCCESS', reviews: 'r', comments: 'c', draft: false, merged: false,
         base: 'main', author: 'sprout', title: 'Water plant ' + number, reviewStates: [], reviewFingerprints: [], triage: {}, ...extra } as Observation);
       settleRounds(sources, space);
+    },
+    /** The same for the one issue of a test. A gap keeps the last snapshot. */
+    observeIssue(state: 'open' | 'closed' | 'gap') {
+      if (state === 'gap') db.prepare('UPDATE issue_sources SET gapAt=?').run(Date.now());
+      else db.prepare('UPDATE issue_sources SET repoId=?, snapshot=?, gapAt=NULL').run(repoId,
+        JSON.stringify({ at: Date.now(), title: 'Dry soil', state, labels: [], assignees: [], comments: 'c' }));
+      settleRounds(sources, space);
+    },
+    /** A round that finds these pull requests, and the card it makes for each. */
+    async tracked(...numbers: number[]) {
+      for (const n of numbers) f.pull(n);
+      await f.run('continue', (await f.run()).token);
+      for (const n of numbers) f.observe(n);
+      later(60_000);
+      return numbers.map(f.card);
+    },
+    report(itemId: string, stage: Report['stage'], note = 'Evidence', agent = 'Agent') {
+      sources.store.report({ itemId, spaceId: space, revision: f.stage(itemId)?.revision ?? 0, agent, stage, note });
+    },
+    hand(id: string, number: number, kind: 'tracking' | 'delivery' = 'tracking') {
+      if (!sources.store.get(id)) sources.store.createAndPlace({ action: 'create', operation: 'make-' + id, id, kind: 'task', title: id }, space, 'place-' + id);
+      f.linkPull(id, number, kind);
+    },
+    linkPull(taskId: string, number: number, kind: 'tracking' | 'delivery' = 'tracking', revision = 0, action = 'link-pr') {
+      sources.store.applyPrRequirement({ spaceId: space, taskId, pr: { ...(action === 'link-pr' && { repo }), repoId, number, forge: 'github.com' }, action, revision,
+        operation: [action, taskId, number, revision].join('-'), ...(action === 'link-pr' && { kind, ...(kind === 'delivery' && { condition: 'merge', base: 'main' }) }),
+      } as Parameters<PlanningStore['applyPrRequirement']>[0]);
     },
     /** Open, look for new work and go to the first question. */
     async first() { return f.run('next', (await f.run('continue', (await f.run()).token)).token); },

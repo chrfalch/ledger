@@ -39,10 +39,11 @@ ledger-v2 schema apply rename-space
 ```
 
 New tasks sit under one folded card for each month. Ledger makes their tracking
-links when the observer has read the subject, and finishes the tasks when the
-subject closes. A round makes no review tree. One that an older round made ends
-with the answer, and one that someone started by hand ends when its pull request
-closes.
+links when the observer has read the subject, and
+[finishes the tasks](../../llp/0021-on-call-rounds.plan.md#merged-and-closed)
+when the subject ends, unless someone added work or a report. A round makes no
+review tree. One that an older round made ends with the answer, and one that
+someone started by hand ends when its pull request closes.
 
 GitHub reports a colleague with a private membership as an outside contributor.
 List such logins on the space as `logins.internal`. Their pull requests, and

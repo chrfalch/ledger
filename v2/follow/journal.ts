@@ -6,6 +6,8 @@ import { repeats, settled, type Checks } from './checks.js';
 export type Fact = {
   cursor: number; kind: string; subject: Subject; tasks: string[]; own: boolean;
   at: number; head?: string; ended: boolean; rerun: boolean;
+  // The end is all that changed.
+  only: boolean;
   // Set when an observation changed exactly one thing.
   change?: string;
 };
@@ -48,7 +50,8 @@ function add(kept: Kept, cursor: number, kind: string, body: string) {
   }
   const ended = (state === 'merged' || state === 'closed') && !!r.changes?.includes(kind === 'issue' ? 'closed' : 'state');
   const fact: Fact = { cursor, kind, subject, tasks: [...new Set<string>(r.tasks)], own: r.own === true, rerun, change,
-    at: Number(r.gapAt ?? o?.at ?? r.at), head: o?.head, ended };
+    at: Number(r.gapAt ?? o?.at ?? r.at), head: o?.head, ended,
+    only: ended && r.changes.every((c: string) => c === 'state' || (kind === 'issue' && (c === 'closed' || c === 'reason'))) };
   subject.entries.push(fact);
   if (ended) subject.ended = cursor;
   kept.facts.set(cursor, fact);

@@ -271,13 +271,20 @@ never replaces `done`. A colleague's review never counts as ours.
 
 ### Merged and closed
 
-When a subject closes on GitHub, the host finishes the tracking task that the
-round made. An unfinished review of a merged or closed pull request ends: every
-open step and the root become Abandoned with that reason. A step cannot be
-skipped behind an abandoned one, so ending only the root left trees open. Tasks
-that someone else made keep their state. A reopened subject puts its task back
-to Waiting. The host checks this on its settlement tick, from observations it
-already has.
+When a subject ends on GitHub, the host finishes the card that a round recorded
+making for it: Verified when it merged or the issue closed, Abandoned when the
+pull request closed without a merge. If that pull request turns out to be merged
+later, the card becomes Verified. The host does so only while the card tracks
+that one subject, with nothing added, its description as the round wrote it and
+no unfinished report by anyone else. A reopened subject puts a card that the
+host finished back to Waiting. Cards made by hand are left to whoever works on
+them, because Ledger cannot tell whether the end of a pull request is the end of
+their work.
+
+An unfinished review of a merged or closed pull request ends: every open step
+and the root become Abandoned with that reason. A step cannot be skipped behind
+an abandoned one, so ending only the root left trees open. The host checks all
+of this on its settlement tick, from observations it already has.
 
 ### B1 · Journal
 

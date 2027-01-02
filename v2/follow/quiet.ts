@@ -46,10 +46,10 @@ export function quietEvents(db: DatabaseSync, store: PlanningStore, links: PrLin
   }
   const read = db.prepare('SELECT body FROM github_changes WHERE cursor=?');
   type Decision = { space: string; last: number };
-  let handled: { reports: Map<string, number>; decisions: Map<string, Decision[]> } | undefined;
+  let handled: { reports: Map<string, number>; ended: Map<string, number>; decisions: Map<string, Decision[]> } | undefined;
   // Each decision covers the rows up to the last one it could have seen.
   function decided() {
-    const { reports, decisions } = store.handled();
+    const { reports, ended, decisions } = store.handled();
     const found = new Map<string, Decision[]>();
     for (const d of decisions) {
       const key = d.repoId + '#' + d.number;
@@ -57,7 +57,7 @@ export function quietEvents(db: DatabaseSync, store: PlanningStore, links: PrLin
       const last = journal.subject('observe', key)?.entries.filter(e => e.head === d.head && e.at <= d.at).at(-1);
       if (last) found.set(key, [...(found.get(key) ?? []), { space: d.space, last: last.cursor }]);
     }
-    return { reports, decisions: found };
+    return { reports, ended, decisions: found };
   }
   return n => {
     const event = journal.facts.get(Number(n.cursor));
@@ -70,6 +70,8 @@ export function quietEvents(db: DatabaseSync, store: PlanningStore, links: PrLin
     handled ??= decided();
     const task = String(n.task);
     if (event.at <= (handled.reports.get(task) ?? -1)) return true;
+    // Ledger ended the card with this, and nobody has seen the rest.
+    if (event.only && event.at <= (handled.ended.get(task) ?? -1)) return true;
     // The merge or close itself is still news.
     if (subject.ended > cursor) return true;
     if (n.kind === 'issue') return false;

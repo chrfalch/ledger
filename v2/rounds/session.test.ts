@@ -3,9 +3,11 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
+import { PlanningStore } from '../core/planning.js';
 import { acquireBatch } from '../follow/registration.js';
 import { preference } from '../preferences/store.js';
 import { nextSteps } from '../procedures/next-steps.js';
+import { changes } from '../server/changes.js';
 import { github } from '../server/github.js';
 import { roundHistory, stableScope } from './journal.js';
 import { previewService } from './live.js';
@@ -303,6 +305,159 @@ test('merged and closed subjects finish their tasks and end the whole review tre
   f.db.prepare('UPDATE issue_sources SET snapshot=?').run(JSON.stringify({ at: Date.now(), title: 'Dry soil', state: 'open', labels: [], assignees: [], comments: 'c' }));
   settleRounds(f.sources, space);
   assert.equal(f.stage(task(2))?.stage, 'Waiting');
+});
+
+test('how a subject ended decides the stage, and reopening puts the card back', async t => {
+  const f = setup(t);
+  f.issue(3);
+  const [merged, closed] = await f.tracked(1, 2), issue = f.card(3);
+  const stages = () => [merged, closed, issue].map(id => f.stage(id)?.stage);
+  f.observeIssue('open');
+  assert.deepEqual(stages(), [undefined, undefined, undefined]);
+  f.observe(1, { state: 'merged', merged: true });
+  f.observe(2, { state: 'closed' });
+  f.observeIssue('closed');
+  assert.deepEqual(stages(), ['Verified', 'Abandoned', 'Verified']);
+  assert.deepEqual([merged, closed, issue].map(id => f.stage(id)!.note), ['The pull request was merged.', 'The pull request was closed.', 'The issue was closed.']);
+  f.later(60_000);
+  // A second host tick and a repeated read change nothing.
+  f.observe(2, { state: 'closed' });
+  settleRounds(f.sources, space);
+  assert.deepEqual([merged, closed, issue].map(id => f.stage(id)!.revision), [1, 1, 1]);
+  assert.deepEqual((await f.run()).ended.items.sort(), ['Issue #3 closed', 'PR #1 merged', 'PR #2 closed']);
+  f.later(60_000);
+  f.observe(2);
+  f.observeIssue('open');
+  assert.deepEqual(stages(), ['Verified', 'Waiting', 'Waiting']);
+  f.later(60_000);
+  f.observe(2, { state: 'closed', landed: true });
+  f.observeIssue('closed');
+  assert.deepEqual(stages(), ['Verified', 'Verified', 'Verified']);
+});
+
+test('a card that Ledger abandoned is verified when its pull request turns out to be merged', async t => {
+  const f = setup(t);
+  const cards = await f.tracked(1, 2, 3);
+  const stages = () => cards.map(id => f.stage(id)?.stage);
+  f.report(cards[2], 'Abandoned', 'Not for us');
+  for (const n of [1, 2, 3]) f.observe(n, { state: 'closed' });
+  assert.deepEqual(stages(), ['Abandoned', 'Abandoned', 'Abandoned']);
+  f.later(60_000);
+  f.observe(1, { state: 'merged', merged: true });
+  f.observe(2, { state: 'closed', landed: true });
+  f.observe(3, { state: 'merged', merged: true });
+  settleRounds(f.sources, space);
+  assert.deepEqual(stages(), ['Verified', 'Verified', 'Abandoned']);
+  assert.deepEqual(cards.map(id => f.stage(id)!.revision), [2, 2, 1]);
+});
+
+test('a read that failed after a cached end changes nothing, for pull requests and issues', async t => {
+  const f = setup(t);
+  f.issue(3);
+  const [pull] = await f.tracked(1), issue = f.card(3), ref = { repoId, number: 1 };
+  const stages = () => [pull, issue].map(id => f.stage(id)?.stage);
+  f.observeIssue('open');
+  for (const state of ['closed', 'open'] as const) {
+    f.later(60_000);
+    // The end was read, but the host did not act on it before the gap.
+    f.follow.observe(ref, { ...f.follow.get(ref)!.observation!, at: Date.now(), state });
+    f.db.prepare("UPDATE issue_sources SET snapshot=json_set(snapshot,'$.state',?,'$.at',?)").run(state, Date.now());
+    f.later(1000);
+    const before = stages();
+    f.follow.gap(ref, Date.now());
+    f.observeIssue('gap');
+    assert.deepEqual(stages(), before);
+    f.later(60_000);
+    f.observe(1, { state });
+    f.observeIssue(state);
+    assert.deepEqual(stages(), state === 'closed' ? ['Abandoned', 'Verified'] : ['Waiting', 'Waiting']);
+  }
+});
+
+test('a card made by hand is never finished, whatever its ID', async t => {
+  const f = setup(t);
+  const [made] = await f.tracked(1);
+  for (const id of ['mine', 'round-two', made.slice(0, -1) + 'x']) f.hand(id, 1);
+  f.report('round-two', 'Waiting', 'The pull request was reopened.', 'Ledger');
+  f.observe(1, { state: 'merged', merged: true });
+  assert.deepEqual(['mine', 'round-two', made.slice(0, -1) + 'x', made].map(id => f.stage(id)?.stage), [undefined, 'Waiting', undefined, 'Verified']);
+});
+
+test('a card that became more than its one subject is left alone', async t => {
+  const f = setup(t);
+  const { store } = f.sources;
+  const row = (parentId: string) => store.apply({ action: 'create-row', operation: 'part-' + parentId, parentId, rowId: 'part-' + parentId, revision: 0, title: 'Backport it' });
+  const revision = (id: string) => store.get(id)!.revision;
+  const more: Record<string, (id: string) => void> = {
+    'another pull request': id => f.linkPull(id, 90),
+    'an issue': id => void f.db.prepare('INSERT INTO issue_links VALUES (?,?,?,?,1,0,0)').run(id, repo, 91, repoId),
+    'a package': id => store.applyNpmRequirement({ spaceId: space, taskId: id, action: 'link-npm', kind: 'tracking', name: 'garden-tools', version: '1.0.0', revision: 0, operation: 'npm' } as Parameters<typeof store.applyNpmRequirement>[0]),
+    'an open row': row,
+    'a finished row': id => { row(id); store.apply({ action: 'edit-row', operation: 'tick', parentId: id, rowId: 'part-' + id, revision: 1, completed: true }); },
+    'a child': id => { row(id); store.promoteAndPlace({ action: 'promote-row', operation: 'promote', parentId: id, rowId: 'part-' + id, revision: 1, childId: 'child' }, space, 'place-child'); f.report('child', 'Verified'); },
+    'a prerequisite': id => { f.hand('first', 92); store.apply({ action: 'add-dependency', taskId: id, dependsOn: 'first', revision: 0, operation: 'depend' }); },
+    'a step rule': id => store.apply({ action: 'set-step', operation: 'step', id, revision: revision(id), step: { approvalRequired: true } }),
+    'a delivery': id => f.linkPull(id, f.pulls.size, 'delivery', 1),
+    'open local work': id => store.applyPrRequirement({ spaceId: space, taskId: id, action: 'set-pr-handoff', localWorkComplete: false, revision: 0, operation: 'handoff' }),
+    'no link any more': id => f.linkPull(id, f.pulls.size, undefined, 1, 'unlink-pr'),
+    'another link in its description': id => store.apply({ action: 'set-description', operation: 'describe', id, revision: revision(id),
+      description: { ...store.get(id)!.description!, links: [...store.get(id)!.description!.links, 'https://github.com/team/garden/pull/93'] } }),
+    'another link instead of its own': id => store.apply({ action: 'set-description', operation: 'replace', id, revision: revision(id),
+      description: { ...store.get(id)!.description!, links: ['https://github.com/team/garden/pull/93'] } }),
+    'acceptance criteria': id => store.apply({ action: 'set-description', operation: 'criteria', id, revision: revision(id),
+      description: { ...store.get(id)!.description!, acceptanceCriteria: 'The soil stays wet for a day' } }),
+    'a mark as independent work': id => store.apply({ action: 'set-container', operation: 'independent', id, revision: revision(id), containerOnly: false }),
+  };
+  // One issue first, so that the observer has its tables.
+  f.issue(200);
+  let n = 0;
+  for (const [what, change] of Object.entries(more)) {
+    const [id] = await f.tracked(++n);
+    change(id);
+    const before = f.stage(id);
+    f.observe(n, { state: 'merged', merged: true });
+    assert.deepEqual(f.stage(id), before, what);
+  }
+  const [plain] = await f.tracked(++n);
+  f.observe(n, { state: 'merged', merged: true });
+  assert.equal(f.stage(plain)?.stage, 'Verified');
+});
+
+test('a report by a person or agent is never overridden, also after an upgrade', async t => {
+  const f = setup(t);
+  const [waits, named, closed, old, later, asks] = await f.tracked(1, 2, 3, 4, 5, 6);
+  f.sources.store.report({ itemId: asks, spaceId: space, revision: 0, agent: 'Ledger', stage: 'Blocked', note: 'The pull request was closed.', needs: 'Water it by hand?' });
+  f.observe(6, { state: 'closed' });
+  assert.equal(f.stage(asks)?.stage, 'Blocked');
+  f.report(waits, 'Waiting');
+  f.report(named, 'Waiting', 'Waiting for the release', 'Ledger');
+  f.report(closed, 'Abandoned', 'Not for us', 'Ledger');
+  // An older Ledger wrote this one and kept no record of it.
+  f.report(old, 'Verified', 'The pull request was closed.', 'Ledger');
+  for (const n of [1, 2, 5]) f.observe(n, { state: 'merged', merged: true });
+  for (const n of [3, 4]) f.observe(n, { state: 'closed' });
+  f.later(60_000);
+  for (const n of [3, 4]) f.observe(n);
+  assert.deepEqual([waits, named, closed, old, later].map(id => f.stage(id)?.stage), ['Waiting', 'Waiting', 'Abandoned', 'Waiting', 'Verified']);
+  f.later(60_000);
+  // From now on there is a record, so its words alone prove nothing.
+  f.report(old, 'Waiting', 'The pull request was reopened.', 'Ledger');
+  f.report(closed, 'Waiting', 'The pull request was reopened.', 'Agent');
+  for (const n of [3, 4]) f.observe(n, { state: 'closed' });
+  assert.deepEqual([closed, old].map(id => f.stage(id)?.stage), ['Waiting', 'Waiting']);
+  assert.deepEqual((await f.run()).ended.items, ['PR #5 merged']);
+});
+
+test('finishing a card hides the end and no other news', async t => {
+  const f = setup(t);
+  const [quiet, news] = await f.tracked(1, 2);
+  const unread = (id: string) => changes(f.sources, id, space)!.details.map(d => d.changes?.join());
+  f.observe(1, { state: 'merged', merged: true });
+  f.observe(2, { state: 'merged', merged: true, comments: 'c2' });
+  assert.deepEqual([quiet, news].map(id => f.stage(id)?.stage), ['Verified', 'Verified']);
+  assert.deepEqual([quiet, news].map(unread), [[], ['state,comments']]);
+  f.report(news, 'Verified');
+  assert.deepEqual(unread(news), []);
 });
 
 test('tasks that someone else made for a pull request are neither copied nor finished', async t => {

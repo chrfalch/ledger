@@ -142,6 +142,24 @@ export class RoundLog {
     }
     return since;
   }
+  /** The card that a round made for each subject, as recorded when it was made. */
+  made(scope: string): { kind: 'pr' | 'issue'; number: number; taskId: string }[] {
+    if (!this.exists()) return [];
+    return this.db.prepare(`SELECT DISTINCT e.subjectKind AS kind, e.number, e.taskId FROM round_events e
+      JOIN round_sessions s ON s.roundId=e.roundId WHERE s.scope=? AND e.kind='add' AND e.taskId IS NOT NULL`)
+      .all(scope) as ReturnType<RoundLog['made']>;
+  }
+  /** The last report on each card that Ledger wrote because its subject ended or reopened. */
+  reports(space: string): Map<string, number> {
+    if (!this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='round_reports'").get()) return new Map();
+    return new Map(this.db.prepare('SELECT taskId, max(revision) AS revision FROM round_reports WHERE space=? GROUP BY taskId')
+      .all(space).map(row => [String(row.taskId), Number(row.revision)]));
+  }
+  reported(space: string, taskId: string, revision: number) {
+    this.db.exec(`CREATE TABLE IF NOT EXISTS round_reports (
+      space TEXT, taskId TEXT, revision INTEGER, PRIMARY KEY(space,taskId,revision)) STRICT`);
+    this.db.prepare('INSERT INTO round_reports VALUES(?,?,?)').run(space, taskId, revision);
+  }
   decisions(space: string, repoId: string): Map<number, Decision> {
     if (!this.exists()) return new Map();
     return new Map(this.db.prepare(`SELECT e.number, e.kind, e.outcome, e.head, e.at FROM round_events e

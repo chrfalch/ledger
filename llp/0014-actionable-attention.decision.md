@@ -16,7 +16,9 @@ starts work, completes a task, grants permission or releases a dependency.
   separately. Starting work resolves readiness. Rechecking a completed
   prerequisite must not produce another badge.
 - **Blocked.** Surface a new blocker or regression where it affects work.
-  Retire the signal when it no longer applies.
+  Retire the signal when it no longer applies. Archiving or abandoning a
+  prerequisite is news for every unfinished card that waits for it. Only cards
+  in the same finished tree stay quiet.
 - **Decision.** Surface an explicit review request until acknowledged or
   superseded. Preserve questions, comments and unexpected failures.
 
@@ -34,7 +36,9 @@ The operator's own comments and reviews are history. Unknown authorship is
 not. A Verified or Abandoned report, an observed merge or close, and a round
 decision for a PR at a head each cover the events observed before them.
 A check rerun at the same head is history until its result differs from the
-last settled one.
+last settled one. When Ledger finishes a card because its subject ended
+([LLP 0021](0021-on-call-rounds.plan.md#merged-and-closed)), its report covers
+only the end itself.
 Later events are news again. These rules are derived from recorded facts.
 They never write an acknowledgement on the operator's behalf.
 
