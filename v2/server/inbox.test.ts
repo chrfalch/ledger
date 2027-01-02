@@ -12,7 +12,9 @@ import { FollowStore, type Observation } from '../follow/store.js';
 import { postNotice } from '../follow/work.js';
 import { catchup } from './catchup.js';
 import { changes } from './changes.js';
-import { changeInbox, inbox, sentences } from './inbox.js';
+import { changeInbox, inbox, inboxSummary, sentences } from './inbox.js';
+import { lead } from '../canvas/leadText.js';
+import { stableScope } from '../rounds/journal.js';
 import { pullFor } from '../follow/reference.js';
 import { repeat, startReviewer } from '../procedures/repeat.js';
 import type { Definition, Preview } from '../procedures/types.js';
@@ -193,19 +195,37 @@ function review7(t: TestContext, tracking = true) {
       { key: 'check', title: 'Ask for a second look', step: { when: 'A second look is needed', decider: 'operator' } },
       { key: 'merged', title: 'Note the merge', step: { decider: 'ledger', signal: 'pr-merged' } },
       { key: 'draft', title: 'Draft the answer' },
-      { key: 'post', title: 'Post the answer' }] } };
+      { key: 'post', title: 'Post the answer', dependsOn: ['draft'] },
+      { key: 'notes', title: 'File the notes', dependsOn: ['draft'], step: { when: 'There is something to file', decider: 'operator' } }] } };
   const run = f.store.writeBatch(() => {
     f.store.appendWorkflow('operator', 'version', definition.id, '1', definition);
     return startReviewer(f.store, 'operator', 'one', definition.id, 1, { repo: pr.repo, pr: 'https://github.com/team/app/pull/7', head }, 'start',
       { repoId: pr.repoId, number: pr.number, ...(tracking && { trackingTaskId: 'a' }) });
   });
-  const step = Object.fromEntries(Object.entries(run.keys).map(([id, key]) => [key, id])) as Record<'root' | 'check' | 'merged' | 'draft' | 'post', string>;
+  const step = Object.fromEntries(Object.entries(run.keys).map(([id, key]) => [key, id])) as Record<'root' | 'check' | 'merged' | 'draft' | 'post' | 'notes', string>;
   function skip(task: string) {
     const request = { action: 'decide', taskId: task, revision: 0, decision: 'skip', reason: 'Not needed' };
     const { digest } = repeat(f.store, 'operator', 'one', request, 'operator') as Preview;
     repeat(f.store, 'operator', 'one', { ...request, confirm: digest }, 'operator');
   }
-  return { ...f, step, skip, link };
+  // What the card itself says. Its tone is "needs" when it asks the operator for something.
+  const card = (task: string) => {
+    const view = f.store.canvasSnapshot('one', () => [])!;
+    return lead(view, view.entries.find(e => e.item.id === task)!);
+  };
+  // Pull requests from outside get observed reasons once the repository has rounds.
+  function rounds() {
+    f.store.writeBatch(() => {
+      const scope = stableScope('operator', 'one', pr.repoId);
+      f.store.roundCheckpoint(scope + ':alias', JSON.stringify(pr.repo));
+      f.store.roundLog().open(scope, { roundId: 'first', repoId: pr.repoId, since: 0, until: 1, plan: { definitionId: null, version: 0 }, queue: [] }, 1);
+    });
+  }
+  function observeReady(number: number, task: string, at = Date.now() - 3_600_000) {
+    f.follow.follow({ ...pr, number }, task);
+    f.follow.observe({ ...pr, number }, open({ author: 'sprout', headSeen: { at: at - 1000 }, triage: { decision: { value: 'ready', at, head } } }));
+  }
+  return { ...f, step, skip, link, card, rounds, observeReady };
 }
 
 test('a skipped step asks nothing, and neither does its stuck report', t => {
@@ -253,10 +273,14 @@ test('steps of a finished or abandoned run ask nothing', t => {
     const f = review7(t);
     f.report(f.step.draft, 'Waiting', { needs: 'Read the draft' });
     f.report(f.step.post, 'Blocked');
-    assert.deepEqual([f.read().needs.length, f.read().stuck.length], [1, 1]);
+    // The open decision of the first step has its own row.
+    assert.deepEqual([f.read().needs.length, f.read().stuck.length], [2, 1]);
+    const asking = [f.step.check, f.step.draft];
+    assert.deepEqual(asking.map(task => f.card(task).tone), ['needs', 'needs']);
     f.report(f.step.root, stage);
-    // The open decision of the first step goes too.
     assert.deepEqual(f.ids(), [[], [], []]);
+    // The cards say the same.
+    assert.deepEqual([...asking, f.step.post].map(task => f.card(task).state), ['run-over', 'run-over', 'run-over']);
   }
 });
 
@@ -298,6 +322,102 @@ test('a card that already starts with the number does not repeat it, and a run w
   assert.deepEqual(g.read().needs.map(r => [r.title, r.step]), [['#7 Review', 'Draft the answer']]);
   const { data } = runLocal([g.file, 'inbox']) as { data: { needs: { title: string; step: string }[] } };
   assert.deepEqual(data.needs.map(r => [r.title, r.step]), [['#7 Review', 'Draft the answer']]);
+});
+
+test('a skipped step whose earlier work is unfinished asks nothing, in the inbox and on its card', t => {
+  const f = review7(t);
+  f.skip(f.step.check);
+  f.report(f.step.draft, 'Verified');
+  f.report(f.step.notes, 'Waiting', { needs: 'Say where to file them' });
+  assert.deepEqual([f.ids()[0], f.card(f.step.notes).tone], [[f.step.notes], 'needs']);
+  f.skip(f.step.notes);
+  f.report(f.step.draft, 'Working');
+  assert.deepEqual(f.ids()[0], []);
+  // The card still waits for the earlier work, so that the skip cannot jump over it.
+  assert.deepEqual([f.card(f.step.notes).state, f.card(f.step.notes).tone], ['task', 'waiting']);
+});
+
+test('cards in two spaces never share a row', t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => ++now);
+  const f = review7(t);
+  f.skip(f.step.check);
+  f.store.apply({ action: 'add-placement', spaceId: 'two', itemId: 'c', revision: 0, operation: 'c-two' });
+  f.link('c', 9, 'two');
+  f.link('x', 9, 'two');
+  f.report('c', 'Waiting', { needs: 'Pick a date' }, 'one');
+  f.report('c', 'Waiting', { needs: 'Pick a place' }, 'two');
+  f.report('x', 'Waiting', { needs: 'Tell the other team' });
+  assert.deepEqual(f.read().needs.map(r => [r.space, r.task, r.why, r.more, r.also]), [
+    ['one', 'c', 'Pick a date', undefined, undefined],
+    ['two', 'c', 'Pick a place', 1, [{ task: 'x', why: 'Tell the other team' }]]]);
+  const { needs } = inboxSummary(f.store, f.sources.inboxFile, r => r.space + '/' + r.task);
+  assert.deepEqual(needs.map(r => [r.link, r.also?.map(other => other.link)]), [['one/c', undefined], ['two/c', ['two/x']]]);
+  f.report('c', 'Blocked', {}, 'one');
+  assert.deepEqual(f.read().stuck.map(r => [r.space, r.task]), [['one', 'c']]);
+});
+
+test('every row that a card loses to another card is written out with its own link', t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => ++now);
+  const f = review7(t, false);
+  f.skip(f.step.check);
+  f.link('b', 7);
+  f.link('c', 7);
+  f.rounds();
+  f.observeReady(7, 'c');
+  const [{ task: watched, why }] = f.read().needs;
+  const other = watched === 'b' ? 'c' : 'b';
+  f.report(watched, 'Blocked');
+  f.report(other, 'Waiting', { needs: 'Pick a date' });
+  f.report('a', 'Blocked');
+  const { needs, stuck } = f.read();
+  assert.deepEqual(needs.map(r => [r.task, r.why, r.more, r.also]), [[other, 'Pick a date', 1, [{ task: watched, why }]]]);
+  assert.deepEqual(stuck.map(r => r.task), ['a']);
+});
+
+test('a step that waits for an answer in the workflow keeps its own row', t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => ++now);
+  const f = review7(t);
+  f.report('a', 'Waiting', { needs: 'Pick a reviewer' });
+  f.report(f.step.draft, 'Waiting', { needs: 'Read the draft' });
+  assert.deepEqual(f.read().needs.map(r => [r.task, r.also]), [
+    [f.step.check, undefined], ['a', [{ task: f.step.draft, why: 'Read the draft' }]]]);
+});
+
+test('what someone asked goes first on a card with several pull requests', t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => ++now);
+  const f = review7(t);
+  f.skip(f.step.check);
+  f.rounds();
+  f.link('c', 8);
+  f.link('c', 9);
+  f.observeReady(8, 'c');
+  assert.equal(f.read().needs[0].observed, true);
+  f.report('c', 'Waiting', { needs: 'Say which one goes first' });
+  assert.deepEqual(f.read().needs.map(r => [r.task, r.why, r.more]), [['c', 'Say which one goes first', 1]]);
+  // That request is not about one pull request, so another card of #8 keeps its own row.
+  f.link('b', 8);
+  f.report('b', 'Waiting', { needs: 'Pick a date' });
+  assert.ok(f.read().needs.every(r => !r.also));
+  assert.deepEqual(f.read().needs.map(r => r.why), ['Say which one goes first', 'Pick a date']);
+});
+
+test('a row that is ready to start names its pull request too', t => {
+  const f = review7(t);
+  // Ready steps are listed only for a run that was started without the repository's ID.
+  const db = new DatabaseSync(f.file);
+  db.exec('UPDATE run_summary SET repoId=NULL');
+  db.close();
+  f.store.apply({ action: 'add-dependency', taskId: 'b', dependsOn: 'c', revision: 0, operation: 'bc' });
+  f.link('b', 9);
+  f.report('c', 'Verified');
+  f.report(f.step.draft, 'Verified');
+  const ready = new Map(f.read().ready.map(r => [r.task, [r.title, r.step, r.name]]));
+  assert.deepEqual(ready.get('b'), ['#9 Task b', undefined, 'Task b']);
+  assert.deepEqual(ready.get(f.step.post), ['#7 Keep the rain map sharp', 'Post the answer', 'Post the answer']);
 });
 
 test('the cost does not grow with the other cards of a space', t => {

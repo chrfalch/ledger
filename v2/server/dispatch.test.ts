@@ -171,6 +171,27 @@ test('attempt reasons reach the entry, the inbox and Activity in the words of on
   assert.equal(store.recordStartDeadlines(), 1);
 });
 
+test('an unanswered start keeps its own row and button beside other requests about its pull request', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const { post, get, store } = await setup(t, undefined, () => [mac(Date.now())]);
+  await withRepository(store);
+  for (const taskId of ['keyboard', 'shared-layout']) store.applyPrRequirement({ action: 'link-pr', operation: 'link-' + taskId, spaceId: 'canvas', taskId,
+    revision: 0, pr: { forge: 'github.com', repo: 'owner/repo', repoId: 'R', number: 7 }, kind: 'tracking' });
+  const sheet = (await post(route, { step: 'open', sheet: 'sheet-0000000000000007' })).body;
+  assert.equal((await post(route, { step: 'start', sheet: 'sheet-0000000000000007', action: sheet.action, prompt: sheet.prompt.revision,
+    press: 'press-0000000000000007', choice, confirmations: [] })).status, 200);
+  store.claimStarts('mac');
+  const ask = (itemId: string, needs: string) => store.report({ spaceId: 'canvas', itemId, stage: 'Waiting', agent: 'Claude', note: 'Asked', needs,
+    revision: store.reportHistory('canvas', itemId)[0]?.revision ?? 0 });
+  ask('shared-layout', 'Pick a layout');
+  t.mock.timers.tick(6 * 60_000);
+  ask('keyboard', 'Pick a key');
+  const needs = (await get('/api/inbox')).needs as { task: string; why: string; attempt?: { action: string }; also?: { task: string; why: string }[] }[];
+  const rows = needs.map(r => [r.task, r.why, r.attempt?.action, r.also]);
+  assert.deepEqual(rows.find(([, , action]) => action), ['keyboard', 'Did the agent start?', sheet.action, undefined]);
+  assert.deepEqual(rows.find(([, why]) => why === 'Pick a layout'), ['shared-layout', 'Pick a layout', undefined, [{ task: 'keyboard', why: 'Pick a key' }]]);
+});
+
 // @ref LLP 0026#activity
 test('an event stamped at a past deadline pages by when it was recorded, and the arrival replaces a plain Working report', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });

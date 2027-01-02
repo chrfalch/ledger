@@ -79,9 +79,8 @@ function App() {
   const [filter, setFilter] = useState<StateFilter>(defaultStates);
   const [needsMe, setNeedsMe] = useState(false);
   // The rows of the inbox decide, so that both always agree. Other news must not lay out the graph again.
-  const needRows = inbox.feed?.needs;
-  const neededIds = needRows?.map(row => row.task).join();
-  const needed = useMemo(() => needRows?.map(row => row.task), [neededIds]);
+  const neededTasks = inbox.feed?.needs.flatMap(row => [row, ...row.also ?? []]).map(row => row.task);
+  const needed = useMemo(() => neededTasks, [neededTasks?.join()]);
   const [related, setRelated] = useState<string>();
   const [focusId, setFocusId] = useState<string>();
   const [removal, setRemoval] = useState<'remove' | 'restore'>();

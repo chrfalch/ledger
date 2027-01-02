@@ -22,9 +22,11 @@ export type InboxRow = {
   done?: { kind: InboxKey['kind']; key: number | string };
   // The title of the workflow step that asks. The row's own title names its pull request.
   step?: string;
+  // The task's own title, for the reference that "Copy for agent" makes.
+  name?: string;
   // The other reasons of this task or pull request under "Needs you". @ref LLP 0026#the-inbox
   more?: number;
-  // Those that someone asked for on another card, so that each can be opened from here.
+  // Those on another card, so that each can be read and opened from here.
   also?: { task: string; why: string }[];
   // A dispatched start: its receipt's link, and which attempt and reason this is.
   thread?: string;
@@ -120,36 +122,42 @@ function sections({ store, inboxFile, dispatchers }: Sources) {
     made.title = new RegExp(`^#${number}\\b`).test(title) ? title : `#${number} ${title}`;
     return made;
   };
-  const taken = new Set<string>(), shown = new Set<string>();
+  const shown = new Set<string>();
   const oldest = (a: InboxRow, b: InboxRow) => (a.at ?? 0) - (b.at ?? 0) || a.task.localeCompare(b.task);
-  // Each task once and each pull request once in a space. Its oldest reason stays, and for
-  // a pull request a request that someone made goes before one that Ledger observed.
-  const once = (rows: InboxRow[]) => {
-    const rank = (r: InboxRow) => about.has(r) && !r.observed ? 0 : 1;
-    const kept: InboxRow[] = [], tasks = new Map<string, InboxRow>(), pulls = new Map<string, InboxRow>();
-    const used = new Set<string>();
-    for (const r of rows.sort((a, b) => rank(a) - rank(b) || oldest(a, b))) {
-      if (taken.has(r.task)) continue;
-      const pull = about.get(r);
-      const first = (pull ? pulls.get(pull) : undefined) ?? tasks.get(r.task);
-      if (pull && !pulls.has(pull)) pulls.set(pull, first ?? r);
-      used.add(r.task);
-      shown.add(r.space + ':' + r.task);
-      if (!first) {
-        kept.push(r);
-        tasks.set(r.task, r);
+  // Each card once in a space, in the first section that fits. What someone asked goes
+  // before what Ledger observed, then the oldest. @ref LLP 0014#operator-inbox
+  const once = (rows: InboxRow[], join = false) => {
+    const cards = new Map<string, InboxRow[]>();
+    for (const r of rows.sort((a, b) => Number(!!a.observed) - Number(!!b.observed) || oldest(a, b))) {
+      const card = r.space + ':' + r.task;
+      if (shown.has(card)) continue;
+      // A start is answered on its own row, so it never waits behind a request.
+      const key = r.attempt ? card + ':start' : card;
+      cards.set(key, [...cards.get(key) ?? [], r]);
+    }
+    const kept: InboxRow[] = [], pulls = new Map<string, InboxRow>();
+    for (const own of cards.values()) {
+      const [first] = own;
+      shown.add(first.space + ':' + first.task);
+      // Cards share a row only when everything on them is about the same pull request.
+      // What has no Done is answered in a place of its own, so it keeps its own row.
+      const pull = join && own.every(r => r.done && about.get(r) === about.get(first)) ? about.get(first) : undefined;
+      const shared = pull && pulls.get(pull);
+      if (shared) {
+        shared.more = (shared.more ?? 0) + own.length;
+        (shared.also ??= []).push(...own.map(({ task, why }) => ({ task, why })));
         continue;
       }
-      first.more = (first.more ?? 0) + 1;
-      if (!r.observed && r.task !== first.task) (first.also ??= []).push({ task: r.task, why: r.why });
+      if (own.length > 1) first.more = own.length - 1;
+      if (pull) pulls.set(pull, first);
+      kept.push(first);
     }
-    for (const task of used) taken.add(task);
     return kept.sort(oldest);
   };
   const ids = new Set(spaces.map(s => s.id));
-  const starts = [...startStates(store.startActions({}), dispatchers?.() ?? [])]
-    .flatMap(([task, state]) => store.startActions({ task }).filter(a => ids.has(a.space)).slice(0, 1).flatMap(({ space }) =>
-      state.needs.map(n => ({ space, task, n }))));
+  const actions = store.startActions({}), spaceOf = new Map(actions.map(a => [a.id, a.space]));
+  const starts = [...startStates(actions, dispatchers?.() ?? [])]
+    .flatMap(([task, state]) => state.needs.map(n => ({ space: spaceOf.get(n.action)!, task, n }))).filter(s => ids.has(s.space));
   const needs = once([
     ...steps.map(s => named(s, s.needs === 'Decision' ? 'Decide: ' + (s.text ?? 'does this step apply?') :
       'Approve: ' + (s.text ?? 'this step'), { by: 'Workflow', at: s.at })),
@@ -163,14 +171,12 @@ function sections({ store, inboxFile, dispatchers }: Sources) {
         attempt: { action: n.action, number: n.number, reason: n.reason } })),
     ...pullReasons(store, inboxFile).map(({ key, by, at, pull, ...r }) =>
       named(r, r.why, { ...(by && { by }), at, ...(pull && { pull }), observed: true, done: { kind: 'reason', key } }, r)),
-  ]);
+  ], true);
   // A task with an open attempt is not ready to start.
   const busy = store.startBusyTasks();
-  const planned = once(ready.filter(r => !busy.has(r.task)).map(r => row(r, r.text.endsWith('skipped') ? 'Everything before it is done or skipped' :
-    'Everything before it is done', { at: r.at, done: { kind: 'ready', key: r.id } })));
+  const planned = once(ready.filter(r => !busy.has(r.task)).map(r => named(r, r.text.endsWith('skipped') ? 'Everything before it is done or skipped' :
+    'Everything before it is done', { name: r.title, at: r.at, done: { kind: 'ready', key: r.id } })));
   const blocked = reports.filter(r => !asksOperator(r.report)).map(({ report, ...r }) => named(r, report.note, { by: report.agent, at: report.at }));
-  // Only "Needs you" has one row for a pull request. Each stuck card says something else.
-  about.clear();
   const stuck = once(blocked);
   return { spaces: spaces.map(({ id, title }) => ({ id, title })), needs, ready: planned, stuck, signals, shown };
 }
@@ -178,7 +184,7 @@ function sections({ store, inboxFile, dispatchers }: Sources) {
 // The same rows for an agent, with links it can give to the operator.
 export function inboxSummary(store: PlanningStore, inboxFile: string | undefined, link: (row: InboxRow) => string) {
   const { needs, ready, stuck } = sections({ store, inboxFile });
-  const list = (rows: InboxRow[]) => rows.map(({ done, at, observed, also, ...row }) => ({ ...row, ...(at && { at: new Date(at).toISOString() }), link: link(row),
+  const list = (rows: InboxRow[]) => rows.map(({ done, at, observed, also, name, ...row }) => ({ ...row, ...(at && { at: new Date(at).toISOString() }), link: link(row),
     ...(also && { also: also.map(other => ({ ...other, link: link({ ...row, task: other.task }) })) }) }));
   return { needs: list(needs), ready: list(ready), stuck: list(stuck) };
 }

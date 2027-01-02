@@ -107,7 +107,7 @@ export function Inbox({ feed, failed, returnTo, open, start, close, changed }: {
   }
 
   async function copy(row: InboxRow) {
-    const text = taskReference(row.space, { id: row.task, title: row.title, revision: row.revision });
+    const text = taskReference(row.space, { id: row.task, title: row.name ?? row.title, revision: row.revision });
     // Recorded either way: the fallback box selects the text when it is focused. @ref LLP 0026#copy-events
     recordCopy(row.space, row.task, 'copy for agent in the inbox');
     try {
@@ -120,12 +120,14 @@ export function Inbox({ feed, failed, returnTo, open, start, close, changed }: {
   function Row(row: InboxRow, kind: Kind, verb: string) {
     const { space, task, title, done } = row;
     const label = kind === 'needs' ? 'Done' : 'Dismiss';
-    return <li key={space + '/' + task} className="inbox-row" data-kind={kind}>
+    // A start has its own row beside the other requests of its task.
+    const key = [space, task, row.attempt ? 'start' : kind].join('-');
+    return <li key={key} className="inbox-row" data-kind={kind}>
       <span className="inbox-dot" aria-hidden="true" />
       <div className="inbox-copy">
-        <button type="button" className="inbox-title" data-inbox-row={task} aria-describedby={'inbox-why-' + task}
+        <button type="button" className="inbox-title" data-inbox-row={task} aria-describedby={'inbox-why-' + key}
           onClick={() => open(row)}>{title}</button>
-        <p id={'inbox-why-' + task}>{row.step && row.step + ' · '}{row.why}{row.more ? ` and ${row.more} more` : ''}</p>
+        <p id={'inbox-why-' + key}>{row.step && row.step + ' · '}{row.why}{row.more ? ` and ${row.more} more` : ''}</p>
         {row.also?.map(other => <p key={other.task + other.why}>Also: <button type="button" className="inbox-link inbox-also"
           onClick={() => open({ space, task: other.task })}>{other.why}</button></p>)}
         {copied?.task === task && copied.text && <textarea aria-label="T3 reference" readOnly rows={4} value={copied.text}
