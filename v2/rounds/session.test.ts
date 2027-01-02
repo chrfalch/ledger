@@ -418,7 +418,7 @@ test('closed pull requests and drafts leave the queue without a question', async
   const question = await f.run('next', token);
   assert.equal(question.pullRequest.url.at(-1), '4');
   const last = await f.run('skip', question.token);
-  assert.equal(last.phase, 'unavailable');
+  assert.equal(last.phase, 'done');
   assert.equal((await f.run('finish', last.token)).carriedOver, 1);
 });
 
@@ -582,6 +582,17 @@ test('a round from the previous order keeps its answers, its queue and its windo
   } finally { db.close(); }
 });
 
+test('a round can end right after what moved, with pull requests still waiting', async t => {
+  const f = setup(t);
+  f.pull(1); f.pull(2);
+  await f.run('finish', (await f.first()).token);
+  const summary = await f.run('finish', (await f.run()).token);
+  assert.equal(summary.carriedOver, 2);
+  assert.match(summary.next.join(), /"2 more are waiting"/);
+  assert.doesNotMatch(summary.next.join(), / more [a-f0-9-]{36}/);
+});
+
+const setupAgain = (t: TestContext) => { t.mock.timers.reset(); return setup(t); };
 const numberOf = (answer: any) => Number(answer.pullRequest.url.split('/').at(-1));
 
 test('a round offers five, says how many more wait, and offers the next five only when asked', async t => {
@@ -711,6 +722,96 @@ test('what closed while it waited leaves without a question and is not counted',
   delete f.items.at(-1)!.arrivalAt;
   f.later(1000);
   assert.equal(numberOf(await f.first()), 1);
+});
+
+test('what the observer sees close during discovery is not offered or counted', async t => {
+  const f = setup(t);
+  for (let n = 1; n <= 7; n++) f.pull(n);
+  const { token } = await f.run();
+  // Between choosing the five and the answer, the observer reads three of them.
+  const preview = previewService(f.sources, f.discover, Date.now);
+  const pulls = preview.pulls;
+  preview.pulls = async (...args) => { f.later(1000); for (const n of [1, 2, 3]) f.observe(n, { state: 'merged', merged: true }); return pulls(...args); };
+  const close: any = await session(f.sources, preview, operator, f.dir, space, { repo, order: 2, action: 'continue', token });
+  assert.equal(close.waitingForAnswer, 4);
+  assert.match(close.next.join(), /go through the 4 pull requests that come first/);
+  assert.doesNotMatch(close.next.join(), /more (is|are) waiting/);
+  const question = await f.run('next', close.token);
+  assert.deepEqual([numberOf(question), question.left, question.moreWaiting], [4, 4, undefined]);
+});
+
+test('a pull request with new commits is asked about again before any other', async t => {
+  const f = setup(t);
+  for (let n = 1; n <= 3; n++) f.pull(n);
+  const question = await f.first();
+  assert.equal(numberOf(question), 1);
+  f.later(16 * 60_000);
+  // The push made it large, so by rank the others now come first.
+  f.pulls.set(1, { ...f.pulls.get(1)!, head: B, additions: 900 });
+  const again = await f.run('setup', question.token);
+  assert.deepEqual([numberOf(again), again.pullRequest.head], [1, B]);
+  assert.match(again.changed, /pushed new commits to #1 /);
+  // It closes before it can be asked about. The next question is about another one and says so.
+  f.later(16 * 60_000);
+  f.observe(1, { head: A });
+  f.pulls.set(1, { ...f.pulls.get(1)!, state: 'closed' });
+  const other = await f.run('setup', again.token);
+  assert.equal(numberOf(other), 2);
+  assert.match(other.changed, /closed|#1 /);
+});
+
+test('pull requests that GitHub does not return give up their place, are named once and stay waiting', async t => {
+  const f = setup(t);
+  for (let n = 1; n <= 7; n++) f.pull(n);
+  const { token } = await f.run('continue', (await f.run()).token);
+  for (let n = 1; n <= 5; n++) f.pulls.delete(n);
+  let answer = await f.run('next', token);
+  assert.deepEqual([numberOf(answer), answer.left, answer.moreWaiting], [6, 2, 5]);
+  assert.deepEqual(answer.unreadable, [1, 2, 3, 4, 5].map(n => 'https://github.com/team/garden/pull/' + n));
+  answer = await f.run('skip', answer.token);
+  assert.deepEqual([numberOf(answer), answer.unreadable], [7, undefined]);
+  answer = await f.run('skip', answer.token);
+  assert.deepEqual([answer.phase, answer.moreWaiting], ['done', 5]);
+  assert.doesNotMatch(JSON.stringify(answer), / more [a-f0-9-]{36}/, 'more would only read the same ones again');
+  assert.equal((await f.run('finish', answer.token)).carriedOver, 5);
+  // The next round tries them again.
+  f.items.length = 0;
+  f.pulls.set(1, { ...f.pulls.get(6)!, number: 1 });
+  assert.equal(numberOf(await f.first()), 1);
+});
+
+test('an offered pull request that GitHub stops returning does not hold up the round', async t => {
+  const f = setup(t);
+  f.pull(1); f.pull(2);
+  const question = await f.first();
+  f.later(16 * 60_000);
+  f.pulls.delete(1);
+  const answer = await f.run('setup', question.token);
+  assert.deepEqual([numberOf(answer), answer.unreadable], [2, ['https://github.com/team/garden/pull/1']]);
+  assert.match(answer.changed, /Nothing was set up/);
+});
+
+test('fifteen that closed unseen are not called a failed read', async t => {
+  const f = setup(t);
+  for (let n = 1; n <= 17; n++) f.pull(n);
+  const { token } = await f.run('continue', (await f.run()).token);
+  for (let n = 1; n <= 15; n++) f.pulls.set(n, { ...f.pulls.get(n)!, state: 'closed' });
+  f.reads.length = 0;
+  const answer = await f.run('next', token);
+  assert.equal(f.reads.length, 3);
+  assert.equal(answer.phase, 'checking');
+  assert.equal(answer.left, 2);
+  assert.doesNotMatch(JSON.stringify(answer), /could not be read/);
+  assert.match(answer.next.join(), new RegExp('closed.* next ' + answer.token));
+  assert.equal(numberOf(await f.run('next', answer.token)), 16);
+  // A read that did fail still says so.
+  const g = setupAgain(t);
+  g.pull(1);
+  const close = await g.run('continue', (await g.run()).token);
+  g.fail(true);
+  const failed = await g.run('next', close.token);
+  assert.equal(failed.phase, 'unavailable');
+  assert.match(failed.next[0], /GitHub could not be read/);
 });
 
 test('a round saved before the limit of five keeps its question, queue, answers and window', async t => {
