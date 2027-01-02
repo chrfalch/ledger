@@ -494,6 +494,7 @@ test('merged and closed subjects finish their tasks and end the whole review tre
   f.observe(1, { state: 'merged', merged: true });
   assert.deepEqual([task(1), triage, draft, reviewTask].map(id => f.stage(id)?.stage), ['Verified', 'Verified', 'Abandoned', 'Abandoned']);
   assert.equal(f.stage(draft)?.note, 'The pull request was merged.');
+  assert.deepEqual(f.sources.store.attention(space), []);
   f.db.prepare('UPDATE issue_sources SET repoId=?, snapshot=?').run(repoId,
     JSON.stringify({ at: Date.now(), title: 'Dry soil', state: 'closed', labels: [], assignees: [], comments: 'c' }));
   const open = await f.run();
@@ -508,7 +509,7 @@ test('merged and closed subjects finish their tasks and end the whole review tre
   assert.equal(f.stage(task(2))?.stage, 'Waiting');
 });
 
-test('tasks that someone else made for a pull request are neither copied nor finished', async t => {
+test('a task that someone else made for a pull request is not copied, and is finished like any other', async t => {
   const f = setup(t);
   const { store } = f.sources;
   store.createAndPlace({ action: 'create', operation: 'mine', id: 'mine', kind: 'task', title: 'My task' }, space, 'place-mine');
@@ -518,7 +519,27 @@ test('tasks that someone else made for a pull request are neither copied nor fin
   assert.equal(question.pullRequest.task, 'mine');
   assert.equal(f.entries().length, 1);
   f.observe(1, { state: 'merged', merged: true });
-  assert.equal(f.stage('mine'), undefined);
+  assert.equal(f.stage('mine')?.stage, 'Verified');
+});
+
+test('a workflow step is not finished by what it tracks', async t => {
+  const f = setup(t);
+  f.pull(1);
+  await f.run('setup', (await f.first()).token);
+  const draft = f.entries().find(e => e.item.title === 'Draft the review')!.item.id;
+  f.sources.store.applyPrRequirement({ spaceId: space, taskId: draft, pr: { repo, repoId, number: 9, forge: 'github.com' }, action: 'link-pr', kind: 'tracking', revision: 0, operation: 'link' });
+  f.observe(9, { state: 'merged', merged: true });
+  assert.equal(f.stage(draft), undefined);
+});
+
+test('a pull request that closed without a merge is still listed as ended', async t => {
+  const f = setup(t);
+  f.pull(1);
+  await f.first();
+  f.observe(1);
+  f.later(60_000);
+  f.observe(1, { state: 'closed' });
+  assert.deepEqual((await f.run()).ended.items, ['PR #1 closed']);
 });
 
 test('older pull requests rotate through the rounds', async t => {

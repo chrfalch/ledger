@@ -179,13 +179,23 @@ commit is the same.
 
 ### Merged and closed
 
-When a subject closes on GitHub, the host finishes the tracking task that the
-round made. An unfinished review of a merged or closed pull request ends: every
-open step and the root become Abandoned with that reason. A step cannot be
-skipped behind an abandoned one, so ending only the root left trees open. Tasks
-that someone else made keep their state. A reopened subject puts its task back
-to Waiting. The host checks this on its settlement tick, from observations it
-already has.
+In a space with a registered repository, the host finishes a card when every
+pull request and issue it tracks has ended, whoever made the card. One merged
+pull request or closed issue makes it Verified. Only pull requests closed
+without a merge make it Abandoned. A reopened subject puts a card that the host
+finished back to Waiting. A card that someone else finished keeps their report.
+
+A card stays as it is while it has other work: an open row or child, a delivery
+requirement, a workflow step, a container-only card, or a report that asks the
+operator for something. So does a card whose latest report says Working, Review,
+Blocked or Deferred and came after Ledger saw the subjects end. A subject that
+had ended before Ledger first read it counts as older than every report, since
+such work is often a backport.
+
+An unfinished review of a merged or closed pull request ends: every open step
+and the root become Abandoned with that reason. A step cannot be skipped behind
+an abandoned one, so ending only the root left trees open. The host checks all
+of this on its settlement tick, from observations it already has.
 
 ### B1 · Journal
 

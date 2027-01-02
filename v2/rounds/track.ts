@@ -1,13 +1,16 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { PlanningStore } from '../core/planning.js';
+import { asksOperator, displayStage } from '../core/parent-progress.js';
+import type { PlanningStore, SpaceView } from '../core/planning.js';
+import type { Update } from '../core/progress.js';
 import { issueLinks } from '../follow/issues.js';
-import type { FollowStore } from '../follow/store.js';
+import type { FollowStore, Observation } from '../follow/store.js';
 import type { Sources } from '../server/changes.js';
 import { github } from '../server/github.js';
 import { access } from '../server/pr-inbox.js';
 import { stableScope } from './journal.js';
 import { digest } from './preview.js';
 
+type Entry = SpaceView['entries'][number];
 export type Scope = { operator: string; space: string; repo: string; repoId: string };
 export type Subject = { kind: 'pr' | 'issue'; number: number };
 export type Link = Subject & { taskId: string };
@@ -77,45 +80,84 @@ export function link(sources: Sources, scope: Scope, pending: Link[]): Link[] {
   });
 }
 
-// A subject that ended on GitHub needs nothing more here. Its own tracking task
-// is done, and an unfinished review of it stops. Tasks that someone else made
-// keep their state. Returns how many tasks and reviews changed.
-// @ref LLP 0021#merged-and-closed
-export function finish({ store, inboxFile }: Sources, { operator, space, repoId }: Scope): number {
-  const links = store.readPrRequirements(space).links.filter(l => !l.removed && l.kind === 'tracking' && l.pr.repoId === repoId);
-  const reviews = store.runIndex().openReviews(operator, space, repoId);
-  const states = access(inboxFile, false, (inbox: FollowStore, db: DatabaseSync) => ({
-    pulls: new Map([...new Set([...links.map(l => l.pr.number), ...reviews.map(r => r.number)])].map(number => {
-      const { state, at } = inbox.get({ repoId, number })?.observation ?? {};
-      return [number, { state, at }];
-    })),
-    issues: issueLinks(db).filter(l => !l.removed && l.repoId === repoId),
-  }));
-  if (!states) return 0;
-  let changed = 0;
-  const report = (itemId: string, stage: 'Verified' | 'Waiting' | 'Abandoned', note: string) => {
-    const last = store.latestReports(space, [itemId])[0]?.report;
+// Only these say that work goes on after a subject ended.
+const going: readonly string[] = ['Working', 'Review', 'Blocked', 'Deferred'];
+// The note tells a card that ended with its subjects from one that Ledger
+// verified from its requirements. An open tracking link never undoes the latter.
+const endedWith = /^The (pull request|issue) was (merged|closed)\.$/;
+// A bot can land a pull request without a GitHub merge.
+const pullState = (o?: Observation | null) => o?.landed ? 'merged' : o?.state;
+
+/**
+ * Finish every card whose tracked pull requests and issues have all ended, and
+ * put it back when one reopens. Returns how many cards changed.
+ * @ref LLP 0021#merged-and-closed
+ */
+export function finish({ store, inboxFile }: Sources, space: string): number {
+  if (!store.listSpaces().find(s => s.id === space)?.repositories?.length) return 0;
+  const links = store.readPrRequirements(space).links.filter(l => !l.removed && l.kind === 'tracking');
+  const cards = access(inboxFile, false, (inbox: FollowStore, db: DatabaseSync) => {
+    const issues = issueLinks(db).filter(l => !l.removed && placed(store, space, l.taskId));
+    const tasks = [...new Set([...links, ...issues].map(l => l.taskId))];
+    const reports = new Map(store.latestReports(space, tasks).map(r => [r.task, r.report]));
+    return tasks.map(task => {
+      const last = reports.get(task);
+      const subjects = [
+        ...links.filter(l => l.taskId === task).map(({ pr }) => {
+          const observation = inbox.get(pr)?.observation;
+          return { what: 'pull request', ref: pr, state: pullState(observation), at: observation?.at };
+        }),
+        ...issues.filter(l => l.taskId === task).map(l => ({ what: 'issue', ref: l, state: l.state, at: l.observedAt })),
+      ];
+      const over = subjects.every(({ state }) => state === 'merged' || state === 'closed');
+      // The journal is only read for the few reports that it can outdate.
+      const goesOn = over && !!last && last.agent !== 'Ledger' && going.includes(last.stage) &&
+        last.at > Math.max(...subjects.map(s => inbox.endedAt(s.ref) ?? 0));
+      return { task, last, subjects, over, goesOn };
+    });
+  }) ?? [];
+
+  const report = (itemId: string, last: Update | undefined, stage: 'Verified' | 'Waiting' | 'Abandoned', note: string) =>
     store.report({ spaceId: space, itemId, revision: last?.revision ?? 0, agent: 'Ledger', stage, note });
-  };
-  const subjects = [
-    ...links.map(l => ({ task: l.taskId, what: 'pull request', ...states.pulls.get(l.pr.number)! })),
-    ...states.issues.map(l => ({ task: l.taskId, what: 'issue', state: l.state, at: l.observedAt })),
-  ].filter(({ task, state }) => task.startsWith('round-') && state && state !== 'unknown' && placed(store, space, task));
-  const reports = new Map(store.latestReports(space, subjects.map(s => s.task)).map(r => [r.task, r.report]));
-  for (const { task, what, state, at } of subjects) {
-    const last = reports.get(task), done = !!last && ended.includes(last.stage);
-    if (state !== 'open' && !done) report(task, 'Verified', `The ${what} was ${state}.`);
-    else if (state === 'open' && done && last.agent === 'Ledger' && at! > last.at) report(task, 'Waiting', `The ${what} was reopened.`);
-    else continue;
+  const done = (last?: Update) => !!last && ended.includes(last.stage);
+  let changed = 0;
+  for (const { task, last, subjects } of cards) {
+    if (!last || !done(last) || last.agent !== 'Ledger' || !endedWith.test(last.note)) continue;
+    const open = subjects.find(s => s.state === 'open' && s.at! > last.at);
+    if (!open) continue;
+    report(task, last, 'Waiting', `The ${open.what} was reopened.`);
     changed++;
   }
-  for (const { taskId, number } of reviews) {
-    const state = states.pulls.get(number)?.state;
-    if (!state || state === 'open') continue;
-    endReview(store, space, taskId, `The pull request was ${state}.`);
+  const ready = cards.filter(({ task, last, over, goesOn }) => over && !goesOn && !done(last) &&
+    !(asksOperator(last) && last!.operatorDone === undefined) && !store.reportsGuarded(task));
+  if (!ready.length) return changed;
+  const entries = new Map(store.workflowEntries(space, ready.map(c => c.task)).map(e => [e.item.id, e]));
+  for (const { task, last, subjects } of ready) {
+    if (workLeft(entries.get(task)!, entries)) continue;
+    const best = subjects.find(s => s.state === 'merged') ?? subjects.find(s => s.what === 'issue') ?? subjects[0];
+    report(task, last, best.what === 'pull request' && best.state === 'closed' ? 'Abandoned' : 'Verified', `The ${best.what} was ${best.state}.`);
     changed++;
   }
   return changed;
+}
+
+// Cards with a delivery requirement finish by LLP 0017, which also knows
+// whether their local work was handed over.
+function workLeft({ item, rows, delivery, npmLinks }: Entry, entries: Map<string, Entry>) {
+  const finished = (child?: Entry) => !!child && [...ended, 'Skipped'].includes(displayStage(child) ?? '');
+  return !!(item.containerOnly || item.step || delivery?.requirements.length || npmLinks?.some(l => l.kind === 'delivery') ||
+    rows?.some(row => row.promoted ? !finished(entries.get(row.childId ?? '')) : !row.completed));
+}
+
+/** An unfinished review of a pull request that ended stops. Returns how many did. */
+export function endReviews({ store, inboxFile }: Sources, { operator, space, repoId }: Scope): number {
+  const reviews = store.runIndex().openReviews(operator, space, repoId);
+  const over = access(inboxFile, false, (inbox: FollowStore) => reviews.flatMap(({ taskId, number }) => {
+    const state = pullState(inbox.get({ repoId, number })?.observation);
+    return state && state !== 'open' ? [{ taskId, state }] : [];
+  })) ?? [];
+  for (const { taskId, state } of over) endReview(store, space, taskId, `The pull request was ${state}.`);
+  return over.length;
 }
 
 // A step cannot be skipped while an earlier one is abandoned, so every

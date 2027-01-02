@@ -22,7 +22,7 @@ import { automaticReports, prepareCompletions, writeCompletions } from './settle
 import { needsOperator, parentProgress } from './parent-progress.js';
 import { homes, taskEvents, type Span } from './activity-feed.js';
 import { inboxState, markDone, reasonDone, undoDone, type InboxKey, type Reason } from './inbox.js';
-import { audit, report, recent, type Update } from './progress.js';
+import { audit, hasTable, report, recent, type Update } from './progress.js';
 import { requirements } from './requirements.js';
 import { createHash } from 'node:crypto';
 import { closeSync, openSync, rmSync } from 'node:fs';
@@ -1483,6 +1483,12 @@ export class PlanningStore {
   latestReports(space: string, tasks: string[]) {
     return this.#transaction(() => [...recent(this.#db, space, new Set(tasks), 1)]
       .map(([task, reports]) => ({ task, report: reports[0] })), 'read');
+  }
+
+  // Workflow steps and signed trees take reports only under their own rules.
+  reportsGuarded(task: string) {
+    return !!reportRoot(this.#db, task) || hasTable(this.#db, 'workflow_run_tasks') &&
+      !!this.#db.prepare('SELECT 1 FROM workflow_run_tasks WHERE task=?').get(task);
   }
 
   reasonDone(reason: Pick<Reason, 'space' | 'task' | 'key'>) {

@@ -141,6 +141,17 @@ export class FollowStore {
     return row && decode(row.body);
   }
 
+  // When Ledger saw a pull request or issue end. Undefined when it had already
+  // ended at the first read, because the real time is then unknown.
+  endedAt({ repoId, number }: Key): number | undefined {
+    const row = this.db.prepare(`SELECT coalesce(json_extract(body,'$.observation.at'), json_extract(body,'$.at')) AS at
+      FROM github_changes WHERE json_extract(body,'$.number')=? AND json_extract(body,'$.repoId')=? AND CASE kind
+        WHEN 'issue' THEN EXISTS (SELECT 1 FROM json_each(body,'$.changes') WHERE value='closed')
+        ELSE json_extract(body,'$.observation.state')<>'open' AND EXISTS (SELECT 1 FROM json_each(body,'$.changes') WHERE value='state')
+        END ORDER BY cursor DESC LIMIT 1`).get(number, repoId);
+    return row && Number(row.at);
+  }
+
   cursor() {
     return Number(this.db.prepare('SELECT COALESCE(MAX(cursor),0) AS last FROM github_changes').get()!.last);
   }

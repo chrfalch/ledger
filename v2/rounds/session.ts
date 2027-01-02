@@ -17,7 +17,7 @@ import { digest } from './preview.js';
 import type { PullFacts } from './pulls.js';
 import { askAgain, neverStarted, pullReasons, waitingFor, type Group, type PullReason } from './reasons.js';
 import { describeUnfinished, plan as planSetUp, steps, unfinished, type PartName, type SetUp } from './setup.js';
-import { endReview, finish, link, subjectUrl, track, type Link, type Scope, type Subject } from './track.js';
+import { endReview, endReviews, finish, link, subjectUrl, track, type Link, type Scope, type Subject } from './track.js';
 
 type Preview = ReturnType<typeof previewService>;
 // A pull request without an answer. It outlives the round that found it.
@@ -87,8 +87,9 @@ export function settleRounds(sources: Sources, space: string) {
       const left = link(sources, scope, j.pending);
       if (left.length < j.pending.length) store.roundCheckpoint(key, JSON.stringify({ ...j, pending: left }));
     }
-    finish(sources, scope);
+    endReviews(sources, scope);
   });
+  store.writeBatch(() => finish(sources, space));
 }
 
 // One command moves the round one step and says what comes next. GitHub is read
@@ -165,7 +166,8 @@ export async function session(sources: Sources, preview: Preview, operator: stri
       const unfinishedSetUps = new Set<number>();
       if (j.repoId) {
         j.pending = link(sources, scopeOf(j), j.pending);
-        finish(sources, scopeOf(j));
+        endReviews(sources, scopeOf(j));
+        finish(sources, space);
         ended = endedSince(j, since);
         const { seen } = board(j);
         reasons = pullReasons(store, sources.inboxFile, now, space).filter(r => r.key.startsWith('pr:' + j.repoId + ':'));
@@ -210,7 +212,7 @@ export async function session(sources: Sources, preview: Preview, operator: stri
         .map(l => ({ task: l.taskId, label: 'Issue #' + l.number }))].filter(l => l.task.startsWith('round-'));
     const labels = new Map(own.map(l => [l.task, l.label]));
     return store.latestReports(space, [...labels.keys()])
-      .filter(({ report }) => report.agent === 'Ledger' && report.stage === 'Verified' && report.at > since)
+      .filter(({ report }) => report.agent === 'Ledger' && ['Verified', 'Abandoned'].includes(report.stage) && report.at > since)
       .map(({ task, report }) => labels.get(task) + ' ' + (/was (\w+)\.$/.exec(report.note)?.[1] ?? 'closed'));
   }
 
