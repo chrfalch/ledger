@@ -22,8 +22,9 @@ at most two sentences, then its steps. The widget can hide
 the text above it, so show the full plan before the widget.
 If the host has a tool that shows a message in full, you can send the plan with it instead.
 Then ask with the question widget; the question carries the summary and the
-number of steps. Let the operator say in the same answer how far you may go
-without asking again, such as opening the PR. Go further only when they ask.
+number of steps. Its options are "Approve", "Approve, and open the PR", "Not yet"
+and "Close". The second lets you commit, push and open the PR without asking
+again, once review has passed. Go further only when the operator asks.
 State assumptions.
 **Ambiguity is yours**: a spec is ready when a Codex model could
 run it without filling a gap you did not authorise. Ambiguity about *intent* →

@@ -18,6 +18,7 @@ Stacks are the orchestrator's. Implementers and reviewers never run `gh stack`.
 - One worktree per stack entry. Three stacked PRs are three worktrees.
 - One parent Ledger task per stack. Each stacked PR is a child task of it, and
   the order is the delivery order of the PRs. A parent task is not a parent
-  branch.
+  branch. Work not on the board: ask once whether it should be. On no, the plan
+  holds the split.
 - Writing for humans applies to every PR in the stack. Each description states
   in plain words what it depends on.

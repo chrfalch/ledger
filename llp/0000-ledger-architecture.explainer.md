@@ -2270,12 +2270,20 @@ because its turn end does not clear the session.
 `tools/ledger/hooks.ts` handles them. The v1 task list is off, so
 `settings.policy.json` wires `safeguard-report`, `prompt-submit` and
 `pre-tool-use`, and deploy removes `session-start` and `pre-compact` and the two
-plugins (`removeV1Plugins` in `tools/deploy.ts`). Their code stays for the day v1
+plugins (`uninstallV1Plugins` in `tools/deploy.ts`). Their code stays for the day v1
 is turned on again:
 
 - `safeguard-report`: runs at session start and says, once each, which hooks
   failed and which calls root mode allowed. It reads no task and does not open
-  the store.
+  the store. At the first session start of a day (`startDailyClean` in
+  `tools/ledger/cleanup.ts`, which keeps the day in `~/.claude/ledger-daily-clean`)
+  it starts `ledger worktrees daily-clean` in a process of its own, and does not
+  wait for it. That does the parts of `auto-clean` that belong to no task: the
+  orphan build folders and the old session folders. Besides the repos the store
+  knows, it takes the repo of each worktree in `~/.t3/worktrees` and the repo of
+  the session's folder. It leaves its line in
+  `~/.claude/ledger-daily-clean-freed.txt`, which the next session start shows
+  the operator once as a `systemMessage`. A failure goes to the hook failure log.
 
 - `session-start`: gives a short report on the task the session's folder
   owns, read from the store, not the whole ledger (D26 in LLP 0001,

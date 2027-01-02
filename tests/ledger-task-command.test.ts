@@ -150,7 +150,7 @@ test('the Plan gate asks for approval only for a task with more than three files
   const gate = planGate();
   assert.match(gate, /Get the plan approved only for a task touching more than three files or a design choice\./);
   assert.match(gate, /Other tasks go from the plan straight to red tests\./);
-  assert.match(gate, /Then ask with the question widget; the question carries the summary and the number of steps\./);
+  assert.match(gate, /Then ask with the question widget; the question carries the summary and the number of steps\. Its options are/);
   assert.match(gate, /Every plan starts with a plain summary of at most two sentences, then its steps\./);
   assert.match(gate, /so show the full plan before the widget\. If the host has a tool that shows a message in full, you can send the plan with it instead\. Then ask/);
   assert.doesNotMatch(gate, /approval before multi-file or architectural work/);
@@ -195,6 +195,8 @@ test('a worktree is removed only after a check for work that would be lost, and 
     '1. Look for uncommitted changes, commits that are not merged or pushed, and ignored files that do not come back. Stop on any of them, and say what is missing. Ask before you discard any change.',
     '2. `ExitWorktree` with `keep`, if this session is in the worktree.',
     '3. Remove the worktree, then the branch. Never pass `--force`.',
+    'After a squash merge `git branch -d` refuses.',
+    "Use `-D` only when `gh pr view` shows the PR merged at the branch's own commit.",
   ].map((step) => bullet.indexOf(step));
   assert.ok(order.every((at) => at >= 0), `missing step: ${JSON.stringify(order)}`);
   assert.deepEqual([...order].sort((a, b) => a - b), order);
@@ -211,6 +213,7 @@ test('no rule says only the operator runs a retire', () => {
 test('resuming continues from the saved next step, in the worktree it names, and repeats no finished work', () => {
   const resume = read('notes/resume.md');
   assert.match(resume, /Continue from the saved next step\. It is in the last report and the description of the Ledger task, or in the file in `\.claude\/evidence\/`\./);
+  assert.match(resume, /Read when the operator types "go" or "continue" in a new or cleared session\./);
   assert.match(resume, /ask which work they mean\./);
   assert.match(resume, /Enter the worktree it names with `EnterWorktree`\. Do not re-read files or rerun tests to re-establish state\./);
   assert.match(resume, /If the task has a parent or children, read its tree first\./);
@@ -362,7 +365,8 @@ test('rule 10 asks one question for new work, naming no T3 tool', () => {
   const work = read('rules/10-operating-model.md').match(/### New work.*?### /)?.[0] ?? '';
   const labels = ['"Start now (Recommended)"', '"Backlog"'].map(label => work.indexOf(label));
   assert.ok(labels.every(at => at >= 0) && labels[0] < labels[1], `labels at ${labels}`);
-  assert.match(work, /Work outside the current goal is new work\./);
+  assert.match(work, /A small change the operator asks for: just do it, without asking\./);
+  assert.match(work, /Other work outside the current goal is new work\./);
   assert.match(work, /"Backlog" only makes a Ledger task for it\./);
   assert.doesNotMatch(work, /T3|t3_/);
 });

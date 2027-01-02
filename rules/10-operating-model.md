@@ -15,8 +15,8 @@ command in-thread, read `~/.claude/notes/operating-model.md`.
 Write a plan before any non-trivial delegation: a summary of at most two
 sentences, then the steps. State assumptions. A plan touching more than three
 files or a design choice needs approval: show it in full, then ask with the
-question widget. Ambiguity about intent → ask; about technique →
-resolve at higher effort. In a repo with `llp/`, read `~/.claude/notes/llp.md`
+question widget: "Approve", or "Approve, and open the PR". Ambiguity about
+intent → ask; about technique → resolve at higher effort. In a repo with `llp/`, read `~/.claude/notes/llp.md`
 first. When work ships as two or more PRs, read `~/.claude/notes/parent-tasks.md`.
 
 ### Parallel work
@@ -61,17 +61,23 @@ Wide investigation and verbose commands (builds, full suites, logs, installs)
 run in a throwaway context that returns a verdict.
 
 ### Checkpoint gate
-Save the state of the work before the context clears: decisions, reports,
-worktree, branch and next step. Read `~/.claude/notes/ledger-checkpoint.md` for
-where, and when the operator asks to stop or clear.
-- **Resume.** On "go" or "continue", read `~/.claude/notes/resume.md`.
-- Every plan step done: ask before you commit, push and open the PR. Skip the
-  question when the operator already allowed it.
-- Before a merge, before you call work without a PR done, or before you remove a
-  worktree, read `~/.claude/notes/end-of-task.md`.
+Save after plan approval, failing tests, each implementer report and each review
+verdict, and before the context clears. Nothing warns you before compaction.
+Save decisions, reports, worktree, branch and next step. Read
+`~/.claude/notes/ledger-checkpoint.md` for where, and when the operator asks to
+stop or clear.
+- After a compaction, or in a very large session, save and end with one line that
+  suggests a clear.
+- **Resume.** On "go" or "continue" in a new or cleared session, read
+  `~/.claude/notes/resume.md`.
+- Every plan step done and review passed: ask before you commit, push and open
+  the PR. Skip only the question, when the operator already allowed it.
+- Before a merge, calling work without a PR done, or removing a worktree, read
+  `~/.claude/notes/end-of-task.md`.
 
 ### New work
-Work outside the current goal is new work. Ask one widget question: "Start now
+A small change the operator asks for: just do it, without asking. Other
+work outside the current goal is new work. Ask one widget question: "Start now
 (Recommended)" starts it, in a new session where possible; "Backlog" only makes
 a Ledger task for it.
 

@@ -237,15 +237,18 @@ Ledger v2 replaced the v1 task list, so there is one list of work. Every deploy
 turns v1 off, on agent Macs and on a human's Mac:
 
 - It uninstalls the plugins `ledger@ledger` and `ledger-t3@ledger` at user scope,
-  and keeps their saved data. An install of your own at another scope stays.
+  and keeps their saved data. An install of your own at another scope stays. So do
+  the plugins of a marketplace named `ledger` that is not this repo; deploy says so.
 - It sets both plugins to `false` in `~/.claude/settings.json`. This also holds
   with `--no-mods`, and when `claude` is not on `PATH`.
 - It removes the hooks `ledger hook session-start`, which printed the list, and
-  `ledger hook pre-compact`. Your own hooks stay.
+  `ledger hook pre-compact`, and the inline scripts of September 2026 that did the
+  same. Your own hooks stay.
 
 The `ledger` command, the GitHub gate and the other hooks stay. Old tasks are
 still there: `ledger list` lists them, and `ledger show <slug>` prints one.
-Claude Code sessions that are already open keep v1 until you restart them.
+Claude Code sessions that are already open keep v1 until you restart them, and
+deploy says so when it uninstalls the plugins.
 
 v1 was first turned off on one Mac only, on 2026-12-18. This repo still said it
 was on, so the deploy of 2026-12-27 turned it on again. Change it here, not in
@@ -393,7 +396,10 @@ failures not yet reported.
 
 - **SessionStart, `ledger hook safeguard-report`** — says which hooks failed, and
   which calls went through only because `ledger root` was on, since the last
-  report. It names no task.
+  report. It names no task. At the first session start of a day it also starts a
+  clean-up in the background, which deletes the Xcode build folders of worktrees that
+  are gone and Claude Code session folders in `/tmp` that are 7 days old. A later
+  session start shows one line on what that freed, if anything.
 - **SessionStart, `deploy-drift.sh`** — warns when `~/.claude` is behind this
   repo.
 - **UserPromptSubmit, `ledger hook prompt-submit`** — names the session

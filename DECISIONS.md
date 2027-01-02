@@ -1763,22 +1763,43 @@ So the repo now says off, and every deploy makes it so.
 
 **Off means removed and refused.** Deploy uninstalls the two plugins and also sets them to
 `false`, so v1 stays off where the `claude` CLI is missing or an uninstall fails. The
-uninstall runs before the settings merge, because it deletes the plugin's key in
-`settings.json`: the other way round, each deploy would leave a difference for the next.
+uninstall runs last, after the settings merge and after the machine kind is saved: a
+deploy that stops halfway then has the GitHub gate wired, and a plain retry finishes. An
+uninstall deletes the plugin's key in `settings.json`, so deploy sets it to `false` again.
+
+**A plugin of your own stays.** When the marketplace named `ledger` is not this repo, deploy
+neither uninstalls its plugins nor turns them off, and says so. The drift check then still
+names `enabledPlugins`, as it cannot see where a marketplace points.
 
 **`SessionStart` and `PreCompact` merge entry by entry, as every other event does.** Deploy
 replaced both whole, because September's deploys wrote them as inline scripts. That also
-dropped a hook the operator had added. The two v1 commands are in
-`RETIRED_HOOK_COMMANDS`, so they go from any entry.
+dropped a hook the operator had added. The two v1 commands and September's two inline
+scripts are in `RETIRED_HOOK_COMMANDS`, so they go from any entry. A policy hook that sits
+in an entry with one of yours is taken out of it, so that each `SessionStart` hook of the
+policy is wired once.
 
 **A report on the safeguards stays at session start.** `ledger hook session-start` also said
 which hooks failed and which calls `ledger root` let through. A gate that fails lets calls
 through, so without that line nobody would know. `ledger hook safeguard-report` says only
 that.
 
+**The clean-up that belongs to no task runs from the same hook.** Only the v1 commands
+started `ledger worktrees auto-clean` (2026-12-02), so with the plugins gone nothing did.
+The first session start of a day now starts `ledger worktrees daily-clean` in the
+background: orphan build folders and old session folders, with the checks they had. A later
+session start tells the operator what it freed, if anything. The build folders of a
+worktree that still exists stay, as no finished plan says that they may go.
+
+**Worktrees of T3 Code count too.** `cc-dd-path` puts their build folders beside all others, in
+`.claude/worktrees/.build` of the main checkout, and the orphan check asks git which
+worktrees exist, wherever they are. Only their repo could be unknown, when no v1 task names
+it, so the daily clean-up also takes the repos of the worktrees in `~/.t3/worktrees`, and
+the repo of the session that starts it.
+
 **The rules keep their gates and lose their v1 commands.** Plan approval, test first, fresh
 review, failure, execution, parallel work, the question widget and saving state before a
-clear are all still there. Autonomy levels, the three-option clear-point question, task
+clear are all still there. An agent gets no warning before compaction, so it saves at each
+boundary. Autonomy levels, the three-option clear-point question, task
 labels and quick work were v1 features, so their rules went. v2 installs its own rule,
 `~/.claude/rules/ledger.md`.
 

@@ -168,12 +168,19 @@ test('neither the ledger-checkpoint note nor rule 10 types the clear point as a 
   }
 });
 
+test('the ledger-checkpoint note says what a pipeline boundary is where it asks to save', () => {
+  assert.match(flatNote('ledger-checkpoint.md'), /Save at every pipeline boundary\. The boundaries are after plan approval, after red tests, after each implementer report and after each review verdict\./);
+});
+
 test('the ledger-checkpoint note saves and continues after each review verdict with work left, rejected ones included', () => {
   assert.match(flatNote('ledger-checkpoint.md'), /After each review verdict with work left, a rejected verdict too, save and continue\./);
 });
 
-test('rule 10 saves the state of the work before the context clears, and its note says what and where', () => {
-  assert.match(flatRule10(), /Save the state of the work before the context clears: decisions, reports, worktree, branch and next step\./);
+test('rule 10 saves the state of the work at each boundary and before the context clears, and its note says what and where', () => {
+  const rule = flatRule10();
+  assert.match(rule, /Save after plan approval, failing tests, each implementer report and each review verdict, and before the context clears\. Nothing warns you before compaction\./);
+  assert.match(rule, /Save decisions, reports, worktree, branch and next step\./);
+  assert.match(rule, /After a compaction, or in a very large session, save and end with one line that suggests a clear\./);
   const note = flatNote('ledger-checkpoint.md');
   for (const sentence of [
     'Save the goal, the status of each plan step, reports, open questions, worktree, branch and next step. Save each decision with its reason as you make it.',
@@ -239,9 +246,9 @@ test('no rule or note sets a fixed line limit for reading, editing or working in
 
 test('the Plan gate of rule 10 asks for approval with the widget, and the operating-model note lets the answer say how far to go', () => {
   const plan = section(ruleSource('10-operating-model.md'), '### Plan gate').replace(/\s+/g, ' ');
-  assert.ok(plan.includes('needs approval: show it in full, then ask with the question widget.'), plan);
+  assert.ok(plan.includes('needs approval: show it in full, then ask with the question widget: "Approve", or "Approve, and open the PR".'), plan);
   assert.ok(flatNote('operating-model.md').includes(
-    'Let the operator say in the same answer how far you may go without asking again, such as opening the PR. Go further only when they ask.',
+    'Its options are "Approve", "Approve, and open the PR", "Not yet" and "Close". The second lets you commit, push and open the PR without asking again, once review has passed.',
   ));
 });
 
@@ -458,6 +465,23 @@ test('rule 10 reads the same with and without t3, it and its notes name no T3 to
   assert.deepEqual(steps, ['1.', '2.', '3.']);
 });
 
+test('rule 60 says which T3 child work reports back by itself, and how a launched thread is made to', (t) => {
+  const rule = (render(t, deployFeatures({})).get('60-subagent-mechanics.md') ?? '').replace(/\s+/g, ' ');
+  assert.match(rule, /A delegated T3 task wakes you with its report\. A thread you launch does not, so launch it with `notifyOnCompletion`, and put your thread ID in its brief for reports and questions\./);
+  assert.doesNotMatch(rule, /their reports wake you/);
+  assert.match(flatNote('end-of-task.md'), /A child sends its report to the thread ID in its brief\./);
+});
+
+test('the parent-task and stacked-PR notes ask once whether untracked work goes on the board', () => {
+  for (const note of ['parent-tasks.md', 'stacked-prs.md']) assert.match(flatNote(note), /Work not on the board: ask once whether it should be\. On no, the plan holds the split\./, note);
+});
+
+test('the notes name what frees build folders, for a removed worktree and for low disk', () => {
+  assert.match(flatNote('end-of-task.md'), /Last, run `ledger worktrees prune-orphans` in the repo, for the build folder\./);
+  const builds = flatNote('ios-builds.md');
+  for (const command of ['ledger worktrees prune-orphans', 'ledger worktrees prune <name>', 'ledger worktrees shed <name>', 'ledger worktrees prune --all']) assert.ok(builds.includes(`\`${command}\``), command);
+});
+
 const PIPELINE = 'Pipeline: investigate → resolve ambiguity → plan → red tests → implement (effort stated) → verify (runner) → review (reviewer) → next step if more remains → you accept.';
 
 test('the model-routing note holds exactly one pipeline line, with its stages and agents in order', () => {
@@ -527,7 +551,7 @@ test('docs/fleet.md links to rules 10 and 40 instead of copying the agent table'
 });
 
 test('a PR opens only with permission, merges only on "Merge now", and work with no PR ends only on "Goal met" (D4, D15)', () => {
-  assert.match(flatRule10(), /Every plan step done: ask before you commit, push and open the PR\. Skip the question when the operator already allowed it\./);
+  assert.match(flatRule10(), /Every plan step done and review passed: ask before you commit, push and open the PR\. Skip only the question, when the operator already allowed it\./);
   const endOfTask = flatNote('end-of-task.md');
   assert.ok(endOfTask.includes('- **Merge.** When a PR\'s checks and review passed, ask whether to merge it. Merge only on "Merge now", and only where you may merge.'), endOfTask);
   assert.ok(endOfTask.includes('- **Goal met.** Work with no PR is done only when the operator answers "Goal met". When its last step passes, or the operator calls it finished, ask.'), endOfTask);

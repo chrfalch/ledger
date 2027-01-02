@@ -455,14 +455,11 @@ so the shell variables load, then start Claude Code in any repo.
 2. In the terminal, go to a folder outside the clone and run `ledger --help`.
    It should print the list of `ledger` commands. If the shell does not find
    `ledger`, add the `PATH` line that deploy printed to your shell profile.
-3. With v1 turned on, type `/ledger` and then `/ledger:help` in Claude Code. Both
-   commands should run. With v1 off, as deploy leaves it, Claude Code does not
-   know them.
-4. Ask `What are we working on?`. It should say that no task is open, because
-   this repo has no ledger yet.
-5. Pick a small real task that touches more than one file, and type
-   `Start a new task: …` with a sentence describing it. You should get a plan
-   and a question asking you to approve it. Answer `yes` and follow along.
+3. In Claude Code, type `/ledger`. Claude Code should not know it, because deploy
+   leaves v1 off.
+4. Describe a small real task that touches more than three files. You should get
+   a plan and a question that asks you to approve it. Pick `Approve` and follow
+   along.
 
 If step 1 or step 3 fails, run `bin/deploy --dry-run` again and read what it
 would change.

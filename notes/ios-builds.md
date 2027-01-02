@@ -30,10 +30,14 @@ and the scratchpad root held 23 GB.
 - Never put a build folder in the session scratchpad, in `/tmp`, or anywhere else in
   a worktree or the main checkout.
 - A clean build is `xcodebuild clean` in the shared folder, not a new folder.
-- After you remove a worktree, `ledger worktrees prune-orphans` deletes the
-  build folders of worktrees that no longer exist.
+- After you remove a worktree, run `ledger worktrees prune-orphans` in its repo. It
+  deletes the build folders of worktrees that no longer exist. A session start
+  also does this in the background, about once a day.
 - A line that says disk space is low only warns. Choose what to free:
-  `ledger worktrees prune --all` deletes the build folders of every worktree.
+  `ledger worktrees prune <name>` deletes the build folders of one worktree, and
+  `ledger worktrees prune --all` those of every worktree.
+  `ledger worktrees shed <name>` also deletes its `node_modules` and `ios/Pods`, for
+  a worktree whose PR waits; install them again before you work there.
   Ask the operator before you free anything in a task that is not yours.
 - Repo tooling that computes its own build folder path is out of scope. Do not
   override it.
