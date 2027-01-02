@@ -307,6 +307,20 @@ test('merged and closed subjects finish their tasks and end the whole review tre
   assert.equal(f.stage(task(2))?.stage, 'Waiting');
 });
 
+test('the card that a yes to close an older pull request makes ends with it', async t => {
+  const f = setup(t);
+  f.pull(1);
+  f.pulls.set(90, { ...f.pulls.get(1)!, number: 90, title: 'Old plant', createdAt: at - 90 * 86_400_000 });
+  const found = await f.run('continue', (await f.run()).token);
+  const shown = await f.send({ action: 'close', token: found.token, number: 90, text: 'Solved by #9.' });
+  await f.send({ action: 'close', token: /close ([a-f0-9-]{36})/.exec(shown.next[0])![1] });
+  f.observe(90);
+  f.later(60_000);
+  f.observe(90, { state: 'closed' });
+  assert.equal(f.stage(f.card(90))?.stage, 'Abandoned');
+  assert.deepEqual((await f.run()).ended.items, ['PR #90 closed']);
+});
+
 test('how a subject ended decides the stage, and reopening puts the card back', async t => {
   const f = setup(t);
   f.issue(3);

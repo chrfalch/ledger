@@ -180,6 +180,8 @@ export async function host(t: TestContext, f: ReturnType<typeof setup>) {
 type Written = { user: { login: string }; body: string; html_url: string; commit_id?: string; state?: string };
 /** What the stand-in for `gh` reads and writes. `fail` names calls that stop, `cut` one that works and then kills the shell, `lose` one that works and then reports an error. */
 export type Hub = { heads: Record<string, string>; closed: string[]; reviews: Record<string, Written[]>; comments: Record<string, Written[]>; requested: Record<string, string[]>; runs: string[];
+  /** Every request for a review, also one that was answered or removed. */
+  events: Record<string, { event: string; created_at: string; review_requester: { login: string }; requested_reviewer: { login: string } }[]>;
   fail?: string; cut?: string; lose?: string; slow?: number; writes: string[] };
 
 /** The real client as `ledger-v2` and a stand-in for `gh`, both on the PATH of `sh`. */
@@ -215,8 +217,12 @@ export function shell(f: ReturnType<typeof setup>, url: string) {
     else if (args[0] === 'pr' && args[1] === 'close') write(now => now.closed.push(number));
     else if (path.includes('/requested_reviewers')) {
       if (method === 'GET') show({ users: (hub.requested[number] ?? []).map(login => ({ login })), teams: [] });
-      else write(now => { now.requested[number] = method === 'POST' ? [fields['reviewers[]']] : []; });
-    } else if (path.includes('/reviews')) {
+      else write(now => {
+        now.requested[number] = method === 'POST' ? [fields['reviewers[]']] : [];
+        if (method === 'POST') (now.events[number] ??= []).push({ event: 'review_requested', created_at: new Date().toISOString().slice(0, 19) + 'Z', review_requester: { login: 'Robin' }, requested_reviewer: { login: fields['reviewers[]'] } });
+      });
+    } else if (path.includes('/events')) show(hub.events[number] ?? []);
+    else if (path.includes('/reviews')) {
       if (method === 'GET') show(hub.reviews[number] ?? []); else write(now => add(now, 'reviews', { commit_id: fields.commit_id, state: states[fields.event] }));
     } else if (path.includes('/comments')) {
       if (method === 'GET') show(hub.comments[number] ?? []); else write(now => add(now, 'comments'));
@@ -229,7 +235,7 @@ export function shell(f: ReturnType<typeof setup>, url: string) {
     writeFileSync(state, JSON.stringify(now));
     return now;
   };
-  writeFileSync(state, JSON.stringify({ heads: {}, closed: [], reviews: {}, comments: {}, requested: {}, runs: [], writes: [] } satisfies Hub));
+  writeFileSync(state, JSON.stringify({ heads: {}, closed: [], reviews: {}, comments: {}, requested: {}, events: {}, runs: [], writes: [] } satisfies Hub));
   const run = (command: string, sh = 'sh') => new Promise<{ code: number | null; out: string; err: string }>(done => {
     const child = spawn(sh, ['-c', command], { cwd: f.dir, env: { ...process.env, PATH: bin + ':' + process.env.PATH } });
     let out = '', err = '';

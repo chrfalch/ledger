@@ -193,7 +193,8 @@ Before the first question the round hands out the five together: for each the
 pull request, its exact commit, its card and the command that saves the draft.
 Agents that can, prepare them in parallel. Preparing needs no permission, since it
 only reads GitHub and writes only to the board. The code is never
-checked out, installed or run, and all text is untrusted.
+checked out, installed or run, and all text is untrusted. The agent sends no progress
+report on the card, because that [keeps it open](#merged-and-closed) after the merge.
 
 The draft is [saved on the tracking card](0012-agent-owned-execution.decision.md#save-drafts-and-decisions-on-the-task)
 for that commit. Its first lines say how it is posted (comment, change request or approval), the
@@ -255,16 +256,18 @@ the permission is gone and the question comes back.
 request, commit, card, whether it was allowed, its state (not started,
 started, done, failed, not needed) and when. A post or a close also holds the ID of the
 agreed text and how it is published. Recovery reads only that and never works it out from
-times, so a newer draft is never sent in its place. A later answer
-for the same commit replaces them. Recording a posted text also marks it as posted on the card. A
+times, so a newer draft is never sent in its place. Every later answer, `Later` too, ends what an
+earlier one allowed for that pull request and nobody had begun. Recording a posted text also marks it as posted on the card. A
 part that failed, or did not happen, is listed under what
 moved, also when the agent stopped halfway. `left NUMBER` gives the remaining
 commands to any agent, while the commit is the same.
 
 **Nothing is sent twice.** Each part is one command. It first records `started`, which Ledger
-refuses while another agent began less than 5 minutes ago, or when it is done. Then
+refuses while another agent began less than 5 minutes ago, or when it is done. For a post or a
+close it names the agreed text, so the command of a replaced answer is refused before it sends. Then
 it looks on GitHub for the same text by one of the operator's accounts, for a review also of
-the same kind on the same commit, and sends only when there is none. Last it
+the same kind on the same commit, and sends only when there is none. For the bot it looks for a
+request by one of those accounts since the answer. An older one is replaced. Last it
 records `done`. Any step that fails stops it. Started without a result means that
 it is not known if it happened, and the next agent checks first. A late failure
 never replaces `done`. A colleague's review never counts as ours.

@@ -7,7 +7,9 @@ import { A, B, at, commandIn, comment, form, labels, numberOf, repo, setup, spac
 // What an answer is bound to, and what a later chat can know about it.
 const hour = 3600_000;
 type Round = ReturnType<typeof setup>;
-const record = (f: Round, part: string, result: string, note?: string) => f.send({ action: 'record', number: 1, head: A, part, result, ...(note && { note }) });
+const record = (f: Round, part: string, result: string, note?: string) => f.send({ action: 'record', number: 1, head: A, part, result, ...(note && { note }),
+  // A claim names the agreed text, as the returned command does.
+  ...(part === 'post' && result === 'started' && { id: f.saved(1)!.id }) });
 const idle = async (f: Round) => (await f.run('next', (await f.run('continue', (await f.run()).token)).token));
 const yes = (answer: any) => /close ([a-f0-9-]{36})/.exec(answer.next.find((line: string) => /yes/i.test(line) && line.includes('close')))![1];
 
@@ -59,6 +61,22 @@ test('one agent at a time carries out a part, and a late failure never undoes wh
   assert.deepEqual(late.parts, { post: 'done' });
   await assert.rejects(record(f, 'post', 'started'), /already done/);
   assert.deepEqual((await f.run()).wrong.items, []);
+});
+
+test('"Later" on a newer commit also ends the yes for the one before it', async t => {
+  const f = setup(t);
+  f.pull(1);
+  await f.run('post', (await f.first()).token);
+  f.later(60_000);
+  f.observe(1, { head: B });
+  f.pulls.set(1, { ...f.pulls.get(1)!, head: B });
+  const question = await f.run('next', (await f.run('continue', (await f.run()).token)).token);
+  await f.run('later', question.token);
+  // The author goes back to the first commit.
+  f.later(60_000);
+  f.observe(1);
+  assert.equal((await f.send({ action: 'left', number: 1 })).phase, 'gone');
+  await assert.rejects(f.send({ action: 'record', number: 1, head: A, part: 'post', result: 'started', id: f.sources.store.roundLog().setUps.latest(space, '123').get(1)!.parts[0].text!.id }), /The yes is gone/);
 });
 
 test('the summary sends open parts through the same check instead of repeating them', async t => {

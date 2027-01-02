@@ -58,7 +58,7 @@ type Journal = {
   older?: string;
   round?: Round;
 };
-export type RoundInput = { repo: string; action: string; token?: string; order?: number; number?: number; head?: string; part?: string; result?: string; note?: string; text?: string };
+export type RoundInput = { repo: string; action: string; token?: string; order?: number; number?: number; head?: string; part?: string; result?: string; note?: string; text?: string; id?: string };
 const answers = ['post', 'bot', 'close', 'later'], order = 3;
 
 function valid(ok: unknown, message = 'Invalid round command'): asserts ok {
@@ -113,7 +113,7 @@ export async function session(sources: Sources, preview: Preview, operator: stri
   input: RoundInput, authorize = () => {}, clock = Date.now) {
   const { store } = sources;
   valid(input && typeof input.repo === 'string' && typeof input.action === 'string' &&
-    Object.keys(input).every(k => ['repo', 'action', 'token', 'offset', 'order', 'number', 'head', 'part', 'result', 'note', 'text'].includes(k)));
+    Object.keys(input).every(k => ['repo', 'action', 'token', 'offset', 'order', 'number', 'head', 'part', 'result', 'note', 'text', 'id'].includes(k)));
   const { repo, action, token } = input;
   valid(operator && parseReference(repo + '#1').repo === repo);
   // A client from before this order knows other steps. It can only be told so.
@@ -715,7 +715,11 @@ export async function session(sources: Sources, preview: Preview, operator: stri
           next: 'The pull request changed since the operator saw the comment, or GitHub did not return it. Nothing was closed. Tell the operator. Closing it needs a new yes.' };
       }
       // An older pull request can be without a card, and the card keeps the text.
-      if (!tasks.has(number)) j.pending = link(sources, scopeOf(j), [...j.pending, ...track(store, scopeOf(j), [{ kind: 'pr', number, title }], clock())]);
+      if (!tasks.has(number)) {
+        const added = track(store, scopeOf(j), [{ kind: 'pr', number, title }], clock());
+        for (const i of added) log.append(j.round!.roundId, clock(), 'add', i);
+        j.pending = link(sources, scopeOf(j), [...j.pending, ...added]);
+      }
       const taskId = board(j).tasks.get(number);
       valid(taskId && placed(store, space, taskId), 'Its card was removed from the board, so nothing keeps the comment. Nothing was closed.');
       if (j.round!.offered?.number === number) delete j.round!.offered;
@@ -743,10 +747,13 @@ export async function session(sources: Sources, preview: Preview, operator: stri
       const setUp = j.repoId ? log.setUps.latest(space, j.repoId, number).get(number!) : undefined;
       valid(setUp && (action === 'left' || setUp.head === head), 'Nothing is agreed for this commit of the pull request');
       const o = board(j).seen.get(number!);
-      const gone = o && o.at > setUp.agreedAt && (o.state !== 'open' || o.head !== setUp.head);
+      // Every later answer ends what an earlier one allowed for the pull request and nobody began:
+      // another yes replaces it as the latest, and Later leaves nothing allowed.
+      const gone = log.decisions(space, j.repoId!).get(number!)?.kind === 'skip' || (o && o.at > setUp.agreedAt && (o.state !== 'open' || o.head !== setUp.head));
+      const isGone = 'The pull request was closed, has new commits or got a later answer. The yes is gone.';
       const base = { authority: 'none', pullRequest: url(number!), head: setUp.head };
       if (action === 'left') {
-        if (gone) return { phase: 'gone', ...base, next: 'The pull request was closed or has new commits, so this yes is gone. Do nothing. The next round asks again when needed.' };
+        if (gone) return { phase: 'gone', ...base, next: isGone + ' Do nothing. The next round asks again when needed.' };
         const { next, ...rest } = toDo(setUp, [...unfinished(setUp, o ?? undefined), ...setUp.parts.filter(p => !p.allowed)].map(p => p.part));
         return { phase: 'agreed', ...base, parts: states(setUp), ...rest, next: next.length ? next : 'Nothing is left to do for this pull request.' };
       }
@@ -756,12 +763,13 @@ export async function session(sources: Sources, preview: Preview, operator: stri
       valid((result === 'failed') === !!note, 'Say in a few words why it failed');
       if (result === 'yes' || result === 'no') {
         valid(!known.allowed && known.state === 'not started', 'This part does not wait for a yes');
-        valid(!gone, 'The pull request was closed or has new commits. The yes is gone.');
+        valid(!gone, isGone);
         Object.assign(known, result === 'yes' ? { allowed: true, at: now } : { state: 'not needed', at: now, note: 'The operator said no' });
       } else {
         valid(known.allowed, 'This part needs its own yes first');
+        valid(input.id === known.text?.id || (result !== 'started' && input.id === undefined), 'A later answer replaced this text. Nothing was sent. `left NUMBER` gives the current command.');
         if (result === 'started') {
-          valid(!gone, 'The pull request was closed or has new commits. The yes is gone.');
+          valid(!gone, isGone);
           valid(known.state !== 'done', 'This is already done. Nothing was sent.');
           valid(!running(known, now), 'Another agent began this less than 5 minutes ago. Nothing was sent. Do not record it as failed.');
         }
@@ -812,7 +820,7 @@ export async function session(sources: Sources, preview: Preview, operator: stri
         phase: 'finished', authority: 'none', ...(j.token && { token: j.token }),
         agreed: (round?.agreed ?? []).map(({ number }) => {
           const setUp = setUps.get(number);
-          return { url: url(number), ...(setUp && { parts: states(setUp), ...(setUp.parts.some(p => !['done', 'not needed'].includes(p.state)) && { todo: leftFor(number) }) }) };
+          return { url: url(number), ...(setUp && { parts: states(setUp), ...(decisions.get(number)?.kind !== 'skip' && setUp.parts.some(p => !['done', 'not needed'].includes(p.state)) && { todo: leftFor(number) }) }) };
         }),
         later: round?.skipped ?? 0, carriedOver: j.queue.length,
         waitingFor: Object.fromEntries(Object.entries(waiting).map(([who, urls]) => [who, list(urls)])),
