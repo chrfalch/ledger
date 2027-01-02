@@ -70,7 +70,7 @@ function resolve(db: DatabaseSync, space: string, task: string) {
     .run(space, task);
 }
 
-type Cause = { id: string; reason: 'blocked' | 'regressed' };
+type Cause = { id: string; reason: 'blocked' | 'gone' | 'regressed' };
 
 function supportsIncidents(db: DatabaseSync) {
   return !!db.prepare("SELECT 1 FROM pragma_table_info('graph_attention') WHERE name='source'").get();
@@ -93,9 +93,10 @@ function raise(db: DatabaseSync, space: string, task: string, kind: Attention['k
 }
 
 type Stage = Update['stage'] | 'Skipped';
-// `over`: the card or a parent has ended. `closed`: prerequisites that were put
-// away. Ledger itself abandons only what ended on GitHub or was replaced.
-type Gate = { skipped?: boolean; stage?: Stage; ready: boolean; over: boolean; blocked: Set<string>; pending: Set<string>; closed: Set<string> };
+// `gone`: prerequisites that were archived or abandoned. `inside`: those that
+// share a finished tree with the card. `quiet`: all of them do.
+type Gate = { skipped?: boolean; stage?: Stage; ready: boolean; quiet: boolean;
+  blocked: Set<string>; gone: Set<string>; pending: Set<string>; inside: Set<string> };
 const ended: readonly (string | undefined)[] = ['Verified', 'Archived', 'Abandoned'];
 
 // Use the same inherited stages as the canvas, including folded descendants.
@@ -106,9 +107,9 @@ export function gates(db: DatabaseSync, space: string, read: () => SpaceView) {
     ON p.itemId=d.taskId WHERE p.spaceId=? AND p.removed=0 AND d.removed=0`).all(space);
   if (!edges.length) return result;
   const entries = new Map(read().entries.map(e => [e.item.id, e]));
-  const over = (id?: string): boolean => {
+  const finishedTrees = (id?: string): string[] => {
     const entry = id === undefined ? undefined : entries.get(id);
-    return !!entry && (ended.includes(displayStage(entry)) || over(entry.item.parentId));
+    return !entry ? [] : [...(ended.includes(displayStage(entry)) ? [entry.item.id] : []), ...finishedTrees(entry.item.parentId)];
   };
   for (const edge of edges) {
     const task = String(edge.taskId);
@@ -119,16 +120,19 @@ export function gates(db: DatabaseSync, space: string, read: () => SpaceView) {
     if (!gate) {
       const consumer = entries.get(task)!;
       gate = { stage: displayStage(consumer), ready: !consumer.delivery?.localWorkComplete,
-        over: over(task), blocked: new Set(), pending: new Set(), closed: new Set() };
+        quiet: true, blocked: new Set(), gone: new Set(), pending: new Set(), inside: new Set() };
       result.set(task, gate);
     }
+    const around = finishedTrees(target);
+    if (around.length && finishedTrees(task).some(id => around.includes(id))) gate.inside.add(target);
+    else gate.quiet = false;
     if (stage === 'Skipped') gate.skipped = true;
     if (stage !== 'Verified' && stage !== 'Skipped') {
       gate.ready = false;
       gate.pending.add(target);
     }
-    if (stage === 'Blocked' || stage === 'Abandoned') gate.blocked.add(target);
-    if (stage === 'Archived' || (stage === 'Abandoned' && entry?.updates?.[0]?.agent === 'Ledger')) gate.closed.add(target);
+    if (stage === 'Blocked') gate.blocked.add(target);
+    if (stage === 'Archived' || stage === 'Abandoned') gate.gone.add(target);
   }
   return result;
 }
@@ -161,15 +165,18 @@ export function reportBatch(db: DatabaseSync, space: string, inputs: Report[],
 
   for (const [task, gate] of after) {
     const prior = before.get(task);
-    if (!prior || task === manualTask || gate.over) continue;
+    if (!prior || task === manualTask) continue;
     if (!eligible(gate.stage) && gate.stage !== 'Working') continue;
-    if (gate.ready && !prior.ready && eligible(gate.stage)) {
+    if (gate.ready && !gate.quiet && (!prior.ready || prior.quiet) && eligible(gate.stage)) {
       raise(db, space, task, 'ready', gate.skipped ? 'All prerequisite tasks verified or skipped' : 'All prerequisite tasks verified', []);
     } else {
       const causes: Cause[] = [];
       for (const id of gate.pending) {
-        if (gate.closed.has(id)) continue;
-        if (gate.blocked.has(id) && !prior.blocked.has(id)) causes.push({ id, reason: 'blocked' });
+        if (gate.inside.has(id)) continue;
+        // A tree that opens again shows what its end kept quiet.
+        const news = (had: Set<string>) => !had.has(id) || prior.inside.has(id);
+        if (gate.gone.has(id) && news(prior.gone)) causes.push({ id, reason: 'gone' });
+        else if (gate.blocked.has(id) && news(prior.blocked)) causes.push({ id, reason: 'blocked' });
         else if (!prior.pending.has(id)) causes.push({ id, reason: 'regressed' });
       }
       if (!causes.length) continue;
@@ -179,14 +186,18 @@ export function reportBatch(db: DatabaseSync, space: string, inputs: Report[],
       if (old && old.causes) for (const cause of JSON.parse(String(old.causes)) as Cause[]) {
         if (activeCause(gate, cause) && !causes.some(c => c.id === cause.id)) causes.push(cause);
       }
-      raise(db, space, task, 'blocked', 'A prerequisite is blocked or no longer verified', causes);
+      raise(db, space, task, 'blocked', causes.every(c => c.reason === 'gone')
+        ? 'A prerequisite was archived or abandoned' : 'A prerequisite is blocked or no longer verified', causes);
     }
   }
   if (exists(db)) retire(db, space, after);
 }
 
 function activeCause(gate: Gate, cause: Cause) {
-  return !gate.closed.has(cause.id) && (cause.reason === 'blocked' ? gate.blocked : gate.pending).has(cause.id);
+  const { id, reason } = cause;
+  if (gate.inside.has(id)) return false;
+  // Older signals recorded an abandoned prerequisite as blocked.
+  return reason === 'regressed' ? gate.pending.has(id) : gate.gone.has(id) || (reason === 'blocked' && gate.blocked.has(id));
 }
 
 // Empty causes identify readiness. Nonempty causes are the prerequisites
@@ -197,9 +208,9 @@ function retire(db: DatabaseSync, space: string, gates: Map<string, Gate>) {
   for (const row of rows) {
     const task = String(row.task), gate = gates.get(task);
     const causes = JSON.parse(String(row.causes)) as Cause[];
-    const active = gate && !gate.over && (causes.length
+    const active = gate && (causes.length
       ? (eligible(gate.stage) || gate.stage === 'Working') && causes.some(cause => activeCause(gate, cause))
-      : eligible(gate.stage) && gate.ready);
+      : eligible(gate.stage) && gate.ready && !gate.quiet);
     if (!active) resolve(db, space, task);
   }
 }
