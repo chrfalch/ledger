@@ -68,6 +68,19 @@ test('marking names the exact draft and never closes a newer one', t => {
   assert.deepEqual([draft?.id, draft?.text, draft?.state], ['two', 'Newer', 'posted']);
 });
 
+test('marking without a valid ID is refused and closes nothing', t => {
+  const { store, scope } = fixture(t);
+  store.saveText({ ...scope, operation: 'one', kind: 'draft', text: 'First' });
+  const mark = (patch: object) => () => store.saveText({ ...scope, operation: 'mark', ...patch } as Parameters<typeof store.saveText>[0]);
+  for (const kind of ['posted', 'dropped']) {
+    assert.throws(mark({ kind }), /Invalid ID: id/);
+    for (const id of [null, undefined, '', ' ', 0, false, true, ['one'], { id: 'one' }, 'one\n'])
+      assert.throws(mark({ kind, id }), /Invalid ID: id/, JSON.stringify(id));
+  }
+  assert.equal(store.readSaved('a', 't', true).history?.length, 1);
+  assert.equal(store.readSaved('a', 't').draft?.state, 'waiting');
+});
+
 test('history gives the newest ten saves and counts the rest', t => {
   const { store, scope } = fixture(t);
   for (let n = 1; n <= 13; n++) store.saveText({ ...scope, operation: 'n' + n, kind: 'draft', text: 'Draft ' + n });

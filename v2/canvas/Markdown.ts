@@ -15,14 +15,6 @@ const hidden = new RegExp([
 export const showInvisible = (text: string) => text.replace(hidden, (whole: string, found?: string) =>
   found ? `⟨U+${found.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}⟩` : whole);
 
-/** The label reads as an address, and not as the one it opens. */
-function misleads(label: string, url: string) {
-  const text = label.replace(/⟨U\+[0-9A-F]+⟩/g, '').normalize('NFKC').replaceAll('。', '.');
-  const bare = url.replace(/\/$/, '');
-  return /:\/\/|[\p{L}\p{N}]\.\p{L}{2}|\d+\.\d+\.\d+\.\d+/u.test(text) &&
-    ![bare, bare.replace(/^https?:\/\//, '')].includes(label.replace(/\/$/, ''));
-}
-
 const inlineToken = new RegExp([
   /\\([\\`*_{}[\]()#+.!|<>~-])/, // 1 escaped character
   /`([^`\n]+)`/, // 2 code
@@ -46,7 +38,8 @@ function inline(text: string): ReactNode[] {
     else if (url) {
       if (image) parts.push('Image: ');
       parts.push(h('a', { href: url, target: '_blank', rel: 'noreferrer' }, label ?? url));
-      if (label && misleads(label, url)) parts.push(` (${url})`);
+      // The operator judges where a link goes, which no label can be trusted to say.
+      if (label && label !== url) parts.push(' ', h('small', null, `(${url})`));
       if (title) parts.push(title);
     } else if (bold) parts.push(h('strong', null, ...inline(bold)));
     else parts.push(h('em', null, ...inline(star ?? underscore)));
@@ -60,10 +53,15 @@ const fence = /^ {0,3}(`{3,}(?!.*`)|~{3,})(.*)$/;
 const heading = /^ {0,3}(#{1,6})[ \t]+(\S.*)$/;
 const rule = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
 const quote = /^ {0,3}> ?/;
-const item = /^( *)([-*+]|\d{1,9}[.)])( +)(?=\S)/;
-const startsBlock = (line: string) => [fence, heading, rule, quote, item, /^\|/].some(pattern => pattern.test(line));
+// Five spaces or more after the mark are one space and indented code.
+const item = /^( *)([-*+]|\d{1,9}[.)])( {1,4}(?=\S)| (?= {4,}\S))/;
+const indented = /^ {4}/;
+const startsBlock = (line: string) => !indented.test(line) && [fence, heading, rule, quote, item, /^\|/].some(pattern => pattern.test(line));
 const indentOf = (line: string) => line.length - line.trimStart().length;
 const deepest = 6;
+/** Tabs count as indentation, up to the next column that is a multiple of four. */
+const expandTabs = (line: string) => line.split('\t')
+  .map((part, index, all) => index < all.length - 1 ? part.padEnd(4 * Math.floor(part.length / 4) + 4) : part).join('');
 
 function blocks(lines: string[], depth = 0): ReactNode[] {
   const found: ReactNode[] = [];
@@ -76,6 +74,11 @@ function blocks(lines: string[], depth = 0): ReactNode[] {
   while (at < lines.length) {
     const line = lines[at];
     if (!line.trim()) { at++; continue; }
+    if (indented.test(line)) {
+      const code = take(next => !next.trim() || indented.test(next));
+      found.push(h('pre', null, h('code', null, code.map(next => next.slice(4)).join('\n').trimEnd())));
+      continue;
+    }
     const open = fence.exec(line);
     if (open) {
       const close = new RegExp(`^ {0,3}${open[1]}${open[1][0]}*[ \\t]*$`);
@@ -110,7 +113,7 @@ function blocks(lines: string[], depth = 0): ReactNode[] {
         let blank = false;
         const content = take(next => {
           if (!next.trim()) return blank = true;
-          const inside = indentOf(next) > base || (!blank && !startsBlock(next));
+          const inside = blank ? indentOf(next) >= width : indentOf(next) > base || !startsBlock(next);
           blank = false;
           return inside;
         });
@@ -140,5 +143,5 @@ const isParagraph = (node: ReactNode): node is React.ReactElement<{ children: Re
   !!node && typeof node === 'object' && 'type' in node && node.type === Paragraph;
 
 export function Markdown({ text }: { text: string }) {
-  return h(Fragment, null, ...blocks(showInvisible(text).split('\n')));
+  return h(Fragment, null, ...blocks(showInvisible(text).split('\n').map(expandTabs)));
 }

@@ -167,7 +167,10 @@ Reads of a task or a space carry dates only. The text is read on its own, by an
 agent with planning access or by the open card. The card treats it as untrusted:
 it shows formatted text, never HTML, and never loads a picture. The operator
 approves from this view, so it may not hide anything: words after a code fence,
-invisible characters and an address that differs from its label are shown.
+invisible characters and the full address of every link are shown, and indented
+code stays as written. The card does not guess which labels mislead. When it
+knows that the draft changed and cannot read the new one, it says so and shows
+no draft.
 
 The continuation memory was not used for this. Its entries share one small
 budget that is read whole when work resumes, and a full draft would fill it.

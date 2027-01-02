@@ -21,9 +21,9 @@ test('untrusted text gives no HTML, no image and no unsafe link', () => {
   assert.equal(html('<img src=x onerror=alert(1)><script>x</script>'),
     '<p>&lt;img src=x onerror=alert(1)&gt;&lt;script&gt;x&lt;/script&gt;</p>');
   const link = (url: string, text = url) => `<a href="${url}" target="_blank" rel="noreferrer">${text}</a>`;
-  assert.equal(html('![a chart](https://example.org/x.png)'), `<p>Image: ${link('https://example.org/x.png', 'a chart')}</p>`);
+  assert.equal(html('![a chart](https://example.org/x.png)'), `<p>Image: ${link('https://example.org/x.png', 'a chart')} <small>(https://example.org/x.png)</small></p>`);
   assert.equal(html('[docs](https://example.org/a) https://example.org/b.'),
-    `<p>${link('https://example.org/a', 'docs')} ${link('https://example.org/b')}.</p>`);
+    `<p>${link('https://example.org/a', 'docs')} <small>(https://example.org/a)</small> ${link('https://example.org/b')}.</p>`);
   for (const url of ['javascript:alert(1)', 'data:text/html,x', '//example.org', 'JaVaScript:alert(1)'])
     assert.doesNotMatch(html(`[x](${url})`), /<a/, url);
   assert.doesNotMatch(html('![x](https://example.org/x.png)'), /<img/);
@@ -31,7 +31,7 @@ test('untrusted text gives no HTML, no image and no unsafe link', () => {
 
 test('hostile text is rendered in reasonable time', () => {
   const start = performance.now();
-  for (const part of ['[', '![', '*', '**a', '`', '> ', '- ', '[a](', '  - ', '_a']) html(part.repeat(Math.floor(20_000 / part.length)));
+  for (const part of ['[', '![', '*', '**a', '`', '> ', '- ', '[a](', '  - ', '_a', '\t', '-     ', '\n\n    a']) html(part.repeat(Math.floor(20_000 / part.length)));
   assert.ok(performance.now() - start < 2000);
 });
 
@@ -46,18 +46,35 @@ test('a fence follows CommonMark, and the words after it are shown', () => {
 });
 
 test('words beside a link and numbers of a list are shown as written', () => {
-  assert.match(html('[docs](https://example.org/a "delete prod")'), />docs<\/a> &quot;delete prod&quot;/);
+  assert.match(html('[docs](https://example.org/a "delete prod")'), />docs<\/a> <small>\(https:\/\/example\.org\/a\)<\/small> &quot;delete prod&quot;/);
   assert.equal(html('1. a\n7. b\n8. c'), '<ol><li>a</li><li value="7">b</li><li>c</li></ol>');
 });
 
-test('a label that looks like another address shows the real one', () => {
-  const shown = (label: string, url = 'https://evil.example/x') => html(`[${label}](${url})`).replace(/<[^>]*>/g, '');
-  for (const label of ['https://example.org/x', 'example.org', 'see www.example.org/a', 'HTTP://EXAMPLE.ORG', '192.168.0.1', 'example.\u200borg', 'example。org'])
-    assert.match(shown(label), /\(https:\/\/evil\.example\/x\)$/, label);
+test('the full address follows each label, unless the label is that address', () => {
+  const shown = (label: string, url = 'https://elsewhere.invalid/x') => html(`[${label}](${url})`).replace(/<[^>]*>/g, '');
+  for (const label of ['the docs', 'v1.2', 'localhost:3000', 'example.org', 'https://example.org/x', 'elsewhere.invalid/x', 'example。org'])
+    assert.equal(shown(label), `${label} (https://elsewhere.invalid/x)`);
+  assert.equal(shown('https://example.org', 'https://example.org/'), 'https://example.org (https://example.org/)');
+  assert.equal(shown('https://example.org/', 'https://example.org/'), 'https://example.org/');
   assert.equal(shown('https://example.org/a', 'http://example.org/a'), 'https://example.org/a (http://example.org/a)');
-  assert.equal(shown('the docs'), 'the docs');
-  assert.equal(shown('v1.2'), 'v1.2');
-  for (const label of ['https://example.org/', 'https://example.org', 'example.org']) assert.equal(shown(label, 'https://example.org/'), label);
+});
+
+test('indented code is shown literally', () => {
+  const code = '[docs](https://example.org/a) **b** `c`';
+  const pre = `<pre><code>${code}</code></pre>`;
+  for (const indent of ['    ', '\t', '  \t']) {
+    assert.equal(html(indent + code), pre);
+    assert.equal(html(`a\n\n${indent}${code}\n\nb`), `<p>a</p>${pre}<p>b</p>`);
+  }
+  assert.equal(html('# T\n    - a\n\n      # b\n'), '<h4>T</h4><pre><code>- a\n\n  # b</code></pre>');
+  // In a list the indent counts from the text of the item.
+  for (const text of [`- a\n\n      ${code}`, `- a\n\n\t  ${code}`]) assert.equal(html(text), `<ul><li>a${pre}</li></ul>`);
+  assert.equal(html(`-     ${code}`), `<ul><li>${pre}</li></ul>`);
+  assert.equal(html(`100. a\n\n    ${code}`), `<ol start="100" style="padding-left:5ch"><li>a</li></ol>${pre}`);
+  assert.equal(html(`>     ${code}`), `<blockquote>${pre}</blockquote>`);
+  // It cannot interrupt a paragraph.
+  assert.equal(html('a\n    - b'), '<p>a\n- b</p>');
+  assert.equal(html('- a\n    - b'), '<ul><li>a<ul><li>b</li></ul></li></ul>');
 });
 
 test('invisible and direction-changing characters are shown, emoji stay whole', () => {
@@ -76,14 +93,18 @@ test('no visible text is lost, whatever the markup around it', () => {
   const random = (limit: number) => (seed = (seed * 48271) % 2147483647) % limit;
   const marks = ['\n', '\n', '\n\n', ' ', ' ', '  ', '    ', '```', '````', '\n```', '\n```\n', '~~~', '\n~~~', '`', '``', '*', '**', '_', '__', '# ', '\n## ', '\n- ', '\n  - ', '\n* ',
     '\n1. ', '\n> ', '> ', '\n>', '\n---\n', '|', '\n| ', '\\', '!', '[', ']', '(', ')', '<b>', '<!--', '-->', '&amp;', '\t',
-    '[a](https://example.org/)', '![b](https://example.org/ "c d")', '[e.org](https://example.org/)', 'https://example.org/'];
-  // Markup characters may go. The rest must be there, in the same order.
-  const plain = (text: string) => text.replaceAll('https://example.org/', '').replaceAll('Image: ', '').replace(/[\s\\`*_~#>|[\]()+.!"1-]/g, '');
+    '[a](https://example.org/)', '![b](https://example.org/ "c d")', '[e.org](https://example.org/)', 'https://example.org/',
+    '[localhost:3000](https://elsewhere.invalid)', '\n\n    ', '\n\n\t', '\n\n      '];
+  // Markup characters may go. The rest, addresses included, must be there in the same order.
+  const plain = (text: string) => text.replaceAll('Image: ', '').replace(/[\s\\`*_~#>|[\]()+.!"1-]/g, '');
   const text = (markup: string) => markup.replace(/<[^>]*>/g, '')
     .replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&quot;', '"').replaceAll('&#x27;', "'").replaceAll('&amp;', '&');
   for (let round = 0; round < 20_000; round++) {
     let draft = '';
     for (let part = 2 + random(14); part; part--) draft += random(5) < 2 ? ['drop', 'x', 'é', '漢', '$9', 'a=b;', "it's", '%'][random(8)] + random(1000) : marks[random(marks.length)];
     assert.equal(plain(text(html(draft))), plain(draft), JSON.stringify(draft));
+    // As indented code nothing may go, markup included.
+    const code = text(html(draft.replace(/^/gm, '    ')));
+    assert.equal(code.replace(/\s/g, ''), draft.replace(/\s/g, ''), JSON.stringify(draft));
   }
 });
