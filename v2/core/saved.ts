@@ -56,7 +56,7 @@ export function saveText(db: DatabaseSync, input: SaveText): SavedReceipt {
   const head = (kind === 'draft' && input.head) || null;
   if (head !== null && !/^[a-f0-9]{40}$/.test(head)) throw Error('Invalid head');
   const closes = kind === 'posted' || kind === 'dropped' ? input.id : null;
-  if (closes !== null && !validId(closes)) throw Error('Invalid ID: id');
+  if (kind !== 'draft' && kind !== 'decision' && !validId(closes)) throw Error('Invalid ID: id');
   authorize(db, spaceId, taskId);
   // The index answers a summary without the rows, and the text comes last, so
   // that reading dates never walks through long drafts.

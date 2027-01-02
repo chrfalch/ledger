@@ -771,8 +771,8 @@ async function signer(root, name = 'planning-key.pem') {
   return { keyId, publicKey: open.export({ type: 'spki', format: 'pem' }), signature: body => sign(null, Buffer.from(body), key).toString('base64') };
 }
 
-async function signedWorkspace(origin, spaceId, verb, argument, root, dryRun) {
-  const { keyId, signature } = await signer(root);
+async function signedWorkspace(origin, spaceId, verb, argument, root, dryRun, key = signer(root)) {
+  const { keyId, signature } = await key;
   const command = { action: 'workspace', spaceId, verb, argument, ...(dryRun ? { dryRun: true } : {}), expiresAt: Date.now() + 60_000 };
   const payload = JSON.stringify(['ledger-planning-v1', origin, command]);
   const body = JSON.stringify({ command });
@@ -1414,16 +1414,17 @@ export function savedArgs([command, ...words], readStdin = () => readFileSync(0,
 }
 
 async function savedTexts(origin, space, input, root, dryRun) {
-  await signer(root).catch(cause => {
+  // Read once, so that any later failure comes after a request.
+  const key = await signer(root).catch(cause => {
     throw Error('Cannot use the planning key of this installation. Nothing was sent. Check that planning access is set up on this machine.', { cause });
   });
   try {
-    return await signedWorkspace(origin, space, 'saved', JSON.stringify(input), root, dryRun);
+    return await signedWorkspace(origin, space, 'saved', JSON.stringify(input), root, dryRun, key);
   } catch (error) {
     // An older host refuses an unknown command like a bad key, and a long draft
     // for its size. It still answers the check when the key is good.
     if ([403, 413].includes(error.status) &&
-        await signedWorkspace(origin, space, 'check', undefined, root, false).then(() => true, () => false))
+        await signedWorkspace(origin, space, 'check', undefined, root, false, key).then(() => true, () => false))
       throw Error('The canvas host is older than this client and cannot keep drafts and decisions. Update the host first. Nothing was saved.');
     if (error.status === undefined && input.kind && !dryRun)
       throw Error('No answer from the canvas host. The text may be saved. Send the same command again with --operation ' + input.operation, { cause: error });

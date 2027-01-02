@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import fs, { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -143,6 +144,24 @@ test('without a key the client says that nothing was sent', async t => {
   for (const args of [['save-draft', 't', 'x'], ['save-decision', 't', 'x'], ['read-saved', 't']])
     await assert.rejects(remote(...args), (error: Error) => /planning key.*Nothing was sent/.test(error.message) && !/may be saved/.test(error.message));
   assert.equal(store.readSaved('s', 't').draft, null);
+});
+
+test('a key that disappears after the first read never gives an unclear answer', async t => {
+  const { remote, store } = await fixture(t);
+  const read = fs.readFileSync;
+  let left = 0;
+  const mock = t.mock.method(fs, 'readFileSync', ((file: string, ...rest: []) => {
+    if (String(file).endsWith('planning-key.pem') && left-- <= 0) throw Error('EACCES');
+    return read(file, ...rest);
+  }) as typeof fs.readFileSync);
+  syncBuiltinESMExports();
+  t.after(() => { mock.mock.restore(); syncBuiltinESMExports(); });
+  await assert.rejects(remote('save-draft', 't', 'x'), /planning key.*Nothing was sent/);
+  assert.equal(store.readSaved('s', 't').draft, null);
+  // One read is enough, so nothing can fail between it and the request.
+  left = 1;
+  await remote('save-draft', 't', 'x');
+  assert.equal(store.readSaved('s', 't').draft?.text, 'x');
 });
 
 test('arguments are checked before any request', () => {
