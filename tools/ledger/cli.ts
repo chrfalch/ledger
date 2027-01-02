@@ -2151,7 +2151,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       show({ repo: key, checkout: main, changed }, () => (changed ? `This machine's checkout of ${key} is ${main} now.` : `This machine's checkout of ${key} is already ${main}, so nothing changed.`));
     });
   const needsRootForFleet = (now: Date): void => {
-    if (!rootState(home, now).on) needsOperator('Changing fleet settings needs root mode. Ask the operator to type /ledger:root, then run this again.');
+    if (!rootState(home, now).on) needsOperator('Changing fleet settings needs root mode. Ask the operator to run `ledger root on` in a terminal, then run this again.');
   };
   const changeFleetSettings = (change: (dispatch: Record<string, unknown>) => Record<string, unknown>): Record<string, unknown> => {
     const now = runClock().now();
@@ -2166,7 +2166,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
     if (entry === undefined && context.store.hosts.read(name) === undefined) fail(`There is no host ${name}: it has no record and no entry in dispatch.hosts. ledger hosts lists each host with a record.`);
     return entry;
   };
-  const switchHelp = 'Tasks already running there are unaffected. Writes dispatch.hosts in the fleet settings, so every machine sees it, and needs root mode, which only the operator switches on with /ledger:root.';
+  const switchHelp = 'Tasks already running there are unaffected. Writes dispatch.hosts in the fleet settings, so every machine sees it, and needs root mode, which only the operator switches on with `ledger root on`.';
   hosts
     .command('disable')
     .description(
@@ -2203,7 +2203,7 @@ async function commandLine(argv: string[], { home, cwd, store: given, stdin, std
       store ??= openToRead(paths, readStorage(home));
       show(shownFleet(dispatchOrigin(home, store?.fleet)), (shown) => fleetText(shown, shownSettingsFile(home)));
     });
-  const fleetChange = 'Needs root mode, which only the operator switches on with /ledger:root. Change a setting only when the operator asks.';
+  const fleetChange = 'Needs root mode, which only the operator switches on with `ledger root on`. Change a setting only when the operator asks.';
   fleetGroup
     .command('set')
     .description(
