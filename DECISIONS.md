@@ -1752,3 +1752,36 @@ itself, and rule 80 says so, so that an agent does not report it as missing.
 
 **Deploy does not remove a server from `~/.claude.json`.** `argent init` writes that
 entry, and it is the user's. Removing it is a step in `docs/installation.md`.
+
+## 2027-01-02 — The v1 task list is off, in the repo
+
+**One list.** Ledger v2's board replaced the v1 task list on 2026-12-18. v1 was turned
+off by hand in the settings of a Mac, but `settings.policy.json` still turned it on. The
+deploy of 2026-12-27 did what the repo said and brought it back on three Macs. New
+sessions listed old tasks, and one rule asked for a v1 ledger while another asked for v2.
+So the repo now says off, and every deploy makes it so.
+
+**Off means removed and refused.** Deploy uninstalls the two plugins and also sets them to
+`false`, so v1 stays off where the `claude` CLI is missing or an uninstall fails. The
+uninstall runs before the settings merge, because it deletes the plugin's key in
+`settings.json`: the other way round, each deploy would leave a difference for the next.
+
+**`SessionStart` and `PreCompact` merge entry by entry, as every other event does.** Deploy
+replaced both whole, because September's deploys wrote them as inline scripts. That also
+dropped a hook the operator had added. The two v1 commands are in
+`RETIRED_HOOK_COMMANDS`, so they go from any entry.
+
+**A report on the safeguards stays at session start.** `ledger hook session-start` also said
+which hooks failed and which calls `ledger root` let through. A gate that fails lets calls
+through, so without that line nobody would know. `ledger hook safeguard-report` says only
+that.
+
+**The rules keep their gates and lose their v1 commands.** Plan approval, test first, fresh
+review, failure, execution, parallel work, the question widget and saving state before a
+clear are all still there. Autonomy levels, the three-option clear-point question, task
+labels and quick work were v1 features, so their rules went. v2 installs its own rule,
+`~/.claude/rules/ledger.md`.
+
+**No v1 code is removed.** The worktree hook still protects worktrees that hold v1 tasks, and
+`ledger list`, `ledger show` and `ledger deploy` still work. To turn v1 on again, revert the
+pull request and deploy; `docs/installation.md` has the steps.

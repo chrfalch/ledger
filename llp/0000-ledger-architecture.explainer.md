@@ -2266,8 +2266,16 @@ because its turn end does not clear the session.
 
 ### Hooks
 
-`ledger hook <event>` answers four Claude Code events. `answerHook` in
-`tools/ledger/hooks.ts` handles them:
+`ledger hook <event>` answers the Claude Code hooks. `answerHook` in
+`tools/ledger/hooks.ts` handles them. The v1 task list is off, so
+`settings.policy.json` wires `safeguard-report`, `prompt-submit` and
+`pre-tool-use`, and deploy removes `session-start` and `pre-compact` and the two
+plugins (`removeV1Plugins` in `tools/deploy.ts`). Their code stays for the day v1
+is turned on again:
+
+- `safeguard-report`: runs at session start and says, once each, which hooks
+  failed and which calls root mode allowed. It reads no task and does not open
+  the store.
 
 - `session-start`: gives a short report on the task the session's folder
   owns, read from the store, not the whole ledger (D26 in LLP 0001,
@@ -2344,7 +2352,7 @@ because its turn end does not clear the session.
 
   A hook sees only the tool call, so it denies a call the operator has
   just approved in the chat. The operator lifts the four checks above for a
-  while with `/ledger:root`, which runs `ledger root on`
+  while with `ledger root on` in a terminal
   (`tools/ledger/root.ts`). That writes `~/.claude/ledger-root.json`, with
   its start as `sinceEpoch` and its end as `untilEpoch`, in whole seconds.
   Root is on while the current second lies from the start up to the end,

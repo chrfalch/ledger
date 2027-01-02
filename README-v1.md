@@ -1,5 +1,11 @@
 # Ledger v1 · Claude Code guide
 
+> **The v1 task list is off.** Since 2027-01-02 a deploy turns off the `/ledger`
+> commands and the list at session start. Work is tracked on the
+> [v2 board](README.md). Old tasks stay readable with `ledger list` and
+> `ledger show <slug>`. This guide describes v1 as it was.
+> [How to turn it on again](docs/installation.md#the-v1-task-list-is-off).
+
 <img src="docs/ledger-icon.svg" width="106" align="left" alt="">
 
 ledger cuts the cost of long Claude Code sessions. Each task keeps its goal,
@@ -449,8 +455,9 @@ so the shell variables load, then start Claude Code in any repo.
 2. In the terminal, go to a folder outside the clone and run `ledger --help`.
    It should print the list of `ledger` commands. If the shell does not find
    `ledger`, add the `PATH` line that deploy printed to your shell profile.
-3. In Claude Code, type `/ledger` and then `/ledger:help`. Both commands should
-   run. If Claude Code does not know them, the ledger mod did not install.
+3. With v1 turned on, type `/ledger` and then `/ledger:help` in Claude Code. Both
+   commands should run. With v1 off, as deploy leaves it, Claude Code does not
+   know them.
 4. Ask `What are we working on?`. It should say that no task is open, because
    this repo has no ledger yet.
 5. Pick a small real task that touches more than one file, and type
