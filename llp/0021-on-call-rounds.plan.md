@@ -255,8 +255,8 @@ the permission is gone and the question comes back.
 request, commit, card, whether it was allowed, its state (not started,
 started, done, failed, not needed) and when. A post or a close also holds the ID of the
 agreed text and how it is published. Recovery reads only that and never works it out from
-times, so a newer draft is never sent in its place. A later answer
-for the same commit replaces them. Recording a posted text also marks it as posted on the card. A
+times, so a newer draft is never sent in its place. Every later answer, `Later` too, ends what an
+earlier one allowed for that pull request and nobody had begun. Recording a posted text also marks it as posted on the card. A
 part that failed, or did not happen, is listed under what
 moved, also when the agent stopped halfway. `left NUMBER` gives the remaining
 commands to any agent, while the commit is the same.

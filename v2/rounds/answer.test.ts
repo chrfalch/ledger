@@ -63,6 +63,22 @@ test('one agent at a time carries out a part, and a late failure never undoes wh
   assert.deepEqual((await f.run()).wrong.items, []);
 });
 
+test('"Later" on a newer commit also ends the yes for the one before it', async t => {
+  const f = setup(t);
+  f.pull(1);
+  await f.run('post', (await f.first()).token);
+  f.later(60_000);
+  f.observe(1, { head: B });
+  f.pulls.set(1, { ...f.pulls.get(1)!, head: B });
+  const question = await f.run('next', (await f.run('continue', (await f.run()).token)).token);
+  await f.run('later', question.token);
+  // The author goes back to the first commit.
+  f.later(60_000);
+  f.observe(1);
+  assert.equal((await f.send({ action: 'left', number: 1 })).phase, 'gone');
+  await assert.rejects(f.send({ action: 'record', number: 1, head: A, part: 'post', result: 'started', id: f.sources.store.roundLog().setUps.latest(space, '123').get(1)!.parts[0].text!.id }), /The yes is gone/);
+});
+
 test('the summary sends open parts through the same check instead of repeating them', async t => {
   const f = setup(t);
   f.pull(1);

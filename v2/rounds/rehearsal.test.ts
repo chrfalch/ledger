@@ -198,6 +198,25 @@ describe('a round in a real shell', { concurrency: 4 }, () => {
     assert.deepEqual([r.hub().reviews[2].map(c => c.body), (await r.state(2)).parts], [['Corrected.'], { post: 'done' }]);
   });
 
+  test('"Later" ends the yes to CI that nobody had started', async t => {
+    const r = await rehearse(t);
+    const waits = { awaiting: 2, checks: 'ACTION_REQUIRED' };
+    r.f.pulls.set(1, { ...r.f.pulls.get(1)!, ...waits });
+    r.hub({ runs: ['11', '12'] });
+    const [bot, ci] = todo(await r.cli(choice(await r.question(), 'Ask the bot first')));
+    assert.equal((await r.run(bot)).code, 0);
+    const now = Date.now();
+    r.f.observe(1, { ...waits, triage: { asked: [{ at: now, trusted: true }], bot: now, decision: { value: 'ready', at: now, head: A } } });
+    const question = await r.question();
+    assert.equal(question.pullRequest.why, 'The review bot answered');
+    const done = await r.cli(choice(question, 'Later'));
+    const left = await r.state(1);
+    assert.deepEqual([left.phase, JSON.stringify(left).includes('actions/runs')], ['gone', false]);
+    assert.equal((await r.run(ci)).code, 1);
+    assert.deepEqual([r.hub().runs, r.hub().writes.length], [['11', '12'], 1]);
+    assert.equal(done.phase, 'done');
+  });
+
   test('without the agreed text nothing is sent', async t => {
     const r = await rehearse(t);
     const agreed = await r.post(), { item, placement } = r.f.entries().find(e => e.item.id === r.f.card(1))!;
