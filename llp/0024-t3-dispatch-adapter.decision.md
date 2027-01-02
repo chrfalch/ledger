@@ -109,14 +109,21 @@ mode above the stored ceiling. A launch above it is refused anyway (see
 attempt, never a wider mode.
 
 The adapter needs the `t3` CLI with the `mcp` command. The T3 desktop
-app alone, as on a Mac with no CLI installed, has neither `t3 mcp` nor
-`~/.t3/runtime/versions/`, so the adapter is not available there.
+app 0.1.16 had no `t3` command. From 0.1.18 the app installs its own
+`t3` at `~/.local/bin/t3`, which runs the CLI inside the app, at the
+app's version, with the `mcp` command. The app keeps no `~/.t3/runtime/versions/`.
 
 At setup the adapter records its session ID: the `sessionId` of the
 entry with `subject: mcp-client` whose `client.label` is the label it gave
 in the OAuth flow, in `t3 auth session list --json`, run with the binary
-of the running server's version. It needs the ID for the lookup and for
-`expiresAt`.
+of the running server's version. That is the runtime binary when there
+is one. Otherwise it is the `t3` on `PATH`, but only when
+`t3 --version` gives the server's version, because a CLI of another
+version is refused by the server's database. With neither, the adapter
+is unavailable and says which version it found. On the stage 3 machine
+with only the desktop app, its own `t3` 0.1.18 listed the sessions in the
+same shape as the runtime binary. The adapter needs the ID for the lookup and
+for `expiresAt`.
 
 ### Launch
 

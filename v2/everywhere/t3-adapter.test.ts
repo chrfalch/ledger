@@ -38,6 +38,8 @@ type Fake = {
   markdownLink: boolean;
   // t3 mcp url answers only after 5 s, as on the first run after a t3 update.
   slow?: boolean;
+  // The version of the t3 on PATH when it is the desktop app's own CLI, which lists sessions.
+  cliVersion?: string;
   // What a launch does: answer, drop the reply after creating, drop it before, or hold it until released.
   onLaunch: 'answer' | 'drop-after' | 'drop-before' | 'hold';
   sessions: Record<string, unknown>[]; projects: { id: string; workspaceRoot: string }[];
@@ -54,7 +56,7 @@ async function fakeT3(t: TestContext, dir: string) {
   let launched: () => void = () => {};
   const stateFile = join(dir, 't3state.json');
   let url = '';
-  const save = () => writeFileSync(stateFile, JSON.stringify({ url, connect: fake.connect, down: fake.down, slow: fake.slow, sessions: fake.sessions }));
+  const save = () => writeFileSync(stateFile, JSON.stringify({ url, connect: fake.connect, down: fake.down, slow: fake.slow, cliVersion: fake.cliVersion, sessions: fake.sessions }));
   const session = (over: Record<string, unknown> = {}) => ({ sessionId: fake.sessionId, method: 'bearer-access-token', scopes: ['orchestration:read', 'orchestration:operate'],
     subject: 'mcp-client', client: { label: 'Ledger dispatcher (test)', ipAddress: '127.0.0.1', userAgent: 'node', deviceType: 'bot' }, connected: false,
     issuedAt: new Date(Date.now() - 1000).toISOString(), expiresAt: new Date(Date.now() + 30 * 86_400_000).toISOString(), lastConnectedAt: null, ...over });
@@ -159,10 +161,11 @@ async function fakeT3(t: TestContext, dir: string) {
 const cliScript = (state: string) => `#!/usr/bin/env node
 const s = JSON.parse(require('fs').readFileSync(${JSON.stringify(state)}, 'utf8'));
 const a = process.argv.slice(2).join(' ');
-if (a === '--version') { console.log('t3 v0.1.17'); process.exit(0); }
+if (a === '--version') { console.log('t3 v' + (s.cliVersion ?? '0.1.17')); process.exit(0); }
 if (a === 'mcp url --json') { if (s.down) { console.error('T3 is not running'); process.exit(1); }
   setTimeout(() => { console.log(JSON.stringify({ url: s.url, connect: s.connect })); process.exit(0); }, s.slow ? 5000 : 0); }
 else {
+if (a === 'auth session list --json' && s.cliVersion) { console.log(JSON.stringify(s.sessions)); process.exit(0); }
 if (a.startsWith('auth session list')) { console.error('ServerOwnsDatabaseError: the server v0.1.16 owns the database'); process.exit(1); }
 process.exit(2); }
 `;
@@ -244,6 +247,20 @@ test('describe: nothing before a check, then the providers with the modes up to 
 test('t3 mcp url gets 120 s in approve, for the runtime download after a t3 update, and 20 s in the poll cycle', () => {
   assert.equal(approveUrlTimeout, 120_000);
   assert.equal(checkUrlTimeout, 20_000);
+});
+
+test('desktop app only: with no runtime binary, the t3 on PATH lists the sessions when it is the server version', async t => {
+  const m = await machineFor(t);
+  m.approved();
+  rmSync(join(m.home, '.t3', 'runtime'), { recursive: true, force: true });
+  const status = async () => { const a = m.adapter(); await a.refresh(); return a.status(); };
+  assert.match((await status()).reason!, /T3 0\.1\.16 has no runtime binary, and t3 on PATH is 0\.1\.17/);
+  m.fake.cliVersion = '0.1.16';
+  m.save();
+  assert.equal((await status()).available, true);
+  m.fake.cliVersion = '0.1.18';
+  m.save();
+  assert.match((await status()).reason!, /t3 on PATH is 0\.1\.18, not 0\.1\.16/);
 });
 
 test('availability: no approval, an expired or revoked session, a refused token, another server version, T3 down', async t => {
@@ -521,6 +538,14 @@ test('approve: registers, prints the /connect-agent URL, takes the redirect, fin
   const lower = approve({ dir: m.store, label: 'Ledger dispatcher mac-1', ceiling: 'full-access', env: m.env, home: m.home, t3: join(m.bin, 't3'), wait: 10_000,
     print: text => { void fetch(text.split('\n').at(-1)!, { redirect: 'follow' }); } });
   assert.equal((await lower).ceiling, 'approval-required');
+  // With only the desktop app, approve finds the session with the t3 on PATH, and only at the server version.
+  rmSync(join(m.home, '.t3', 'runtime'), { recursive: true, force: true });
+  const desktop = () => approve({ dir: m.store, label: 'Ledger dispatcher mac-1', ceiling: 'approval-required', env: m.env, home: m.home, t3: join(m.bin, 't3'),
+    wait: 10_000, print: text => { void fetch(text.split('\n').at(-1)!, { redirect: 'follow' }); } });
+  await assert.rejects(desktop(), /T3 0\.1\.16 has no runtime binary, and t3 on PATH is 0\.1\.17, not 0\.1\.16/);
+  m.fake.cliVersion = '0.1.16';
+  m.save();
+  assert.equal((await desktop()).approved, true);
   await assert.rejects(approve({ dir: m.store, label: 'x', ceiling: 'bypass', print: () => {} }), /Expected a ceiling/);
   assert.equal(findOwnSession([{ subject: 'mcp-client', client: { label: 'a' }, sessionId: 'old', issuedAt: '2026-01-01T00:00:00Z' },
     { subject: 'mcp-client', client: { label: 'a' }, sessionId: 'new', issuedAt: '2026-02-01T00:00:00Z' },
