@@ -63,17 +63,28 @@ has a row of its own beside it:
 
 - **Needs you.** The current report has a `needs` line, or is a Review for
   the operator, or a workflow step waits for the operator's decision or
-  approval, or a [reason](#reasons) holds. Only these count in the number on
+  approval, or the delivery rules give the operator a merge or publication
+  whose turn it is, or a [reason](#reasons) holds. Only these count in the number on
   the button. Failed checks alone never do. Agents often expect them, and only
   they know.
-- **Ready to start.** The prerequisites cleared and neither the task nor a
-  subtask has a newer report. Other planned tasks are not listed.
+- **Ready to start.** The prerequisites cleared, or the operator approved the
+  step, and neither the task nor a subtask has a report. Other planned tasks
+  are not listed. The card says "Ready to start" by the same rule. Only the
+  inbox leaves out a dismissed task, one with an open start, and a step of a
+  pinned review, which belongs to its round.
 - **Stuck.** The current report is Blocked and asks nothing.
+
+There is one answer to what a task asks the operator now: `asks()` in
+`v2/core/asks.ts`, plus the starts and the reasons that the host adds. It is
+worked out on the projection that the canvas uses, with the same evidence. The
+card, the rows of a run, the inbox and `ledger inbox` all read it. None of them
+may filter on its own first, because partial evidence makes them disagree. A
+folded card says that it asks, but not what.
 
 The numbers in the space menu and the **Needs me** filter of the board read
 these **Needs you** entries, so all three agree. The filter also shows the
-other cards that an entry names. Other unread changes get a quiet mark in that
-menu.
+other cards that an entry names, each only in the space where it asks. Other
+unread changes get a quiet mark in that menu.
 
 Everything else that is unread is a count, with plain sentences on demand.
 Entries are listed longest waiting first. A new entry joins at the end of
@@ -97,9 +108,9 @@ card and the steps of its review. Joining must never hide a request, so when
 in doubt a card keeps its own row. Cards share a row only when:
 
 - they are in the same space;
-- everything they ask is about that one pull request. It comes from the run's
-  recorded subject, the observed reason or the card's only tracking link,
-  never from the text;
+- there is only one pull request on each card, counting every link that tracks
+  or delivers one and the recorded subject of its run, and the text names no
+  other;
 - everything they ask can be marked done. A workflow decision or approval and
   a start are answered in a place of their own, so they stay apart.
 
@@ -110,7 +121,8 @@ row for each task.
 
 A row about a pull request starts with its number and the title of its
 tracking card, or of the run when it has no card. A step adds its own title
-before its request.
+before its request. The title, the text and the link name the same pull
+request. When nobody can say which one is meant, the title has no number.
 
 The operator can also mark it done. That covers one exact report revision,
 and agents see it on the report and in `changes`. It proves nothing and
@@ -123,9 +135,8 @@ exact rows that its request changed and sends them back, so an undo cannot
 touch later events. The store keeps no undo history.
 
 `needs` lives beside the progress table, because earlier installations read
-that table by position. The inbox reads the latest reports and signals. It
-projects only the tasks that ask for something or are stuck, with their run
-and what they depend on, and it never contacts GitHub.
+that table by position. The inbox projects each space once, so a read grows
+with the board as a canvas read does. It never contacts GitHub.
 
 ### Reasons
 
