@@ -16,7 +16,9 @@ starts work, completes a task, grants permission or releases a dependency.
   separately. Starting work resolves readiness. Rechecking a completed
   prerequisite must not produce another badge.
 - **Blocked.** Surface a new blocker or regression where it affects work.
-  Retire the signal when it no longer applies.
+  Retire the signal when it no longer applies. A card that ended, or whose
+  parent ended, gets no signal. Archiving a prerequisite, or Ledger ending it
+  with its pull request, is not a blocker.
 - **Decision.** Surface an explicit review request until acknowledged or
   superseded. Preserve questions, comments and unexpected failures.
 

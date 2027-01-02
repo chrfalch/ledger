@@ -173,3 +173,34 @@ test('inherited verification resolves the parent’s prior ready signal', t => {
   send('child', 0, 'Verified');
   assert.deepEqual(rows(), []);
 });
+
+test('ending a card or its tree is quiet inside the tree, a real block elsewhere is not', t => {
+  const { store, edge, send, rows } = fixture(t);
+  store.createAndPlace({ action: 'create', id: 'tree', title: 'tree', kind: 'task', operation: 'tree' }, 'one', 'place-tree');
+  ['x', 'y', 'z'].forEach(id => {
+    store.apply({ action: 'create-row', parentId: 'tree', rowId: 'row-' + id, title: id, revision: 0, operation: 'row-' + id });
+    store.promoteAndPlace({ action: 'promote-row', parentId: 'tree', rowId: 'row-' + id, childId: id, revision: 1, operation: 'promote-' + id }, 'one', 'place-' + id);
+  });
+  edge('y', 'x');
+  edge('z', 'y');
+  edge('a', 'x');
+  // Steps end one by one, before the tree does.
+  send('x', 0, 'Abandoned');
+  assert.deepEqual(rows().sort(), ['one:a:blocked', 'one:y:blocked']);
+  send('tree', 0, 'Abandoned');
+  assert.deepEqual(rows(), ['one:a:blocked']);
+  send('y', 0, 'Verified');
+  send('y', 1, 'Archived');
+  assert.deepEqual(rows(), ['one:a:blocked']);
+});
+
+test('archiving finished work is not a regression', t => {
+  const { edge, send, rows } = fixture(t);
+  edge('b', 'a');
+  edge('b', 'c');
+  send('a', 0, 'Verified');
+  send('a', 1, 'Archived');
+  assert.deepEqual(rows(), []);
+  send('c', 0, 'Blocked');
+  assert.deepEqual(rows().sort(), ['one:b:blocked', 'one:c:blocked']);
+});

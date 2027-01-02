@@ -93,7 +93,10 @@ function raise(db: DatabaseSync, space: string, task: string, kind: Attention['k
 }
 
 type Stage = Update['stage'] | 'Skipped';
-type Gate = { skipped?: boolean; stage?: Stage; ready: boolean; blocked: Set<string>; pending: Set<string> };
+// `over`: the card or a parent has ended. `closed`: prerequisites that were put
+// away. Ledger itself abandons only what ended on GitHub or was replaced.
+type Gate = { skipped?: boolean; stage?: Stage; ready: boolean; over: boolean; blocked: Set<string>; pending: Set<string>; closed: Set<string> };
+const ended: readonly (string | undefined)[] = ['Verified', 'Archived', 'Abandoned'];
 
 // Use the same inherited stages as the canvas, including folded descendants.
 // Keep missing targets as unsatisfied gates. Never include their names or IDs in messages.
@@ -103,6 +106,10 @@ export function gates(db: DatabaseSync, space: string, read: () => SpaceView) {
     ON p.itemId=d.taskId WHERE p.spaceId=? AND p.removed=0 AND d.removed=0`).all(space);
   if (!edges.length) return result;
   const entries = new Map(read().entries.map(e => [e.item.id, e]));
+  const over = (id?: string): boolean => {
+    const entry = id === undefined ? undefined : entries.get(id);
+    return !!entry && (ended.includes(displayStage(entry)) || over(entry.item.parentId));
+  };
   for (const edge of edges) {
     const task = String(edge.taskId);
     const target = String(edge.dependsOn);
@@ -112,7 +119,7 @@ export function gates(db: DatabaseSync, space: string, read: () => SpaceView) {
     if (!gate) {
       const consumer = entries.get(task)!;
       gate = { stage: displayStage(consumer), ready: !consumer.delivery?.localWorkComplete,
-        blocked: new Set(), pending: new Set() };
+        over: over(task), blocked: new Set(), pending: new Set(), closed: new Set() };
       result.set(task, gate);
     }
     if (stage === 'Skipped') gate.skipped = true;
@@ -121,6 +128,7 @@ export function gates(db: DatabaseSync, space: string, read: () => SpaceView) {
       gate.pending.add(target);
     }
     if (stage === 'Blocked' || stage === 'Abandoned') gate.blocked.add(target);
+    if (stage === 'Archived' || (stage === 'Abandoned' && entry?.updates?.[0]?.agent === 'Ledger')) gate.closed.add(target);
   }
   return result;
 }
@@ -153,13 +161,14 @@ export function reportBatch(db: DatabaseSync, space: string, inputs: Report[],
 
   for (const [task, gate] of after) {
     const prior = before.get(task);
-    if (!prior || task === manualTask) continue;
+    if (!prior || task === manualTask || gate.over) continue;
     if (!eligible(gate.stage) && gate.stage !== 'Working') continue;
     if (gate.ready && !prior.ready && eligible(gate.stage)) {
       raise(db, space, task, 'ready', gate.skipped ? 'All prerequisite tasks verified or skipped' : 'All prerequisite tasks verified', []);
     } else {
       const causes: Cause[] = [];
       for (const id of gate.pending) {
+        if (gate.closed.has(id)) continue;
         if (gate.blocked.has(id) && !prior.blocked.has(id)) causes.push({ id, reason: 'blocked' });
         else if (!prior.pending.has(id)) causes.push({ id, reason: 'regressed' });
       }
@@ -177,7 +186,7 @@ export function reportBatch(db: DatabaseSync, space: string, inputs: Report[],
 }
 
 function activeCause(gate: Gate, cause: Cause) {
-  return (cause.reason === 'blocked' ? gate.blocked : gate.pending).has(cause.id);
+  return !gate.closed.has(cause.id) && (cause.reason === 'blocked' ? gate.blocked : gate.pending).has(cause.id);
 }
 
 // Empty causes identify readiness. Nonempty causes are the prerequisites
@@ -188,7 +197,7 @@ function retire(db: DatabaseSync, space: string, gates: Map<string, Gate>) {
   for (const row of rows) {
     const task = String(row.task), gate = gates.get(task);
     const causes = JSON.parse(String(row.causes)) as Cause[];
-    const active = gate && (causes.length
+    const active = gate && !gate.over && (causes.length
       ? (eligible(gate.stage) || gate.stage === 'Working') && causes.some(cause => activeCause(gate, cause))
       : eligible(gate.stage) && gate.ready);
     if (!active) resolve(db, space, task);
