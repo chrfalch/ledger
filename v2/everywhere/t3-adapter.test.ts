@@ -34,6 +34,8 @@ type Fake = {
   namespace?: string; sse: boolean;
   // The mode orchestrator_capabilities reports for the session, if not the ceiling T3 enforces.
   reported?: string; linkScheme: 'https' | 't3-thread'; omitMode: boolean;
+  // 0.1.18 gives the link as Markdown, [title](url).
+  markdownLink: boolean;
   // What a launch does: answer, drop the reply after creating, drop it before, or hold it until released.
   onLaunch: 'answer' | 'drop-after' | 'drop-before' | 'hold';
   sessions: Record<string, unknown>[]; projects: { id: string; workspaceRoot: string }[];
@@ -41,7 +43,7 @@ type Fake = {
 
 async function fakeT3(t: TestContext, dir: string) {
   const fake: Fake = { version: '0.1.16', ceiling: 'auto-accept-edits', token: 'tok-' + randomUUID(), sessionId: randomUUID(), connect: false,
-    down: false, revoked: false, sse: false, linkScheme: 'https', omitMode: false, onLaunch: 'answer', sessions: [], projects: [] };
+    down: false, revoked: false, sse: false, linkScheme: 'https', omitMode: false, markdownLink: false, onLaunch: 'answer', sessions: [], projects: [] };
   const threads = new Map<string, Thread>();
   const launches: Record<string, unknown>[] = [], calls: string[] = [];
   const clients = new Map<string, { name: string; redirect: string }>();
@@ -63,7 +65,9 @@ async function fakeT3(t: TestContext, dir: string) {
     calls.push(name);
     if (name === 'orchestrator_capabilities') return tool({ parentThreadId: null, runtimeMode: fake.reported ?? fake.ceiling, providers: [
       { providerInstanceId: 'claudeAgent', driverKind: 'claudeAgent', displayName: 'Claude', models: [{ id: 'claude-haiku-5-5' }, { id: 'claude-sonnet-5-6' }] },
-      { providerInstanceId: 'codex', driverKind: 'codex', displayName: 'Codex', models: [{ id: 'gpt-6-luna' }] }] });
+      { providerInstanceId: 'codex', driverKind: 'codex', displayName: 'Codex', models: [{ id: 'gpt-6-luna' }] },
+      { providerInstanceId: 'githubCopilot', driverKind: 'githubCopilot', displayName: 'GitHub Copilot', models: [{ id: 'auto' }], canRunChildTask: false,
+        constraints: ['Provider instance is disabled.'] }] });
     if (name === 't3_project_list') return tool({ projects: fake.projects.map(p => ({ ...p, title: 'p', archivedAt: null, deletedAt: null })), nextCursor: null });
     if (name === 't3_thread_read') {
       const th = threads.get(args.threadId);
@@ -80,7 +84,7 @@ async function fakeT3(t: TestContext, dir: string) {
       const ns = fake.namespace ?? 'client:' + fake.sessionId;
       const id = args.clientRequestId ? 'mcp:launch:' + createHash('sha256').update(JSON.stringify([ns, args.clientRequestId])).digest('hex') : randomUUID();
       if (!threads.has(id)) threads.set(id, { threadId: id, projectId: args.projectId, title: args.title, runtimeMode: args.runtimeMode,
-        link: fake.linkScheme === 'https' ? 'https://app.t3.codes/threads/env-1/' + encodeURIComponent(id) : 't3-thread://v2/env-1/' + id,
+        link: (url => fake.markdownLink ? '[' + args.title + '](' + url + ')' : url)(fake.linkScheme === 'https' ? 'https://app.t3.codes/threads/env-1/' + encodeURIComponent(id) : 't3-thread://v2/env-1/' + id),
         providerInstanceId: args.modelSelection.instanceId, model: args.modelSelection.model, createdAt: new Date().toISOString(), creationSource: 'mcp',
         items: [{ messageId: id, type: 'user_message', creationSource: 'mcp', text: args.message }] });
       const th = threads.get(id)!;
@@ -173,10 +177,12 @@ async function machineFor(t: TestContext) {
   const t3 = await fakeT3(t, dir);
   writeFileSync(join(bin, 't3'), cliScript(join(dir, 't3state.json')));
   chmodSync(join(bin, 't3'), 0o755);
-  const runtime = join(home, '.t3', 'runtime', 'versions', '0.1.16');
-  mkdirSync(runtime, { recursive: true });
-  writeFileSync(join(runtime, 't3'), serverScript(join(dir, 't3state.json')));
-  chmodSync(join(runtime, 't3'), 0o755);
+  for (const version of ['0.1.16', '0.1.18']) {
+    const runtime = join(home, '.t3', 'runtime', 'versions', version);
+    mkdirSync(runtime, { recursive: true });
+    writeFileSync(join(runtime, 't3'), serverScript(join(dir, 't3state.json')));
+    chmodSync(join(runtime, 't3'), 0o755);
+  }
   const git = (...args: string[]) => execFileSync('git', ['-C', checkout, '-c', 'user.name=t', '-c', 'user.email=t@example.org', ...args], { encoding: 'utf8' });
   execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin]);
   execFileSync('git', ['init', '-q', '-b', 'main', checkout]);
@@ -227,6 +233,9 @@ test('describe: nothing before a check, then the providers with the modes up to 
     ['approval-required']);
   assert.deepEqual(providersFrom({ runtimeMode: 'full-access', providers: [{ providerInstanceId: 'p', models: [{ id: 'm' }] }] }, 'approval-required')[0].modes.map(x => x.mode),
     ['approval-required']);
+  // A provider T3 reports constraints for, such as a disabled one, is not offered.
+  assert.deepEqual(providersFrom({ providers: [{ providerInstanceId: 'off', models: [{ id: 'm' }], constraints: ['Provider instance is disabled.'] },
+    { providerInstanceId: 'on', models: [{ id: 'm' }], constraints: [] }] }, 'auto-accept-edits').map(p => p.provider), ['on']);
 });
 
 test('availability: no approval, an expired or revoked session, a refused token, another server version, T3 down', async t => {
@@ -255,6 +264,13 @@ test('availability: no approval, an expired or revoked session, a refused token,
   m.fake.revoked = false;
   m.fake.version = '0.1.17';
   await check(/T3 0\.1\.17 has not passed qualification/);
+  m.fake.version = '0.1.18';
+  m.fake.sessions = [m.session()];
+  m.save();
+  const current = m.adapter();
+  await current.refresh();
+  assert.equal(current.status().available, true);
+  assert.deepEqual(current.describe().map(p => p.provider), ['claudeAgent', 'codex']);
   m.fake.version = '0.1.16';
   m.fake.down = true;
   m.save();
@@ -346,6 +362,13 @@ test('link: the hosted https link only when t3 mcp url reports connect, never a 
   assert.equal(out.link, 'https://app.t3.codes/threads/env-1/' + encodeURIComponent(out.thread as string));
   m.fake.linkScheme = 't3-thread';
   assert.equal('link' in receiptOf(await m.adapter().launch(m.call(2).input)), false);
+  // 0.1.18 wraps the link in Markdown; the receipt keeps only the bare https URL.
+  m.fake.markdownLink = true;
+  assert.equal('link' in receiptOf(await m.adapter().launch(m.call(4).input)), false);
+  m.fake.linkScheme = 'https';
+  const wrapped = receiptOf(await m.adapter().launch(m.call(5).input));
+  assert.equal(wrapped.link, 'https://app.t3.codes/threads/env-1/' + encodeURIComponent(wrapped.thread as string));
+  m.fake.markdownLink = false;
   m.fake.linkScheme = 'https';
   m.fake.connect = false;
   m.save();
