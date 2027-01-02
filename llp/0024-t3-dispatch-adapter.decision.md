@@ -255,9 +255,9 @@ label as the account label. It has no log ID.
 Its `link` is the thread's `https://app.t3.codes/threads/<environment
 ID>/<thread ID>` link, only when the launch reply carries one and
 `t3 mcp url --json` reports `connect: true`. From 0.1.18 T3 gives the
-link as Markdown, `[<title>](<url>)`, and the receipt keeps the bare URL.
-T3 gives outside clients
-that hosted link in the launch reply, `t3_thread_list` and
+link as Markdown, `[<title>](<url>)`. The title is task text, so the
+receipt keeps only the URL after the last `](`, with no brackets in it.
+T3 gives outside clients that hosted link in the launch reply, `t3_thread_list` and
 `t3_thread_read`, also while Connect is off. It opens in a browser on
 another machine only when that machine reaches this environment through
 T3 Connect, so the reply's link alone does not decide. With Connect off
@@ -280,8 +280,8 @@ them again every 5 minutes, and a launch checks them first:
 - the thread ID formula has not failed on that version.
 
 It then offers each provider instance that `orchestrator_capabilities`
-lists with models and no `constraints`, at most 8, with the short model list T3 gives and the
-modes up to the ceiling, narrowest first. A project that matches the
+lists with models and no `constraints`, at most 8, with the short model
+list T3 gives and the modes up to the ceiling, narrowest first. A project that matches the
 checkout is checked at launch.
 
 ## Probes
@@ -416,18 +416,18 @@ throwaway T3 project, and everything was removed afterwards. Probes 3, 4,
 for all 8 threads. These differ:
 
 - **Probe 1, key on read.** `t3_thread_list` now takes `clientRequestId` and
-   returned the one thread launched with that key. No reply carries the
-   key as a field. The adapter still looks up by derived ID, then by
-   marker.
+  returned the one thread launched with that key. No reply carries the
+  key as a field. The adapter still looks up by derived ID, then by
+  marker.
 - **Probe 2, outside caller.** Only the parts that need no session were run: the
-   401 with the OAuth resource description, and the refused
-   `t3 auth session issue` token. The server's binary listed the
-   dispatcher's approved session with `subject: mcp-client` and
-   `expiresAt` 30 days after `issuedAt`. The launch from that session is
-   the stage 3 dispatch.
+  401 with the OAuth resource description, and the refused
+  `t3 auth session issue` token. The server's binary listed the
+  dispatcher's approved session with `subject: mcp-client` and
+  `expiresAt` 30 days after `issuedAt`. The launch from that session is
+  the stage 3 dispatch.
 - **Probe 6, decoy.** The decoy was not chosen, as before. `t3_thread_search` now
-   finds a thread by a loose title match, which is not a marker match.
-   The adapter does not use search.
+  finds a thread by a loose title match, which is not a marker match.
+  The adapter does not use search.
 
 Two replies changed shape:
 

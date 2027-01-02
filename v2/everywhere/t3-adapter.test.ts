@@ -368,6 +368,11 @@ test('link: the hosted https link only when t3 mcp url reports connect, never a 
   m.fake.linkScheme = 'https';
   const wrapped = receiptOf(await m.adapter().launch(m.call(5).input));
   assert.equal(wrapped.link, 'https://app.t3.codes/threads/env-1/' + encodeURIComponent(wrapped.thread as string));
+  // The title is untrusted task text: brackets in it neither lose the link nor steer it elsewhere.
+  for (const [n, title] of [[6, '[v2] Fix dispatch'], [7, 'x](https://evil.example/p)[y']] as const) {
+    const out = receiptOf(await m.adapter().launch(m.call(n, { prompt: promptFor(n, title) }).input));
+    assert.equal(out.link, 'https://app.t3.codes/threads/env-1/' + encodeURIComponent(out.thread as string));
+  }
   m.fake.markdownLink = false;
   m.fake.linkScheme = 'https';
   m.fake.connect = false;
