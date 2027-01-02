@@ -18,6 +18,7 @@
 .saved-text li > :is(ul, ol, pre, p, blockquote) { margin: 4px 0; }
 .saved-text blockquote { padding-left: 10px; border-left: 3px solid var(--border-strong); color: var(--muted); }
 .saved-text pre { max-width: 100%; padding: 10px; overflow-x: auto; border-radius: 8px; background: var(--muted-bg); white-space: pre; overflow-wrap: normal; font-size: 12.5px; }
+.saved-text pre small { display: block; margin-bottom: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .saved-text :not(pre) > code { padding: 1px 4px; border-radius: 4px; background: var(--muted-bg); font-size: 12.5px; }
 .saved-text hr { border: 0; border-top: 1px solid var(--border); }
 .saved-decisions ul { list-style: none; margin: 0; padding: 0; }
