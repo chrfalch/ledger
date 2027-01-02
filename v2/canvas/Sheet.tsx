@@ -28,7 +28,8 @@ import { Icon } from './icons';
 import { useMediaQuery } from './TopBar';
 import { taskReference } from './reference';
 import { runLabel } from './flow';
-import { needsOperator, runPlace, runRows } from './runRows';
+import { asks } from '../core/asks';
+import { runPlace, runRows } from './runRows';
 import { RunRows } from './OwnedRuns';
 import { StartSheet } from './StartSheet';
 import { recordCopy } from './api';
@@ -199,8 +200,8 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
     const list = runRows(view.entries).entries.find(e => e.item.id === item.id)?.runs;
     return list && { ...list, open: allRuns };
   }, [details, view, item?.id, place?.root, allRuns]);
-  const asks = runRoot && view ? view.entries.filter(e =>
-    runPlace(e.item.id, tasks)?.root === place.root && needsOperator(e, tasks)) : [];
+  const asking = runRoot && view ? view.entries.filter(e =>
+    runPlace(e.item.id, tasks)?.root === place.root && asks(e, tasks).length) : [];
   // Their state is on the card of each PR below.
   const cards = visible ? view.prNodes?.filter(node => node.links.some(link => link.taskId === item.id)).map(node => node.repo + '#' + node.number) : undefined;
   function navigate(id: string) {
@@ -392,8 +393,8 @@ export function Sheet({ docked, leaveGuard, onWorkflow, refresh, spaces, panel, 
               return stage !== 'Verified' && stage !== 'Skipped';
             })} />}
         {details && entry && <ReviewHandoff entry={entry} />}
-        {asks.length > 0 && <section className="run-waiting" aria-label="Waiting for you">
-          {asks.map(step => <button type="button" key={step.item.id} disabled={disabled} onClick={() => navigate(step.item.id)}>
+        {asking.length > 0 && <section className="run-waiting" aria-label="Waiting for you">
+          {asking.map(step => <button type="button" key={step.item.id} disabled={disabled} onClick={() => navigate(step.item.id)}>
             <span>{step.item.title}</span><span className="chip run-needs">Needs you</span></button>)}
         </section>}
         {details && item?.kind === 'task' && space && <WhatsNew key={space.id + ':' + item.id}

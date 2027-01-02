@@ -1,3 +1,4 @@
+import { templateTrees } from './templates.js';
 import { nextSteps } from './next-steps.js';
 import { roundHistory } from '../rounds/journal.js';
 import { parseReference } from '../follow/reference.js';
@@ -42,8 +43,6 @@ function discover(store: PlanningStore, operator: string, space: string) {
   );
   return { items, current: path[0] };
 }
-
-type Entry = SpaceView['entries'][number];
 
 // Call this before the view drops folded details, so a listed run can always
 // show its steps and approvals.
@@ -93,15 +92,7 @@ export function markRuns(store: PlanningStore, operator: string, view: SpaceView
   }
 }
 
-const recorded = (e: Entry) =>
-  !!e.updates?.length ||
-  !!e.rows?.some((row) => !row.promoted && row.completed) ||
-  !!e.delivery?.requirements.length ||
-  !!e.npmLinks?.length;
-
-// A source stays ordinary work once anything is recorded on it. Until then the
-// board shows it as the template. Reports, completion and settlement never read this.
-// @ref LLP 0020#templates-and-runs-on-the-board
+// Reports, completion and settlement never read this.
 export function markTemplates(store: PlanningStore, view: SpaceView) {
   const roots = view.entries.filter((e) => e.repeatableId && !e.run && !e.workflowRun);
   if (!roots.length) return;
@@ -110,11 +101,10 @@ export function markTemplates(store: PlanningStore, view: SpaceView) {
     store.workflowEntries(view.space.id, roots.map((e) => e.item.id)).map((e) => [e.item.id, e]),
   );
   const shown = new Map(view.entries.map((e) => [e.item.id, e]));
+  const trees = templateTrees(roots.map((e) => e.item.id), all);
   for (const root of roots) {
-    const tree = new Set([root.item.id]);
-    for (const id of tree)
-      for (const row of all.get(id)?.rows ?? []) if (row.childId) tree.add(row.childId);
-    if ([...tree].some((id) => !all.has(id) || recorded(all.get(id)!))) continue;
+    const tree = trees.get(root.item.id);
+    if (!tree) continue;
     for (const id of tree) shown.get(id)!.template ??= 'step';
     root.template = 'root';
     // Start folded until the operator first changes this card.

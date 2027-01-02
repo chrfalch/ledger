@@ -277,7 +277,10 @@ test('a folded task shows its real state, and its parent makes no promise for it
   const { busy, asks, done, new: fresh, deep, pr, root } = states;
   assert.deepEqual(states, { ...Object.fromEntries(all), pr, root });
   assert.deepEqual([busy, asks, done, fresh, deep], ['Working', 'Waiting', 'Verified', 'Deferred', 'Deferred']);
-  for (const [id, title] of [['busy', 'Being worked on'], ['asks', 'Waiting'], ['done', 'Done'], ['pr', 'Blocked']]) {
+  // It says that it asks, as the inbox does, but not what.
+  assert.deepEqual([say('asks').state, say('asks').title], ['folded-needs', 'Needs you']);
+  assert.match(say('asks').text, /inside “The parent”, which is folded/);
+  for (const [id, title] of [['busy', 'Being worked on'], ['done', 'Done'], ['pr', 'Blocked']]) {
     const said = say(id);
     assert.deepEqual([said.state, said.title, said.action], ['folded', title, undefined]);
     assert.match(said.text, /inside “The parent”, which is folded/);

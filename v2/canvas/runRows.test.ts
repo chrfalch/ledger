@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { SpaceView } from '../core/planning.js';
 import type { PrNode } from '../core/pr-graph.js';
-import { boardResources, needsOperator, runPlace, runRows, type DisplayEntry } from './runRows.js';
+import { asks } from '../core/asks.js';
+import { boardResources, runPlace, runRows, type DisplayEntry } from './runRows.js';
 import { flowLayout } from './flow.js';
 import { layout } from './layout.js';
 
@@ -68,8 +69,10 @@ test('keeps the latest result per machine and any unfinished run out of the olde
 test('asks for the operator only when an answer is possible now', () => {
   const first = task('first', 'Working', { parent: 'now' });
   const step = approval('step', 'now', ['first']);
+  step.unmetPrerequisites = 1;
   const check = (...entries: Entry[]) => owner(runRows([task('track'), review('now', 'Waiting', 3), ...entries]).entries).current[0].needs;
   assert.equal(check(first, step), undefined);
+  step.unmetPrerequisites = 0;
   assert.equal(check(task('first', 'Verified', { parent: 'now' }), step), 'Approval');
   const agent = task('triage', undefined, { parent: 'now' });
   agent.item.step = { decider: 'agent', when: 'x' };
@@ -78,7 +81,7 @@ test('asks for the operator only when an answer is possible now', () => {
   agent.item.step = { decider: 'operator', when: 'x' };
   assert.equal(check(agent), 'Decision');
   step.stepState!.approval = 'declined';
-  assert.equal(needsOperator({ ...step, dependencyIds: [] }, new Map()), undefined);
+  assert.deepEqual(asks(step, new Map()), []);
 });
 
 test('arrows and open links of a run attach to its owner', () => {

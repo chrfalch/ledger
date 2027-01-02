@@ -1,13 +1,13 @@
 import type { SpaceView } from '../core/planning.js';
-import { displayStage, needsOperator } from '../core/parent-progress.js';
-export { needsOperator } from '../core/parent-progress.js';
+import { asks, type Ask } from '../core/asks.js';
+import { displayStage } from '../core/parent-progress.js';
 import { stateLabel } from './delivery.js';
 import type { ExternalNode } from './flowContent.js';
 
 type Entry = SpaceView['entries'][number];
 export type RunRow = {
   id: string; name: string; head?: string; startedAt: string; state: string; stage: string;
-  needs?: 'Approval' | 'Decision'; superseded?: boolean; progress?: string;
+  needs?: Ask; superseded?: boolean; progress?: string;
   // Every task in the run, so its badges and activity can show on the row.
   tasks: string[];
 };
@@ -79,7 +79,7 @@ export function runRows(entries: Entry[], options: { open?: ReadonlySet<string>;
     const { run, reviewSubject: review } = root;
     const stage = displayStage(root) ?? 'Planned';
     const stopped = closed.has(stage);
-    const needs = stopped ? undefined : ids.map(task => needsOperator(byId.get(task)!, byId)).find(Boolean);
+    const needs = stopped ? undefined : ids.flatMap(task => asks(byId.get(task)!, byId))[0];
     const list = lists.get(run!.owner!) ?? [];
     const shared = root.item.title === byId.get(run!.owner!)!.item.title;
     list.push({
