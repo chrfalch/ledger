@@ -715,7 +715,11 @@ export async function session(sources: Sources, preview: Preview, operator: stri
           next: 'The pull request changed since the operator saw the comment, or GitHub did not return it. Nothing was closed. Tell the operator. Closing it needs a new yes.' };
       }
       // An older pull request can be without a card, and the card keeps the text.
-      if (!tasks.has(number)) j.pending = link(sources, scopeOf(j), [...j.pending, ...track(store, scopeOf(j), [{ kind: 'pr', number, title }], clock())]);
+      if (!tasks.has(number)) {
+        const added = track(store, scopeOf(j), [{ kind: 'pr', number, title }], clock());
+        for (const i of added) log.append(j.round!.roundId, clock(), 'add', i);
+        j.pending = link(sources, scopeOf(j), [...j.pending, ...added]);
+      }
       const taskId = board(j).tasks.get(number);
       valid(taskId && placed(store, space, taskId), 'Its card was removed from the board, so nothing keeps the comment. Nothing was closed.');
       if (j.round!.offered?.number === number) delete j.round!.offered;
