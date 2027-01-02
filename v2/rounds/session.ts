@@ -58,7 +58,7 @@ type Journal = {
   older?: string;
   round?: Round;
 };
-export type RoundInput = { repo: string; action: string; token?: string; order?: number; number?: number; head?: string; part?: string; result?: string; note?: string; text?: string };
+export type RoundInput = { repo: string; action: string; token?: string; order?: number; number?: number; head?: string; part?: string; result?: string; note?: string; text?: string; id?: string };
 const answers = ['post', 'bot', 'close', 'later'], order = 3;
 
 function valid(ok: unknown, message = 'Invalid round command'): asserts ok {
@@ -113,7 +113,7 @@ export async function session(sources: Sources, preview: Preview, operator: stri
   input: RoundInput, authorize = () => {}, clock = Date.now) {
   const { store } = sources;
   valid(input && typeof input.repo === 'string' && typeof input.action === 'string' &&
-    Object.keys(input).every(k => ['repo', 'action', 'token', 'offset', 'order', 'number', 'head', 'part', 'result', 'note', 'text'].includes(k)));
+    Object.keys(input).every(k => ['repo', 'action', 'token', 'offset', 'order', 'number', 'head', 'part', 'result', 'note', 'text', 'id'].includes(k)));
   const { repo, action, token } = input;
   valid(operator && parseReference(repo + '#1').repo === repo);
   // A client from before this order knows other steps. It can only be told so.
@@ -767,6 +767,7 @@ export async function session(sources: Sources, preview: Preview, operator: stri
         if (result === 'started') {
           valid(!gone, 'The pull request was closed or has new commits. The yes is gone.');
           valid(known.state !== 'done', 'This is already done. Nothing was sent.');
+        valid(input.id === known.text?.id || (result !== 'started' && input.id === undefined), 'A later answer replaced this text. Nothing was sent. `left NUMBER` gives the current command.');
           valid(!running(known, now), 'Another agent began this less than 5 minutes ago. Nothing was sent. Do not record it as failed.');
         }
         // An agent whose reply was lost can report a failure after another one found it done.

@@ -138,7 +138,7 @@ async function refusal(response, fallback, planning) {
       const safe = ['Stale round. Start it again without a token.', 'Expected a registered repository', 'Round scope changed',
         'Unexpected round step. Start it again without a token.', 'Look for new work first',
         'Nothing is agreed for this commit of the pull request', 'This part does not wait for a yes', 'This part needs its own yes first',
-        'The pull request was closed or has new commits. The yes is gone.', 'Say in a few words why it failed',
+        'The pull request was closed, has new commits or got a later answer. The yes is gone.', 'A later answer replaced this text. Nothing was sent. `left NUMBER` gives the current command.', 'Say in a few words why it failed',
         'GitHub could not be read. Nothing was done. Try again in a few minutes.', 'This question had no draft to post. Ask it again.',
         'This step did not offer that answer. Nothing was done. Start again without a token.',
         'GitHub did not return this as an open pull request. Nothing was kept.', 'Its card was removed from the board, so nothing keeps the comment. Nothing was closed.',
@@ -299,12 +299,12 @@ const roundOrder = 3;
 const roundSteps = ['continue', 'next', 'post', 'bot', 'close', 'later', 'finish', 'more'];
 const roundParts = ['post', 'close', 'bot', 'ci'], roundResults = ['started', 'done', 'failed', 'yes', 'no'];
 const roundSchema = {
-  usage: '--space SPACE on-call-round OWNER/REPO [' + roundSteps.join(' TOKEN | ').replace('close TOKEN', 'close TOKEN [[NUMBER] COMMENT|-]') + ' TOKEN | left NUMBER | record NUMBER HEAD ' + roundParts.join('|') + ' ' + roundResults.join('|') + ' [REASON] | --since ISO_UTC | history [--pr REF | --issue REF] [--round ID] [--cursor CURSOR] [--limit N]]',
+  usage: '--space SPACE on-call-round OWNER/REPO [' + roundSteps.join(' TOKEN | ').replace('close TOKEN', 'close TOKEN [[NUMBER] COMMENT|-]') + ' TOKEN | left NUMBER | record NUMBER HEAD ' + roundParts.join('|') + ' ' + roundResults.join('|') + ' [TEXT_ID|REASON] | --since ISO_UTC | history [--pr REF | --issue REF] [--round ID] [--cursor CURSOR] [--limit N]]',
   round: 'Without more arguments, start a round. Every answer has a `next` with the exact command that follows. Do what it says, in that order. All-spaces planning required.',
   order: 'What moved, then new work (continue), close candidates, at most five pull requests, drafted first and then one question each (next, then post, bot, close or later), and a summary (finish). The rest stay saved as one number. more offers the next five, only when the operator asks.',
   token: 'Each answer gives a new token. A lost answer, a stale token or a new chat: start again without a token. Unanswered pull requests are kept and nothing decided is asked again.',
   close: 'With a comment it closes nothing. Ledger returns the exact text to show, and the command for the yes to it. NUMBER names a close candidate of the first message.',
-  record: 'What became of a part of an answer: the posted review, the close, the review bot, CI. started is refused while another agent is at it. failed needs a short REASON. yes and no answer the separate CI question. left NUMBER lists what is still to do. Both work without a token, also after the round.',
+  record: 'What became of a part of an answer: the posted review, the close, the review bot, CI. started is refused while another agent is at it. The returned commands for a post or a close name the agreed text by TEXT_ID, so that one of a replaced answer is refused. failed needs a short REASON. yes and no answer the separate CI question. left NUMBER lists what is still to do. Both work without a token, also after the round.',
   history: 'Read indexed round history for this registered repository without GitHub requests or changes to the round. Filter by --pr or --issue (number, #number, owner/repo#number or exact GitHub URL) or --round ID for round events. Default 20 rows, cap 100. Pass --cursor to continue. Restart from page one if membership changes. All-spaces planning required.',
   example: '--space trial on-call-round example/app',
   read: 'With --since, read-only preview only. No board edits, acknowledgements or decisions. If complete is false, report gaps. An empty partial queue cannot establish that nothing changed.',
@@ -342,10 +342,11 @@ export function roundArgs(args, readStdin = () => readFileSync(0, 'utf8')) {
     }
     if (args.length === 4 && flag === 'left' && positiveInt(stamp)) return { repo: lower, action: flag, number: positiveInt(stamp), order: roundOrder };
     if (flag === 'record') {
-      const [number, head, part, result, note, extra] = args.slice(3);
+      const [number, head, part, result, detail, extra] = args.slice(3);
+      const id = ['post', 'close'].includes(part) && ['started', 'done'].includes(result) ? detail : undefined, note = id === undefined ? detail : undefined;
       if (!positiveInt(number) || !/^[a-f0-9]{40}$/.test(head) || !roundParts.includes(part) || !roundResults.includes(result) ||
-          (result === 'failed') !== !!note?.trim() || extra !== undefined) throw fail();
-      return { repo: lower, action: flag, number: positiveInt(number), head, part, result, ...(note && { note }), order: roundOrder };
+          (result === 'failed') !== !!note?.trim() || (id !== undefined && !validId(id)) || extra !== undefined) throw fail();
+      return { repo: lower, action: flag, number: positiveInt(number), head, part, result, ...(note && { note }), ...(id && { id }), order: roundOrder };
     }
     const close = flag === 'close' && args.length > 4, number = args.length === 6 ? positiveInt(args[4]) : undefined;
     if ((args.length === 4 || (close && (args.length === 5 || number))) && roundSteps.includes(flag) && /^[a-f0-9-]{36}$/.test(stamp))

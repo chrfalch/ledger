@@ -151,6 +151,8 @@ test('round steps carry the latest token and the order this client knows', () =>
   assert.deepEqual(roundArgs([...record, 'bot', 'done']), { repo: 'example/app', action: 'record', number: 7, head, part: 'bot', result: 'done', order: 3 });
   assert.equal(roundArgs([...record, 'ci', 'failed', 'HTTP 403']).note, 'HTTP 403');
   assert.equal(roundArgs([...record, 'post', 'started']).result, 'started');
+  for (const step of [['post', 'started'], ['close', 'done']]) assert.equal(roundArgs([...record, ...step, 'draft-1']).id, 'draft-1');
+  for (const bad of [['post', 'started', 'a b'], ['close', 'yes', 'draft-1'], ['bot', 'started', 'draft-1']]) assert.throws(() => roundArgs([...record, ...bad]), /schema on-call-round/);
   for (const bad of [['draft', 'done'], ['ci', 'failed'], ['ci', 'done', 'extra'], ['merge', 'done'], ['bot', 'approved'], ['bot']])
     assert.throws(() => roundArgs([...record, ...bad]), /schema on-call-round/);
   assert.throws(() => roundArgs([...base, 'record', '7', 'abc', 'bot', 'done']), /schema on-call-round/);

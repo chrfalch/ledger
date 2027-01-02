@@ -7,7 +7,9 @@ import { A, B, at, commandIn, comment, form, labels, numberOf, repo, setup, spac
 // What an answer is bound to, and what a later chat can know about it.
 const hour = 3600_000;
 type Round = ReturnType<typeof setup>;
-const record = (f: Round, part: string, result: string, note?: string) => f.send({ action: 'record', number: 1, head: A, part, result, ...(note && { note }) });
+const record = (f: Round, part: string, result: string, note?: string) => f.send({ action: 'record', number: 1, head: A, part, result, ...(note && { note }),
+  // A claim names the agreed text, as the returned command does.
+  ...(part === 'post' && result === 'started' && { id: f.saved(1)!.id }) });
 const idle = async (f: Round) => (await f.run('next', (await f.run('continue', (await f.run()).token)).token));
 const yes = (answer: any) => /close ([a-f0-9-]{36})/.exec(answer.next.find((line: string) => /yes/i.test(line) && line.includes('close')))![1];
 

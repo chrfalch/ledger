@@ -168,6 +168,36 @@ describe('a round in a real shell', { concurrency: 4 }, () => {
     assert.deepEqual([r.hub().runs, r.hub().requested, r.hub().reviews[1].length, r.hub().comments[3].length], [[], { 2: ['garden-bot'] }, 1, 1]);
   });
 
+  test('the command of a replaced answer sends nothing, and the current one still works', async t => {
+    const r = await rehearse(t, 2);
+    const close = await r.cli(last(await r.cli(base)));
+    const agree = async (comment: string) => {
+      writeFileSync(join(r.f.dir, 'FILE'), comment);
+      const shown = await r.cli(`${base} close ${close.token} 1 - < FILE`);
+      return commandIn((await r.cli(commandIn(shown.next[0]))).next[1]);
+    };
+    const first = await agree('Solved by #8.'), current = await agree(closing);
+    const refused = await r.run(first);
+    assert.deepEqual([refused.code, r.hub().writes, (await r.state(1)).parts], [1, [], { close: 'not started' }]);
+    assert.match(refused.err, /later answer replaced this text. Nothing was sent/);
+    // One that was already sending must not mark the corrected text as posted.
+    assert.notEqual((await r.run(first.slice(first.lastIndexOf('ledger-v2')))).code, 0);
+    assert.equal((await r.run(current)).code, 0);
+    assert.deepEqual([r.hub().comments[1].map(c => c.body), r.hub().closed, (await r.state(1)).parts], [[closing], ['1'], { close: 'done' }]);
+
+    // The author pushes and goes back to the commit that already had a yes to Post.
+    const old = commandIn((await r.cli(choice(await r.prepare(await r.cli(`${base} next ${close.token}`)), 'Post'))).next[1]);
+    r.f.observe(2, { head: B });
+    const again = await r.cli(last(await r.cli(base)));
+    r.f.observe(2);
+    r.f.draft({ task: r.f.card(2), head: A }, form('comment', 'Corrected.'));
+    const corrected = commandIn((await r.cli(choice(await r.prepare(await r.cli(last(again))), 'Post'))).next[1]);
+    assert.equal((await r.run(old)).code, 1);
+    assert.equal(r.hub().reviews[2], undefined);
+    assert.equal((await r.run(corrected)).code, 0);
+    assert.deepEqual([r.hub().reviews[2].map(c => c.body), (await r.state(2)).parts], [['Corrected.'], { post: 'done' }]);
+  });
+
   test('without the agreed text nothing is sent', async t => {
     const r = await rehearse(t);
     const agreed = await r.post(), { item, placement } = r.f.entries().find(e => e.item.id === r.f.card(1))!;

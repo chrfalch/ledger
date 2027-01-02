@@ -262,7 +262,8 @@ moved, also when the agent stopped halfway. `left NUMBER` gives the remaining
 commands to any agent, while the commit is the same.
 
 **Nothing is sent twice.** Each part is one command. It first records `started`, which Ledger
-refuses while another agent began less than 5 minutes ago, or when it is done. Then
+refuses while another agent began less than 5 minutes ago, or when it is done. For a post or a
+close it names the agreed text, so the command of a replaced answer is refused before it sends. Then
 it looks on GitHub for the same text by one of the operator's accounts, for a review also of
 the same kind on the same commit, and sends only when there is none. Last it
 records `done`. Any step that fails stops it. Started without a result means that

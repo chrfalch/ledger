@@ -115,13 +115,15 @@ export function steps(setUp: SetUp, logins: Logins, ledger: { record: (part: str
   const open = setUp.parts.filter(p => (!only || only.includes(p.part)) && p.state !== 'done' && p.state !== 'not needed' && p.part !== 'draft');
   const allowed = open.filter(p => p.allowed), ready = allowed.filter(p => !running(p, now));
   const out: string[] = [];
-  const begin = (part: PartName) => ledger.record(part, 'started') + ' && ';
-  const done = (part: PartName) => ' && ' + ledger.record(part, 'done');
+  // A post or a close names its text, so that the command of a replaced answer is refused before it sends.
+  const begin = (part: PartName, text?: Agreed) => ledger.record(part, 'started' + (text ? ' ' + text.id : '')) + ' && ';
+  const done = (part: PartName, text?: Agreed) => ' && ' + ledger.record(part, 'done' + (text ? ' ' + text.id : ''));
+  const byUs = (login: string) => `(${login} // "" | ascii_downcase | IN(${own.map(name => `"${name}"`).join(',')}))`;
   const same = (value: string) => `(${value} | gsub("[[:space:]]+"; " "))`;
   // Publishes the agreed text once. It comes from the card by its ID and is never copied by hand.
-  const publish = ({ id }: Agreed, part: PartName, list: string, matches: string, send: string) =>
-    `text=$(ledger-v2 --space ${space} read-saved ${taskId} --history 100 | jq -j '.history[] | select(.operation=="${id}").text | split("\\n\\n")[1:] | join("\\n\\n")') && [ -n "$text" ] && export text && ${begin(part)}` +
-    `found=$(gh api --paginate "${list}" --jq '.[] | select(${matches}(.user.login // "" | ascii_downcase | IN(${own.map(login => `"${login}"`).join(',')})) and ${same('.body // ""')} == ${same('env.text')}) | .html_url') && ` +
+  const publish = (text: Agreed, part: PartName, list: string, matches: string, send: string) =>
+    `text=$(ledger-v2 --space ${space} read-saved ${taskId} --history 100 | jq -j '.history[] | select(.operation=="${text.id}").text | split("\\n\\n")[1:] | join("\\n\\n")') && [ -n "$text" ] && export text && ${begin(part, text)}` +
+    `found=$(gh api --paginate "${list}" --jq '.[] | select(${matches}${byUs('.user.login')} and ${same('.body // ""')} == ${same('env.text')}) | .html_url') && ` +
     `{ [ -n "$found" ] || ${send}; }`;
   if (ready.length && !own.length) {
     out.push('Do not write to GitHub. This space lists no account of the operator (`logins.own`), so nothing says which account may act. Tell the operator.');
@@ -133,9 +135,9 @@ export function steps(setUp: SetUp, logins: Logins, ledger: { record: (part: str
         const event = part === 'post' && text && text.as !== 'closing comment' ? events[text.as] : undefined;
         if (!text || (part === 'post' && !event)) out.push('The text that was agreed is not known. Do not write another one. Record the part as failed.');
         else if (event) out.push('Post the review. It first looks whether it is already there: `' +
-          publish(text, part, pull + '/reviews', `.commit_id=="${head}" and .state=="${reviewed[event]}" and `, `gh api -X POST ${pull}/reviews -f commit_id=${head} -f event=${event} -f body="$text" --jq .html_url`) + done(part) + '`');
+          publish(text, part, pull + '/reviews', `.commit_id=="${head}" and .state=="${reviewed[event]}" and `, `gh api -X POST ${pull}/reviews -f commit_id=${head} -f event=${event} -f body="$text" --jq .html_url`) + done(part, text) + '`');
         else out.push('Close it with the comment. It first looks whether that is already there: `' +
-          publish(text, part, `repos/${repo}/issues/${number}/comments`, '', `gh api -X POST repos/${repo}/issues/${number}/comments -f body="$text" --jq .html_url`) + ` && gh pr close ${url}` + done(part) + '`');
+          publish(text, part, `repos/${repo}/issues/${number}/comments`, '', `gh api -X POST repos/${repo}/issues/${number}/comments -f body="$text" --jq .html_url`) + ` && gh pr close ${url}` + done(part, text) + '`');
       }
       if (part === 'bot') {
         const path = pull + '/requested_reviewers', ask = `-f 'reviewers[]=${bot}'`;
