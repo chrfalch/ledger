@@ -57,7 +57,9 @@ run is not a failure. A run that waits for approval is not a pass.
 A badge says that something changed. It does not say that the operator must
 act, and it is spread over every space. One inbox answers that for all
 visible spaces. It shows current state, so reading or marking updates as
-seen never removes an entry. Each task appears once, in the first that fits:
+seen never removes an entry. Each task appears once in a space, in the first
+that fits. Only an unanswered [start](0026-dispatch-on-the-canvas.decision.md#the-inbox)
+has a row of its own beside it:
 
 - **Needs you.** The current report has a `needs` line, or is a Review for
   the operator, or a workflow step waits for the operator's decision or
@@ -69,8 +71,9 @@ seen never removes an entry. Each task appears once, in the first that fits:
 - **Stuck.** The current report is Blocked and asks nothing.
 
 The numbers in the space menu and the **Needs me** filter of the board read
-these **Needs you** entries, so all three agree. Other unread changes get a
-quiet mark in that menu.
+these **Needs you** entries, so all three agree. The filter also shows the
+other cards that an entry names. Other unread changes get a quiet mark in that
+menu.
 
 Everything else that is unread is a count, with plain sentences on demand.
 Entries are listed longest waiting first. A new entry joins at the end of
@@ -82,18 +85,28 @@ Finished is the task's effective state, not the stage in its last report: a
 skipped step, or Verified, Archived or Abandoned, also when Ledger completed
 it. A finished or abandoned workflow run ends the requests, the decisions and
 the stuck reports of its steps too. This is worked out on each read and
-nothing is written, so a step that applies again gets its request back.
+nothing is written, so a step that applies again gets its request back. The
+card follows the same rule. A skipped step whose earlier work is open again
+says what it waits for, and does not repeat its old request.
 
-**Needs you** has one row for each pull request in a space. It joins the
-tracking card, the root of a review run and the run's steps. The pull request
-comes from the run's recorded subject, or from the card's only tracking link,
-never from the text. The row shows what an agent or a workflow asked for
-before what Ledger observed, and then the oldest. The others are counted as
-"and *n* more". A request that someone made on another of these cards is also
-written out below the row and opens its own card, so a second decision is
-never hidden behind the first. Done covers only the request that the row
-shows. The next one then takes its place. **Stuck** keeps one row for each
-task.
+A row shows what an agent or a workflow asked for before what Ledger observed,
+and then the oldest. The others are counted as "and *n* more".
+
+**Needs you** joins the cards about one pull request, such as its tracking
+card and the steps of its review. Joining must never hide a request, so when
+in doubt a card keeps its own row. Cards share a row only when:
+
+- they are in the same space;
+- everything they ask is about that one pull request. It comes from the run's
+  recorded subject, the observed reason or the card's only tracking link,
+  never from the text;
+- everything they ask can be marked done. A workflow decision or approval and
+  a start are answered in a place of their own, so they stay apart.
+
+Everything from the other cards is written out below the row, whatever its
+kind, and opens its own card. Done covers only the request that the row shows.
+The next one then takes its place. **Ready to start** and **Stuck** keep one
+row for each task.
 
 A row about a pull request starts with its number and the title of its
 tracking card, or of the run when it has no card. A step adds its own title
@@ -121,7 +134,7 @@ Each kind says when it begins, when it ends and what records the operator's
 answer. It begins at a fixed time and is listed while the facts hold. Nothing
 has to be written to start or end it. Its key names one occurrence, so an
 answer never covers a later one. A task with several entries shows the oldest,
-except that a [request about a pull request](#operator-inbox) goes first. The
+except that a [request that someone made](#operator-inbox) goes first. The
 "what moved" part of an on-call round reads the same reasons.
 
 Unless a kind says otherwise, the answer is Done, kept in
